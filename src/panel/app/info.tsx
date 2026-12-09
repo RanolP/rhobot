@@ -1,5 +1,6 @@
 import { createSignal, onSettled } from "solid-js";
 import { every, getJson, post } from "./api.ts";
+import { GitCard } from "./git.tsx";
 
 /** Status, Settings or Journal: the server draws the content; the view polls it and runs its buttons. */
 export function InfoView(props: { page: string }) {
@@ -7,6 +8,9 @@ export function InfoView(props: { page: string }) {
   let main!: HTMLElement;
   let last = "";
   let gone = false;
+  // The Git card is the app's own (it fetches on demand, not on every poll): made once, and moved back into the server's
+  // #git-slot after each repaint, so an open diff or a push's output survives the Status page's polling.
+  const git = props.page === "status" ? ((<div class="git-host"><GitCard /></div>) as HTMLElement) : undefined;
   const load = async () => {
     // A select being picked would close under a repaint, and text being typed would be lost.
     if (main.contains(document.activeElement) && ["SELECT", "INPUT"].includes(document.activeElement?.tagName ?? "")) return;
@@ -18,6 +22,7 @@ export function InfoView(props: { page: string }) {
       last = v.html;
       main.innerHTML = v.html;
       for (const s of main.querySelectorAll(".surface")) renderSurface(s);
+      if (git) main.querySelector("#git-slot")?.append(git);
     }
   };
   onSettled(() => {

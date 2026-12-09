@@ -1,0 +1,125 @@
+import { spawn } from "node:child_process";
+import { treeCheck, type Runner } from "../supervisor/releases.ts";
+
+/**
+ * The Status page's Git card (2026-12-09: the reset history had to be force-pushed from a terminal, since nothing in rhobot
+ * could). The supervisor still pushes every good version itself (publishGood, never forced); this is the manual path for
+ * when that push fails or local main and origin main have diverged: what each side has that the other lacks, each commit's
+ * diff, and a push from the panel.
+ */
+
+export type GitCommit = { sha: string; subject: string; author: string; at: string };
+/** ahead: main has commits origin lacks; behind: the other way; diverged: both, so only a force push makes origin main. */
+export type GitRelation = "same" | "ahead" | "behind" | "diverged";
+export type GitStatus = {
+  main?: string;
+  origin?: string;
+  relation?: GitRelation;
+  ahead: number;
+  behind: number;
+  /** origin/main..main, newest first (capped). */
+  mainOnly: GitCommit[];
+  /** main..origin/main, newest first (capped); what a force push would drop from origin. */
+  originOnly: GitCommit[];
+  /** The output of the `git fetch origin` this status ran after, when it failed; the refs shown are then the last fetched. */
+  fetchError?: string;
+  error?: string;
+};
+
+const MAX_COMMITS = 100;
+/** A commit's diff past this many bytes is cut, and the reply says so. */
+export const MAX_DIFF_BYTES = 256 * 1024;
+/** No terminal under launchd: a credential prompt must fail at once instead of hanging (as publishGood does). */
+const BATCH_SSH = ["-c", "core.sshCommand=ssh -o BatchMode=yes"];
+const SHA = /^[0-9a-f]{40}$/;
+
+export function relationOf(ahead: number, behind: number): GitRelation {
+  return ahead === 0 ? (behind === 0 ? "same" : "behind") : behind === 0 ? "ahead" : "diverged";
+}
+
+async function commits(run: Runner, repo: string, range: string): Promise<GitCommit[]> {
+  const r = await run("git", ["-C", repo, "log", `--max-count=${MAX_COMMITS}`, "--format=%H%x1f%s%x1f%an%x1f%aI", range], repo);
+  if (r.code !== 0) return [];
+  return r.output.split("\n").filter((l) => l.includes("\x1f")).map((l) => {
+    const [sha = "", subject = "", author = "", at = ""] = l.split("\x1f");
+    return { sha, subject, author, at };
+  });
+}
+
+/** Fetches origin (fetch: false skips it), then compares local main with origin/main. */
+export async function gitStatus(run: Runner, repo: string, options: { fetch?: boolean } = {}): Promise<GitStatus> {
+  const status: GitStatus = { ahead: 0, behind: 0, mainOnly: [], originOnly: [] };
+  if (options.fetch !== false) {
+    const fetched = await run("git", ["-C", repo, ...BATCH_SSH, "fetch", "--quiet", "origin"], repo);
+    if (fetched.code !== 0) status.fetchError = fetched.output.trim().slice(-2000) || `git fetch exited ${fetched.code}`;
+  }
+  const rev = async (ref: string) => {
+    const r = await run("git", ["-C", repo, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], repo);
+    return r.code === 0 ? r.output.trim() : undefined;
+  };
+  status.main = await rev("refs/heads/main");
+  status.origin = await rev("refs/remotes/origin/main");
+  if (status.main === undefined || status.origin === undefined) {
+    status.error = status.main === undefined ? "no local main" : "no origin/main (fetch origin first)";
+    return status;
+  }
+  const counts = await run("git", ["-C", repo, "rev-list", "--left-right", "--count", `${status.main}...${status.origin}`], repo);
+  const [ahead = 0, behind = 0] = counts.output.trim().split(/\s+/).map(Number);
+  status.ahead = ahead;
+  status.behind = behind;
+  status.relation = relationOf(ahead, behind);
+  if (ahead > 0) status.mainOnly = await commits(run, repo, `${status.origin}..${status.main}`);
+  if (behind > 0) status.originOnly = await commits(run, repo, `${status.main}..${status.origin}`);
+  return status;
+}
+
+/** `git show --stat --patch` of one commit, cut at MAX_DIFF_BYTES (git is stopped there, so a huge commit costs little). */
+export function gitShow(repo: string, sha: string, max = MAX_DIFF_BYTES): Promise<{ ok: boolean; text: string; truncated: boolean }> {
+  if (!/^[0-9a-f]{7,40}$/.test(sha)) return Promise.resolve({ ok: false, text: `not a commit sha: ${sha}`, truncated: false });
+  return new Promise((resolve) => {
+    const child = spawn("git", ["-C", repo, "show", "--stat", "--patch", "--format=fuller", "--no-color", sha, "--"], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let truncated = false;
+    let err = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (truncated) return;
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > max) {
+        truncated = true;
+        child.kill();
+      }
+    });
+    child.stderr.on("data", (chunk: Buffer) => (err = (err + chunk.toString()).slice(-2000)));
+    child.on("error", (error) => resolve({ ok: false, text: error.message, truncated: false }));
+    child.on("close", (code) => {
+      const text = Buffer.concat(chunks).subarray(0, max).toString("utf8");
+      if (!truncated && code !== 0) return resolve({ ok: false, text: err.trim() || `git show exited ${code}`, truncated: false });
+      resolve({ ok: true, text, truncated });
+    });
+  });
+}
+
+/**
+ * Pushes local main to origin main. Plain: a fast-forward only (git refuses anything else). force: only with lease, the
+ * origin sha the page showed, as `--force-with-lease=main:<lease>`, so an origin that moved since the user looked is refused
+ * instead of overwritten. Either way the tree guard (treeCheck: node_modules, blobs over 50 MB, private data) must pass first.
+ * The command's output comes back in both cases.
+ */
+export async function gitPush(run: Runner, node: string, repo: string, request: { force?: boolean; lease?: string; main?: string }): Promise<{ ok: boolean; output: string }> {
+  const main = await run("git", ["-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/main^{commit}"], repo);
+  if (main.code !== 0) return { ok: false, output: "no local main" };
+  const sha = main.output.trim();
+  // The page pushes what it showed: a main that moved since is pushed only after the user has looked again.
+  if (request.main !== undefined && request.main !== sha) return { ok: false, output: `local main moved since the page loaded (${request.main.slice(0, 8)} → ${sha.slice(0, 8)}); reload and look again` };
+  if (request.force === true && (request.lease === undefined || !SHA.test(request.lease))) return { ok: false, output: "a force push needs the full origin sha the page showed (lease)" };
+  const tree = await treeCheck(run, node, repo, sha);
+  if (!tree.ok) return { ok: false, output: `refused by the tree guard: ${tree.reason}` };
+  const args = request.force === true
+    ? ["-C", repo, ...BATCH_SSH, "push", "--porcelain", `--force-with-lease=main:${request.lease}`, "origin", `${sha}:refs/heads/main`]
+    : ["-C", repo, ...BATCH_SSH, "push", "--porcelain", "origin", `${sha}:refs/heads/main`];
+  const pushed = await run("git", args, repo);
+  const command = `git ${args.slice(2 + BATCH_SSH.length).join(" ")}`;
+  return { ok: pushed.code === 0, output: `$ ${command}\n${pushed.output.trim() || `(exit ${pushed.code})`}` };
+}

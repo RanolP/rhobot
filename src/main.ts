@@ -84,6 +84,7 @@ import { claudeDeployReviewer } from "./supervisor/reviewer.ts";
 const DEPLOY_REVIEWED_EVENT = "deploy.reviewed";
 import { deliverOutcomes, pendingLayers, pendingStacks, readDeployHistory, readDeployQueue, readState, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, type DeployQueueItem } from "./supervisor/state.ts";
 import { runCommand } from "./supervisor/releases.ts";
+import { gitPush, gitShow, gitStatus } from "./panel/git.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "./supervisor/deploy-route.ts";
 import { ensureThreadWorktree, forkAfterWrite, forkBeforeWrite, removeThreadWorktree, sweepThreadWorktrees, selfCheck, isAncestor, layerStat, selfCommit, selfDiscard, selfRestack, threadWorktree } from "./supervisor/self.ts";
 
@@ -815,6 +816,9 @@ const activate = async () => {
             return [...repoCache.repos, ...githubGrants.list().filter((r) => !seen.has(r))];
           },
           deploy: () => readState(dataDir),
+          // The Git card works on the checkout this code runs from (a release worktree of the repo, sharing its refs), as
+          // the self-deploys do; only under the supervisor, which owns pushing main.
+          git: self ? { status: () => gitStatus(runCommand, root), show: (sha) => gitShow(root, sha), push: (request) => gitPush(runCommand, process.execPath, root, request) } : undefined,
           // A deploy.* event that went to the router names the thread it landed in, read back from the event journal.
           deployHistory: () => {
             const history = readDeployHistory(dataDir, 30);
