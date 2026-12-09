@@ -21,6 +21,7 @@ import { parseClaudeChoice } from "../src/router/claude.ts";
 import { createTokenUsageObserver } from "../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../src/observers/budget.ts";
 import { limitResumeAt } from "../src/observers/limit-resume.ts";
+import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
 import { renderDeploy, renderLog, startPanel } from "../src/panel/panel.ts";
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
@@ -906,6 +907,12 @@ try {
     assert.equal(limitResumeAt(new Error(`Claude AI usage limit reached|${reset / 1000}`), [], now), reset + 120_000);
     assert.equal(limitResumeAt(new Error("You've hit your limit"), [{ percent: 100, resetsAt: new Date(reset).toISOString() }, { percent: 40, resetsAt: "2026-12-09T00:00:00Z" }], now), reset + 120_000);
     assert.equal(limitResumeAt(new Error("usage limit reached"), [], now), now + 30 * 60_000);
+    // A Gemini app limit carries the usage report's reset, and never borrows Claude's windows.
+    assert.equal(limitResumeAt(new Error(`Gemini app 429: NATIVE_QUOTA_EXHAUSTED (resets x)|${reset}`), [], now), reset + 120_000);
+    assert.equal(limitResumeAt(new Error("Gemini app 429: NATIVE_QUOTA_EXHAUSTED"), [{ percent: 100, resetsAt: new Date(reset).toISOString() }], now), now + 30 * 60_000);
+    const rows = [{ label: "Pro", percent: 100, refreshAt: new Date(reset).toISOString() }, { label: "Weekly", percent: 40, refreshAt: "2026-12-10T00:00:00Z" }, { label: "Old", percent: 100, refreshAt: "2026-12-07T09:00:00Z" }];
+    assert.equal(usageResetAt(rows, now), reset);
+    assert.equal(usageResetAt([{ label: "Weekly", percent: 40, refreshAt: "2026-12-10T00:00:00Z" }], now), undefined);
   }
   assert.equal(bandOf(49.9), 0);
   assert.equal(bandOf(75), 75);

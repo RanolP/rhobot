@@ -14,7 +14,8 @@ export function limitResumeAt(error: unknown, windows: readonly { percent: numbe
   const named = /\|(\d{10,13})\b/.exec(message)?.[1];
   const candidates: number[] = [];
   if (named !== undefined) candidates.push(named.length === 13 ? Number(named) : Number(named) * 1000);
-  else
+  // The budget's windows are Claude's plan; a Gemini app limit says nothing about them.
+  else if (!/^Gemini app\b/.test(message))
     for (const w of windows) {
       const reset = w.resetsAt === undefined ? NaN : Date.parse(w.resetsAt);
       if (Number.isFinite(reset) && reset > now && (w.percent >= 100 || (w.status !== undefined && w.status !== "allowed" && w.status !== "allowed_warning"))) candidates.push(reset);

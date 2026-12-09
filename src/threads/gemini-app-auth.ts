@@ -1,4 +1,5 @@
 import type { SecretStore } from "../config/secrets.ts";
+import { geminiAppUsage, type GeminiAppUsageRow } from "./gemini-app-usage.ts";
 
 /** The keychain secret holding the Gemini app OAuth credential (JSON: { type: "oauth", refresh, access, expires, accountId? }). */
 export const GEMINI_APP_OAUTH_SECRET = "gemini-app-oauth";
@@ -22,6 +23,8 @@ export type GeminiAppAuth = {
   complete(redirectUrl: string): Promise<void>;
   /** The OpenAI chat-completions fetch over the Gemini app's native protocol, on the stored credential; undefined while logged out. */
   fetch(): Promise<typeof fetch | undefined>;
+  /** The app's usage report (per limit pool: share used, window refresh); undefined while logged out or without a live access token. */
+  usage(): Promise<GeminiAppUsageRow[] | undefined>;
 };
 
 // The package ships plain JS without types; the import is typed here instead of a declaration file.
@@ -98,6 +101,12 @@ export function geminiAppAuth(store: SecretStore): GeminiAppAuth {
       if (f === undefined) return undefined;
       loaded = { refresh: c.refresh, fetch: f };
       return f;
+    },
+    // The access token the fetch shim last refreshed (written back through client.auth.set); a model call just before keeps it live.
+    async usage() {
+      const c = await read();
+      if (c?.access === undefined || (c.expires !== undefined && c.expires <= Date.now() + 30_000)) return undefined;
+      return geminiAppUsage(c.access);
     },
   };
 }
