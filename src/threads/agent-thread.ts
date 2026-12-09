@@ -105,7 +105,7 @@ export type AgentTools = {
   /** The backend registers how to interrupt the running turn (undefined once it ends). */
   interruptible?(interrupt: (() => void) | undefined): void;
   /** Present when self-editing is on: commits the self worktree and asks the supervisor to deploy it; the result returns later as a deploy.* event. */
-  selfDeploy?(message: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean }>;
+  selfDeploy?(message: string, reviewReply?: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>;
 };
 
 /** The orchestrator's Unspecified inbox as the agent sees it (orchestrator.inbox/sendParked/dropParked). */
@@ -855,7 +855,7 @@ export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: Promp
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   let taskSeq = 0;
   const runningTasks = new Map<string, number>();
@@ -1141,7 +1141,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string) => delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions) } : {}),
             requestInput: (question) => ask("input", question),
             requestDecision: (question, choices) => ask("decision", question, choices),
-            ...(selfDeploy && !retiring ? { selfDeploy: (message: string) => selfDeploy(threadId, message, (question, held) => ask("decision", question, [...DEPLOY_CHOICES], held).id) } : {}),
+            ...(selfDeploy && !retiring ? { selfDeploy: (message: string, reviewReply?: string) => selfDeploy(threadId, message, (question, held) => ask("decision", question, [...DEPLOY_CHOICES], held).id, reviewReply) } : {}),
             // Idle work is housekeeping: the user is not part of it. exit stays: the idle prompts let the agent end a thread that is over.
             ...(idleWake ? { startMessage: () => {}, sendMessage: quiet, progress: quiet, sendFile: quiet, react: quiet, pin: quiet, topic: quiet, sendSticker: quiet, requestInput: quiet, requestDecision: quiet, showUi: quiet } : {}),
             // Judging whether to compact is not a turn for a handoff: only the idle handoff writes one.

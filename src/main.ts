@@ -77,7 +77,7 @@ import { Requests } from "./requests/requests.ts";
 import { SECRET_NAMES, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
 import { randomBytes } from "node:crypto";
 import { coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
-import { changedFiles, changedLines, classifyTier, reviewApproves, tierLine } from "./supervisor/tier.ts";
+import { changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, type ReviewRound } from "./supervisor/tier.ts";
 import { claudeDeployReviewer } from "./supervisor/reviewer.ts";
 
 /** The middle review tier's verdict when it leaves the approval to the user (payload: id, sha, safe, confidence, summary, findings). */
@@ -336,6 +336,9 @@ const activate = async () => {
   // Code tasks (src/code/code-tasks.ts): sandboxed coding agents on the user's GitHub repos, each in its own worktree; results as code.done.
   const codeGrants = new GithubGrants(`${dataDir}/code-grants.json`);
   const codeNetwork = new RepoNetwork(`${dataDir}/code-network.json`);
+  // The review discussion of each thread's waiting stack (tier.ts REVIEW_MAX_ROUNDS): the rounds so far, carried to the next
+  // layer or the next answer of the same stack; cleared when the review approves or hands the stack to the user.
+  const reviewRounds = new Map<string, ReviewRound[]>();
   const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
   const codeTasks = new CodeTasks({ dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken) }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
@@ -430,7 +433,7 @@ const activate = async () => {
     interfaces: () => plugins.interfaces,
     rules: () => [deployRoute(), driveRoute(driveOrigin, () => (idleThreadId !== undefined && orchestrator.threads.has(idleThreadId) ? idleThreadId : undefined)),telegramNewThreadRule(), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
     builtinInterfaces: [createConsole(), webChat.iface, ...(telegram ? [telegram.iface] : [])],
-    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, hub: hubServer.config, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, ...(telegram ? { telegram: telegram.stickers } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ onUsage: (report) => usageObserver.report(report), transcript,onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); return budget.line(sessionId ?? `new:${threadId}`, u !== undefined && u.sessionId === sessionId ? u.ratio : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, idle: IDLE_COMPACTION, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, started: (threadId: string, task: { id: string; title: string; instructions: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string) => {
+    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, hub: hubServer.config, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, ...(telegram ? { telegram: telegram.stickers } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ onUsage: (report) => usageObserver.report(report), transcript,onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); return budget.line(sessionId ?? `new:${threadId}`, u !== undefined && u.sessionId === sessionId ? u.ratio : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, idle: IDLE_COMPACTION, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, started: (threadId: string, task: { id: string; title: string; instructions: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => {
       const worktree = await self.ensure(threadId);
       const { sha, committed } = await selfCommit(runCommand, worktree, dataDir, message);
       // Stacking, like stacked PRs: this thread's approvals still waiting stay open as the lower layers; this one is a new layer
@@ -442,6 +445,12 @@ const activate = async () => {
       }
       // Nothing new since the top layer: asked again (its approval got lost from the chat, or was pressed away by mistake), so
       // that layer's approval is posted afresh in place of the old one rather than pointing at a request the user cannot see.
+      // A stack with nothing waiting starts a fresh review discussion; one still waiting carries its rounds, and a review_reply
+      // answers the latest of them.
+      if (layers.length === 0) reviewRounds.delete(threadId);
+      const carried = [...(reviewRounds.get(threadId) ?? [])];
+      const last = carried.at(-1);
+      if (reviewReply !== undefined && last !== undefined) carried[carried.length - 1] = { ...last, reply: reviewReply };
       const stale = layers.at(-1);
       if (stale !== undefined && stale.sha === sha) {
         closeDeployApproval(stale.id, "superseded", "같은 층을 다시 요청함");
@@ -468,28 +477,41 @@ const activate = async () => {
         holdDeployApproval(threadId, approvalRequest);
         return { sha, committed, approvalRequest, autoApproved: true, ...(layers.length === 0 ? {} : { stackedOn: layers.map((layer) => layer.reason) }) };
       }
-      // The middle tier: an LLM reviewer reads the stack's diff in the background. A safe verdict approves the way a press does;
-      // otherwise the request keeps waiting for the user and the thread hears the findings (deploy.reviewed).
+      // The middle tier: an LLM reviewer reads the stack's diff in the background. A safe verdict approves the way a press does.
+      // An unsafe one goes to the agent first, like review comments to a PR's author (deploy.reviewed with the round): it fixes
+      // (a new layer) or answers (self_deploy with review_reply), and the reviewer judges again with the discussion so far.
+      // Only after REVIEW_MAX_ROUNDS without agreement, or when no thread is there to answer, does the user get the buttons.
+      const round = carried.length + 1;
       if (aiReview) {
         const waiting = () => readDeployQueue(dataDir).some((item) => item.box === "pending" && item.id === approvalRequest);
-        void deployReviewer(runCommand, worktree, good, sha).then((verdict) => {
+        void deployReviewer(runCommand, worktree, good, sha, carried).then((verdict) => {
           const open = waiting();
-          console.error(`deploy review ${approvalRequest} ${sha.slice(0, 7)}: safe=${verdict.safe} confidence=${verdict.confidence} findings=${verdict.findings.length}${open ? "" : " (already answered)"}`);
+          console.error(`deploy review ${approvalRequest} ${sha.slice(0, 7)} round ${round}: safe=${verdict.safe} confidence=${verdict.confidence} findings=${verdict.findings.length}${open ? "" : " (already answered)"}`);
           if (!open) return;
           if (reviewApproves(verdict)) {
-            void telegram?.retire(approvalRequest, `✅ AI 리뷰 통과, 자동 승인됐어(확신 ${verdict.confidence}/10): ${verdict.summary}`);
+            reviewRounds.delete(threadId);
+            void telegram?.retire(approvalRequest, `✅ AI 리뷰 통과, 자동 승인됐어(확신 ${verdict.confidence}/10${round > 1 ? `, ${round}라운드` : ""}): ${verdict.summary}`);
             requests.close(approvalRequest);
             holdDeployApproval(threadId, approvalRequest);
             return;
           }
-          void telegram?.release(approvalRequest, `⚠️ AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}`);
-          toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, ...verdict });
+          const rounds = [...carried, { findings: verdict.findings, sha }];
+          if (round >= REVIEW_MAX_ROUNDS || !orchestrator.threads.has(threadId)) {
+            reviewRounds.delete(threadId);
+            const dispute = round > 1 ? `rhobot과 ${round}라운드 핑퐁했는데 합의 못 했어. ` : "";
+            void telegram?.release(approvalRequest, `⚠️ ${dispute}AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}\n${verdict.findings.map((f) => `• ${f}`).join("\n")}`);
+            toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: true, ...verdict });
+            return;
+          }
+          reviewRounds.set(threadId, rounds);
+          toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: false, ...verdict, next: "지적마다 코드로 확인해: 맞으면 고쳐 self_deploy, 틀리면 고치지 말고 같은 message와 review_reply(지적별 반박과 file:line 근거)로 self_deploy. 사용자에게 알리지 않는다." });
         }, (error: unknown) => {
           console.error(`deploy review ${approvalRequest} failed: ${error instanceof Error ? error.message : String(error)}`);
+          reviewRounds.delete(threadId);
           if (waiting()) void telegram?.release(approvalRequest, "⚠️ AI 리뷰가 실패해서 직접 승인이 필요해");
         });
       }
-      return { sha, committed, approvalRequest, ...(tier?.tier === "review" ? { llmReview: true } : {}), ...(layers.length === 0 ? {} : { stackedOn: layers.map((layer) => layer.reason) }) };
+      return { sha, committed, approvalRequest, ...(tier?.tier === "review" ? { llmReview: true, reviewRound: round } : {}), ...(layers.length === 0 ? {} : { stackedOn: layers.map((layer) => layer.reason) }) };
     } } : {}) }),
     unspecifiedFile: `${dataDir}/unspecified.jsonl`,
     dataDir,
