@@ -61,6 +61,8 @@ export type ToolDeps = {
     calls?: (row: { threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown }) => void;
     /** The tool-call ledger summed per tool over the last days. */
     tools?: (days: number) => unknown;
+    /** User-felt response latency from the conversation archive (ack and reply p50/p90, unanswered). */
+    latency?: (days: number) => unknown;
     /** The running process's own log (stdout and stderr), when it has one: log_tail is offered only then. */
     logs?: (options: { lines: number; query?: string; since?: string }) => string;
   };
@@ -507,9 +509,10 @@ function withUnused(summary: unknown): unknown {
 function reviewTool(review: NonNullable<ToolDeps["review"]>): NeutralTool {
   return def(
     "self_review_data",
-    "Read-only numbers for reviewing rhobot itself over the last days (default 7): usage (model runs of thread turns, the annotator and the classifier: cost in USD, tokens, cache hit rate, per day, kind, model, event type, top threads and the costliest runs), deploys (the latest self-deploys with message, result and stage), feedback (the feedback classifier's verdicts on initiatives and shadow annotations) and annotations (shadow annotator runs: count, errors, run time), limits (the plan's rate-limit windows now: 5h / 7d use and reset time, as the SDK last reported them; empty right after a restart until the next model run), tools (every tool call of agent runs: per tool calls, errors with the latest error heads, p50/p95/max ms; code_run sandbox runs, limit hits by kind, cpu and io; the slowest calls; unused: offered tools with no call in the window; notInCatalog: called tools no longer offered, i.e. removed or renamed). capture (only when asked): per dumped API request, hashes of each tool and system block and where cache_control sits, to diff cache prefixes.",
-    { days: z.number().int().min(1).max(60).optional(), section: z.enum(["all", "usage", "deploys", "feedback", "annotations", "limits", "tools", "capture"]).optional() },
+    "Read-only numbers for reviewing rhobot itself over the last days (default 7): usage (model runs of thread turns, the annotator and the classifier: cost in USD, tokens, cache hit rate, per day, kind, model, event type, top threads and the costliest runs), deploys (the latest self-deploys with message, result and stage), feedback (the feedback classifier's verdicts on initiatives and shadow annotations) and annotations (shadow annotator runs: count, errors, run time), limits (the plan's rate-limit windows now: 5h / 7d use and reset time, as the SDK last reported them; empty right after a restart until the next model run), tools (every tool call of agent runs: per tool calls, errors with the latest error heads, p50/p95/max ms; code_run sandbox runs, limit hits by kind, cpu and io; the slowest calls; unused: offered tools with no call in the window; notInCatalog: called tools no longer offered, i.e. removed or renamed), latency (user chat messages: seconds to the first ack and the first reply, p50/p90/max, unanswered, slowest). capture (only when asked): per dumped API request, hashes of each tool and system block and where cache_control sits, to diff cache prefixes.",
+    { days: z.number().int().min(1).max(60).optional(), section: z.enum(["all", "usage", "deploys", "feedback", "annotations", "limits", "tools", "latency", "capture"]).optional() },
     ({ days = 7, section = "all" }) => ({
+      ...((section === "all" || section === "latency") && review.latency ? { latency: review.latency(days) } : {}),
       ...(section === "capture" && review.capture ? { capture: review.capture() } : {}),
       ...((section === "all" || section === "tools") && review.tools ? { tools: withUnused(review.tools(days)) } : {}),
       ...((section === "all" || section === "limits") && review.limits ? { limits: review.limits() } : {}),

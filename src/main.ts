@@ -379,6 +379,7 @@ const activate = async () => {
     usage: (days: number) => usageLedger.summary(days),
     calls: (row: Parameters<ToolCallLedger["record"]>[0]) => toolCalls.record(row),
     tools: (days: number) => toolCalls.summary(days),
+    latency: (days: number) => transcript.latency(new Date(Date.now() - days * 86_400_000).toISOString()),
     deploys: (limit: number) => readDeployHistory(dataDir, limit),
     feedback: (days: number) => summarizeClassified(`${dataDir}/feedback-classified.jsonl`, Date.now() - days * 86_400_000),
     annotations: (days: number) => summarizeAnnotations(`${dataDir}/annotations.jsonl`, Date.now() - days * 86_400_000, annotateConfig.timeoutMs),
