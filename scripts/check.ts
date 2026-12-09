@@ -3241,7 +3241,10 @@ try {
     assert.equal(classifyTier((await changedFiles(runCommand, wt, next.sha, docsLayer.sha))!).tier, "auto");
     assert.equal(classifyTier([]).tier, "human");
     assert.equal(classifyTier(["docs/a.md", "docs/../src/main.ts"]).tier, "human");
-    assert.match(tierLine(classifyTier(["docs/a.md", "src/supervisor/tier.ts", "config/agent-thread.md"])), /코어: 배포·승인, 프롬프트/);
+    assert.match(tierLine(classifyTier(["docs/a.md", "src/supervisor/tier.ts", "scripts/check.ts"])), /코어: 배포·승인, 빌드·검사/);
+    // Prompts (config/) go to the AI reviewer, not straight to the user; supervisor code never does.
+    assert.equal(classifyTier(["config/agent-thread.md", "src/drive/drive.ts"], 40).tier, "review");
+    assert.equal(classifyTier(["config/agent-thread.md", "src/supervisor/tier.ts"], 40).tier, "human");
     // The middle tier: small ordinary src only; core, size, a missing line count or a cut-off path send it to the user.
     assert.equal(classifyTier(["src/drive/drive.ts", "docs/a.md"], 40).tier, "review");
     assert.equal(classifyTier(["src/drive/drive.ts"]).tier, "human");

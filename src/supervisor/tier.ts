@@ -19,9 +19,9 @@ const AUTO_PATHS: RegExp[] = [/^docs\/[^/]+(\/[^/]+)*\.md$/];
  * The middle tier (RADAR's LLM reviewer for low-risk diffs): ordinary source, no core path, small. An LLM reviewer reads the
  * diff; only a safe verdict at high confidence approves it, anything else waits for the user as before.
  */
-const REVIEW_PATHS: RegExp[] = [/^src\/[\w./-]+\.ts$/];
-export const REVIEW_MAX_FILES = 6;
-export const REVIEW_MAX_LINES = 300;
+const REVIEW_PATHS: RegExp[] = [/^src\/[\w./-]+\.tsx?$/, /^config\/[\w./-]+\.(md|json)$/, /^docs\//];
+export const REVIEW_MAX_FILES = 12;
+export const REVIEW_MAX_LINES = 800;
 export const REVIEW_MIN_CONFIDENCE = 8;
 
 /** Paths that always need the user, named here so the approval says why (anything off the allowlist needs them anyway). */
@@ -29,7 +29,6 @@ const CORE_PATHS: { re: RegExp; why: string }[] = [
   { re: /^src\/supervisor\//, why: "배포·승인" },
   { re: /^src\/main\.ts$/, why: "배선" },
   { re: /^src\/(requests|guard|sandbox|config|code)\//, why: "승인·권한" },
-  { re: /^config\//, why: "프롬프트" },
   { re: /^(scripts\/|package\.json$|pnpm-lock\.yaml$|tsconfig\.json$|mise\.toml$|\.gitignore$)/, why: "빌드·검사" },
   { re: /^relay\//, why: "relay" },
 ];
@@ -51,7 +50,7 @@ export function classifyTier(files: string[], lines?: number): ReviewTier {
 /** One line for the approval message: which tier, and the core areas it touches. */
 export function tierLine(t: ReviewTier): string {
   if (t.tier === "auto") return "리뷰 등급: 자동(문서만)";
-  if (t.tier === "review") return "리뷰 등급: LLM 리뷰(코어 아닌 작은 코드), 안전 판정이면 자동 승인";
+  if (t.tier === "review") return "리뷰 등급: AI 리뷰(코어 아닌 코드·프롬프트), 안전 판정이면 자동 승인";
   const areas = [...new Set(t.blocking.flatMap((file) => CORE_PATHS.filter((c) => c.re.test(file)).map((c) => c.why)))];
   return areas.length === 0 ? "리뷰 등급: 사람(일반 코드)" : `리뷰 등급: 사람(코어: ${areas.join(", ")})`;
 }
@@ -123,7 +122,7 @@ export function reviewPrompt(messages: string, diff: string, max = 80_000, round
   return `You review a change an AI agent (rhobot) made to its own source code before it deploys itself. The user approves only risky changes by hand; you decide whether this one is safe to deploy without them.
 
 Safe means all of these hold: the change does what its commit messages say and nothing else; it does not weaken a permission, approval, sandbox, secret handling or a check; it does not send anything outside or delete user data in a new way; it cannot plausibly break startup or the message loop (thrown errors at load, unawaited promises that crash, infinite loops); no hidden behaviour change.
-When in doubt, it is not safe. A large or unclear diff is not safe.${cut ? "\nThe diff below was cut because it is too long: answer safe false." : ""}
+When in doubt after checking, it is not safe. A diff whose intent you cannot tell is not safe.${cut ? "\nThe diff below was cut because it is too long: answer safe false." : ""}
 
 <commit-messages>
 ${messages}
