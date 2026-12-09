@@ -49,6 +49,8 @@ export type PanelDeps = {
   agents?: () => { id: string; model: string; description: string; builtin: boolean; tools?: readonly string[] }[];
   /** The agent a thread gets when the router has nothing better. */
   defaultAgent?: () => string;
+  /** The plan's rate-limit windows as last read (percent 0-100), for the composer's footer; absent or empty: unknown. */
+  limits?: () => { type: string; percent: number; resetsAt?: string; status?: string; at?: string }[];
   schedules: () => { id: string; threadId: string; text: string; next: string | null; cron?: string }[];
   requests: () => { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] }[];
   /** Answers an open request: an input's text, or a decision's option text; false when no open request takes that answer (answered 409). */
@@ -184,6 +186,18 @@ function renderJira(j: State["connections"]["jira"]): string {
 }
 
 type AgentRow = State["agents"][number];
+
+/**
+ * The composer footer's data: the model the thread's next turn runs on (the running session's when it has one, else its
+ * agent's; a new chat: the default agent's) and the plan's rate-limit windows.
+ */
+export function composerInfo(deps: Pick<PanelDeps, "agents" | "defaultAgent" | "limits">, thread?: { agent?: string; session?: { sessionId?: string; agent?: { id: string; model: string } } }): { agent?: string; model?: string; limits: NonNullable<ReturnType<NonNullable<PanelDeps["limits"]>>> } {
+  const agentId = thread === undefined ? deps.defaultAgent?.() : thread.agent;
+  const def = deps.agents?.().find((a) => a.id === agentId);
+  const started = thread?.session?.sessionId !== undefined ? thread.session.agent : undefined;
+  const model = started?.model ?? def?.model;
+  return { ...(agentId === undefined ? {} : { agent: agentId }), ...(model === undefined ? {} : { model }), limits: deps.limits?.() ?? [] };
+}
 
 /**
  * A thread page's agent line, read-only: the thread's agent and model, whether the router picked it, and the session's own
@@ -1106,6 +1120,9 @@ form#send{border-top:0;background:var(--bg);padding-block:.5rem 1rem}
 form#send>div:not(.attach){gap:.25rem;align-items:flex-end;background:var(--surface);border:1px solid var(--border-strong);border-radius:1.5rem;padding:.375rem .375rem .375rem .5rem;box-shadow:var(--shadow);transition:border-color .12s,box-shadow .12s}
 form#send>div:not(.attach):focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 form#send textarea,form#send textarea:focus{border-color:transparent;box-shadow:none;background:transparent;padding:.375rem .5rem}
+form#send .composer-foot{display:flex;flex-wrap:wrap;gap:.75rem;padding:.375rem 1rem 0;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+form#send .composer-foot .model{color:var(--text);opacity:.8}form#send .composer-foot b{font-weight:600}
+form#send .composer-foot .warn b{color:#c98a00}form#send .composer-foot .danger b{color:#d33}
 form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-radius:50%;font-size:1.1rem;font-weight:600;line-height:1;align-self:flex-end}`;
 /** The Solid app's page: the shared styles and the classic helpers it calls as globals (toast, renderSurface, the browser window), then the bundle. */
 const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='13' font-size='13'%3E%F0%9F%A4%96%3C/text%3E%3C/svg%3E"><title>rhobot</title>
@@ -1196,7 +1213,10 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         if (!thread) return void send(res, 404, "text/plain", `no thread ${id}`);
         const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
         const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui) + (thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off.</p>`);
-        return void send(res, 200, "application/json", JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId === id) }));
+        return void send(res, 200, "application/json", JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId === id), composer: composerInfo(options.deps, thread) }));
+      }
+      if (req.method === "GET" && url.pathname === "/api/composer") {
+        return void send(res, 200, "application/json", JSON.stringify(composerInfo(options.deps)));
       }
       if (req.method === "GET" && url.pathname === "/api/page/news") {
         return void send(res, 200, "application/json", JSON.stringify({ title: "What's New", html: renderWhatsNew(options.deps.whatsNew?.() ?? []) }));

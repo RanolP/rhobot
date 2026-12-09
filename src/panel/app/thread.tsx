@@ -3,7 +3,35 @@ import { every, getJson, navigate, post, refresh, route } from "./api.ts";
 import { type Composer, enhanceComposer } from "./composer.ts";
 
 type Req = { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] };
-type View = { id: string; title: string; open: boolean; header: string; log: string; requests: Req[]; kind?: "dispatch" };
+type Limit = { type: string; percent: number; resetsAt?: string; status?: string; at?: string };
+type ComposerInfo = { agent?: string; model?: string; limits: Limit[] };
+type View = { id: string; title: string; open: boolean; header: string; log: string; requests: Req[]; kind?: "dispatch"; composer?: ComposerInfo };
+
+const LIMIT_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d", seven_day_opus: "7d opus", seven_day_sonnet: "7d sonnet" };
+const limitOrder = (type: string) => { const i = Object.keys(LIMIT_LABELS).indexOf(type); return i < 0 ? 99 : i; };
+const when = (iso: string) => new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+
+/** Under the composer: the model the next turn runs on and how much of each rate-limit window is used (reset time on hover). */
+function ComposerFoot(props: { info?: ComposerInfo }) {
+  const limits = () => [...(props.info?.limits ?? [])].sort((a, b) => limitOrder(a.type) - limitOrder(b.type));
+  return (
+    <Show when={props.info?.model !== undefined || limits().length > 0}>
+      <div class="composer-foot">
+        <Show when={props.info?.model}>{(m) => <span class="model" title={props.info?.agent ? `agent ${props.info.agent}` : undefined}>{m()}</span>}</Show>
+        <For each={limits()} keyed={(l: Limit) => l.type}>
+          {(l) => (
+            <span
+              class={`limit${l().percent >= 90 ? " danger" : l().percent >= 75 ? " warn" : ""}`}
+              title={[l().resetsAt ? `리셋 ${when(l().resetsAt as string)}` : "", l().at ? `읽은 때 ${when(l().at as string)}` : "", l().status && l().status !== "allowed" ? l().status : ""].filter((s) => s !== "").join(" · ")}
+            >
+              {LIMIT_LABELS[l().type] ?? l().type} <b>{Math.round(l().percent)}%</b>
+            </span>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
 
 // Kept outside the views, so a thread's unsent text, pasted images and sending bubbles wait for it while another is shown.
 const drafts = new Map<string, string>();
@@ -44,6 +72,7 @@ export function ThreadView(props: { id?: string }) {
   // A dispatch (파견) page is read only: the fork takes no messages, its parent thread does.
   const [readOnly, setReadOnly] = createSignal(false);
   const [images, setImages] = createSignal<string[]>([]);
+  const [info, setInfo] = createSignal<ComposerInfo | undefined>((props.id ? views.get(props.id) : undefined)?.composer);
   let logEl!: HTMLDivElement;
   let box!: HTMLTextAreaElement;
   let composer: Composer | undefined;
@@ -87,6 +116,7 @@ export function ThreadView(props: { id?: string }) {
     document.title = `${v.title} · rhobot`;
     // Another thread's view only bridges the switch: its requests are not this thread's.
     setReqs(own ? v.requests : []);
+    if (own) setInfo(v.composer);
     const typing = (document.activeElement as Element | null)?.closest?.(".surface");
     if (v.log !== logHtml && !typing) {
       const stick = first || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
@@ -96,7 +126,12 @@ export function ThreadView(props: { id?: string }) {
     }
   };
   const load = async () => {
-    if (!id()) return;
+    if (!id()) {
+      // A new chat has no view: its footer shows the default agent's model.
+      const c = await getJson<ComposerInfo>("/api/composer");
+      if (c && !gone) setInfo(c);
+      return;
+    }
     const v = await getJson<View>(`/api/threads/${encodeURIComponent(id())}/view`);
     if (!v || gone) return;
     views.set(id(), v);
@@ -239,6 +274,7 @@ export function ThreadView(props: { id?: string }) {
           />
           <button class="send" aria-label="Send" title="Send">↑</button>
         </div>
+        <ComposerFoot info={info()} />
       </form>
     </div>
   );

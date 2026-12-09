@@ -163,7 +163,7 @@ await plugins.start();
 // The usage observer reports into whichever orchestrator activate() builds; it is inert until then.
 const live: { orchestrator?: Orchestrator } = {};
 // The plan's rate-limit windows as the SDK last reported them, and per session the bands its last [budget] line showed.
-const budget = createBudget();
+const budget = createBudget({ stateFile: `${dataDir}/limits.json` });
 const usageObserver = createTokenUsageObserver({
   threshold: settings.observer.usageThreshold,
   submit: (source, input) => live.orchestrator?.submit(source, input),
@@ -717,7 +717,8 @@ const activate = async () => {
           dropParked: (id) => orchestrator.dropParked(id),
           agents: () => agents.list().map((a) => ({ id: a.id, model: a.model, description: [a.description, agents.modelNote(a.model)].filter((s) => s !== undefined && s !== "").join(" / "), builtin: a.builtin, ...(a.tools === undefined ? {} : { tools: a.tools }) })),
           defaultAgent: () => agents.default,
-          threads: () => { const parents = orchestrator.threadParents(); return orchestrator.threads.list().map((t) => ({ id: t.id, origin: t.origin, agent: t.agent, createdAt: t.createdAt, ...(parents.has(t.id) ? { parent: parents.get(t.id) as string } : {}),...(t.cause === undefined ? {} : { causeType: t.cause.type }),...(t.auto ? { auto: true } : {}), ...(orchestrator.threads.lastActivity(t.id) === undefined ? {} : { lastActivity: orchestrator.threads.lastActivity(t.id) as string }), ...(usageObserver.usage(t.id) === undefined ? {} : { usageRatio: (usageObserver.usage(t.id) as { ratio: number }).ratio }), ...(() => { const r = orchestrator.threads.rollovers(t.id); return r && r.count > 0 ? { rollovers: r } : {}; })() })); },
+          limits: () => budget.snapshot(),
+          threads:() => { const parents = orchestrator.threadParents(); return orchestrator.threads.list().map((t) => ({ id: t.id, origin: t.origin, agent: t.agent, createdAt: t.createdAt, ...(parents.has(t.id) ? { parent: parents.get(t.id) as string } : {}),...(t.cause === undefined ? {} : { causeType: t.cause.type }),...(t.auto ? { auto: true } : {}), ...(orchestrator.threads.lastActivity(t.id) === undefined ? {} : { lastActivity: orchestrator.threads.lastActivity(t.id) as string }), ...(usageObserver.usage(t.id) === undefined ? {} : { usageRatio: (usageObserver.usage(t.id) as { ratio: number }).ratio }), ...(() => { const r = orchestrator.threads.rollovers(t.id); return r && r.count > 0 ? { rollovers: r } : {}; })() })); },
           schedules: () => scheduler.listAll(),
           requests: () => requests.all(),
           answer: (id, text) => {
