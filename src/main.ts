@@ -79,6 +79,7 @@ import { randomBytes } from "node:crypto";
 import { coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
 import { changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, type ReviewRound } from "./supervisor/tier.ts";
 import { claudeDeployReviewer } from "./supervisor/reviewer.ts";
+import { DeployReviewLog } from "./supervisor/review-log.ts";
 
 /** The middle review tier's verdict when it leaves the approval to the user (payload: id, sha, safe, confidence, summary, findings). */
 const DEPLOY_REVIEWED_EVENT = "deploy.reviewed";
@@ -339,6 +340,7 @@ const activate = async () => {
   // The review discussion of each thread's waiting stack (tier.ts REVIEW_MAX_ROUNDS): the rounds so far, carried to the next
   // layer or the next answer of the same stack; cleared when the review approves or hands the stack to the user.
   const reviewRounds = new Map<string, ReviewRound[]>();
+  const reviewLog = new DeployReviewLog(`${dataDir}/deploy-reviews.jsonl`);
   const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
   const codeTasks = new CodeTasks({ dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken) }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
@@ -384,6 +386,7 @@ const activate = async () => {
     tools: (days: number) => toolCalls.summary(days),
     latency: (days: number) => transcript.latency(new Date(Date.now() - days * 86_400_000).toISOString()),
     deploys: (limit: number) => readDeployHistory(dataDir, limit),
+    deployReviews: (days: number) => reviewLog.summary(days),
     feedback: (days: number) => summarizeClassified(`${dataDir}/feedback-classified.jsonl`, Date.now() - days * 86_400_000),
     annotations: (days: number) => summarizeAnnotations(`${dataDir}/annotations.jsonl`, Date.now() - days * 86_400_000, annotateConfig.timeoutMs),
     limits: () => budget.snapshot(),
@@ -488,7 +491,11 @@ const activate = async () => {
           const open = waiting();
           console.error(`deploy review ${approvalRequest} ${sha.slice(0, 7)} round ${round}: safe=${verdict.safe} confidence=${verdict.confidence} findings=${verdict.findings.length}${open ? "" : " (already answered)"}`);
           if (!open) return;
+          // A rebuttal: this round reviewed the same commit the last one did, so only the agent's written answer changed.
+          const rebuttal = carried.at(-1)?.sha === sha;
+          const logRound = (outcome: "approved" | "to-agent" | "to-user") => reviewLog.record({ id: approvalRequest, sha, threadId, round, safe: verdict.safe, confidence: verdict.confidence, findings: verdict.findings.length, outcome, rebuttal });
           if (reviewApproves(verdict)) {
+            logRound("approved");
             reviewRounds.delete(threadId);
             void telegram?.retire(approvalRequest, `✅ AI 리뷰 통과, 자동 승인됐어(확신 ${verdict.confidence}/10${round > 1 ? `, ${round}라운드` : ""}): ${verdict.summary}`);
             requests.close(approvalRequest);
@@ -497,12 +504,14 @@ const activate = async () => {
           }
           const rounds = [...carried, { findings: verdict.findings, sha }];
           if (round >= REVIEW_MAX_ROUNDS || !orchestrator.threads.has(threadId)) {
+            logRound("to-user");
             reviewRounds.delete(threadId);
             const dispute = round > 1 ? `rhobot과 ${round}라운드 핑퐁했는데 합의 못 했어. ` : "";
             void telegram?.release(approvalRequest, `⚠️ ${dispute}AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}\n${verdict.findings.map((f) => `• ${f}`).join("\n")}`);
             toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: true, ...verdict });
             return;
           }
+          logRound("to-agent");
           reviewRounds.set(threadId, rounds);
           toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: false, ...verdict, next: "지적마다 코드로 확인해: 맞으면 고쳐 self_deploy, 틀리면 고치지 말고 같은 message와 review_reply(지적별 반박과 file:line 근거)로 self_deploy. 사용자에게 알리지 않는다." });
         }, (error: unknown) => {
