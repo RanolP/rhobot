@@ -722,7 +722,13 @@ function codeSurface(id: string, group: { name: string; input: unknown }[]): str
   for (const p of paths) while (common !== "" && !p.startsWith(common)) common = common.slice(0, common.slice(0, -1).lastIndexOf("/") + 1);
   const rootName = common.split("/").filter(Boolean).pop() ?? "";
   const dirs = new Map<string, typeof paths>();
-  for (const p of paths.sort()) {
+  // Files that explain the change come first (Amp's ordered diffs): bigger edits first, tests next, files only read last.
+  const weight = (p: string) => {
+    const f = files.get(p)!;
+    const churn = f.plus + f.minus;
+    return churn === 0 ? -2 : /(^|\/)(tests?|__tests__|fixtures?)\/|\.(test|spec)\.[a-z]+$|\.lock$|-lock\.(json|yaml)$/.test(p) ? -1 : churn;
+  };
+  for (const p of paths.sort((a, b) => weight(b) - weight(a) || a.localeCompare(b))) {
     const rel = dirOf(p).slice(common.length);
     dirs.set(rel, [...(dirs.get(rel) ?? []), p]);
   }
