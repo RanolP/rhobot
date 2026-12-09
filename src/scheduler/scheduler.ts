@@ -11,7 +11,10 @@ export type ScheduleSpec = { at?: string; in?: string; cron?: string; text: stri
 /** at: absolute due time (ms) of a one-shot; cron: recurring; cursor: the time up to which a cron has been evaluated (created, or last fired); skill: a skill the run follows. */
 export type Schedule = { id: string; threadId: string; text: string; createdAt: number; at?: number; cron?: string; cursor: number; skill?: string };
 
-type Record = { kind: "added"; schedule: Schedule } | { kind: "fired"; id: string; at: number } | { kind: "cancelled"; id: string };
+/** ran: a run started by hand (run now); it is history only and leaves the cron cursor where it was. */
+type Record = { kind: "added"; schedule: Schedule } | { kind: "fired"; id: string; at: number } | { kind: "ran"; id: string; at: number } | { kind: "cancelled"; id: string };
+/** How many past runs list() shows per schedule. */
+const HISTORY = 5;
 
 const UNITS: { [unit: string]: number } = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
@@ -60,6 +63,8 @@ export class Scheduler {
   readonly #fire: (schedule: Schedule) => void;
   readonly #log: (message: string) => void;
   readonly #active = new Map<string, Schedule>();
+  /** The latest runs per schedule id, oldest first: when and whether it fell due or was run by hand. */
+  readonly #runs = new Map<string, { at: number; by: "due" | "manual" }[]>();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #started = false;
 
@@ -71,7 +76,9 @@ export class Scheduler {
     for (const record of this.#file.read(this.#log) as Partial<Record>[]) {
       if (record.kind === "added" && record.schedule) this.#active.set(record.schedule.id, record.schedule);
       else if (record.kind === "cancelled" && record.id !== undefined) this.#active.delete(record.id);
+      else if (record.kind === "ran" && record.id !== undefined && record.at !== undefined) this.#ran(record.id, record.at, "manual");
       else if (record.kind === "fired" && record.id !== undefined) {
+        if (record.at !== undefined) this.#ran(record.id, record.at, "due");
         const schedule = this.#active.get(record.id);
         if (schedule?.cron === undefined) this.#active.delete(record.id);
         else if (record.at !== undefined) schedule.cursor = record.at;
@@ -104,14 +111,30 @@ export class Scheduler {
     return { id: schedule.id };
   }
 
-  /** The thread's own schedules with their next due time (Asia/Seoul). */
-  list(threadId: string): { id: string; text: string; next: string | null; cron?: string; skill?: string }[] {
+  #ran(id: string, at: number, by: "due" | "manual"): void {
+    this.#runs.set(id, [...(this.#runs.get(id) ?? []), { at, by }].slice(-HISTORY));
+  }
+
+  /** The thread's own schedules with their next due time and latest runs (Asia/Seoul). */
+  list(threadId: string): { id: string; text: string; next: string | null; cron?: string; skill?: string; runs?: { at: string; by: "due" | "manual" }[] }[] {
     return [...this.#active.values()]
       .filter((s) => s.threadId === threadId)
       .map((s) => {
         const next = this.#due(s);
-        return { id: s.id, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.skill === undefined ? {} : { skill: s.skill }) };
+        const runs = this.#runs.get(s.id);
+        return { id: s.id, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.skill === undefined ? {} : { skill: s.skill }), ...(runs === undefined ? {} : { runs: runs.map((r) => ({ at: kst(r.at), by: r.by })) }) };
       });
+  }
+
+  /** Fires the thread's schedule now, as if due, without moving its next due time. false when the thread has no such schedule. */
+  run(threadId: string, id: string): boolean {
+    const schedule = this.#active.get(id);
+    if (!schedule || schedule.threadId !== threadId) return false;
+    const now = this.#now();
+    this.#fire(schedule);
+    this.#file.append({ kind: "ran", id, at: now } satisfies Record);
+    this.#ran(id, now, "manual");
+    return true;
   }
 
   /** Every thread's schedules with their next due time (Asia/Seoul). */
@@ -147,6 +170,7 @@ export class Scheduler {
         this.#log(`schedule ${schedule.id} fire failed: ${error instanceof Error ? error.message : String(error)}`);
       }
       this.#file.append({ kind: "fired", id: schedule.id, at: now } satisfies Record);
+      this.#ran(schedule.id, now, "due");
       if (schedule.cron === undefined) this.#active.delete(schedule.id);
       else schedule.cursor = now;
     }
