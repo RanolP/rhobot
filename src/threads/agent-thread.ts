@@ -685,7 +685,7 @@ export async function sessionToolCalls(sessionId: string, cwd: string): Promise<
       const marker = /\[(?:event ([^\]]+)\]|background task ([^\]:\s]+):)/;
       const id = blocks
         .map((b) => (b.type === "text" && typeof b.text === "string" ? marker.exec(b.text)?.slice(1).find((x) => x !== undefined) : undefined))
-        .find((x) => x !== undefined);
+        .findLast((x) => x !== undefined); // the prompt comes after any context block, so a marker quoted in that context loses
       if (id !== undefined) byEvent.set(id, (current = []));
       for (const b of blocks) {
         const call = b.type === "tool_result" && typeof b.tool_use_id === "string" ? byUseId.get(b.tool_use_id) : undefined;
