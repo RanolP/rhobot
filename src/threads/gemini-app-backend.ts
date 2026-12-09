@@ -171,7 +171,7 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
   return {
     toolCalls: async (sessionId) => geminiAppToolCalls(options.sessionsDir, sessionId),
     async run({ prompt, sessionId, tools: given, agent, threadId, fork }: { threadId: string; prompt: string; sessionId?: string; tools: AgentTools; agent?: ResolvedAgent; fork?: boolean }): Promise<AgentRun> {
-      if (prompt === "/compact") {
+      if (prompt === "/compact" || prompt.startsWith("/compact ")) {
         if (sessionId === undefined) throw new Error("nothing to compact: no Gemini app session");
         save(sessionId, trim(load(sessionId)));
         saveCont(sessionId, undefined);

@@ -76,7 +76,7 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
       // Resuming would write into the live session; a fork is Claude-only for now.
       if (fork === true) throw new Error("forking a session is not supported by the Codex backend");
       // Codex has no compaction command here: a /compact for a Codex session is a no-op that keeps the session id.
-      if (prompt === "/compact") {
+      if (prompt === "/compact" || prompt.startsWith("/compact ")) {
         if (sessionId === undefined) throw new Error("nothing to compact: no Codex session");
         return { sessionId, text: "", usage: undefined, backend: CODEX_BACKEND };
       }

@@ -3429,7 +3429,7 @@ try {
       async run({ prompt, sessionId }) {
         icPrompts.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }) });
         // 40k after compacting is still above minTokens: only the no-re-arm rule stops a compaction loop.
-        return { sessionId: "ic-s", text: "", usage: {}, usedTokens: prompt === "/compact" ? 40_000 : icUsed };
+        return { sessionId: "ic-s", text: "", usage: {}, usedTokens: prompt.startsWith("/compact") ? 40_000 : icUsed };
       },
     };
     const icDir = join(tmp, "idle-ic");
@@ -3443,7 +3443,7 @@ try {
     assert.ok(icThread);
     await settle();
     // The wake first judges (same session) whether the thread is over; it goes on, so it compacts.
-    const icKind = (p: { prompt: string }) => (p.prompt === "/compact" ? "compact" : p.prompt.startsWith(IDLE_JUDGE_PROMPT) ? "judge" : "turn");
+    const icKind = (p: { prompt: string }) => (p.prompt.startsWith("/compact") ? "compact" : p.prompt.startsWith(IDLE_JUDGE_PROMPT) ? "judge" : "turn");
     assert.deepEqual(icPrompts.map((p) => [icKind(p), p.sessionId]), [["turn", undefined], ["judge", "ic-s"], ["compact", "ic-s"]]);
     await settle(); // the compaction armed nothing
     assert.equal(icPrompts.length, 3);
@@ -3531,7 +3531,7 @@ try {
     assert.ok(ihThread);
     await settle();
     // The wake ran the handoff prompt in the old session, not /compact, and nothing reached the user from it.
-    assert.deepEqual(ihPrompts.map((p) => [p.prompt.startsWith(IDLE_HANDOFF_PROMPT) ? "handoff" : p.prompt === "/compact" ? "compact" : "turn", p.sessionId]), [["turn", undefined], ["handoff", "ih-1"]]);
+    assert.deepEqual(ihPrompts.map((p) => [p.prompt.startsWith(IDLE_HANDOFF_PROMPT) ? "handoff" : p.prompt.startsWith("/compact") ? "compact" : "turn", p.sessionId]), [["turn", undefined], ["handoff", "ih-1"]]);
     assert.match(String(ihSent), /idle handoff/);
     assert.deepEqual(ihShown.filter((s) => s.includes("몰래")), []);
     const session = ihOrch.threads.session(ihThread.id);
