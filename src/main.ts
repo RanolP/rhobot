@@ -11,7 +11,7 @@ import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
 import { checkTelegramToken, createTelegramDm, telegramNewThreadRule, type FeedbackOutcome } from "./interfaces/telegram-dm.ts";
 import { createTokenUsageObserver } from "./observers/token-usage.ts";
 import { createBudget } from "./observers/budget.ts";
-import { limitResumeAt } from "./observers/limit-resume.ts";
+import { limitResumeAt, MAX_RESUMES, RESUME_LEAD, resumeChain } from "./observers/limit-resume.ts";
 import { summarizeCapture } from "./observers/capture.ts";
 import { parseAnswer, createConsole } from "./interfaces/console.ts";
 import { readFile } from "node:fs/promises";
@@ -418,9 +418,15 @@ const activate = async () => {
     resources,
     // A turn cut by the usage limit comes back as a schedule after the reset, instead of being dropped.
     onTurnFailed: ({ threadId, request, error }) => {
-      const at = limitResumeAt(error, budget.snapshot(), Date.now());
+      // A failed resume carries the chain so far: the original request is kept once (not nested) and the chain is capped.
+      const { attempt, original } = resumeChain(request);
+      const at = limitResumeAt(error, budget.snapshot(), Date.now(), attempt);
       if (at === undefined || !orchestrator.threads.has(threadId)) return;
-      const { id } = scheduler.add(threadId, { at: kst(at), text: `사용 한도에 걸려 끊긴 턴을 리셋 뒤 다시 깨웠다. 끊긴 요청: ${request.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
+      if (attempt >= MAX_RESUMES) {
+        console.error(`turn of ${threadId} hit the usage limit again after ${attempt} resumes; giving up`);
+        return `사용 한도가 ${attempt}번 다시 깨워도 안 풀려서 재시도를 멈췄어. 다시 말 걸면 이어서 할게.`;
+      }
+      const { id } = scheduler.add(threadId, { at: kst(at), text: `${RESUME_LEAD}(재시도 ${attempt + 1}/${MAX_RESUMES}). 끊긴 요청: ${original.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
       console.error(`turn of ${threadId} hit the usage limit; resume scheduled ${kst(at)} (${id})`);
       const hhmm = new Date(at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
       return `이 스레드의 모델이 사용 한도에 걸려서 멈췄어. ${hhmm}쯤 리셋되면 이어서 할게.`;

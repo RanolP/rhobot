@@ -20,7 +20,7 @@ import { createConsole } from "../src/interfaces/console.ts";
 import { parseClaudeChoice } from "../src/router/claude.ts";
 import { createTokenUsageObserver } from "../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../src/observers/budget.ts";
-import { limitResumeAt } from "../src/observers/limit-resume.ts";
+import { limitResumeAt, RESUME_LEAD, resumeChain } from "../src/observers/limit-resume.ts";
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
 import { renderDeploy, renderLog, startPanel } from "../src/panel/panel.ts";
@@ -910,6 +910,13 @@ try {
     // A Gemini app limit carries the usage report's reset, and never borrows Claude's windows.
     assert.equal(limitResumeAt(new Error(`Gemini app 429: NATIVE_QUOTA_EXHAUSTED (resets x)|${reset}`), [], now), reset + 120_000);
     assert.equal(limitResumeAt(new Error("Gemini app 429: NATIVE_QUOTA_EXHAUSTED"), [{ percent: 100, resetsAt: new Date(reset).toISOString() }], now), now + 30 * 60_000);
+    // An unknown reset backs off per resume; a failed resume is read as a chain, not nested again.
+    assert.equal(limitResumeAt(new Error("usage limit reached"), [], now, 2), now + 120 * 60_000);
+    assert.deepEqual(resumeChain("webchat.message: 왜 멈추냐"), { attempt: 0, original: "webchat.message: 왜 멈추냐" });
+    const once = `schedule.fired: ${RESUME_LEAD}(재시도 1/3). 끊긴 요청: webchat.message: 왜 멈추냐. recall로 그 요청과 직전 대화를 읽고, 이어서 처리해라.`;
+    assert.deepEqual(resumeChain(once), { attempt: 1, original: "webchat.message: 왜 멈추냐" });
+    const nested = `schedule.fired: ${RESUME_LEAD}. 끊긴 요청: schedule.fired: ${RESUME_LEAD}. 끊긴 요청: webchat.message: 임베딩?. recall로 그 요청과 직전…. recall로 그 요청과 직전 대화를 읽고`;
+    assert.deepEqual(resumeChain(nested), { attempt: 2, original: "webchat.message: 임베딩?" });
     const rows = [{ label: "Pro", percent: 100, refreshAt: new Date(reset).toISOString() }, { label: "Weekly", percent: 40, refreshAt: "2026-12-10T00:00:00Z" }, { label: "Old", percent: 100, refreshAt: "2026-12-07T09:00:00Z" }];
     assert.equal(usageResetAt(rows, now), reset);
     assert.equal(usageResetAt([{ label: "Weekly", percent: 40, refreshAt: "2026-12-10T00:00:00Z" }], now), undefined);

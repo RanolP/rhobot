@@ -8,7 +8,29 @@ const AFTER_RESET_MS = 2 * 60_000;
 const UNKNOWN_RESET_MS = 30 * 60_000;
 const MAX_WAIT_MS = 8 * 86_400_000;
 
-export function limitResumeAt(error: unknown, windows: readonly { percent: number; resetsAt?: string; status?: string }[], now: number): number | undefined {
+/** The resume notice's lead, also how a failed resume is recognized (its request carries this text). */
+export const RESUME_LEAD = "사용 한도에 걸려 끊긴 턴을 리셋 뒤 다시 깨웠다";
+/** Resumes after which a limit that still holds is left to the user: a limit with no known reset (e.g. Gemini's) could loop forever. */
+export const MAX_RESUMES = 3;
+
+/**
+ * A failed turn's request seen as a resume chain: how many resumes it already went through (each failed resume nested the
+ * previous request inside its own text) and the original request under them, so the next notice does not nest again.
+ */
+export function resumeChain(request: string): { attempt: number; original: string } {
+  const attempt = request.split(RESUME_LEAD).length - 1;
+  if (attempt === 0) return { attempt, original: request };
+  const tail = request.slice(request.lastIndexOf(RESUME_LEAD));
+  const original = /끊긴 요청: ([\s\S]*?)\. recall로 그 요청과/.exec(tail)?.[1] ?? tail;
+  return { attempt, original };
+}
+
+/** The wait before resume number attempt+1 when the reset is unknown: doubles each time. */
+export function unknownResetWait(attempt: number): number {
+  return UNKNOWN_RESET_MS * 2 ** attempt;
+}
+
+export function limitResumeAt(error: unknown, windows: readonly { percent: number; resetsAt?: string; status?: string }[], now: number, attempt = 0): number | undefined {
   const message = error instanceof Error ? error.message : String(error);
   if (!LIMIT.test(message)) return undefined;
   const named = /\|(\d{10,13})\b/.exec(message)?.[1];
@@ -21,6 +43,6 @@ export function limitResumeAt(error: unknown, windows: readonly { percent: numbe
       if (Number.isFinite(reset) && reset > now && (w.percent >= 100 || (w.status !== undefined && w.status !== "allowed" && w.status !== "allowed_warning"))) candidates.push(reset);
     }
   const reset = candidates.length > 0 ? Math.max(...candidates) : undefined;
-  if (reset === undefined || reset <= now) return now + UNKNOWN_RESET_MS;
+  if (reset === undefined || reset <= now) return now + unknownResetWait(attempt);
   return Math.min(reset, now + MAX_WAIT_MS) + AFTER_RESET_MS;
 }
