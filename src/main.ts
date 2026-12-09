@@ -422,6 +422,8 @@ const activate = async () => {
       if (at === undefined || !orchestrator.threads.has(threadId)) return;
       const { id } = scheduler.add(threadId, { at: kst(at), text: `사용 한도에 걸려 끊긴 턴을 리셋 뒤 다시 깨웠다. 끊긴 요청: ${request.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
       console.error(`turn of ${threadId} hit the usage limit; resume scheduled ${kst(at)} (${id})`);
+      const hhmm = new Date(at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
+      return `이 스레드의 모델이 사용 한도에 걸려서 멈췄어. ${hhmm}쯤 리셋되면 이어서 할게.`;
     },
     interfaces: () => plugins.interfaces,
     rules: () => [deployRoute(), driveRoute(driveOrigin, () => (idleThreadId !== undefined && orchestrator.threads.has(idleThreadId) ? idleThreadId : undefined)),telegramNewThreadRule(), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
