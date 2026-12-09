@@ -808,16 +808,21 @@ const IDLE_OVER = `The thread is over when its topic concluded (the user got the
 const IDLE_SAVE = `If this session learned lasting facts, decisions or preferences (about the user, projects, how they like things done) that the shared memory lacks, save them: what every session should know goes into the memory blocks (memory_block_append / memory_block_replace), the rest with memory_search / memory_write. Skip this when there is nothing new.`;
 
 /**
- * The idle compaction: /compact with what the summary must keep, since compaction alone drops the details the next turn
- * acts on ("Effective harnesses for long-running agents"). Ids are named because recall can find the text but not a lost id's meaning.
+ * The idle compaction: /compact with what the summary must keep, in the session's own words. Compaction alone drops details
+ * the next turn acts on ("Effective harnesses for long-running agents"), but a fixed keep-list from the harness is the
+ * policy that model-managed context beats (Context Language Models, arXiv 2609.37725): the session that knows the thread
+ * says what matters. Its judge answer ("compact: ...") becomes the instruction; a bare "compact" leaves /compact plain.
  */
-export const COMPACT_PROMPT = "/compact Keep verbatim: every open request, schedule, agenda, dispatch, code task and deploy id with what it waits for; what was agreed with the user and their corrections; work in progress and the next steps; ids and links the conversation still refers to. Drop tool output already acted on.";
+export function compactPrompt(judgeAnswer: string): string {
+  const keep = judgeAnswer.trim().replace(/^compact\b[:\s-]*/i, "").trim().slice(0, 2000);
+  return keep === "" ? "/compact" : `/compact ${keep.replace(/\s*\n\s*/g, " ")}`;
+}
 
 /** The prompt that judges a quiet thread before compacting it: exit when over (no compaction then), else answer and compact. */
 export const IDLE_JUDGE_PROMPT = `[idle] The conversation has gone quiet and this session's context is large, so it is about to be compacted. Decide first whether to compact it or end the thread. The user is not waiting and must not be messaged.
 ${IDLE_OVER}
 - Over: ${IDLE_SAVE} Then call exit (the conversation stays searchable with recall; a later reply from the user opens a new thread).
-- Not over: call no tool and answer with one word, compact.
+- Not over: call no tool and answer "compact:" followed by what the compacted summary must keep for this thread to go on, in your own judgement (whatever later turns will act on or the user will refer back to); everything else may go.
 Call no user-facing tool.`;
 
 /** The prompt of an idle handoff: the session ends the thread when it is over; otherwise saves what lasts and writes its handoff; nothing reaches the user. */
@@ -1180,7 +1185,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         });
         // The judgement said the thread goes on: compact the same session, still warm in the cache.
         if (compacting && !exit) {
-          run = await backend.run({ threadId, prompt: COMPACT_PROMPT, sessionId: run.sessionId, ...(settings === undefined ? {} : { agent: settings }), tools });
+          run = await backend.run({ threadId, prompt: compactPrompt(run.text), sessionId: run.sessionId, ...(settings === undefined ? {} : { agent: settings }), tools });
         }
       } finally {
         // A turn that ends (or fails) without send_message ends the composing state.
