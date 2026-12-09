@@ -374,7 +374,9 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
       tools.handoff(document, agent_description === undefined || agent_description.trim() === "" ? undefined : agent_description);
       return "Handoff recorded. Stop now.";
     }),
-    def("exit", "End this thread for good. Call it only when the user said the conversation is over, or when a thread opened by an event (no user conversation) has handled it. After replying to the user, end the turn instead: the thread sleeps and wakes on their next message.", {}, () => {
+    def("exit", "End this thread for good. Call it only when the user said the conversation is over, or when a thread opened by an event (no user conversation) has handled it. After replying to the user, end the turn instead: the thread sleeps and wakes on their next message. When something still points at this thread (a self_deploy waiting for approval, a schedule, an unanswered question), the first call lists it instead of exiting: the user is waiting on that here, so usually end the turn and stay; give confirm: true only when you judge the thread over anyway.", { confirm: z.boolean().optional() }, ({ confirm }) => {
+      const holds = tools.holds?.() ?? [];
+      if (holds.length > 0 && confirm !== true) throw new Error(`Not exited. Still pointing at this thread: ${holds.join("; ")}. The user or the deploy result will come back here; exiting archives the thread they answer into. End the turn to stay, or call exit with confirm: true if it is over anyway.`);
       tools.exit();
       return "Thread will be archived. Stop now.";
     }),

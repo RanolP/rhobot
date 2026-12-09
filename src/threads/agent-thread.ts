@@ -44,6 +44,8 @@ export type AgentTools = {
   /** need: what kind of agent the next session should be; the router then picks it. Absent: the same agent continues. */
   handoff(document: string, need?: string): void;
   exit(): void;
+  /** What will still come back to this thread (pending approvals, schedules, open questions); exit shows it before ending the thread. */
+  holds?(): string[];
   /** Begins composing a message: the origin interface shows it (e.g. a typing indicator). */
   startMessage(): void;
   /** Raises the text to the origin interface as a message and ends the composing state; replyTo (a user's messageId) makes it a reply on Telegram. */
@@ -757,6 +759,12 @@ Call no user-facing tool.`;
 
 /** The facts line an idle wake carries: what will still come back to the thread (schedules, deploy approvals, open questions). */
 export function idleHoldsLine(threadId: string, scheduler: Pick<Scheduler, "list"> | undefined, requests: Partial<Pick<Requests, "all">> | undefined): string {
+  const holds = threadHolds(threadId, scheduler, requests);
+  return holds.length > 0 ? `Still pointing at this thread: ${holds.join("; ")}.` : "Nothing scheduled or awaiting an answer points at this thread (agenda items and code tasks are not listed here).";
+}
+
+/** What will still come back to a thread (schedules, deploy approvals, open questions): shown to the agent where it judges whether the thread is over. */
+export function threadHolds(threadId: string, scheduler: Pick<Scheduler, "list"> | undefined, requests: Partial<Pick<Requests, "all">> | undefined): string[] {
   const holds: string[] = [];
   const schedules = scheduler?.list(threadId).length ?? 0;
   if (schedules > 0) holds.push(`${schedules} schedule(s)`);
@@ -764,7 +772,7 @@ export function idleHoldsLine(threadId: string, scheduler: Pick<Scheduler, "list
   const deploys = asked.filter((r) => r.question.startsWith("rhobot self-deploy")).length;
   if (deploys > 0) holds.push(`${deploys} self_deploy layer(s) waiting for approval (deploy.succeeded/failed will come back here)`);
   if (asked.length > deploys) holds.push(`${asked.length - deploys} unanswered request_input/request_decision`);
-  return holds.length > 0 ? `Still pointing at this thread: ${holds.join("; ")}.` : "Nothing scheduled or awaiting an answer points at this thread (agenda items and code tasks are not listed here).";
+  return holds;
 }
 
 /** Events that are the user talking: the turns a background review follows. */
@@ -983,6 +991,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         const tools: AgentTools = {
             handoff: (document, wanted) => { handoff = document; need = wanted; },
             exit: () => { exit = true; },
+            holds: () => threadHolds(threadId, options.scheduler, options.requests),
             startMessage: () => { composing = true; ctx.composing("start"); },
             react: (messageId, emoji) => {
               return send({ type: "reaction", threadId, target: thread.origin, payload: { messageId, emoji } });
