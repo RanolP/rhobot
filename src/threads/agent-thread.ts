@@ -680,9 +680,12 @@ export async function sessionToolCalls(sessionId: string, cwd: string): Promise<
   for (const m of await getSessionMessages(sessionId, { dir: cwd })) {
     const blocks = contentBlocks(m.message) as { type?: unknown; text?: unknown; name?: unknown; input?: unknown; id?: unknown; tool_use_id?: unknown; content?: unknown; is_error?: unknown }[];
     if (m.type === "user") {
-      const text = blocks.find((b) => b.type === "text" && typeof b.text === "string")?.text;
+      // The SDK may put context (a system-reminder) in its own text block ahead of the prompt, so look through every text block.
       // A dispatch (delegate_task) fork's own turn starts with "[background task <id>: title]"; its calls key under that id.
-      const id = typeof text === "string" ? /\[(?:event ([^\]]+)\]|background task ([^\]:\s]+):)/.exec(text)?.slice(1).find((x) => x !== undefined) : undefined;
+      const marker = /\[(?:event ([^\]]+)\]|background task ([^\]:\s]+):)/;
+      const id = blocks
+        .map((b) => (b.type === "text" && typeof b.text === "string" ? marker.exec(b.text)?.slice(1).find((x) => x !== undefined) : undefined))
+        .find((x) => x !== undefined);
       if (id !== undefined) byEvent.set(id, (current = []));
       for (const b of blocks) {
         const call = b.type === "tool_result" && typeof b.tool_use_id === "string" ? byUseId.get(b.tool_use_id) : undefined;
