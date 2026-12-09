@@ -267,6 +267,29 @@ export const domainServer = (name: string): string => `rhobot-${DOMAINS.find(([,
 /** How long a send tool waits for the origin's delivery before it reports the message as sent. */
 const SEND_WAIT_MS = 30_000;
 
+/**
+ * Per session: the system prompt it started with (base: the config prompt it was built on) and the blocks-and-skills prompt
+ * the session has last been shown. In memory only: after a restart a session's first turn takes the fresh prompt once.
+ */
+const PINNED_PROMPTS = new Map<string, { base: string; prompt: string; shown: string }>();
+const MAX_PINNED = 500;
+
+function pinPrompt(sessionId: string, entry: { base: string; prompt: string; shown: string }): void {
+  PINNED_PROMPTS.delete(sessionId);
+  PINNED_PROMPTS.set(sessionId, entry);
+  while (PINNED_PROMPTS.size > MAX_PINNED) {
+    const oldest = PINNED_PROMPTS.keys().next().value;
+    if (oldest === undefined) break;
+    PINNED_PROMPTS.delete(oldest);
+  }
+}
+
+/** The current memory blocks and skill index, as a note ahead of a turn whose pinned system prompt holds an older copy. */
+export function memoryUpdate(basePrompt: string, fresh: string): string {
+  const tail = fresh.startsWith(basePrompt.trimEnd()) ? fresh.slice(basePrompt.trimEnd().length).trim() : fresh;
+  return `[memory update] 이 세션이 시작된 뒤 상시 기억(memory blocks)이나 스킬 목록이 바뀌었다. 아래가 현재 전문이고, 시스템 프롬프트 끝의 같은 절보다 이것이 최신이다.\n\n${tail}\n\n[/memory update]`;
+}
+
 /** The system prompt with the memory blocks and the skill index (src/memory/okf.ts) appended; a failure to read either leaves it out. */
 export function withBlocks(prompt: string, memory: Pick<OkfMemory, "renderBlocks"> & Partial<Pick<OkfMemory, "renderSkills">> | undefined): string {
   if (memory === undefined) return prompt;
@@ -488,9 +511,15 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       };
       // Interrupt: the main session can cut the turn short; the session up to that point stays resumable.
       const abort = new AbortController();
-      // Memory blocks are read fresh every turn, so an edit in any thread shows on the next turn of every thread.
+      // Memory blocks and skills are read fresh every turn, but a resumed session keeps the system prompt it started with
+      // (pinned): a block edit in any thread would otherwise rewrite every session's cached prefix. What changed since
+      // reaches the session as an update ahead of the turn's prompt instead, so it still shows on the next turn everywhere.
       const basePrompt = agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8");
-      const systemPrompt = withBlocks(basePrompt, options.memory);
+      const fresh = withBlocks(basePrompt, options.memory);
+      const pin = sessionId === undefined ? undefined : PINNED_PROMPTS.get(sessionId);
+      const pinned = pin !== undefined && pin.base === basePrompt ? pin : undefined;
+      const systemPrompt = pinned?.prompt ?? fresh;
+      if (pinned !== undefined && pinned.shown !== fresh) prompt = `${memoryUpdate(basePrompt, fresh)}\n\n${prompt}`;
       // Its hash goes with the first call's cache usage into the usage ledger, so a cache miss can be blamed on a prompt change.
       const promptHash = createHash("sha1").update(systemPrompt).digest("hex").slice(0, 12);
       // Opened last, right before the query; a throw before the run's own try/finally closes them here.
@@ -619,6 +648,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         if (window !== undefined) CONTEXT_WINDOWS.set(message.session_id, window);
         const run = statsOf(message);
         const cache = firstCallOf(firstCall, promptHash, toolsHash);
+        pinPrompt(message.session_id, { base: basePrompt, prompt: systemPrompt, shown: fresh });
         const stats = run === undefined ? undefined : { ...run, ...(cache === undefined ? {} : { cache }) };
         return { sessionId: message.session_id, text: message.result, usage: message.usage, ...(used === undefined ? {} : { usedTokens: used }), ...(window === undefined ? {} : { contextWindow: window }), ...(stats === undefined ? {} : { stats }) };
       }
