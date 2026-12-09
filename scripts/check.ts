@@ -22,7 +22,7 @@ import { createTokenUsageObserver } from "../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../src/observers/budget.ts";
 import { limitResumeAt } from "../src/observers/limit-resume.ts";
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
-import { shrinkOld } from "../src/threads/gemini-app-backend.ts";
+import { continuationDelta, shrinkOld, type Message } from "../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
 import { renderDeploy, renderLog, startPanel } from "../src/panel/panel.ts";
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
@@ -926,6 +926,13 @@ try {
     ]);
     assert.ok(sent[1]!.content!.length < 2000);
     assert.equal(sent[3]!.content, big);
+    // A continued conversation gets only what followed its handle, and only while the prompt and tools are the same.
+    const conv: Message[] = [{ role: "user", content: "a" }, { role: "assistant", content: null, tool_calls: [] }, { role: "tool", tool_call_id: "1", content: "r" }];
+    assert.deepEqual(continuationDelta(conv, { upto: 2, key: "k" }, "k"), [conv[2]]);
+    assert.equal(continuationDelta(conv, { upto: 2, key: "k" }, "other"), undefined);
+    assert.equal(continuationDelta(conv, { upto: 1, key: "k" }, "k"), undefined);
+    assert.equal(continuationDelta(conv, { upto: 3, key: "k" }, "k"), undefined);
+    assert.equal(continuationDelta(conv, undefined, "k"), undefined);
   }
   assert.equal(bandOf(49.9), 0);
   assert.equal(bandOf(75), 75);

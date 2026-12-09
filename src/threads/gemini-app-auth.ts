@@ -25,7 +25,45 @@ export type GeminiAppAuth = {
   fetch(): Promise<typeof fetch | undefined>;
   /** The app's usage report (per limit pool: share used, window refresh); undefined while logged out or without a live access token. */
   usage(): Promise<GeminiAppUsageRow[] | undefined>;
+  /**
+   * One model call straight on the package's provider (NativeDirectProvider.runTurn), which the fetch shim never passes a
+   * context to: continuation sends only the delta onto the app-side conversation, and the result may carry a new handle.
+   * undefined while logged out. Throws the provider's error ({ code, status }) on failure.
+   */
+  turn(body: Record<string, unknown>, context: GeminiAppTurnContext): Promise<GeminiAppTurnResult | undefined>;
 };
+
+export type GeminiAppContinuation = { conversationId: string; bytes: Buffer };
+/** What came after the conversation the handle names: tool results and user messages, rendered the way the package's full replay renders them. */
+export type GeminiAppDelta = ({ role: "user"; content: string } | { role: "tool"; tool_call_id: string; content: string })[];
+export type GeminiAppTurnContext = { signal?: AbortSignal; continuation?: GeminiAppContinuation & { delta: GeminiAppDelta } };
+export type GeminiAppTurnResult = {
+  content: string;
+  calls: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+  continuationHandle?: GeminiAppContinuation;
+  continued: boolean;
+};
+
+type PackageInternals = {
+  openDirectTurn: unknown;
+  NativeDirectProvider: new (auth: { getValidAccessToken: () => Promise<string> }, options: { openTurn: unknown; modelAlias: string; timeoutMs: number }) => {
+    runTurn(accountId: string, body: Record<string, unknown>, onDelta: () => void, context: Record<string, unknown>): Promise<GeminiAppTurnResult>;
+  };
+  refreshNativeCredential: (config: unknown, refresh: string) => Promise<{ accessToken?: string; refreshToken?: string; expiresInSeconds?: number }>;
+  resolveOAuthConfig: (options: { env: Record<string, string | undefined> }) => unknown;
+  computeExpiresAtMs: (seconds: number | undefined) => number;
+  formatCallerToolResult: (r: { toolCallId: string; content: string }) => string;
+  compileToolPolicy: (tools: unknown, choice?: unknown) => unknown;
+  buildToolTailReminder: (policy: unknown, isNativeTool: boolean) => string;
+};
+// The provider and OAuth refresh sit next to the plugin entry (extensions/opencode/index.js), loaded by file URL.
+const internals = async (): Promise<PackageInternals> => {
+  const entry = import.meta.resolve("opencode-gemini-app");
+  const at = (p: string) => import(new URL(p, entry).href) as Promise<Record<string, unknown>>;
+  const mods = await Promise.all(["../../src/native-provider.mjs", "../../native-wire/oauth-loopback.mjs", "../pi/auth.js", "../../src/tool-protocol.mjs", "../../src/openai-contract.mjs", "../../src/gateway/native-transport.mjs"].map(at));
+  return Object.assign({}, ...mods) as PackageInternals;
+};
+const TURN_TIMEOUT_MS = 300_000;
 
 // The package ships plain JS without types; the import is typed here instead of a declaration file.
 // Its env stays empty: the package's built-in OAuth client is used, never one from rhobot's environment.
@@ -107,6 +145,30 @@ export function geminiAppAuth(store: SecretStore): GeminiAppAuth {
       const c = await read();
       if (c?.access === undefined || (c.expires !== undefined && c.expires <= Date.now() + 30_000)) return undefined;
       return geminiAppUsage(c.access);
+    },
+    async turn(body, context) {
+      const c = await read();
+      if (c === undefined) return undefined;
+      const pkg = await internals();
+      let access = c.access;
+      if (access === undefined || c.expires === undefined || c.expires <= Date.now() + 60_000) {
+        const r = await pkg.refreshNativeCredential(pkg.resolveOAuthConfig({ env: {} }), c.refresh);
+        if (r.accessToken === undefined) throw Object.assign(new Error("Gemini app OAuth refresh returned no access token"), { code: "OAUTH_REFRESH_FAILED", status: 401 });
+        access = r.accessToken;
+        await write({ ...c, refresh: r.refreshToken ?? c.refresh, access, expires: pkg.computeExpiresAtMs(r.expiresInSeconds) });
+      }
+      const token = access;
+      const provider = new pkg.NativeDirectProvider({ getValidAccessToken: async () => token }, { openTurn: pkg.openDirectTurn, modelAlias: String(body.model), timeoutMs: TURN_TIMEOUT_MS });
+      const cont = context.continuation;
+      // The delta as the package's full replay would write those messages (flattenMessages), with the tool reminder at its tail.
+      const delta = cont === undefined ? "" : `[Conversation]\n${cont.delta.map((m) => (m.role === "user" ? `[User]\n${m.content}` : pkg.formatCallerToolResult({ toolCallId: m.tool_call_id, content: m.content }))).join("\n\n")}${pkg.buildToolTailReminder(pkg.compileToolPolicy(body.tools ?? [], body.tool_choice ?? "auto"), false)}`;
+      return provider.runTurn("rhobot", body, () => {}, {
+        deferToolCalls: true,
+        timeoutMs: TURN_TIMEOUT_MS,
+        captureContinuation: true,
+        ...(context.signal === undefined ? {} : { signal: context.signal }),
+        ...(cont === undefined ? {} : { continuation: { bytes: cont.bytes, expectedConvId: cont.conversationId }, wireMessages: [{ role: "user", content: delta }] }),
+      });
     },
   };
 }

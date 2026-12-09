@@ -400,7 +400,7 @@ const activate = async () => {
   // The Gemini app's native protocol over Google OAuth (opencode-gemini-app); the credential is in the keychain.
   const geminiApp = geminiAppAuth(keyringStore());
   // Gemini app agents (model gemini-app*): rhobot runs the tool loop itself over that protocol (src/threads/gemini-app-backend.ts).
-  const geminiAppAgents = geminiAppBackend({ fetch: geminiApp.fetch, usage: geminiApp.usage, sessionsDir: `${dataDir}/gemini-app-sessions`, systemPromptFile: settings.prompts.agentThread, deps: toolDeps, hub, memory });
+  const geminiAppAgents = geminiAppBackend({ fetch: geminiApp.fetch, turn: geminiApp.turn, usage: geminiApp.usage, sessionsDir: `${dataDir}/gemini-app-sessions`, systemPromptFile: settings.prompts.agentThread, deps: toolDeps, hub, memory });
   let repoCache: { at: number; repos: string[] } | undefined;
   // Background tasks in flight (delegate_task), for the /status board.
   const runningTasks = new Map<string, RunningTask>();
