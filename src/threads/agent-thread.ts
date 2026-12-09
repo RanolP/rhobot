@@ -146,6 +146,8 @@ export interface AgentBackend {
     fork?: boolean;
     /** The final text is the run's output (a dispatch report), not lost to the user: the Stop hook does not push it to send_message. */
     textIsReport?: boolean;
+    /** Reasoning effort for this turn (effortFor); absent: the model's default. Backends without it ignore it. */
+    effort?: "low" | "medium" | "high";
   }): Promise<AgentRun>;
   /**
    * Redelivery aid: true when the session already holds a finished turn for the user message containing marker
@@ -266,6 +268,19 @@ const DOMAINS: readonly [string, RegExp][] = [
 export const domainServer = (name: string): string => `rhobot-${DOMAINS.find(([, re]) => re.test(name))?.[0] ?? "etc"}`;
 /** How long a send tool waits for the origin's delivery before it reports the message as sent. */
 const SEND_WAIT_MS = 30_000;
+
+/**
+ * Reasoning effort by what woke the turn ("Spending your effort", claude.dev): low for reports that need a line and little
+ * judgement, the model's default for everything else. A batch is low only when every member is. Housekeeping turns were
+ * most of the cost in the first harness-metrics baseline; the weekly review compares these event types before and after.
+ */
+const LOW_EFFORT_EVENTS = new Set(["deploy.succeeded", "rss.item", "watch.changed"]);
+export function effortFor(event: { type: string; payload?: unknown }): "low" | undefined {
+  if (LOW_EFFORT_EVENTS.has(event.type)) return "low";
+  if (event.type !== "batch") return undefined;
+  const members = (event.payload as { events?: { type?: unknown }[] } | undefined)?.events;
+  return Array.isArray(members) && members.length > 0 && members.every((m) => typeof m.type === "string" && LOW_EFFORT_EVENTS.has(m.type)) ? "low" : undefined;
+}
 
 /**
  * Per session: the system prompt it started with (base: the config prompt it was built on) and the blocks-and-skills prompt
@@ -425,7 +440,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
   // Started at the first run; when it cannot start, every tool stays in the in-process server as before.
   let more: Promise<RunRoutes | undefined> | undefined;
   return {
-    async run({ prompt, sessionId, tools, agent, threadId, fork, textIsReport }) {
+    async run({ prompt, sessionId, tools, agent, threadId, fork, textIsReport, effort }) {
       more ??= serveRunRoutes("rhobot").catch((error: unknown) => {
         console.warn(`deferred tool server failed to start: ${error instanceof Error ? error.message : String(error)}`);
         return undefined;
@@ -542,6 +557,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           // from the cache instead of writing it again; memory blocks and skills, which edits change, follow the boundary.
           systemPrompt: { type: "custom", prompt: splitPrompt(basePrompt, systemPrompt) },
           ...(agent === undefined ? {} : { model: agent.model }),
+          ...(effort === undefined ? {} : { effort }),
           ...(sessionId === undefined ? {} : { resume: sessionId, ...(fork === true ? { forkSession: true } : {}) }),
           mcpServers: { [SERVER]: server, ...Object.fromEntries(domainRoutes.map(({ name, route }) => [name, route.config])), ...(hub ? { [HUB_SERVER]: hub } : {}) },
           // Built-in tools only for self-editing, and only on paths inside the self worktree (canUseTool below); otherwise the harness is MCP only.
@@ -1147,9 +1163,11 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             // Judging whether to compact is not a turn for a handoff: only the idle handoff writes one.
             ...(compacting ? { handoff: () => { throw new Error("not available while judging an idle compaction: call exit if the thread is over, else answer compact"); } } : {}),
         };
+        const effort = effortFor(event);
         run = await backend.run({
           threadId,
           prompt,
+          ...(effort === undefined ? {} : { effort }),
           ...(live?.sessionId === undefined ? {} : { sessionId: live.sessionId }),
           ...(settings === undefined ? {} : { agent: settings }),
           tools,
