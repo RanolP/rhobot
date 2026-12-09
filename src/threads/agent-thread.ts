@@ -272,7 +272,7 @@ const SEND_WAIT_MS = 30_000;
  * the session has last been shown. In memory only: after a restart a session's first turn takes the fresh prompt once.
  */
 const PINNED_PROMPTS = new Map<string, { base: string; prompt: string; shown: string }>();
-const MAX_PINNED = 500;
+const MAX_PINNED = 100; // the prompts run to tens of KB each; an evicted session takes the fresh prompt once
 
 function pinPrompt(sessionId: string, entry: { base: string; prompt: string; shown: string }): void {
   PINNED_PROMPTS.delete(sessionId);
@@ -284,7 +284,10 @@ function pinPrompt(sessionId: string, entry: { base: string; prompt: string; sho
   }
 }
 
-/** The current memory blocks and skill index, as a note ahead of a turn whose pinned system prompt holds an older copy. */
+/**
+ * The current memory blocks and skill index, as a note on a turn whose pinned system prompt holds an older copy. Lookup is by
+ * the session resumed (a fork reads its parent's pin) and the pin is stored under the session the run ended in.
+ */
 export function memoryUpdate(basePrompt: string, fresh: string): string {
   const tail = fresh.startsWith(basePrompt.trimEnd()) ? fresh.slice(basePrompt.trimEnd().length).trim() : fresh;
   return `[memory update] 이 세션이 시작된 뒤 상시 기억(memory blocks)이나 스킬 목록이 바뀌었다. 아래가 현재 전문이고, 시스템 프롬프트 끝의 같은 절보다 이것이 최신이다.\n\n${tail}\n\n[/memory update]`;
@@ -519,7 +522,11 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const pin = sessionId === undefined ? undefined : PINNED_PROMPTS.get(sessionId);
       const pinned = pin !== undefined && pin.base === basePrompt ? pin : undefined;
       const systemPrompt = pinned?.prompt ?? fresh;
-      if (pinned !== undefined && pinned.shown !== fresh) prompt = `${memoryUpdate(basePrompt, fresh)}\n\n${prompt}`;
+      // After the prompt, not before: a turn's prompt must start with its "[event <id>]" marker (finishedTurn, sessionToolCalls),
+      // and a slash command (/compact) must stay the whole prompt, so it gets no update and the pin keeps the old shown.
+      const slash = prompt.startsWith("/");
+      if (pinned !== undefined && pinned.shown !== fresh && !slash) prompt = `${prompt}\n\n${memoryUpdate(basePrompt, fresh)}`;
+      const shown = slash && pinned !== undefined ? pinned.shown : fresh;
       // Its hash goes with the first call's cache usage into the usage ledger, so a cache miss can be blamed on a prompt change.
       const promptHash = createHash("sha1").update(systemPrompt).digest("hex").slice(0, 12);
       // Opened last, right before the query; a throw before the run's own try/finally closes them here.
@@ -648,7 +655,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         if (window !== undefined) CONTEXT_WINDOWS.set(message.session_id, window);
         const run = statsOf(message);
         const cache = firstCallOf(firstCall, promptHash, toolsHash);
-        pinPrompt(message.session_id, { base: basePrompt, prompt: systemPrompt, shown: fresh });
+        pinPrompt(message.session_id, { base: basePrompt, prompt: systemPrompt, shown });
         const stats = run === undefined ? undefined : { ...run, ...(cache === undefined ? {} : { cache }) };
         return { sessionId: message.session_id, text: message.result, usage: message.usage, ...(used === undefined ? {} : { usedTokens: used }), ...(window === undefined ? {} : { contextWindow: window }), ...(stats === undefined ? {} : { stats }) };
       }
