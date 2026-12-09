@@ -12,7 +12,9 @@ export type ScheduleSpec = { at?: string; in?: string; cron?: string; text: stri
 export type Schedule = { id: string; threadId: string; text: string; createdAt: number; at?: number; cron?: string; cursor: number; skill?: string; paused?: boolean };
 
 /** ran: a run started by hand (run now); it is history only and leaves the cron cursor where it was. paused: paused or resumed at `at` (a resumed cron skips the runs it missed). */
-type Record = { kind: "added"; schedule: Schedule } | { kind: "fired"; id: string; at: number } | { kind: "ran"; id: string; at: number } | { kind: "cancelled"; id: string } | { kind: "paused"; id: string; paused: boolean; at: number };
+type Record = { kind: "added"; schedule: Schedule } | { kind: "fired"; id: string; at: number } | { kind: "ran"; id: string; at: number } | { kind: "cancelled"; id: string } | { kind: "paused"; id: string; paused: boolean; at: number } | { kind: "outcome"; id: string; ok: boolean; note?: string };
+/** One past run: when, how it started, and (once the run's turn reported it) whether it did its job. */
+export type ScheduleRun = { at: number; by: "due" | "manual"; ok?: boolean; note?: string };
 /** How many past runs list() shows per schedule. */
 const HISTORY = 5;
 
@@ -64,7 +66,7 @@ export class Scheduler {
   readonly #log: (message: string) => void;
   readonly #active = new Map<string, Schedule>();
   /** The latest runs per schedule id, oldest first: when and whether it fell due or was run by hand. */
-  readonly #runs = new Map<string, { at: number; by: "due" | "manual" }[]>();
+  readonly #runs = new Map<string, ScheduleRun[]>();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #started = false;
 
@@ -78,6 +80,7 @@ export class Scheduler {
       else if (record.kind === "cancelled" && record.id !== undefined) this.#active.delete(record.id);
       else if (record.kind === "ran" && record.id !== undefined && record.at !== undefined) this.#ran(record.id, record.at, "manual");
       else if (record.kind === "paused" && record.id !== undefined && record.paused !== undefined && record.at !== undefined) this.#setPaused(record.id, record.paused, record.at);
+      else if (record.kind === "outcome" && record.id !== undefined && record.ok !== undefined) this.#outcome(record.id, record.ok, record.note);
       else if (record.kind === "fired" && record.id !== undefined) {
         if (record.at !== undefined) this.#ran(record.id, record.at, "due");
         const schedule = this.#active.get(record.id);
@@ -116,14 +119,36 @@ export class Scheduler {
     this.#runs.set(id, [...(this.#runs.get(id) ?? []), { at, by }].slice(-HISTORY));
   }
 
+  #outcome(id: string, ok: boolean, note: string | undefined): boolean {
+    const last = this.#runs.get(id)?.at(-1);
+    if (!last) return false;
+    last.ok = ok;
+    if (note === undefined) delete last.note;
+    else last.note = note;
+    return true;
+  }
+
+  /** Records whether the schedule's latest run did its job (note: why not, e.g. an expired login). false when the thread has no such schedule or it has not run. */
+  report(threadId: string, id: string, ok: boolean, note?: string): boolean {
+    const schedule = this.#active.get(id);
+    if (!schedule || schedule.threadId !== threadId || !this.#runs.get(id)?.length) return false;
+    this.#file.append({ kind: "outcome", id, ok, ...(note === undefined ? {} : { note }) } satisfies Record);
+    return this.#outcome(id, ok, note);
+  }
+
+  /** The schedule's latest runs before now, oldest first (Asia/Seoul), with their reported outcomes. */
+  history(id: string): { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] {
+    return (this.#runs.get(id) ?? []).map((r) => ({ at: kst(r.at), by: r.by, ...(r.ok === undefined ? {} : { ok: r.ok }), ...(r.note === undefined ? {} : { note: r.note }) }));
+  }
+
   /** The thread's own schedules with their next due time and latest runs (Asia/Seoul). A paused one shows next: null and paused: true. */
-  list(threadId: string): { id: string; text: string; next: string | null; cron?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual" }[] }[] {
+  list(threadId: string): { id: string; text: string; next: string | null; cron?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] }[] {
     return [...this.#active.values()]
       .filter((s) => s.threadId === threadId)
       .map((s) => {
         const next = this.#due(s);
-        const runs = this.#runs.get(s.id);
-        return { id: s.id, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.skill === undefined ? {} : { skill: s.skill }), ...(s.paused ? { paused: true as const } : {}), ...(runs === undefined ? {} : { runs: runs.map((r) => ({ at: kst(r.at), by: r.by })) }) };
+        const runs = this.history(s.id);
+        return { id: s.id, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.skill === undefined ? {} : { skill: s.skill }), ...(s.paused ? { paused: true as const } : {}), ...(runs.length === 0 ? {} : { runs }) };
       });
   }
 

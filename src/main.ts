@@ -227,7 +227,8 @@ const activate = async () => {
     fire: (s) =>
       orchestrator.submit("Scheduler", {
         type: "schedule.fired",
-        payload: { scheduleId: s.id, threadId: s.threadId, text: s.text, ...scheduleSkill(s.skill) },
+        // A recurring run carries its earlier runs and their reported outcomes, so the turn can tell a first failure from a pattern.
+        payload: { scheduleId: s.id, threadId: s.threadId, text: s.text, ...(s.cron === undefined ? {} : { cron: s.cron, previousRuns: scheduler.history(s.id) }), ...scheduleSkill(s.skill) },
         // An open scheduling thread gets the event directly; otherwise the router places it.
         ...(orchestrator.threads.has(s.threadId) ? { threadId: s.threadId } : {}),
       }),

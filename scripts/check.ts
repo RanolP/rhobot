@@ -1023,6 +1023,20 @@ try {
   assert.deepEqual([schedPz2.list("thr")[0]?.next, schedPz2.list("thr")[0]?.paused], ["2026-12-04T09:00:00.000+09:00", undefined]);
   schedPz2.stop();
 
+  // av4. Regression caught: a run's reported outcome is lost on restart, lands on another thread's schedule, or is reported before any run.
+  schedClock = Date.parse("2026-12-01T00:00:00+09:00");
+  const schedOc = new Scheduler({ file: join(tmp, "sched", "outcome.jsonl"), now: () => schedClock, fire: () => {}, log: (m) => logs.push(m) });
+  const oc = schedOc.add("thr", { cron: "0 9 * * *", text: "daily" });
+  assert.equal(schedOc.report("thr", oc.id, false, "login expired"), false);
+  schedOc.run("thr", oc.id);
+  assert.equal(schedOc.report("other", oc.id, false), false);
+  assert.equal(schedOc.report("thr", oc.id, false, "login expired"), true);
+  schedOc.stop();
+  const schedOc2 = new Scheduler({ file: join(tmp, "sched", "outcome.jsonl"), now: () => schedClock, fire: () => {}, log: (m) => logs.push(m) });
+  assert.deepEqual(schedOc2.history(oc.id).map((r) => [r.by, r.ok, r.note]), [["manual", false, "login expired"]]);
+  assert.equal(schedOc2.list("thr")[0]?.runs?.[0]?.note, "login expired");
+  schedOc2.stop();
+
   // aw. Regression caught: a request_decision answer does not come back to the requesting thread (or asks the router), or schedule.fired misses its thread.
   const awPrompts: { prompt: string; sessionId?: string }[] = [];
   const awRequests = new Requests(join(tmp, "aw-requests.jsonl"), (m) => logs.push(m));
