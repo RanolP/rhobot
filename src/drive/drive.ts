@@ -209,7 +209,7 @@ export type DriveOptions = {
   /** The musing tick fell due (outside quiet hours, mayTick allowing): raise the drive.tick event with this digest. */
   tick?: (digest: Digest) => void;
   /**
-   * Idle thinking (msg 903: "a brain does not stop while awake"): no turn has run for IDLE_AFTER_MS and mayIdle allows (quota
+   * Idle thinking (a brain does not stop while awake): no turn has run for IDLE_AFTER_MS and mayIdle allows (quota
    * left at this pace), so raise drive.idle; the turn it opens does one piece of work and exits, and the loop raises the next.
    */
   idle?: (input: { digest: Digest; quiet: boolean }) => void;
@@ -370,7 +370,7 @@ export class Drive {
     this.#file.append({ kind: "agenda", item } satisfies Record);
     this.#agenda.set(item.id, item);
     this.#arm();
-    // The user's correction (msg 750): a rhobot change that waits on nothing is built now, not parked.
+    // The user's correction: a rhobot change that waits on nothing is built now, not parked.
     const hint = spec.implementable === true && spec.condition === undefined && spec.due === undefined ? "implementable with no outside condition: build it this turn (self_check, self_deploy) unless something else is in flight; otherwise the next drive.tick builds it" : undefined;
     return { id: item.id, ...(due === undefined ? {} : { due: kst(due) }), ...(expires === undefined ? {} : { expires: kst(expires) }), ...(hint === undefined ? {} : { hint }) };
   }

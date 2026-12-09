@@ -1,7 +1,7 @@
 /**
  * Panel actions never ask and never wait: a click sends its request at once and the UI updates optimistically
  * (the item disappears or changes state immediately); a failure puts it back and shows a toast.
- * No alert(), no confirm(), no modal, no delayed undo toast (the user rejected all three as slow, event a0e31520).
+ * No alert(), no confirm(), no modal, no delayed undo toast (the user rejected all three as slow).
  * toast() is the only helper: non-blocking errors and results.
  * Written without backticks or dollar-brace pairs so it can sit inside the panel's inline script.
  */

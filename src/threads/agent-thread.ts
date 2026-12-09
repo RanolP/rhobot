@@ -313,7 +313,7 @@ export const sdkEnv = (oauthToken: string) => ({ DISABLE_TELEMETRY: "1", CLAUDE_
 /**
  * Opt-in raw request capture for cache debugging: thread runs dump every Messages API request/response
  * (OTEL_LOG_RAW_API_BODIES=file:<dir>) so the cache prefix of two sessions can be diffed. On when the operator sets
- * RHOBOT_CAPTURE_API_BODIES=<absolute dir>, or (the operator asked rhobot to run it itself, msg 1017) while
+ * RHOBOT_CAPTURE_API_BODIES=<absolute dir>, or (the operator asked rhobot to run it itself) while
  * `<dataDir>/memory/ops/capture-api-bodies.md` is younger than CAPTURE_WINDOW_MS: then the dump goes only to the fixed
  * `<dataDir>/capture-api-bodies/` (0700), never a path from the file, and switches itself off when the window passes.
  * Telemetry has to be on for it, which also re-enables Claude Code's other telemetry; the OTLP exporter points at a dead
