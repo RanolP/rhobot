@@ -6,6 +6,7 @@ import { toolCatalog, toolResult, type ToolDeps } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
 import type { OkfMemory } from "../memory/okf.ts";
 import { SEPARATOR, type McpHub } from "../mcp/hub.ts";
+import { usageResetAt, type GeminiAppUsageRow } from "./gemini-app-usage.ts";
 
 /** OpenAI chat-completions messages, the shape opencode-gemini-app's fetch takes and returns. */
 type Call = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -29,7 +30,23 @@ export type GeminiAppBackendOptions = {
   memory?: Pick<OkfMemory, "renderBlocks">;
   /** Most model calls in one turn before it stops. Default 40. */
   maxSteps?: number;
+  /** The app's usage report (src/threads/gemini-app-usage.ts), read when a call hits the limit to learn when it lifts. */
+  usage?: () => Promise<GeminiAppUsageRow[] | undefined>;
 };
+
+/** The reset of the exhausted pool, or undefined when the report is unavailable or names none (logged, never thrown). */
+async function limitReset(usage: GeminiAppBackendOptions["usage"]): Promise<number | undefined> {
+  if (usage === undefined) return undefined;
+  try {
+    const rows = await usage();
+    if (rows === undefined) return undefined;
+    console.error(`gemini-app: usage at limit: ${rows.map((r) => `${r.label} ${r.percent ?? "?"}% → ${r.refreshAt ?? "?"}`).join("; ")}`);
+    return usageResetAt(rows, Date.now());
+  } catch (error) {
+    console.error(`gemini-app: usage report failed: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
 
 const CONTEXT_WINDOW = 512_000;
 /** Transcript budget in characters (about 4 per token, leaving room for the system prompt and the tools). */
@@ -154,7 +171,12 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
             signal: abort.signal,
           });
           const body = (await res.json()) as Completion;
-          if (!res.ok) throw new Error(`Gemini app ${res.status}: ${body.error?.message ?? body.error?.code ?? "request failed"}`);
+          if (!res.ok) {
+            const reason = [body.error?.code, body.error?.message].filter((s) => s !== undefined && s !== "").join(" ") || "request failed";
+            // A limit names no reset; the app's usage report does. "|<epoch ms>" is what limitResumeAt reads (src/observers/limit-resume.ts).
+            const reset = res.status === 429 ? await limitReset(options.usage) : undefined;
+            throw new Error(`Gemini app ${res.status}: ${reason}${reset === undefined ? "" : ` (resets ${new Date(reset).toISOString()})|${reset}`}`);
+          }
           usage = body.usage;
           const reply = body.choices?.[0]?.message;
           const calls = reply?.tool_calls ?? [];
