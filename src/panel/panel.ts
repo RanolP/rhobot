@@ -1112,7 +1112,9 @@ form#send{border-top:0;background:var(--bg);padding-block:.5rem 1rem}
 form#send>div:not(.attach){gap:.25rem;align-items:flex-end;background:var(--surface);border:1px solid var(--border-strong);border-radius:1.5rem;padding:.375rem .375rem .375rem .5rem;box-shadow:var(--shadow);transition:border-color .12s,box-shadow .12s}
 form#send>div:not(.attach):focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 form#send textarea,form#send textarea:focus{border-color:transparent;box-shadow:none;background:transparent;padding:.375rem .5rem}
-form#send .composer-foot{display:flex;flex-wrap:wrap;gap:.75rem;padding:.375rem 1rem 0;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+form#send>div:not(.attach){flex-direction:column;align-items:stretch}
+form#send .bar{display:flex;align-items:center;justify-content:flex-end;gap:.75rem}
+form#send .composer-foot{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 form#send .composer-foot .model{color:var(--text);opacity:.8}form#send .composer-foot b{font-weight:600}
 form#send .composer-foot>span{display:inline-flex;align-items:center;gap:.3rem}
 form#send .composer-foot .provider{width:14px;height:14px}form#send .composer-foot .ring{flex:none}

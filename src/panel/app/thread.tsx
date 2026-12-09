@@ -304,9 +304,12 @@ export function ThreadView(props: { id?: string }) {
               }
             }}
           />
-          <button class="send" aria-label="Send" title="Send">↑</button>
+          {/* Like T3 Code's composer: the model and usage sit inside the box, on the bottom row left of the send button. */}
+          <div class="bar">
+            <ComposerFoot info={info()} />
+            <button class="send" aria-label="Send" title="Send">↑</button>
+          </div>
         </div>
-        <ComposerFoot info={info()} />
       </form>
     </div>
   );
