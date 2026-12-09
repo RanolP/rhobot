@@ -3,7 +3,8 @@ import { every, getJson, href, navigate, post, refresh, route } from "./api.ts";
 
 type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
 type Row = { node: Node; depth: number };
-type Side = { live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[] };
+type Item = { row?: Row; fold?: { parent: string; count: number; depth: number } };
+type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[] };
 
 /** The thread list: lives for the whole app, so its scroll, folds and the ended section survive every view change. */
 export function Sidebar() {
@@ -31,6 +32,37 @@ export function Sidebar() {
   };
   // An archived row shows as ended at once (dimmed, no ×) until the server's list catches up.
   const row = (r: () => Row) => <ThreadRow row={archived().has(r().node.id) && r().node.open ? { ...r(), node: { ...r().node, open: false } } : r()}current={r().node.id === current()} busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} onArchive={archive} />;
+  // Live threads by what they ask of the user (Amp's sidebar: what needs you, then what runs, then the rest).
+  // Ended dispatches fold into one line under their parent: they are history, not work in progress.
+  const [unfolded, setUnfolded] = createSignal<Set<string>>(new Set());
+  const sections = createMemo(() => {
+    const d = data();
+    const groups: Row[][] = [];
+    for (const r of d.live) {
+      if (r.depth === 0 || groups.length === 0) groups.push([r]);
+      else groups[groups.length - 1]!.push(r);
+    }
+    const need: Item[] = [], running: Item[] = [], rest: Item[] = [];
+    for (const g of groups) {
+      const items: Item[] = [];
+      const done = g.filter((r) => r.depth > 0 && r.node.kind === "dispatch" && !r.node.open && r.node.id !== current());
+      const head = g[0]!.node.id;
+      for (const r of g) if (!done.includes(r)) items.push({ row: r });
+      if (done.length > 0) {
+        if (unfolded().has(head)) for (const r of done) items.push({ row: r });
+        else items.splice(1, 0, { fold: { parent: head, count: done.length, depth: done[0]!.depth } });
+      }
+      if (g.some((r) => d.waiting[r.node.id])) need.push(...items);
+      else if (g.some((r) => d.busy.includes(r.node.id))) running.push(...items);
+      else rest.push(...items);
+    }
+    return [
+      { label: "답 기다림", items: need },
+      { label: "작업 중", items: running },
+      { label: "열린 스레드", items: rest },
+    ].filter((s) => s.items.length > 0);
+  });
+  const toggleFold = (id: string) => setUnfolded((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   return (
     <nav id="side">
       <p class="links">
@@ -39,8 +71,30 @@ export function Sidebar() {
         <li>
           <a href={href("/")} class={{ current: route() === "/" }}>+ New chat</a>
         </li>
-        <For each={data().live} keyed={(r: Row) => r.node.id}>{row}</For>
       </ul>
+      <For each={sections()} keyed={(s: { label: string }) => s.label}>
+        {(s) => (
+          <>
+            <Show when={sections().length > 1}>
+              <p class="side-section">{s().label}</p>
+            </Show>
+            <ul class="tree">
+              <For each={s().items} keyed={(i: Item) => (i.row ? i.row.node.id : `fold:${i.fold!.parent}`)}>
+                {(i) => (
+                  <Show when={i().fold} fallback={row(() => i().row!)}>
+                    <li style={{ "padding-left": `${(i().fold!.depth * 0.9).toFixed(1)}rem` }}>
+                      <span class="twig">└</span>
+                      <button type="button" class="fold" onClick={() => toggleFold(i().fold!.parent)}>
+                        🚩 끝난 파견 {i().fold!.count}개
+                      </button>
+                    </li>
+                  </Show>
+                )}
+              </For>
+            </ul>
+          </>
+        )}
+      </For>
       <details>
         <summary>끝난 스레드</summary>
         <Show when={data().ended.length > 0} fallback={<p class="meta">None.</p>}>

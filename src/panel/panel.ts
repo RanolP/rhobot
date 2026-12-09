@@ -1011,6 +1011,8 @@ body,form{background:var(--bg);color:var(--text)}
 .pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);border-color:transparent;color:var(--ok)}.pill.bad{background:color-mix(in srgb,var(--danger) 14%,transparent);border-color:transparent;color:var(--danger)}.pill.wait{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
 main h2:first-child,.panel-card>h2{margin-top:0}
 #side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+#side .side-section{margin:.75rem .5rem .25rem;font-size:11.5px;font-weight:600;letter-spacing:.02em;color:var(--muted)}
+#side .fold{background:none;border:0;padding:.15rem .25rem;font:inherit;font-size:12.5px;color:var(--muted);opacity:1;cursor:pointer}#side .fold:hover{color:var(--text)}
 body{font:14.5px/1.55 ui-sans-serif,system-ui,-apple-system,"Apple SD Gothic Neo","Pretendard",sans-serif;-webkit-font-smoothing:antialiased}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--sunken);padding:.05rem .3rem;border-radius:.3rem}
