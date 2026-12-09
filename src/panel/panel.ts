@@ -304,18 +304,7 @@ export function renderDeploy(deploy: DeployState | undefined, d: { queue: Deploy
     d.queue.map((q) => [esc(QUEUE_LABEL[q.box]), threadLink(q.threadId), shortSha(q.sha), esc(q.reason), esc(kst(q.since)), q.box === "pending" ? `<span class="item" data-id="${esc(q.id)}" data-sha="${esc(q.sha.slice(0, 7))}" data-reason="${esc(q.reason)}"><button data-act="deploy-approve">deploy</button> <button data-act="deploy-discard">discard</button></span>` : ""]),
     "Nothing is waiting to deploy.",
   );
-  const history = rawTable(
-    ["Requested (KST)", "Thread", "SHA", "Reason", "Result", "Result sent to"],
-    d.history.map((r) => {
-      const failure = r.failure === undefined ? "" : `<details><summary>${esc(r.failure.split("\n")[0]?.slice(0, 80) ?? "")}</summary><pre>${esc(r.failure)}</pre></details>`;
-      const tone = r.status === "succeeded" ? "ok" : r.status === "failed" ? "bad" : r.status === "awaiting-approval" || r.status === "queued" || r.status === "deploying" ? "wait" : "";
-      const result = `<span class="pill ${tone}">${esc(STATUS_LABEL[r.status])}</span>${r.stage ? ` <span class="meta">(${esc(r.stage)})</span>` : ""}${failure}<div class="meta">${esc(kst(r.updatedAt))}</div>`;
-      const sha = `${shortSha(r.sha)}${r.deployedSha ? ` → ${shortSha(r.deployedSha)} <span class="meta">(merged)</span>` : ""}`;
-      return [esc(kst(r.requestedAt)), threadLink(r.threadId), sha, esc(r.reason ?? ""), result, deliveredCell(r)];
-    }),
-    "No deploys recorded yet.",
-  );
-  return `${versions}<h3>Queue</h3>${queue}<h3>History, last 30</h3><div class="scroll-x">${history}</div>`;
+  return `${versions}<h3>Queue</h3>${queue}`;
 }
 
 function renderStatus(s: State): string {
