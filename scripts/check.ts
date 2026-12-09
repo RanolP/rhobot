@@ -30,7 +30,7 @@ import { ThreadRegistry } from "../src/orchestrator/threads.ts";
 import { Supervisor, type Child, type ChildMessage } from "../src/supervisor/supervisor.ts";
 import { startProxy } from "../src/supervisor/proxy.ts";
 import { gate as deployGate, publishGood, releaseDir, runCommand, type Runner } from "../src/supervisor/releases.ts";
-import { objectOffenders } from "../src/supervisor/tree-guard.ts";
+import { contentOffenders, objectOffenders } from "../src/supervisor/tree-guard.ts";
 import { closeSupersededDeploys, deliverOutcomes, pendingLayers, readDeployHistory, recordNotice, readDeployQueue, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../src/supervisor/state.ts";
 import { ensureThreadWorktree, forkBeforeWrite, insideDir, isAncestor, removeThreadWorktree, selfCheck, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../src/supervisor/self.ts";
 import { Requests } from "../src/requests/requests.ts";
@@ -2650,6 +2650,24 @@ try {
       objectOffenders(["commit 200 ", "tree 90 ", "blob 52428801 big.bin", "blob 10 small.txt", "tree 40 web/node_modules", "blob 3 web/node_modules/p/i.js", "blob 5 my dir/node_modules"].join("\n")),
       ["big.bin (50.0 MB, over 50 MB)", "web/node_modules (node_modules is never committed)", "my dir/node_modules (node_modules is never committed)"],
     );
+    // Code and private data never mix: only the lines a commit adds are read, so a cleanup (removed lines) passes. The
+    // fixtures are built from pieces so this file's own added lines do not trip the guard.
+    const ms = "ms" + "g", hex = "4300" + "baac";
+    const patch = [
+      "commit 1", "diff --git a/config/p.md b/config/p.md", "--- a/config/p.md", "+++ b/config/p.md", "@@ -1 +1 @@",
+      `-old rule (${ms} ${hex} "quote")`, `+new rule (${ms} 917)`, `+held (${hex} "don't")`, "+works at AcmeCorp", " context " + ms + " 750",
+      "diff --git a/data/x.json b/data/x.json", "--- /dev/null", "+++ b/data/x.json", "+{}",
+      "diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", `+const t = "${"123456789:AA" + "x".repeat(33)}";`,
+      "diff --git a/gone.ts b/gone.ts", "--- a/gone.ts", "+++ /dev/null", `-${ms} ${hex}`,
+    ].join("\n");
+    assert.deepEqual(contentOffenders(patch, ["acmecorp"]), [
+      `config/p.md: conversation message id (${ms} 917)`,
+      `config/p.md: conversation id with a quote (${hex} ")`,
+      "config/p.md: private term (acme…)",
+      "data/x.json: runtime data file",
+      "src/a.ts: Telegram bot token (1234…)",
+    ]);
+    assert.deepEqual(contentOffenders("diff --git a/a b/a\n--- a/a\n+++ b/a\n+deploy 0e01e263 and the event loop\n"), []);
   }
 
   // Regression caught: a standing publish problem opened one web chat thread per deploy and per core start (2026-12-09
@@ -3927,7 +3945,7 @@ try {
     assert.deepEqual(p2.agendaOpen("t3").map((i) => [i.id, i.lastVerdict?.verdict]), [[pr.id, "act"]]);
     assert.deepEqual(cs(p2.agendaAssess(pr.id, "invalidated", "취소")), { closed: true, status: "dropped" });
 
-    // Regression caught (msg 750): agenda items sit unscored and implementable rhobot changes are parked instead of built.
+    // Regression caught: agenda items sit unscored and implementable rhobot changes are parked instead of built.
     assert.throws(() => p2.agendaAdd("t4", { drive: "competence", what: "x", why: "y", urgency: 2 }), /between 0 and 1/);
     const low = p2.agendaAdd("t4", { drive: "curiosity", what: "나중", why: "y", urgency: 0.1, impact: 0.2, effort: 0.9 });
     const high = p2.agendaAdd("t4", { drive: "competence", what: "지금 고칠 것", why: "y", urgency: 0.9, impact: 0.9, effort: 0.2, implementable: true });
