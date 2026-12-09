@@ -4,7 +4,7 @@ import { Orchestrator } from "./orchestrator/orchestrator.ts";
 import { ResourceBroker } from "./orchestrator/resources.ts";
 import { PluginDirectory } from "./plugins/loader.ts";
 import { DispatchLog } from "./threads/dispatches.ts";
-import { BACKEND, CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, sessionToolCalls, type AgentTools, type IdleCompaction } from "./threads/agent-thread.ts";
+import { BACKEND, CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, sessionToolCalls, type AgentTools, type IdleCompaction, type ToolCallRecord } from "./threads/agent-thread.ts";
 import { toolCatalog } from "./threads/tools.ts";
 import { toolEntry } from "./panel/storybook.ts";
 import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
@@ -782,9 +782,14 @@ const activate = async () => {
           endedThreads: () => orchestrator.endedThreads(20),
           closeThread: (id) => orchestrator.closeThread(id),
           toolCalls: async (id) => {
-            const session = orchestrator.threadLog(id)?.session;
-            if (session?.sessionId === undefined) return new Map();
-            return (await agentBackend?.toolCalls?.(session.sessionId, session.backend)) ?? new Map();
+            // Every session the thread ran on, so turns from before a rollover keep their calls; a later session wins an event both hold.
+            const merged = new Map<string, ToolCallRecord[]>();
+            for (const s of orchestrator.threadLog(id)?.sessions ?? []) {
+              if (s.sessionId === undefined) continue;
+              const calls = await agentBackend?.toolCalls?.(s.sessionId, s.backend).catch(() => undefined);
+              for (const [eventId, list] of calls ?? []) if (list.length > 0 || !merged.has(eventId)) merged.set(eventId, list);
+            }
+            return merged;
           },
           dispatches: () => dispatches.list(),
           dispatchCalls: async (id) => {

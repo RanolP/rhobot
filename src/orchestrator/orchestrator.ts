@@ -389,7 +389,7 @@ export class Orchestrator {
    * A thread's record for the panel, open or archived: its origin, latest session, and each journaled event with its body,
    * oldest first. Bodies come from the active and archived week files; an id found in neither is left out.
    */
-  threadLog(threadId: string): { open: boolean; origin: InterfaceRef; agent: string; auto?: true; session?: ThreadSession; cause?: ThreadCause; parent?: string; log: { direction: "in" | "out"; event: Event }[]; ui: { afterEventId?: string; message: unknown }[] } | undefined {
+  threadLog(threadId: string): { open: boolean; origin: InterfaceRef; agent: string; auto?: true; session?: ThreadSession; sessions: ThreadSession[]; cause?: ThreadCause; parent?: string; log: { direction: "in" | "out"; event: Event }[]; ui: { afterEventId?: string; message: unknown }[] } | undefined {
     if (!/^[A-Za-z0-9_-]+$/.test(threadId)) return undefined;
     const open = this.threads.has(threadId);
     const file = join(this.#dataDir, ...(open ? ["threads"] : ["archive", "threads"]), `${threadId}.jsonl`);
@@ -397,6 +397,8 @@ export class Orchestrator {
     let origin: InterfaceRef = { interface: ORCHESTRATOR };
     let agent: { agent: string; auto?: true } = { agent: this.#agents?.default ?? FALLBACK_AGENT };
     let session: ThreadSession | undefined;
+    // Every session the thread ran on, oldest first: a handoff or compaction rollover starts a new one, and the older turns' records stay in the old.
+    const sessions: ThreadSession[] = [];
     let cause: ThreadCause | undefined;
     const refs: { eventId: string; direction: "in" | "out" }[] = [];
     const ui: { afterEventId?: string; message: unknown }[] = [];
@@ -406,7 +408,10 @@ export class Orchestrator {
       if (r["kind"] === "opened" && typeof r["origin"] === "object" && r["origin"] !== null) origin = r["origin"] as InterfaceRef;
       else if (r["kind"] === "event" && typeof r["eventId"] === "string" && (r["direction"] === "in" || r["direction"] === "out")) refs.push({ eventId: r["eventId"], direction: r["direction"] });
       else if (r["kind"] === "ui" && r["message"] !== undefined) ui.push({ ...(typeof r["afterEventId"] === "string" ? { afterEventId: r["afterEventId"] } : {}), message: r["message"] });
-      else if (r["kind"] === "session" && typeof r["backend"] === "string") session = r as unknown as ThreadSession;
+      else if (r["kind"] === "session" && typeof r["backend"] === "string") {
+        session = r as unknown as ThreadSession;
+        if (session.sessionId !== undefined && !sessions.some((s) => s.sessionId === session!.sessionId)) sessions.push(session);
+      }
     }
     const wanted = new Set(refs.map((r) => r.eventId));
     const bodies = new Map<string, Event>();
@@ -425,7 +430,7 @@ export class Orchestrator {
     });
     const firstIn = log.find((l) => l.direction === "in")?.event;
     const parent = cause !== undefined ? cause.parent : firstIn === undefined ? undefined : parentOf(firstIn, threadId);
-    return { open, origin, ...agent, ...(session === undefined ? {} : { session }), ...(cause === undefined ? {} : { cause }), ...(parent === undefined ? {} : { parent }), log, ui };
+    return { open, origin, ...agent, ...(session === undefined ? {} : { session }), sessions, ...(cause === undefined ? {} : { cause }), ...(parent === undefined ? {} : { parent }), log, ui };
   }
 
   /**
