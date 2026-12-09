@@ -14,7 +14,31 @@ function inline(src: string): string {
   return s.replace(/\u0000(\d+)\u0000/g, (_, i: string) => `<code>${codes[Number(i)]}</code>`);
 }
 
-/** A small, safe markdown subset (headings, lists, quotes, fences, paragraphs) to HTML; raw HTML in the source is escaped. */
+/**
+ * A ```flow fence as a diagram: each line is one row of boxes joined by arrows,
+ * `A -> B`, or with a label on the arrow, `A -[승인]-> B`. A line starting with `#` is a row caption.
+ */
+function flow(lines: string[]): string {
+  const rows = lines
+    .filter((l) => l.trim())
+    .map((l) => {
+      const cap = /^\s*#\s*(.*)$/.exec(l);
+      if (cap) return `<div class="flow-cap">${inline(cap[1] as string)}</div>`;
+      const cells: string[] = [];
+      const re = /\s*-(?:\[([^\]]*)\])?->\s*/g;
+      let last = 0;
+      for (let m = re.exec(l); m; m = re.exec(l)) {
+        cells.push(`<span class="flow-node">${inline(l.slice(last, m.index).trim())}</span>`);
+        cells.push(`<span class="flow-arrow">${m[1] ? `<small>${inline(m[1])}</small>` : ""}→</span>`);
+        last = m.index + m[0].length;
+      }
+      cells.push(`<span class="flow-node">${inline(l.slice(last).trim())}</span>`);
+      return `<div class="flow-row">${cells.join("")}</div>`;
+    });
+  return `<div class="flow">${rows.join("")}</div>`;
+}
+
+/** A small, safe markdown subset (headings, lists, quotes, fences, ```flow diagrams, paragraphs) to HTML; raw HTML in the source is escaped. */
 export function markdown(src: string): string {
   const out: string[] = [];
   let list: "ul" | "ol" | undefined;
@@ -35,7 +59,7 @@ export function markdown(src: string): string {
       closeList();
       const body: string[] = [];
       for (i++; i < lines.length && !/^```/.test(lines[i] as string); i++) body.push(lines[i] as string);
-      out.push(`<pre>${esc(body.join("\n"))}</pre>`);
+      out.push(/^```\s*flow\s*$/.test(line) ? flow(body) : `<pre>${esc(body.join("\n"))}</pre>`);
       continue;
     }
     const h = /^(#{1,4})\s+(.*)$/.exec(line);
