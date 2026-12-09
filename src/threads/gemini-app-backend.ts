@@ -10,7 +10,7 @@ import { usageResetAt, type GeminiAppUsageRow } from "./gemini-app-usage.ts";
 
 /** OpenAI chat-completions messages, the shape opencode-gemini-app's fetch takes and returns. */
 type Call = { id: string; type: "function"; function: { name: string; arguments: string } };
-type Message =
+export type Message =
   | { role: "user"; content: string }
   | { role: "assistant"; content: string | null; tool_calls?: Call[] }
   | { role: "tool"; tool_call_id: string; content: string };
@@ -49,9 +49,24 @@ async function limitReset(usage: GeminiAppBackendOptions["usage"], insufficient:
 }
 
 const CONTEXT_WINDOW = 512_000;
-/** Transcript budget in characters (about 4 per token, leaving room for the system prompt and the tools). */
-const TRANSCRIPT_CHARS = 1_200_000;
+/**
+ * Transcript budget in characters (about 4 per token). Every model call resends the whole transcript and the app's short
+ * usage window is what runs out, so the budget is kept well under the context window (about 100k tokens).
+ */
+const TRANSCRIPT_CHARS = 400_000;
 const TOOL_RESULT_CHARS = 60_000;
+/** Tool results from earlier turns are resent cut to this; the current turn's stay whole. */
+const OLD_TOOL_RESULT_CHARS = 1_500;
+
+/** The transcript as sent: tool results before the last user message cut short (the saved transcript keeps them whole). */
+export function shrinkOld(messages: Message[]): Message[] {
+  let last = -1;
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === "user") { last = i; break; }
+  return messages.map((m, i) =>
+    i < last && m.role === "tool" && m.content.length > OLD_TOOL_RESULT_CHARS
+      ? { ...m, content: `${m.content.slice(0, OLD_TOOL_RESULT_CHARS)}… [${m.content.length - OLD_TOOL_RESULT_CHARS} chars cut from an earlier turn]` }
+      : m);
+}
 
 /** gemini-app → gemini-neon; gemini-app-hydrogen or gemini-app/gemini-hydrogen → gemini-hydrogen. */
 export function geminiAppModel(model: string | undefined): string {
@@ -167,7 +182,7 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
           const res = await f("https://gemini-app.local/v1/chat/completions", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ model, stream: false, messages: [{ role: "system", content: system }, ...trim(messages)], tools: declared }),
+            body: JSON.stringify({ model, stream: false, messages: [{ role: "system", content: system }, ...trim(shrinkOld(messages))], tools: declared }),
             signal: abort.signal,
           });
           const body = (await res.json()) as Completion;

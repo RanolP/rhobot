@@ -22,6 +22,7 @@ import { createTokenUsageObserver } from "../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../src/observers/budget.ts";
 import { limitResumeAt } from "../src/observers/limit-resume.ts";
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
+import { shrinkOld } from "../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
 import { renderDeploy, renderLog, startPanel } from "../src/panel/panel.ts";
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
@@ -917,6 +918,14 @@ try {
     const short = [{ label: "Current", percent: 91, refreshAt: new Date(reset).toISOString() }, { label: "Weekly", percent: 13, refreshAt: "2026-12-10T00:00:00Z" }];
     assert.equal(usageResetAt(short, now, true), reset);
     assert.equal(usageResetAt(short, now), undefined);
+    // Earlier turns' tool results go out cut short; the current turn's stay whole.
+    const big = "x".repeat(5000);
+    const sent = shrinkOld([
+      { role: "user", content: "a" }, { role: "tool", tool_call_id: "1", content: big },
+      { role: "user", content: "b" }, { role: "tool", tool_call_id: "2", content: big },
+    ]);
+    assert.ok(sent[1]!.content!.length < 2000);
+    assert.equal(sent[3]!.content, big);
   }
   assert.equal(bandOf(49.9), 0);
   assert.equal(bandOf(75), 75);
