@@ -142,8 +142,24 @@ export class UsageLedger {
     this.#file = new JsonlFile(file);
   }
 
+  /** The full model id each run reported, newest last; read from the file once, then kept up to date by record. */
+  #seen: string[] | undefined;
+
   record(row: Omit<UsageRow, "at"> & { at?: string }): void {
     this.#file.append({ ...row, at: row.at ?? new Date().toISOString() });
+    if (this.#seen !== undefined) this.#seen.push(...Object.keys(row.models ?? {}));
+  }
+
+  /** The full id an alias ran as lately ("opus" → "claude-opus-5-5"); a name that is not a bare alias comes back as it is. */
+  modelId(name: string): string {
+    if (!/^[a-z]+$/.test(name)) return name;
+    if (this.#seen === undefined) {
+      this.#seen = [];
+      for (const r of this.#file.read(() => {}) as UsageRow[]) if (typeof r.models === "object" && r.models !== null) this.#seen.push(...Object.keys(r.models));
+      if (this.#seen.length > 5000) this.#seen = this.#seen.slice(-5000);
+    }
+    for (let i = this.#seen.length - 1; i >= 0; i--) if ((this.#seen[i] as string).split("-").includes(name)) return this.#seen[i] as string;
+    return name;
   }
 
   summary(days: number, now = Date.now()): ReturnType<typeof summarize> {

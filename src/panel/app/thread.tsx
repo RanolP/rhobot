@@ -11,19 +11,51 @@ const LIMIT_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d",
 const limitOrder = (type: string) => { const i = Object.keys(LIMIT_LABELS).indexOf(type); return i < 0 ? 99 : i; };
 const when = (iso: string) => new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 
-/** Under the composer: the model the next turn runs on and how much of each rate-limit window is used (reset time on hover). */
+/** The models.dev provider id of a model id, for its logo (AI Elements' ModelSelectorLogo uses models.dev/logos/<provider>.svg). */
+const providerOf = (model: string) => (/^claude|^(opus|sonnet|haiku)$/.test(model) ? "anthropic" : /^(gpt|o\d|codex)/.test(model) ? "openai" : /^gemini/.test(model) ? "google" : undefined);
+/** A model id written out: claude-opus-5-5 → Claude Opus 5.5, gpt-6.2-sol → GPT-6.2 Sol. */
+function modelName(model: string): string {
+  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d))?(?:-\d{8})?$/.exec(model);
+  if (claude) return `Claude ${cap(claude[1] as string)} ${claude[2]}${claude[3] === undefined ? "" : `.${claude[3]}`}`;
+  const gpt = /^gpt-([\d.]+)(?:-(.+))?$/.exec(model);
+  if (gpt) return `GPT-${gpt[1]}${gpt[2] === undefined ? "" : ` ${gpt[2].split("-").map(cap).join(" ")}`}`;
+  return model.split("-").map(cap).join(" ");
+}
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** AI Elements' Context icon: a ring filled to the used share of a window. */
+function Ring(props: { percent: number }) {
+  const r = 10;
+  const c = 2 * Math.PI * r;
+  return (
+    <svg class="ring" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+      <circle cx="12" cy="12" r={r} fill="none" stroke="currentColor" stroke-width="3" opacity="0.25" />
+      <circle cx="12" cy="12" r={r} fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray={`${c} ${c}`} stroke-dashoffset={c * (1 - Math.min(100, Math.max(0, props.percent)) / 100)} transform="rotate(-90 12 12)" />
+    </svg>
+  );
+}
+
+/** Under the composer: the provider's logo, the full name of the model the next turn runs on, and a ring per rate-limit window (reset time on hover). */
 function ComposerFoot(props: { info?: ComposerInfo }) {
   const limits = () => [...(props.info?.limits ?? [])].sort((a, b) => limitOrder(a.type) - limitOrder(b.type));
   return (
     <Show when={props.info?.model !== undefined || limits().length > 0}>
       <div class="composer-foot">
-        <Show when={props.info?.model}>{(m) => <span class="model" title={props.info?.agent ? `agent ${props.info.agent}` : undefined}>{m()}</span>}</Show>
+        <Show when={props.info?.model}>
+          {(m) => (
+            <span class="model" title={[m(), props.info?.agent ? `agent ${props.info.agent}` : ""].filter((s) => s !== "").join(" · ")}>
+              <Show when={providerOf(m())}>{(p) => <img class="provider" src={`https://models.dev/logos/${p()}.svg`} alt={p()} width="14" height="14" />}</Show>
+              {modelName(m())}
+            </span>
+          )}
+        </Show>
         <For each={limits()} keyed={(l: Limit) => l.type}>
           {(l) => (
             <span
               class={`limit${l().percent >= 90 ? " danger" : l().percent >= 75 ? " warn" : ""}`}
-              title={[l().resetsAt ? `리셋 ${when(l().resetsAt as string)}` : "", l().at ? `읽은 때 ${when(l().at as string)}` : "", l().status && l().status !== "allowed" ? l().status : ""].filter((s) => s !== "").join(" · ")}
+              title={[`${LIMIT_LABELS[l().type] ?? l().type} ${Math.round(l().percent)}%`, l().resetsAt ? `리셋 ${when(l().resetsAt as string)}` : "", l().at ? `읽은 때 ${when(l().at as string)}` : "", l().status && l().status !== "allowed" ? l().status : ""].filter((s) => s !== "").join(" · ")}
             >
+              <Ring percent={l().percent} />
               {LIMIT_LABELS[l().type] ?? l().type} <b>{Math.round(l().percent)}%</b>
             </span>
           )}

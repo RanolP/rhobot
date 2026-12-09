@@ -718,6 +718,7 @@ const activate = async () => {
           agents: () => agents.list().map((a) => ({ id: a.id, model: a.model, description: [a.description, agents.modelNote(a.model)].filter((s) => s !== undefined && s !== "").join(" / "), builtin: a.builtin, ...(a.tools === undefined ? {} : { tools: a.tools }) })),
           defaultAgent: () => agents.default,
           limits: () => budget.snapshot(),
+          modelId: (name) => usageLedger.modelId(name),
           threads:() => { const parents = orchestrator.threadParents(); return orchestrator.threads.list().map((t) => ({ id: t.id, origin: t.origin, agent: t.agent, createdAt: t.createdAt, ...(parents.has(t.id) ? { parent: parents.get(t.id) as string } : {}),...(t.cause === undefined ? {} : { causeType: t.cause.type }),...(t.auto ? { auto: true } : {}), ...(orchestrator.threads.lastActivity(t.id) === undefined ? {} : { lastActivity: orchestrator.threads.lastActivity(t.id) as string }), ...(usageObserver.usage(t.id) === undefined ? {} : { usageRatio: (usageObserver.usage(t.id) as { ratio: number }).ratio }), ...(() => { const r = orchestrator.threads.rollovers(t.id); return r && r.count > 0 ? { rollovers: r } : {}; })() })); },
           schedules: () => scheduler.listAll(),
           requests: () => requests.all(),

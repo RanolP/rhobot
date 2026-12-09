@@ -51,6 +51,8 @@ export type PanelDeps = {
   defaultAgent?: () => string;
   /** The plan's rate-limit windows as last read (percent 0-100), for the composer's footer; absent or empty: unknown. */
   limits?: () => { type: string; percent: number; resetsAt?: string; status?: string; at?: string }[];
+  /** The full model id a configured name runs as ("opus" → "claude-opus-5-5"), for the composer's footer. */
+  modelId?: (name: string) => string;
   schedules: () => { id: string; threadId: string; text: string; next: string | null; cron?: string }[];
   requests: () => { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] }[];
   /** Answers an open request: an input's text, or a decision's option text; false when no open request takes that answer (answered 409). */
@@ -191,11 +193,12 @@ type AgentRow = State["agents"][number];
  * The composer footer's data: the model the thread's next turn runs on (the running session's when it has one, else its
  * agent's; a new chat: the default agent's) and the plan's rate-limit windows.
  */
-export function composerInfo(deps: Pick<PanelDeps, "agents" | "defaultAgent" | "limits">, thread?: { agent?: string; session?: { sessionId?: string; agent?: { id: string; model: string } } }): { agent?: string; model?: string; limits: NonNullable<ReturnType<NonNullable<PanelDeps["limits"]>>> } {
+export function composerInfo(deps: Pick<PanelDeps, "agents" | "defaultAgent" | "limits" | "modelId">, thread?: { agent?: string; session?: { sessionId?: string; agent?: { id: string; model: string } } }): { agent?: string; model?: string; limits: NonNullable<ReturnType<NonNullable<PanelDeps["limits"]>>> } {
   const agentId = thread === undefined ? deps.defaultAgent?.() : thread.agent;
   const def = deps.agents?.().find((a) => a.id === agentId);
   const started = thread?.session?.sessionId !== undefined ? thread.session.agent : undefined;
-  const model = started?.model ?? def?.model;
+  const configured = started?.model ?? def?.model;
+  const model = configured === undefined ? undefined : (deps.modelId?.(configured) ?? configured);
   return { ...(agentId === undefined ? {} : { agent: agentId }), ...(model === undefined ? {} : { model }), limits: deps.limits?.() ?? [] };
 }
 
@@ -1111,7 +1114,10 @@ form#send>div:not(.attach):focus-within{border-color:var(--accent);box-shadow:0 
 form#send textarea,form#send textarea:focus{border-color:transparent;box-shadow:none;background:transparent;padding:.375rem .5rem}
 form#send .composer-foot{display:flex;flex-wrap:wrap;gap:.75rem;padding:.375rem 1rem 0;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 form#send .composer-foot .model{color:var(--text);opacity:.8}form#send .composer-foot b{font-weight:600}
-form#send .composer-foot .warn b{color:#c98a00}form#send .composer-foot .danger b{color:#d33}
+form#send .composer-foot>span{display:inline-flex;align-items:center;gap:.3rem}
+form#send .composer-foot .provider{width:14px;height:14px}form#send .composer-foot .ring{flex:none}
+@media (prefers-color-scheme:dark){form#send .composer-foot .provider{filter:invert(1)}}
+form#send .composer-foot .warn{color:#c98a00}form#send .composer-foot .danger{color:#d33}
 form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-radius:50%;font-size:1.1rem;font-weight:600;line-height:1;align-self:flex-end}`;
 /** The Solid app's page: the shared styles and the classic helpers it calls as globals (toast, renderSurface, the browser window), then the bundle. */
 const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='13' font-size='13'%3E%F0%9F%A4%96%3C/text%3E%3C/svg%3E"><title>rhobot</title>
