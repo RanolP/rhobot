@@ -667,7 +667,7 @@ function telegramTools(telegram: NonNullable<ToolDeps["telegram"]>): NeutralTool
       const image = await telegram.image(file_id);
       return new ToolImage(image.data, image.mimeType);
     }),
-    def("telegram_file_read", "Read a file the user sent on Telegram (payload.file.fileId of a telegram.message): an image (photo, png, jpg, webp, gif) comes back as an image, UTF-8 text as text; other files (pdf, audio, video, archives) cannot be read here. Bot API limit: 20 MB.", { file_id: STR }, async ({ file_id }) => {
+    def("telegram_file_read", "Read a file the user sent on Telegram (payload.file.fileId of a telegram.message): an image (photo, png, jpg, webp, gif) comes back as an image, UTF-8 text as text, a voice message, audio or video note as its transcript (speech-to-text needs the OpenAI key the error names, asked once with secret_request); other files (pdf, archives) cannot be read here. Bot API limit: 20 MB.", { file_id: STR }, async ({ file_id }) => {
       const file = await telegram.file(file_id);
       return file.kind === "image" ? new ToolImage(file.data, file.mimeType) : file.text;
     }),

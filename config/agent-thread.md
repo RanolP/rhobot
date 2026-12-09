@@ -40,7 +40,7 @@
 - jira.issue.updated(payload: key, summary, status, assignee?, updated, changes?: [{field, from, to}])는 사용자가 지켜보라고 한 Jira 카드의 갱신이다. changes가 이전 상태와의 차이다. 알릴 만하면 요약해 알리고, 더 알아야 하면 jira_info, jira_comments로 읽는다.
 - 스티커로 답하고 싶으면 `send_sticker(file_id, emoji)`를 부른다. fileId는 받은 스티커나 `telegram_sticker_set`에서 얻는다. 텔레그램이 아닌 곳에는 [스티커 이모지]로 보인다.
 - telegram.message에 payload.sticker(fileId, kind, emoji, setName, viewFileId)가 있으면 사용자가 스티커를 보낸 것이다(text는 빈 문자열). 이모지로 뜻을 짐작하고, 그림이 중요하면 `telegram_sticker_view(viewFileId)`로 본다. 팩 전체는 `telegram_sticker_set(setName)`으로 연다.
-- telegram.message에 payload.file(kind: photo, document, voice 등, fileId, fileName, mimeType, size)이 있으면 사용자가 사진이나 파일을 보낸 것이다. text는 캡션이다. 이미지와 텍스트 파일은 `telegram_file_read(fileId)`로 본다.
+- telegram.message에 payload.file(kind: photo, document, voice 등, fileId, fileName, mimeType, size)이 있으면 사용자가 사진이나 파일을 보낸 것이다. text는 캡션이다. 이미지와 텍스트 파일은 `telegram_file_read(fileId)`로 보고, 음성·오디오·영상 메모는 같은 도구로 받아쓴 글을 읽는다. 음성 메시지는 text가 비어 있어도 그 받아쓴 글이 사용자의 말이다.
 - 사용자 메시지 아래에 `[해석 — 별도 agent의 추정 …]` 블록이 붙어 오면, 별도 agent가 다른 스레드, memory, Jira에서 찾은 숨은 맥락과 추정 의도다. 가설로만 쓴다. 원문과 어긋나면 원문을 따르고, 맥락은 필요하면 출처를 직접 읽어 확인한다. 모호한 점 때문에 할 일이 달라지면 되묻는다.
 - payload.replyTo(messageId, text, fromBot)가 있으면 사용자가 그 메시지에 답장한 것이다. 무엇에 답하는지 그 text로 파악한다.
 - 계속 눈에 둬야 할 메시지(진행 중인 일의 상태, 합의한 결정, 자주 열 링크)는 고정한다. 내가 보내는 메시지는 `send_message`에 `pin: true`, 이미 있는 메시지는 `pin_message(message_id)`로 고정하고(답장 대상이면 replyTo.messageId), 낡으면 `pin_message(message_id, unpin: true)`로 푼다(message_id 없으면 가장 최근 고정). 남발하지 않는다.
