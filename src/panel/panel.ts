@@ -1,0 +1,1316 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Event } from "../orchestrator/event.ts";
+import { SURFACE_SCRIPT } from "./surface-client.ts";
+import { renderStorybook, type ToolEntry } from "./storybook.ts";
+import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
+import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
+import { chipMentions } from "./mentions.ts";
+import { appBundle } from "./bundle.ts";
+import { browserHub, type BrowserInput } from "../browser/hub.ts";
+import type { LoginState } from "../jira/login.ts";
+import type { McpLoginState } from "../mcp/login.ts";
+import type { Parked } from "../orchestrator/sinks.ts";
+import type { SourceStatus } from "../sources/status.ts";
+import type { DeployQueueItem, DeployRecord, DeployState } from "../supervisor/state.ts";
+import type { Dispatch } from "../threads/dispatches.ts";
+
+export const COOKIE = "rhobot_panel";
+type McpRow = { name: string; state: "running" | "idle" | "failed"; lastError?: string; auth?: "not-logged-in" | "ok" | "refresh-failing" };
+const MAX_BODY = 64 * 1024;
+/** A chat send may carry pasted images (base64), so it alone gets a larger body. */
+const MAX_UPLOAD = 16 * 1024 * 1024;
+/** How a pasted image rides in a web chat message's text: the agent reads the file at that path; the chat shows the image. */
+export const IMAGE_MARK = /\n?\[이미지: (.+?\.(?:png|jpe?g|gif|webp))\]/g;
+const IMAGE_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+/** Saves one pasted image (a data: URL) under dir; undefined when it is not a supported image. */
+export function saveUpload(dir: string, dataUrl: string): string | undefined {
+  const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+  if (!m) return undefined;
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}.${IMAGE_EXT[m[1]!]}`);
+  writeFileSync(path, Buffer.from(m[2]!, "base64"));
+  return path;
+}
+
+/** Everything the panel reads or does; main.ts fills it from the live modules, so the panel holds no state of its own. */
+export type PanelDeps = {
+  inbox: () => Parked[];
+  sendParked: (id: string, to: { threadId: string } | { newThread: true }) => string | Promise<string>;
+  dropParked: (id: string) => void;
+  /** parent: the thread whose work led to this one (the panel nests it there); causeType: the type of the event that opened it. */
+  threads: () => { id: string; origin: { interface: string; address?: unknown }; agent?: string; auto?: boolean; createdAt?: string; parent?: string; causeType?: string;lastActivity?: string; usageRatio?: number; rollovers?: { count: number; last?: { at: string; reason: string } } }[];
+  /** Agent definitions, shown only: the router alone picks a thread's agent. */
+  agents?: () => { id: string; model: string; description: string; builtin: boolean; tools?: readonly string[] }[];
+  /** The agent a thread gets when the router has nothing better. */
+  defaultAgent?: () => string;
+  schedules: () => { id: string; threadId: string; text: string; next: string | null; cron?: string }[];
+  requests: () => { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] }[];
+  /** Answers an open request: an input's text, or a decision's option text; false when no open request takes that answer (answered 409). */
+  answer: (id: string, text: string) => boolean;
+  /** Closes an open request without answering it, and drops what hangs on it (a pending deploy); false when it is not open (answered 409). */
+  close: (id: string) => boolean;
+  journal: (n: number) => unknown[];
+  mcp: () => McpRow[] | Promise<McpRow[]>;
+  sources: () => SourceStatus[];
+  jira: () => Promise<{ state: "not-logged-in" | "ok" | "refresh-failing"; error?: string; account?: { name?: string; email?: string; site?: string } }>;
+  /** The Jira login run in the host; start and choose throw when they do not apply (answered 409). */
+  jiraLogin: { state: () => LoginState; start: (force: boolean) => void; choose: (siteId: string) => void };
+  /** The Gemini App backend's Google OAuth login (src/threads/gemini-app-auth.ts): login returns the sign-in URL, complete takes a pasted redirect. */
+  geminiApp?: { loginState: () => { state: string; at?: string; account?: string; url?: string; error?: string }; login: (options: { acceptTerms?: boolean }) => Promise<{ url: string }>; complete: (redirectUrl: string) => Promise<void> };
+  /** The browser login of an OAuth MCP server run in the host; start throws when it does not apply (answered 409). */
+  mcpLogin: { state: () => McpLoginState; start: (server: string) => void };
+  /** A thread's journaled events, oldest first, open or ended; undefined when no thread has that id. */
+  conversation: (threadId: string) => { open: boolean; agent?: string; auto?: boolean; session?: { sessionId?: string; agent?: { id: string; model: string } }; log: { direction: "in" | "out"; event: Event }[]; ui: { afterEventId?: string; message: unknown }[] } | undefined;
+  /** A user action on an A2UI surface, sent to the thread as a ui.action event; false when no open thread has that id (answered 409). */
+  uiAction: (threadId: string, action: { surfaceId: string; action: unknown; dataModel: unknown }) => boolean;
+  /** Threads that ended, most recent first. */
+  endedThreads: () => { id: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string }[];
+  /** Ends an open thread on the user's say (now, or after its running turn); undefined when no open thread has that id (answered 409). */
+  closeThread: (threadId: string) => "archived" | "after-turn" | undefined;
+  /** Tool calls of the thread's agent session, keyed by the event whose turn made them. */
+  toolCalls: (threadId: string) => Promise<Map<string, ToolCall[]>>;
+  /** Dispatches (파견, delegate_task forks), shown as child threads of the thread that sent them; absent: none. */
+  dispatches?: () => readonly Dispatch[];
+  /** A finished dispatch's own tool calls (from its fork session). */
+  dispatchCalls?: (id: string) => Promise<ToolCall[]>;
+  /** True while the thread is writing a message to the chat page; its progress draft's text when it shows one. */
+  composing: (threadId: string) => boolean | string;
+  /** Threads with an event queued or a turn running. */
+  busy: () => Set<string>;
+  /** Sends text typed on the chat page to an open thread, or to a new chat thread (also when the named one ended); returns the thread id. */
+  chatSend: (to: { threadId: string } | { newThread: true }, text: string) => string | Promise<string>;
+  /** owner/repo names offered when @-mentioning a repo on the chat page; absent means no candidates. */
+  githubRepos?: () => Promise<string[]>;
+  /** The supervisor's deploy state; absent when rhobot runs without one. */
+  deploy?: () => DeployState;
+  /** What waits to deploy now, and the recent deploys newest first, with the thread a routed result landed in. */
+  deployHistory?: () => { queue: DeployQueueItem[]; history: (DeployRecord & { routedTo?: string })[] };
+  /** Deploys or discards a layer waiting for approval, from the Status page, also when its request was lost (closed thread, restart); false when it is not pending (answered 409). */
+  deployDecide?: (id: string, approve: boolean) => boolean;
+  /** A short human title for a thread (its first message); undefined when none yet, and the sidebar shows the id. */
+  threadTitle?: (threadId: string) => string | undefined;
+  /** The tool catalog the Storybook page lists; absent: none. */
+  tools?: () => ToolEntry[];
+  /** Weekly "What's New" issues (memory whats-new/*.md), raw file text, newest first; absent: none. */
+  whatsNew?: () => WhatsNewIssue[];
+};
+
+/** A thread's title from its journaled log: the first incoming message's text cut to one line, else the first event's type. */
+const decodeEntities = (s: string): string =>
+  s.replace(/&(lt|gt|quot|#39|apos|amp);/g, (_, n: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", amp: "&" })[n] as string);
+
+export function titleOf(log: { direction: "in" | "out"; event: Event }[]): string | undefined {
+  const incoming = log.filter((e) => e.direction === "in");
+  for (const { event } of incoming) {
+    const text = (event.payload as { text?: unknown } | undefined)?.text;
+    if (typeof text === "string" && text.trim() !== "") {
+      const line = text.trim().replace(/\s+/g, " ");
+      return line.length > 40 ? `${line.slice(0, 40)}…` : line;
+    }
+  }
+  // An event-opened thread (rss.item, agenda.due...) is named by its payload's own title, not by its type, which the sidebar shows anyway.
+  for (const { event } of incoming.slice(0, 1)) {
+    const payload = event.payload as Record<string, unknown> | undefined;
+    const key = TITLE_KEYS.find((k) => typeof payload?.[k] === "string" && (payload[k] as string).trim() !== "");
+    if (key) {
+      // Feed titles arrive HTML-escaped (&lt;pre&gt;); decode them once so esc() does not show the entities.
+      const line = decodeEntities((payload?.[key] as string).trim().replace(/\s+/g, " "));
+      return line.length > 40 ? `${line.slice(0, 40)}…` : line;
+    }
+  }
+  return incoming[0]?.event.type;
+}
+
+export type Panel = { url: string; port: number; token: string; close: () => Promise<void> };
+
+const esc = (value: unknown): string =>
+  String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+
+const brief = (event: Event): string => {
+  const text = JSON.stringify(event.payload) ?? "";
+  return text.length > 300 ? `${text.slice(0, 300)}...` : text;
+};
+
+const withTitle = <T extends { id: string }>(deps: PanelDeps, t: T): T & { title?: string } => {
+  const title = deps.threadTitle?.(t.id);
+  return title === undefined ? t : { ...t, title };
+};
+
+/** The JSON the page polls: one object, read-only. */
+export async function snapshot(deps: PanelDeps) {
+  return {
+    inbox: deps.inbox().map((p) => ({ receivedAt: p.receivedAt, event: p.event })),
+    threads: deps.threads().map((t) => withTitle(deps, t)),
+    ended: deps.endedThreads().map((t) => withTitle(deps, t)),
+    agents: deps.agents?.() ?? [],
+    defaultAgent: deps.defaultAgent?.(),
+    deploy: deps.deploy?.(),
+    deployHistory: deps.deployHistory?.() ?? { queue: [], history: [] },
+    schedules: deps.schedules(),
+    requests: deps.requests(),
+    journal: deps.journal(100),
+    connections: { mcp: await deps.mcp(), mcpLogin: deps.mcpLogin.state(), sources: deps.sources(), jira: { ...(await deps.jira()), login: deps.jiraLogin.state() }, geminiApp: deps.geminiApp?.loginState() },
+  };
+}
+
+type State = Awaited<ReturnType<typeof snapshot>>;
+
+function renderJira(j: State["connections"]["jira"]): string {
+  const a = j.account;
+  const who = a === undefined ? "" : [a.name, a.email === undefined ? undefined : a.name === undefined ? a.email : `(${a.email})`].filter(Boolean).join(" ");
+  const credentials = j.state === "ok" ? (who === "" ? "Credentials present." : `Logged in as ${who}${a?.site ? ` on ${a.site}` : ""}.`) :j.state === "not-logged-in" ? "No credentials." : `Refresh failing: ${j.error}`;
+  const login = j.login;
+  const label = j.state === "not-logged-in" ? "Log in" : "Log in again";
+  const busy = login.state === "waiting-for-browser" || login.state === "choose-site";
+  let progress = "";
+  if (login.state === "waiting-for-browser") progress = `<p>Waiting for the browser.${login.url ? ` If it did not open, <a href="${esc(login.url)}" target="_blank" rel="noreferrer">open the authorize page</a>.` : ""}</p>`;
+  else if (login.state === "choose-site") progress = `<p><label>Site <select data-jira-site>${login.sites.map((x) => `<option value="${esc(x.id)}">${esc(x.url)}</option>`).join("")}</select></label> <button data-act="jira-site">Choose</button></p>`;
+  else if (login.state === "ok") progress = `<p>Logged in to ${esc(login.site)}.</p>`;
+  else if (login.state === "failed") progress = `<p>Login failed: ${esc(login.error)}</p>`;
+  return `<p>${esc(credentials)}</p>${progress}<p><button data-act="jira-login" data-force="${j.state === "not-logged-in" ? "false" : "true"}"${busy ? " disabled" : ""}>${label}</button></p>`;
+}
+
+type AgentRow = State["agents"][number];
+
+/**
+ * A thread page's agent line, read-only: the thread's agent and model, whether the router picked it, and the session's own
+ * settings when they differ (the change waits for a handoff at the next turn).
+ */
+export function renderAgentHeader(thread: { open: boolean; agent?: string; auto?: boolean; session?: { sessionId?: string; agent?: { id: string; model: string } } }, agents: readonly AgentRow[]): string {
+  if (thread.agent === undefined) return "";
+  const def = agents.find((a) => a.id === thread.agent);
+  const model = def && def.model !== thread.agent ? ` · ${esc(def.model)}` : "";
+  const tools = def?.tools ? ` · tools ${esc(def.tools.join(", "))}` : "";
+  const started = thread.session?.sessionId !== undefined ? thread.session.agent : undefined;
+  const pending = started && (started.id !== thread.agent || (def !== undefined && started.model !== def.model)) ? ` <span class="meta">(지금 세션은 ${esc(started.id)} · ${esc(started.model)}, 다음 턴에 handoff 후 전환)</span>` : "";
+  return `<span class="agent" title="${esc(def?.description ?? "")}">agent <b>${esc(thread.agent)}</b>${model}${tools}</span>${pending}`;
+}
+
+/** kind dispatch: a 파견 (delegate_task fork), not a thread of its own; it stays under its parent while the parent shows. */
+type TreeNode = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch"; at: string };
+type TreeRow = { node: TreeNode; depth: number };
+
+/**
+ * Threads as a caller tree: each thread under the thread whose work opened it. live holds every open thread, with an ended
+ * ancestor kept (dimmed) when it has open descendants; ended holds the rest. Roots run most recent first (last activity); children run oldest first, like calls.
+ */
+export function threadForest(open: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; createdAt?: string; lastActivity?: string }[], ended: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string }[], _waiting: ReadonlyMap<string, number> = new Map(), dispatches: readonly Dispatch[] = []): { live: TreeRow[]; ended: TreeRow[] } {
+  const nodes = new Map<string, TreeNode>();
+  for (const t of ended) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), open: false, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.parent === undefined ? {} : { parent: t.parent }), at: t.endedAt });
+  for (const t of open) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), open: true, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.auto ? { auto: true } : {}), ...(t.parent === undefined ? {} : { parent: t.parent }), ...(t.causeType === undefined ? {} : { causeType: t.causeType }), at: t.lastActivity ?? t.createdAt ?? "" });
+  // A dispatch hangs under the thread that sent it; one whose thread is gone from the list is not shown at all.
+  for (const d of dispatches) if (nodes.has(d.threadId) && !nodes.has(d.id)) nodes.set(d.id, { id: d.id, title: d.title, open: d.finishedAt === undefined, origin: { interface: "dispatch" }, parent: d.threadId, causeType: "파견", kind: "dispatch", at: d.startedAt });
+  const children = new Map<string, TreeNode[]>();
+  const roots: TreeNode[] = [];
+  for (const n of nodes.values()) {
+    // A parent outside the known set, or a cycle back to self, makes the node a root.
+    if (n.parent !== undefined && n.parent !== n.id && nodes.has(n.parent)) (children.get(n.parent) ?? children.set(n.parent, []).get(n.parent) as TreeNode[]).push(n);
+    else roots.push(n);
+  }
+  const subtree = (n: TreeNode, seen = new Set<string>()): TreeNode[] => {
+    if (seen.has(n.id)) return [];
+    seen.add(n.id);
+    return [n, ...(children.get(n.id) ?? []).flatMap((c) => subtree(c, seen))];
+  };
+  const hasOpen = (n: TreeNode) => subtree(n).some((x) => x.open);
+  const latest = (n: TreeNode) => subtree(n).reduce((m, x) => (x.at > m ? x.at : m), "");
+  const walk = (n: TreeNode, depth: number, keep: (n: TreeNode) => boolean, out: TreeRow[], seen: Set<string>) => {
+    if (seen.has(n.id) || !keep(n)) return;
+    seen.add(n.id);
+    out.push({ node: n, depth });
+    for (const c of [...(children.get(n.id) ?? [])].sort((a, b) => a.at.localeCompare(b.at))) walk(c, depth + 1, keep, out, seen);
+  };
+  const order = (a: TreeNode, b: TreeNode) => latest(b).localeCompare(latest(a));
+  const live: TreeRow[] = [];
+  const liveSeen = new Set<string>();
+  // A finished dispatch stays under its live parent, like a child thread's finished turn, instead of moving to the ended list.
+  for (const r of roots.filter(hasOpen).sort(order)) walk(r, 0, (n) => hasOpen(n) || n.kind === "dispatch", live, liveSeen);
+  const rest: TreeRow[] = [];
+  const restSeen = new Set(liveSeen);
+  // An ended thread already shown above as an ancestor is not repeated; its ended children root here under their own id.
+  const endedRoots = [...nodes.values()].filter((n) => !restSeen.has(n.id) && !n.open && (n.parent === undefined || !nodes.has(n.parent) || restSeen.has(n.parent)));
+  for (const r of endedRoots.sort((a, b) => latest(b).localeCompare(latest(a)))) walk(r, 0, (n) => !n.open, rest, restSeen);
+  return { live, ended: rest };
+}
+
+const row = (cells: unknown[]) => `<tr>${cells.map((c) => `<td>${esc(c ?? "")}</td>`).join("")}</tr>`;
+const table = (head: string[], rows: string[]) => (rows.length === 0 ? '<p class="empty">None.</p>' : `<table><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${rows.join("")}</table>`);
+
+const kst = (iso: string | undefined) => (iso === undefined ? "" : new Date(iso).toLocaleString("sv-SE", { timeZone: "Asia/Seoul" }));
+const threadLink = (id: string | undefined) => (id === undefined ? '<span class="meta">manual</span>' : `<a href="/threads/${encodeURIComponent(id)}">${esc(id)}</a>`);
+const shortSha = (sha: string | undefined) => (sha === undefined ? "" : `<code title="${esc(sha)}">${esc(sha.slice(0, 8))}</code>`);
+const rawTable = (head: string[], rows: string[][], empty: string) =>
+  rows.length === 0 ? `<p class="empty">${esc(empty)}</p>` : `<table><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${rows.map((cells) => `<tr>${cells.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</table>`;
+
+const QUEUE_LABEL: Record<DeployQueueItem["box"], string> = { inflight: "배포 중", requests: "대기열", pending: "승인 대기" };
+const STATUS_LABEL: Record<DeployRecord["status"], string> = {
+  "awaiting-approval": "승인 대기",
+  queued: "대기열",
+  deploying: "배포 중",
+  succeeded: "성공",
+  failed: "실패",
+  discarded: "폐기",
+  superseded: "대체됨",
+  closed: "닫힘",
+};
+
+/** Where a deploy's result went: the thread link when it named or was routed to one, else the router's other pick. */
+function deliveredCell(r: DeployRecord & { routedTo?: string }): string {
+  if (r.deliveredTo === undefined) return r.status === "succeeded" || r.status === "failed" ? '<span class="meta">전달 대기</span>' : "";
+  const target = r.deliveredTo.startsWith("thread:") ? r.deliveredTo : r.routedTo;
+  if (target?.startsWith("thread:")) {
+    const via = r.deliveredTo.startsWith("thread:") ? "" : ` <span class="meta">(${esc(r.deliveredTo)})</span>`;
+    return `${threadLink(target.slice("thread:".length))}${via}`;
+  }
+  return `${esc(target ?? r.deliveredTo)}${target !== undefined ? ` <span class="meta">(${esc(r.deliveredTo)})</span>` : ""}`;
+}
+
+/** The Deploy section: running versions, what waits now, and the recent deploys with their thread, result and where the result went. */
+export function renderDeploy(deploy: DeployState | undefined, d: { queue: DeployQueueItem[]; history: (DeployRecord & { routedTo?: string })[] }): string {
+  if (deploy === undefined) return "<p>Not running under the supervisor.</p>";
+  const tile = (label: string, value: string) => `<div class="tile"><div class="tile-label">${esc(label)}</div><div class="tile-value">${value}</div></div>`;
+  const last = deploy.lastDeploy;
+  const versions = `<div class="tiles">${tile("Current", shortSha(deploy.current))}${tile("Good", shortSha(deploy.good))}${tile("Previous good", shortSha(deploy.previousGood))}${tile("Last deploy", last ? `<span class="pill ${last.result === "ok" ? "ok" : last.result === "failed" ? "bad" : ""}">${esc(last.result)}</span> ${shortSha(last.sha)}${last.stage ? ` <span class="meta">(${esc(last.stage)})</span>` : ""}<div class="meta">${esc(kst(last.at))}</div>` : '<span class="meta">—</span>')}</div>`;
+  const queue = rawTable(
+    ["State", "Thread", "SHA", "Reason", "Since (KST)", ""],
+    // A layer waiting for approval gets its buttons here too: its request may be gone with its thread, and this is then the only place to answer.
+    d.queue.map((q) => [esc(QUEUE_LABEL[q.box]), threadLink(q.threadId), shortSha(q.sha), esc(q.reason), esc(kst(q.since)), q.box === "pending" ? `<span class="item" data-id="${esc(q.id)}" data-sha="${esc(q.sha.slice(0, 7))}" data-reason="${esc(q.reason)}"><button data-act="deploy-approve">deploy</button> <button data-act="deploy-discard">discard</button></span>` : ""]),
+    "Nothing is waiting to deploy.",
+  );
+  const history = rawTable(
+    ["Requested (KST)", "Thread", "SHA", "Reason", "Result", "Result sent to"],
+    d.history.map((r) => {
+      const failure = r.failure === undefined ? "" : `<details><summary>${esc(r.failure.split("\n")[0]?.slice(0, 80) ?? "")}</summary><pre>${esc(r.failure)}</pre></details>`;
+      const tone = r.status === "succeeded" ? "ok" : r.status === "failed" ? "bad" : r.status === "awaiting-approval" || r.status === "queued" || r.status === "deploying" ? "wait" : "";
+      const result = `<span class="pill ${tone}">${esc(STATUS_LABEL[r.status])}</span>${r.stage ? ` <span class="meta">(${esc(r.stage)})</span>` : ""}${failure}<div class="meta">${esc(kst(r.updatedAt))}</div>`;
+      const sha = `${shortSha(r.sha)}${r.deployedSha ? ` → ${shortSha(r.deployedSha)} <span class="meta">(merged)</span>` : ""}`;
+      return [esc(kst(r.requestedAt)), threadLink(r.threadId), sha, esc(r.reason ?? ""), result, deliveredCell(r)];
+    }),
+    "No deploys recorded yet.",
+  );
+  return `${versions}<h3>Queue</h3>${queue}<h3>History, last 30</h3><div class="scroll-x">${history}</div>`;
+}
+
+function renderStatus(s: State): string {
+  const threadOptions = s.threads.map((t) => `<option value="${esc(t.id)}">${esc(t.title ?? t.id)} (${esc(t.origin.interface)})</option>`).join("");
+  const inbox = s.inbox.length === 0 ? '<p class="empty">Nothing is waiting.</p>' : `<p><button data-act="drop-all">모두 버리기</button></p>` + s.inbox
+    .map((p) => `<div class="item" data-id="${esc(p.event.id)}"><div><b>${esc(p.event.type)}</b> from ${esc(p.event.source)} at ${esc(p.receivedAt)} <code>${esc(brief(p.event).slice(0, 80))}</code></div><details><summary>JSON</summary><pre>${esc(JSON.stringify(p.event, null, 2))}</pre></details>
+<label>Open thread <select>${threadOptions}</select></label> <button data-act="send-thread"${s.threads.length === 0 ? " disabled" : ""}>Send to thread</button> <button data-act="send-new">Send to new thread</button> <button data-act="drop">Drop</button></div>`)
+    .join("");
+  return `<section class="panel-card"><h2>Unspecified inbox</h2><div id="inbox">${inbox}</div></section>
+<section class="panel-card"><h2>Deploy</h2>${renderDeploy(s.deploy, s.deployHistory)}</section>
+<section class="panel-card"><h2>Schedules</h2>${table(["Schedule", "Thread", "Text", "Next (KST)", "Cron"], s.schedules.map((x) => row([x.id, x.threadId, x.text.length > 160 ? `${x.text.slice(0, 160)}…` : x.text, kst(x.next ?? undefined), x.cron])))}</section>`;
+}
+
+function renderSettings(s: State): string {
+  const login = s.connections.mcpLogin;
+  const mcpRows = s.connections.mcp.map((m) => {
+    const waiting = login.state === "waiting-for-browser";
+    const progress = login.state !== "idle" && login.server === m.name ? (login.state === "failed" ? `login failed: ${login.error}` : login.state === "ok" ? "logged in" : "waiting for the browser login") : "";
+    const button = m.auth === undefined ? "" : `<button data-act="mcp-login" data-server="${esc(m.name)}"${waiting ? " disabled" : ""}>${m.auth === "ok" ? "Log in again" : "Log in"}</button> ${esc(progress)}`;
+    return `<tr>${[m.name, m.state, m.lastError ?? ""].map((c) => `<td>${esc(c)}</td>`).join("")}<td>${m.auth === undefined ? "" : `${esc(m.auth)} `}${button}</td></tr>`;
+  });
+  return `<section class="panel-card"><h2>MCP servers</h2>${table(["Server", "State", "Last error", "Login"], mcpRows)}</section>
+<section class="panel-card"><h2>Sources</h2>${table(["Source", "Target", "Last poll (KST)", "Last error"], s.connections.sources.map((x) => row([x.source, x.target, kst(x.lastPollAt ?? undefined), x.lastError])))}</section>
+<section class="panel-card"><h2>Jira login</h2>${renderJira(s.connections.jira)}</section>${s.connections.geminiApp === undefined ? "" : `
+<section class="panel-card"><h2>Gemini App login</h2>${renderGeminiApp(s.connections.geminiApp)}</section>`}`;
+}
+
+function renderGeminiApp(g: { state: string; at?: string; account?: string; url?: string; error?: string }): string {
+  const text: Record<string, string> = {
+    "logged-out": "Not signed in.",
+    waiting: "Waiting for the Google sign-in.",
+    "logged-in": g.account === undefined ? "Signed in." : `Signed in as ${g.account}.`,
+    failed: `Sign-in failed: ${g.error ?? "unknown error"}`,
+  };
+  const at = g.at === undefined ? "" : ` <span class="meta">(${esc(kst(g.at))})</span>`;
+  const waiting = g.state === "waiting" && g.url !== undefined
+    ? `<p><a href="${esc(g.url)}" target="_blank" rel="noopener">Open the Google sign-in</a></p>
+<p class="meta">Signing in on another device? Its browser ends on a page that does not load: paste that address here.</p>
+<p><input data-gemini-app-redirect placeholder="http://localhost:…/?state=…&amp;code=…" size="48"> <button data-act="gemini-app-complete">Finish</button></p>`
+    : "";
+  return `<p>${esc(text[g.state] ?? g.state)}${at}</p>${waiting}<p><label><input type="checkbox" data-gemini-app-terms> also accept the native Gemini terms</label> <button data-act="gemini-app-login">${g.state === "logged-in" ? "Sign in again" : "Sign in"}</button></p>`;
+}
+
+function renderJournal(s: State): string {
+  return `<section class="panel-card"><h2>Journal, last 100</h2><div class="scroll-x">${table(["Record"], s.journal.map((r) => row([JSON.stringify(r)])))}</div></section>`;
+}
+
+const textOf = (payload: unknown): string | undefined =>
+  typeof payload === "object" && payload !== null && "text" in payload && typeof payload.text === "string" ? payload.text : undefined;
+
+type UiEntry = { afterEventId?: string; message: unknown };
+type Surface = { id: string; anchor?: string; components: Map<string, unknown>; dataModel: unknown };
+
+const pointer = (path: string | undefined): string[] =>
+  path === undefined || path === "" || path === "/" ? [] : path.replace(/^\//, "").split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+
+const setAt = (root: unknown, path: string[], value: unknown): unknown => {
+  if (path.length === 0) return value === null ? {} : value;
+  const key = path[0] as string;
+  const container: Record<string, unknown> | unknown[] = typeof root === "object" && root !== null ? (Array.isArray(root) ? [...root] : { ...root }) : {};
+  const rest = path.slice(1);
+  if (Array.isArray(container)) {
+    const index = key === "-" ? container.length : Number(key);
+    if (!Number.isInteger(index) || index < 0) return container;
+    if (rest.length === 0 && value === null) container.splice(index, 1);
+    else container[index] = setAt(container[index], rest, value);
+    return container;
+  }
+  if (rest.length === 0 && value === null) delete container[key];
+  else container[key] = setAt(container[key], rest, value);
+  return container;
+};
+
+/** Folds a thread's A2UI messages per surface: createSurface opens, updateComponents replaces by id, updateDataModel sets at a JSON Pointer (null removes), deleteSurface drops. */
+export function foldSurfaces(ui: UiEntry[]): Surface[] {
+  const surfaces = new Map<string, Surface>();
+  for (const { afterEventId, message } of ui) {
+    if (typeof message !== "object" || message === null) continue;
+    const record = message as Record<string, unknown>;
+    const body = (key: string) => (typeof record[key] === "object" && record[key] !== null ? (record[key] as Record<string, unknown>) : undefined);
+    const create = body("createSurface");
+    const update = body("updateComponents");
+    const data = body("updateDataModel");
+    const del = body("deleteSurface");
+    const components = (list: unknown, into: Map<string, unknown>) => {
+      if (!Array.isArray(list)) return;
+      for (const c of list) if (typeof c === "object" && c !== null && typeof (c as { id?: unknown }).id === "string") into.set((c as { id: string }).id, c);
+    };
+    if (create && typeof create["surfaceId"] === "string") {
+      const surface: Surface = { id: create["surfaceId"], components: new Map(), dataModel: create["dataModel"] ?? {} };
+      if (afterEventId !== undefined) surface.anchor = afterEventId;
+      components(create["components"], surface.components);
+      surfaces.delete(surface.id);
+      surfaces.set(surface.id, surface);
+    } else if (update && typeof update["surfaceId"] === "string") {
+      const surface = surfaces.get(update["surfaceId"]);
+      if (surface) components(update["components"], surface.components);
+    } else if (data && typeof data["surfaceId"] === "string") {
+      const surface = surfaces.get(data["surfaceId"]);
+      if (surface) surface.dataModel = setAt(surface.dataModel, pointer(typeof data["path"] === "string" ? data["path"] : undefined), data["value"]);
+    } else if (del && typeof del["surfaceId"] === "string") {
+      surfaces.delete(del["surfaceId"]);
+    }
+  }
+  return [...surfaces.values()];
+}
+
+const surfaceHtml = (s: Surface, extraClass = ""): string => `<div class="surface${extraClass}" data-surface="${esc(s.id)}" data-json="${esc(JSON.stringify({ components: [...s.components.values()], dataModel: s.dataModel }))}"></div>`;
+
+/** A long absolute path keeps its last three segments, so a call's card stays one line. */
+const shortPath = (s: string): string => (s.startsWith("/") && s.length > 48 && !s.includes("\n") ? `…/${s.split("/").slice(-3).join("/")}` : s);
+/** One tool input as key/value lines: strings as they are (clipped), anything else as JSON; at most six keys. */
+export function callFields(input: unknown): { k: string; v: string }[] {
+  const clip = (s: string) => (s.length > 360 ? `${s.slice(0, 360)}…` : s);
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return [{ k: "input", v: clip(JSON.stringify(input) ?? "") }];
+  const entries = Object.entries(input as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== "");
+  const fields = entries.slice(0, 6).map(([k, v]) => ({ k, v: clip(typeof v === "string" ? shortPath(v) : JSON.stringify(v) ?? "") }));
+  if (entries.length > 6) fields.push({ k: "…", v: `${entries.length - 6} more` });
+  return fields.length > 0 ? fields : [{ k: "input", v: "(none)" }];
+}
+
+/** What a tool call is for, in words: an icon, a sentence saying what it does, the thing it acts on, and a short preview of what it carries. */
+export interface CallView { icon: string; title: string; target?: string; preview?: string }
+
+const lines = (s: string, n: number, w = 220): string => {
+  const all = s.split("\n");
+  const head = all.slice(0, n).join("\n");
+  return (head.length > w ? `${head.slice(0, w)}…` : head) + (all.length > n && head.length <= w ? "\n…" : "");
+};
+const TARGET_KEYS = ["file_path", "path", "url", "key", "repo", "query", "pattern", "label", "name", "id", "command"];
+
+/** One tool call described by its purpose: dedicated wording for the tools rhobot uses most, a readable fallback for the rest. */
+export function describeCall(name: string, input: unknown): CallView {
+  const o = (typeof input === "object" && input !== null && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
+  const s = (k: string): string | undefined => (typeof o[k] === "string" && (o[k] as string) !== "" ? (o[k] as string) : undefined);
+  const p = (k: string) => (s(k) === undefined ? undefined : shortPath(s(k)!));
+  const tool = shortTool(name);
+  switch (tool) {
+    case "Read": return { icon: "📖", title: "파일 읽기", target: p("file_path"), preview: o["offset"] !== undefined ? `${o["offset"]}행부터${o["limit"] !== undefined ? ` ${o["limit"]}줄` : ""}` : undefined };
+    case "Edit": return { icon: "✏️", title: o["replace_all"] ? "파일 고치기 (전부 바꾸기)" : "파일 고치기", target: p("file_path"), preview: s("new_string") === undefined ? undefined : `- ${lines(s("old_string") ?? "", 2, 120).replace(/\n/g, "\n- ")}\n+ ${lines(s("new_string")!, 3, 160).replace(/\n/g, "\n+ ")}` };
+    case "Write": return { icon: "📝", title: "파일 쓰기", target: p("file_path"), preview: s("content") && lines(s("content")!, 3) };
+    case "Glob": return { icon: "🗂️", title: "파일 찾기", target: s("pattern"), preview: p("path") };
+    case "Grep": return { icon: "🔎", title: "코드 검색", target: s("pattern"), preview: [p("path"), s("glob")].filter(Boolean).join(" · ") || undefined };
+    case "Bash": return { icon: "⌨️", title: s("description") ?? "셸 명령", target: undefined, preview: s("command") && lines(s("command")!, 3) };
+    case "WebSearch": case "web_search_preview": case "parallel-search__web_search_preview": return { icon: "🌐", title: "웹 검색", target: s("query") ?? s("objective"), preview: Array.isArray(o["search_queries"]) ? (o["search_queries"] as unknown[]).join(" · ") : undefined };
+    case "WebFetch": case "web_fetch": case "parallel-search__web_fetch": return { icon: "🌐", title: "웹 페이지 읽기", target: s("url") ?? (Array.isArray(o["urls"]) ? (o["urls"] as unknown[]).join(" ") : undefined), preview: s("prompt") ?? s("objective") };
+    case "send_file": return { icon: "📎", title: "파일 보내기", target: p("path") ?? s("file_name"), preview: s("caption") };
+    case "react": return { icon: s("emoji") ?? "👍", title: "메시지에 반응" };
+    case "progress": return { icon: "⏳", title: "진행 상황 표시", preview: s("text") && lines(s("text")!, 4) };
+    case "show_ui": return { icon: "🧩", title: "UI 띄우기" };
+    case "request_input": return { icon: "❓", title: "질문하기", preview: s("question") };
+    case "request_decision": return { icon: "🗳️", title: "고르게 하기", preview: [s("question"), Array.isArray(o["options"]) ? (o["options"] as unknown[]).map((x) => `· ${String(x)}`).join("\n") : ""].filter(Boolean).join("\n") };
+    case "schedule": return { icon: "⏰", title: "알림 예약", target: s("at") ?? (s("in") ? `${s("in")} 뒤` : s("cron")), preview: s("text") };
+    case "memory_search": return { icon: "🧠", title: "기억 찾기", target: s("query") };
+    case "memory_read": return { icon: "🧠", title: "기억 읽기", target: s("path") };
+    case "memory_write": return { icon: "💾", title: "기억 남기기", target: s("path"), preview: s("description") ?? s("title") };
+    case "memory_block_append": case "memory_block_replace": case "memory_block_rethink": return { icon: "📌", title: "상시 기억 고치기", target: s("label"), preview: lines(s("content") ?? s("new_content") ?? s("new_value") ?? "", 3) || undefined };
+    case "recall": {
+      const src = s("source");
+      if (src === "threads") return { icon: "🧵", title: "스레드 목록 보기" };
+      if (src === "log") return { icon: "📜", title: "로그 보기", target: s("query") };
+      if (src === "memory") return { icon: "🧠", title: s("path") ? "기억 읽기" : "기억 찾기", target: s("path") ?? s("query") };
+      return { icon: "🕰️", title: "지난 대화 찾기", target: s("query") ?? s("around"), preview: o["all_threads"] ? "모든 스레드" : undefined };
+    }
+    case "skill_read": return { icon: "📚", title: "절차 읽기", target: s("name") };
+    case "skill_write": case "skill_patch": return { icon: "📚", title: "절차 고치기", target: s("name"), preview: s("description") ?? s("evidence") };
+    case "agenda_add": return { icon: "🗒️", title: "할 일 남기기", target: s("what"), preview: s("why") };
+    case "agenda_assess": case "agenda_close": return { icon: "🗒️", title: "할 일 판정", target: s("verdict") ?? s("status"), preview: s("note") };
+    case "self_check": return { icon: "🧪", title: "타입·검사 돌리기" };
+    case "self_deploy": return { icon: "🚀", title: "배포 올리기", target: s("message") };
+    case "git": return { icon: "🌿", title: `git ${s("command") ?? ""}`.trim(), preview: Array.isArray(o["args"]) ? (o["args"] as unknown[]).join(" ") : undefined };
+    case "lsp": return { icon: "🧭", title: "코드 탐색", target: [s("action"), s("symbol")].filter(Boolean).join(" "), preview: p("path") };
+    case "log_tail": return { icon: "📜", title: "로그 보기", target: s("query") };
+    // Browser steps read as a verb and its object; what came back shows under the step (see toolCallsSurface).
+    case "browser_open": case "browser_navigate": return { icon: "🧭", title: "열기", target: s("url") };
+    case "browser_screenshot": return { icon: "📸", title: "사진 촬영하기" };
+    // The code itself is noise to the reader: the call's purpose is its object (the code stays in the input modal).
+    case "browser_eval": return { icon: "🧮", title: "검사하기", target: s("purpose") ?? "페이지" };
+    case "browser_click": return { icon: "👆", title: "누르기", target: s("target") };
+    case "browser_fill": return { icon: "⌨️", title: "입력하기", target: s("target"), preview: s("text") };
+    case "browser_snapshot": return { icon: "🌳", title: "구조 읽기" };
+    case "browser_text": return { icon: "📄", title: "글 읽기" };
+    case "browser_console": return { icon: "🪲", title: "콘솔 보기" };
+    case "browser_view": return { icon: "📐", title: "화면 바꾸기", target: [o["width"] !== undefined ? `${o["width"]}×${o["height"] ?? ""}` : undefined, s("color_scheme")].filter(Boolean).join(" · ") || undefined };
+    case "browser_close": return { icon: "✖️", title: "탭 닫기" };
+    case "jira_search": return { icon: "🎫", title: "Jira 검색", target: s("jql") };
+    case "jira_info": case "jira_show": case "jira_comments": return { icon: "🎫", title: "Jira 카드 읽기", target: s("key") };
+    case "jira_comment_add": return { icon: "💬", title: "Jira 댓글 달기", target: s("key"), preview: s("text") && lines(s("text")!, 3) };
+    case "jira_move": return { icon: "🎫", title: "Jira 상태 옮기기", target: [s("key"), s("target")].filter(Boolean).join(" → ") };
+    case "github_read": case "github_tree": case "github_search": return { icon: "🐙", title: tool === "github_search" ? "GitHub 검색" : "GitHub 읽기", target: [s("repo"), s("path") ?? s("query") ?? s("prefix")].filter(Boolean).join(" · ") };
+    case "code_task": return { icon: "🛠️", title: "코딩 맡기기", target: s("title"), preview: s("repo") };
+    case "code_review": return { icon: "🔬", title: "코드 리뷰 맡기기", target: s("repo") ? `${s("repo")}#${o["pr"] ?? ""}` : s("id") };
+    case "delegate_task": return { icon: "🚩", title: "파견", target: s("title") };
+    case "handoff": return { icon: "🔁", title: "새 세션으로 넘기기" };
+    case "exit": return { icon: "🚪", title: "스레드 끝내기" };
+  }
+  // Fallback: the tool's name in words and the first argument that names what it acts on.
+  const key = TARGET_KEYS.find((k) => s(k) !== undefined);
+  return { icon: "🔧", title: tool.replace(/[_-]+/g, " "), target: key === undefined ? undefined : shortPath(s(key)!) };
+}
+
+/** Tools that work together on one thing (a page, the code, memory...): consecutive calls of one family read as one task. */
+const FAMILIES: { test: (tool: string) => boolean; icon: string; title: string }[] = [
+  { test: (t) => t.startsWith("browser_"), icon: "🧭", title: "브라우저로 살펴보기" },
+  { test: (t) => ["Read", "Edit", "Write", "Glob", "Grep", "lsp", "git", "Bash", "self_check", "NotebookEdit"].includes(t), icon: "🧑‍💻", title: "코드 작업" },
+  { test: (t) => /^(WebSearch|WebFetch|(parallel-search__)?web_(search_preview|fetch))$/.test(t), icon: "🌐", title: "웹 조사" },
+  { test: (t) => t.startsWith("memory_") || t === "recall" || t.startsWith("skill_"), icon: "🧠", title: "기억 다루기" },
+  { test: (t) => t.startsWith("jira_"), icon: "🎫", title: "Jira 작업" },
+  { test: (t) => t.startsWith("github_"), icon: "🐙", title: "GitHub 읽기" },
+  { test: (t) => t.startsWith("agenda_"), icon: "🗒️", title: "할 일 정리" },
+  { test: (t) => t.startsWith("code_"), icon: "🛠️", title: "코딩 에이전트" },
+];
+const familyOf = (name: string): number => {
+  const tool = shortTool(name);
+  const i = FAMILIES.findIndex((f) => f.test(tool));
+  return i === -1 ? -1 : i;
+};
+
+/** Consecutive calls grouped into tasks: calls of one family (or repeats of one tool outside any family) stay together. */
+export function groupCalls<T extends { name: string }>(calls: T[]): T[][] {
+  const groups: T[][] = [];
+  const key = (c: T) => (familyOf(c.name) === -1 ? `tool:${shortTool(c.name)}` : `family:${familyOf(c.name)}`);
+  for (const c of calls) {
+    const last = groups[groups.length - 1];
+    if (last !== undefined && key(last[0]!) === key(c)) last.push(c);
+    else groups.push([c]);
+  }
+  return groups;
+}
+
+/** A tool call of a turn and, once it came back, its result (text cut short, the first image as a data URL). */
+export interface ToolCall { name: string; input: unknown; result?: { text?: string; image?: string; error?: true } }
+
+/**
+ * What a step's result adds under it: for the browser, whose results are the point (a page's title, a measurement, a
+ * picture), one short line and the screenshot as a thumbnail; an error shows for any tool. Other tools' results are
+ * acknowledgements or long bodies the agent reads, not the reader.
+ */
+export function resultView(call: ToolCall): { result?: string; shot?: string; mark?: string; tone?: "add" | "remove" } {
+  const r = call.result;
+  if (r === undefined) return {};
+  const line = (t: string) => { const one = t.replace(/\s+/g, " ").trim(); return one.length > 160 ? `${one.slice(0, 160)}…` : one; };
+  if (r.error) return { result: `⚠ ${line(r.text ?? "실패")}` };
+  if (!shortTool(call.name).startsWith("browser_")) return {};
+  // A page check is read for its verdict, not its output: matched or not against the expected value, else nothing.
+  if (shortTool(call.name) === "browser_eval") {
+    const m = /^matched: (true|false)/.exec(r.text ?? "");
+    // Just a mark right after the purpose, no words.
+    return m === null ? {} : m[1] === "true" ? { mark: "✓", tone: "add" } : { mark: "✗", tone: "remove" };
+  }
+  const shot = r.image;
+  let text = r.text;
+  if (text !== undefined) {
+    try {
+      const v = JSON.parse(text) as unknown;
+      const title = typeof v === "object" && v !== null && typeof (v as { title?: unknown }).title === "string" ? (v as { title: string }).title : undefined;
+      text = title ?? (typeof v === "string" ? v : JSON.stringify(v));
+    } catch { /* plain text */ }
+  }
+  // A screenshot's text is only where the image was saved: the picture says it.
+  return { ...(text === undefined || text === "" || shot !== undefined ? {} : { result: `→ ${line(text)}` }), ...(shot === undefined ? {} : { shot }) };
+}
+
+/**
+ * A turn's tool calls as message-like A2UI cards on the agent's side, one card per task: related tools called in a row
+ * (open a page, measure it, screenshot it) are one card that names the task and lists its steps, each step saying what
+ * it is for (icon, sentence, target, short preview, full input behind a small modal). When the turn switches between
+ * tasks, the cards stack side by side.
+ */
+export function toolCallsSurface(eventId: string, calls: ToolCall[]): string {
+  const cards = groupCalls(calls).map((group, g) => {
+    if (familyOf(group[0]!.name) === CODE_FAMILY) return codeSurface(`call:${eventId}:${g}`, group);
+    const family = FAMILIES[familyOf(group[0]!.name)];
+    const steps = group.map((c) => ({ ...describeCall(c.name, c.input), ...resultView(c), tool: shortTool(c.name), fields: callFields(c.input) }));
+    const single = steps.length === 1;
+    // A step is "verb object": the verb opens the full input, what came back sits small underneath (text, a thumbnail).
+    const components = [
+      { id: "root", component: "Column", children: single ? ["steps"] : ["head", "steps"] },
+      { id: "head", component: "Row", align: "center", children: ["hicon", "htitle", "hcount"] },
+      { id: "hicon", component: "Icon", name: family?.icon ?? steps[0]!.icon },
+      { id: "htitle", component: "Text", text: { "@path": "/title" } },
+      { id: "hcount", component: "Text", variant: "caption", text: { "@path": "/count" } },
+      { id: "steps", component: "List", children: { path: "/steps", componentId: "step" } },
+      { id: "step", component: "Column", children: ["shead", "preview", "result", "shot"] },
+      { id: "shead", component: "Row", align: "center", children: ["icon", "raw", "target", "mark"] },
+      { id: "icon", component: "Icon", name: { "@path": "icon" } },
+      { id: "title", component: "Text", text: { "@path": "title" } },
+      { id: "target", component: "Text", variant: "caption", text: { "@path": "target" } },
+      { id: "mark", component: "Text", text: { "@path": "mark" }, tone: { "@path": "tone" } },
+      { id: "preview", component: "Text", variant: "caption", text: { "@path": "preview" } },
+      { id: "result", component: "Text", variant: "caption", text: { "@path": "result" } },
+      { id: "shot", component: "Image", url: { "@path": "shot" } },
+      { id: "raw", component: "Modal", trigger: "rawButton", content: "fields" },
+      { id: "rawButton", component: "Button", variant: "borderless", child: "title" },
+      { id: "fields", component: "List", children: { path: "fields", componentId: "field" } },
+      { id: "field", component: "Row", align: "start", children: ["fk", "fv"] },
+      { id: "fk", component: "Text", variant: "caption", text: { "@path": "k" } },
+      { id: "fv", component: "Text", text: { "@path": "v" } },
+    ];
+    const dataModel = { title: family?.title ?? steps[0]!.title, count: `${steps.length}단계`, steps };
+    return surfaceHtml({ id: `call:${eventId}:${g}`, components: new Map<string, unknown>(components.map((x): [string, unknown] => [x.id, x])), dataModel }, single ? " call" : " call group");
+  });
+  return `<div class="calls">${cards.join("")}</div>`;
+}
+
+const CODE_FAMILY = 1;
+type Tone = "add" | "change" | "remove";
+/** What an Edit or Write does to a file: lines added and removed, and whether it adds, removes or changes. */
+export function editKind(tool: string, input: Record<string, unknown>): { tone: Tone; plus: number; minus: number } {
+  const count = (v: unknown) => (typeof v === "string" && v !== "" ? v.split("\n").length : 0);
+  if (tool === "Write") return { tone: "add", plus: count(input["content"]), minus: 0 };
+  const plus = count(input["new_string"]);
+  const minus = count(input["old_string"]);
+  return { tone: minus === 0 ? "add" : plus === 0 ? "remove" : "change", plus, minus };
+}
+/** A search's intent in words: what it is looking for, not the raw regex. */
+const searchIntent = (tool: string, o: Record<string, unknown>): string => {
+  const pattern = typeof o["pattern"] === "string" ? (o["pattern"] as string) : "";
+  if (tool === "Glob") return pattern;
+  const words = pattern.split("|").map((w) => w.replace(/\\[sbwd][*+?]?|[\\^$()[\]{}]/g, "").replace(/\.\*/g, "…").trim()).filter(Boolean);
+  return words.length === 0 ? pattern : words.join(", ");
+};
+
+const EXPLORE_SHOWN = 5;
+/**
+ * A run of code tools that only looks (searches, reads, navigation) as "파악하는 중": one line per search ("찾기 a, b"),
+ * reads in a row folded into one line ("읽기 a.ts, b.ts"), only the latest lines shown; each verb opens the raw input.
+ */
+export function exploreSteps(group: { name: string; input: unknown }[]): { icon: string; title: string; target: string; chips: { name: string }[]; fields: { k: string; v: string }[] }[] {
+  const obj = (v: unknown) => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+  const steps: { icon: string; title: string; target: string; fields: { k: string; v: string }[]; reads?: string[] }[] = [];
+  for (const c of group) {
+    const tool = shortTool(c.name);
+    const o = obj(c.input);
+    if (tool === "Read" && typeof o["file_path"] === "string") {
+      const path = o["file_path"] as string;
+      const last = steps[steps.length - 1];
+      if (last?.reads !== undefined) { if (!last.reads.includes(path)) last.reads.push(path); }
+      else steps.push({ icon: "📖", title: "읽기", target: "", fields: [], reads: [path] });
+    } else if ((tool === "Grep" || tool === "Glob") && typeof o["pattern"] === "string") {
+      steps.push({ icon: "🔎", title: "찾기", target: searchIntent(tool, o), fields: callFields(c.input) });
+    } else {
+      const v = describeCall(c.name, c.input);
+      steps.push({ icon: v.icon, title: v.title, target: v.target ?? "", fields: callFields(c.input) });
+    }
+  }
+  // Reads in a row are file chips, one per file (the full paths behind the verb).
+  return steps.map(({ reads, ...s }) => reads === undefined ? { ...s, chips: [] } : { ...s, chips: reads.map((p) => ({ name: p.slice(p.lastIndexOf("/") + 1) })), fields: reads.map((p) => ({ k: "파일", v: shortPath(p) })) });
+}
+
+function exploreSurface(id: string, group: { name: string; input: unknown }[]): string {
+  const all = exploreSteps(group);
+  const hidden = Math.max(0, all.length - EXPLORE_SHOWN);
+  const components = [
+    { id: "root", component: "Column", children: ["head", "steps"] },
+    { id: "head", component: "Row", align: "center", children: ["hicon", "htitle", "hcount"] },
+    { id: "hicon", component: "Icon", name: "🧑‍💻" },
+    { id: "htitle", component: "Text", text: "파악하는 중" },
+    { id: "hcount", component: "Text", variant: "caption", text: hidden > 0 ? `${group.length}단계 · 앞 ${hidden}줄 접음` : `${group.length}단계` },
+    { id: "steps", component: "List", children: { path: "/steps", componentId: "step" } },
+    { id: "step", component: "Row", align: "center", children: ["icon", "raw", "target", "chips"] },
+    { id: "chips", component: "List", direction: "horizontal", children: { path: "chips", componentId: "chip" } },
+    { id: "chip", component: "Text", variant: "caption", text: { "@path": "name" } },
+    { id: "icon", component: "Icon", name: { "@path": "icon" } },
+    { id: "title", component: "Text", text: { "@path": "title" } },
+    { id: "target", component: "Text", variant: "caption", text: { "@path": "target" } },
+    { id: "raw", component: "Modal", trigger: "rawButton", content: "fields" },
+    { id: "rawButton", component: "Button", variant: "borderless", child: "title" },
+    { id: "fields", component: "List", children: { path: "fields", componentId: "field" } },
+    { id: "field", component: "Row", align: "start", children: ["fk", "fv"] },
+    { id: "fk", component: "Text", variant: "caption", text: { "@path": "k" } },
+    { id: "fv", component: "Text", text: { "@path": "v" } },
+  ];
+  return surfaceHtml({ id, components: new Map<string, unknown>(components.map((x): [string, unknown] => [x.id, x])), dataModel: { steps: all.slice(hidden) } }, " call group explore");
+}
+
+/**
+ * A run of code tools as one card shaped like the work: the searches say what they look for, the files touched form a
+ * tree by directory (a read file wears an eye, an edited one is colored by what the edit did: green added, amber changed,
+ * red removed, with its +/- lines), and the other commands (git, shell, checks) follow as steps. Each file opens its
+ * edits in a modal.
+ */
+function codeSurface(id: string, group: { name: string; input: unknown }[]): string {
+  if (!group.some((c) => ["Edit", "Write", "NotebookEdit"].includes(shortTool(c.name)))) return exploreSurface(id, group);
+  const obj =(v: unknown) => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+  const searches: { icon: string; title: string; target: string; tool: string; fields: { k: string; v: string }[] }[] = [];
+  const files = new Map<string, { read: boolean; plus: number; minus: number; tones: Set<Tone>; edits: { k: string; v: string }[] }>();
+  const others: { icon: string; title: string; target: string; preview: string; tool: string; fields: { k: string; v: string }[] }[] = [];
+  for (const c of group) {
+    const tool = shortTool(c.name);
+    const o = obj(c.input);
+    const path = typeof o["file_path"] === "string" ? (o["file_path"] as string) : undefined;
+    if ((tool === "Grep" || tool === "Glob") && typeof o["pattern"] === "string") {
+      const scope = [typeof o["path"] === "string" ? shortPath(o["path"] as string) : undefined, typeof o["glob"] === "string" ? o["glob"] : undefined].filter(Boolean).join(" · ");
+      searches.push({ icon: "🔎", title: "찾기", target: searchIntent(tool, o), tool, fields: [...callFields(c.input), ...(scope === "" ? [] : [{ k: "범위", v: scope }])] });
+    } else if (path !== undefined && (tool === "Read" || tool === "Edit" || tool === "Write")) {
+      const f = files.get(path) ?? { read: false, plus: 0, minus: 0, tones: new Set<Tone>(), edits: [] };
+      files.set(path, f);
+      if (tool === "Read") { f.read = true; continue; }
+      const k = editKind(tool, o);
+      f.plus += k.plus; f.minus += k.minus; f.tones.add(k.tone);
+      f.edits.push({ k: tool === "Write" ? "쓰기" : k.tone === "add" ? "추가" : k.tone === "remove" ? "삭제" : "수정", v: describeCall(c.name, c.input).preview ?? "" });
+    } else {
+      const v = describeCall(c.name, c.input);
+      others.push({ icon: v.icon, title: v.title, target: v.target ?? "", preview: v.preview ?? "", tool, fields: callFields(c.input) });
+    }
+  }
+  // The tree: files grouped by directory, the directories shown relative to the deepest folder they all share.
+  const paths = [...files.keys()];
+  const dirOf = (p: string) => p.slice(0, p.lastIndexOf("/") + 1);
+  let common = paths.length === 0 ? "" : dirOf(paths[0]!);
+  for (const p of paths) while (common !== "" && !p.startsWith(common)) common = common.slice(0, common.slice(0, -1).lastIndexOf("/") + 1);
+  const rootName = common.split("/").filter(Boolean).pop() ?? "";
+  const dirs = new Map<string, typeof paths>();
+  for (const p of paths.sort()) {
+    const rel = dirOf(p).slice(common.length);
+    dirs.set(rel, [...(dirs.get(rel) ?? []), p]);
+  }
+  const tree = [...dirs].map(([rel, ps]) => ({
+    dir: `📁 ${rel === "" ? `${rootName}/` : rel}`,
+    files: ps.map((p) => {
+      const f = files.get(p)!;
+      const tone = f.tones.size === 0 ? "" : f.tones.size === 1 ? [...f.tones][0]! : "change";
+      const stat = f.tones.size === 0 ? "" : `+${f.plus} −${f.minus}`;
+      return { name: p.slice(p.lastIndexOf("/") + 1), eye: f.read ? "👁" : "", stat, tone, path: p, edits: f.edits.length > 0 ? f.edits : [{ k: "읽기", v: shortPath(p) }] };
+    }),
+  }));
+  const count = group.length;
+  const children = ["head", ...(searches.length > 0 ? ["searches"] : []), ...(tree.length > 0 ? ["tree"] : []), ...(others.length > 0 ? ["others"] : [])];
+  const components = [
+    { id: "root", component: "Column", children },
+    { id: "head", component: "Row", align: "center", children: ["hicon", "htitle", "hcount"] },
+    { id: "hicon", component: "Icon", name: "🧑‍💻" },
+    { id: "htitle", component: "Text", text: "코드 작업" },
+    { id: "hcount", component: "Text", variant: "caption", text: `${count}단계` },
+    { id: "searches", component: "List", children: { path: "/searches", componentId: "step" } },
+    { id: "others", component: "List", children: { path: "/others", componentId: "step" } },
+    { id: "step", component: "Column", children: ["shead", "preview"] },
+    // "verb object" like the other cards: the verb opens the raw input, no tool name on the right.
+    { id: "shead", component: "Row", align: "center", children: ["icon", "raw", "target"] },
+    { id: "icon", component: "Icon", name: { "@path": "icon" } },
+    { id: "title", component: "Text", text: { "@path": "title" } },
+    { id: "target", component: "Text", variant: "caption", text: { "@path": "target" } },
+    { id: "preview", component: "Text", variant: "caption", text: { "@path": "preview" } },
+    { id: "raw", component: "Modal", trigger: "rawButton", content: "fields" },
+    { id: "rawButton", component: "Button", variant: "borderless", child: "title" },
+    { id: "fields", component: "List", children: { path: "fields", componentId: "field" } },
+    { id: "field", component: "Row", align: "start", children: ["fk", "fv"] },
+    { id: "fk", component: "Text", variant: "caption", text: { "@path": "k" } },
+    { id: "fv", component: "Text", text: { "@path": "v" } },
+    { id: "tree", component: "List", children: { path: "/tree", componentId: "dir" } },
+    { id: "dir", component: "Column", children: ["dname", "dfiles"] },
+    { id: "dname", component: "Text", variant: "caption", text: { "@path": "dir" } },
+    { id: "dfiles", component: "List", children: { path: "files", componentId: "file" } },
+    { id: "file", component: "Row", align: "center", children: ["fname", "feye", "fstat", "fraw"] },
+    { id: "fname", component: "Text", text: { "@path": "name" }, tone: { "@path": "tone" } },
+    { id: "feye", component: "Text", variant: "caption", text: { "@path": "eye" } },
+    { id: "fstat", component: "Text", variant: "caption", text: { "@path": "stat" }, tone: { "@path": "tone" } },
+    { id: "fraw", component: "Modal", trigger: "fbutton", content: "fedits" },
+    { id: "fbutton", component: "Button", variant: "borderless", child: "flabel" },
+    { id: "flabel", component: "Text", variant: "caption", text: "⋯" },
+    { id: "fedits", component: "Column", children: ["fpath", "fedlist"] },
+    { id: "fpath", component: "Text", variant: "caption", text: { "@path": "path" } },
+    { id: "fedlist", component: "List", children: { path: "edits", componentId: "field" } },
+  ];
+  // Searches in a row: only the latest few, like the explore card; the head says how many were folded.
+  const folded = Math.max(0, searches.length - EXPLORE_SHOWN);
+  if (folded > 0) (components.find((x) => x.id === "hcount") as { text: string }).text = `${count}단계 · 찾기 ${folded}줄 접음`;
+  const dataModel = { searches: searches.slice(folded).map((s) => ({ ...s, preview: "" })), tree, others };
+  return surfaceHtml({ id, components: new Map<string, unknown>(components.map((x): [string, unknown] => [x.id, x])), dataModel }, " call group code");
+}
+
+
+const TITLE_KEYS = ["title", "summary", "what", "name", "message", "reason"];
+const LINK_KEYS = ["link", "html_url", "url"];
+/** An event without text (rss.item, deploy result, schedule, code.done...) as an A2UI surface: its title as a heading, the other fields as key/value lines, a button opening its link, the raw JSON in a modal. */
+export function eventSurface(event: Event): string {
+  const payload = (typeof event.payload === "object" && event.payload !== null && !Array.isArray(event.payload) ? event.payload : { value: event.payload }) as Record<string, unknown>;
+  const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+  const titleKey = TITLE_KEYS.find((k) => typeof payload[k] === "string" && (payload[k] as string).trim() !== "");
+  const linkKey = LINK_KEYS.find((k) => typeof payload[k] === "string" && /^https?:\/\//.test(payload[k] as string));
+  const entries = Object.entries(payload).filter(([k, v]) => k !== titleKey && k !== linkKey && v !== undefined && v !== null && v !== "");
+  const fields = entries.slice(0, 8).map(([k, v]) => ({ k, v: clip(typeof v === "string" ? v : JSON.stringify(v) ?? "", 240) }));
+  if (entries.length > 8) fields.push({ k: "…", v: `${entries.length - 8} more` });
+  const actions = [...(linkKey ? ["open"] : []), "raw"];
+  const components = [
+    { id: "root", component: "Column", children: [...(titleKey ? ["head"] : []), ...(fields.length > 0 ? ["fields"] : []), "actions"] },
+    { id: "head", component: "Text", variant: "h5", text: { "@path": "/title" } },
+    { id: "fields", component: "List", children: { path: "/fields", componentId: "field" } },
+    { id: "field", component: "Row", align: "start", children: ["fk", "fv"] },
+    { id: "fk", component: "Text", variant: "caption", text: { "@path": "k" } },
+    { id: "fv", component: "Text", text: { "@path": "v" } },
+    { id: "actions", component: "Row", align: "center", children: actions },
+    { id: "open", component: "Button", child: "openLabel", action: { functionCall: { call: "openUrl", args: { url: { "@path": "/link" } } } } },
+    { id: "openLabel", component: "Text", text: "열기 ↗" },
+    { id: "raw", component: "Modal", trigger: "rawButton", content: "rawText" },
+    { id: "rawButton", component: "Button", variant: "borderless", child: "rawLabel" },
+    { id: "rawLabel", component: "Text", variant: "caption", text: "JSON" },
+    { id: "rawText", component: "Text", variant: "caption", text: { "@path": "/raw" } },
+  ];
+  const dataModel = { title: titleKey ? payload[titleKey] : undefined, link: linkKey ? payload[linkKey] : undefined, fields, raw: clip(JSON.stringify(event.payload, null, 2) ?? "", 20_000) };
+  return surfaceHtml({ id: `event:${event.id}`, components: new Map<string, unknown>(components.map((c): [string, unknown] => [c.id, c])), dataModel }, " event");
+}
+
+/** Incoming events the user wrote; any other incoming event (deploy result, schedule, watched source) shows as a system line, not as the user's bubble. */
+const USER_TYPES = new Set(["webchat.message", "telegram.message", "user.input", "user.decision", "ui.action"]);
+/** Tools that only carry the conversation itself (the message is already in the log): not listed among a turn's tool calls. */
+const HIDDEN_TOOLS = new Set(["start_message", "send_message", "react"]);
+
+/**
+ * A reaction the thread sent is drawn as a reaction, a badge on the message it answers: the user message with the same
+ * messageId, else the nearest user message before it (the web chat has no message ids). Returns the badges per event id
+ * and the reaction events themselves, which then get no row of their own.
+ */
+export function reactionsOf(log: { direction: "in" | "out"; event: Event }[]): { on: Map<string, string[]>; consumed: Set<string> } {
+  const on = new Map<string, string[]>();
+  const consumed = new Set<string>();
+  log.forEach(({ direction, event }, i) => {
+    const p = event.payload as { emoji?: unknown; messageId?: unknown } | null;
+    if (direction !== "out" || event.type !== "reaction" || typeof p?.emoji !== "string") return;
+    const users = log.slice(0, i).filter((x) => x.direction === "in" && USER_TYPES.has(x.event.type));
+    const target = users.find((x) => (x.event.payload as { messageId?: unknown } | null)?.messageId === p.messageId) ?? users[users.length - 1];
+    if (target === undefined) return;
+    consumed.add(event.id);
+    const list = on.get(target.event.id) ?? [];
+    if (!list.includes(p.emoji)) list.push(p.emoji);
+    on.set(target.event.id, list);
+  });
+  return { on, consumed };
+}
+/** mcp__server__name → name; built-in names stay as they are. */
+export const shortTool = (name: string): string => /^mcp__.+?__(.+)$/.exec(name)?.[1] ?? name;
+
+const IMAGE_MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+/** A sent image file (send_file with a local path) inlined as a data URI so the web chat shows it; "" for anything else, unreadable, or over 3 MB. */
+export function fileImageHtml(payload: unknown): string {
+  const o = payload as { path?: unknown; fileName?: unknown } | null;
+  if (typeof o !== "object" || o === null || typeof o.path !== "string") return "";
+  const mime = IMAGE_MIME[(o.path.split(".").pop() ?? "").toLowerCase()];
+  if (mime === undefined) return "";
+  try {
+    if (statSync(o.path).size > 3_000_000) return "";
+    return `<img class="shot" alt="${esc(o.path.split("/").pop() ?? "")}" src="data:${mime};base64,${readFileSync(o.path).toString("base64")}">`;
+  } catch {
+    return "";
+  }
+}
+
+const TG_TAGS = ["b", "strong", "i", "em", "u", "s", "code", "pre", "blockquote", "tg-spoiler"];
+/**
+ * The thread's own messages are written as Telegram HTML (<b>, <i>, <code>, <a href>...): on already escaped text, turn
+ * exactly those tags back into markup, close any left open (so bold never leaks into the next message), and undo the
+ * double escape of the entities the agent wrote (&amp;lt; shows as <).
+ */
+export function telegramHtml(escaped: string): string {
+  const open: string[] = [];
+  let out = escaped.replace(/&lt;(\/?)([a-z-]+)((?:\s+href=&quot;https?:\/\/[^&\s]*(?:&amp;[^&\s]*)*&quot;)?)&gt;/g, (whole, close: string, tag: string, attr: string) => {
+    if (tag === "a" ? close === "" && attr === "" : !TG_TAGS.includes(tag) || attr !== "") return whole;
+    if (close === "") { open.push(tag); return tag === "a" ? `<a${attr.replace(/&quot;/g, '"')} target="_blank" rel="noreferrer">` : tag === "tg-spoiler" ? '<span class="spoiler">' : `<${tag}>`; }
+    const at = open.lastIndexOf(tag);
+    if (at === -1) return "";
+    const closing = open.splice(at).reverse().map((t) => (t === "tg-spoiler" ? "</span>" : `</${t}>`));
+    return closing.join("");
+  });
+  out += open.reverse().map((t) => (t === "tg-spoiler" ? "</span>" : `</${t}>`)).join("");
+  return out.replace(/&amp;(lt|gt|amp|quot|#39);/g, "&$1;");
+}
+
+/** The message list of a chat page: what came in on the right, what the thread said on the left, each turn's tool calls as a small surface on the left under the event that started the turn. */
+export function renderLog(log: { direction: "in" | "out"; event: Event }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = []): string {
+  const surfaces = foldSurfaces(ui);
+  const known = new Set(log.map(({ event }) => event.id));
+  const after = (id: string) => surfaces.filter((s) => s.anchor === id).map((s) => surfaceHtml(s)).join("");
+  const reactions = reactionsOf(log);
+  const items = log.map(({ direction, event }) => {
+    if (reactions.consumed.has(event.id)) return after(event.id);
+    const badges = reactions.on.get(event.id);
+    const react = badges === undefined ? "" : `<div class="reacts">${badges.map((e) => `<span>${esc(e)}</span>`).join("")}</div>`;
+    const text = textOf(event.payload);
+    const at = new Date(event.createdAt);
+    const full = esc(at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }));
+    const time = esc(at.toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" }));
+    // Images pasted into the web chat ride in the text as [이미지: path] lines; the bubble shows them below the words.
+    const pasted = direction === "in" && event.type === "webchat.message" && text !== undefined ? [...text.matchAll(IMAGE_MARK)].map((m) => fileImageHtml({ path: m[1] })).join("") : "";
+    const words = pasted === "" || text === undefined ? text : text.replace(IMAGE_MARK, "");
+    const shot = (event.type === "file" && direction === "out" ? fileImageHtml(event.payload) : "") + pasted;
+    const body = (words === undefined ? eventSurface(event) : `<div class="text">${direction === "out" ? telegramHtml(esc(words)) : chipMentions(esc(words))}</div>`) + shot;
+    const calls = (tools.get(event.id) ?? []).filter((c) => !HIDDEN_TOOLS.has(shortTool(c.name)));
+    // A turn's tool calls fold into one quiet line ("🔎📖✏️ 12단계 ›"), like assistant-ui's "1 tool call": the answer is what is read.
+    // The running turn's calls stay open so its progress shows; they fold once it ends unless the user opened them.
+    const live = busy && calls.length > 0 && log.slice(log.findIndex((e) => e.event.id === event.id) + 1).every((e) => (tools.get(e.event.id) ?? []).length === 0);
+    const icons = [...new Set(calls.map((c) => describeCall(c.name, c.input).icon))].slice(0, 4).join("");
+    const folded = calls.length === 0 ? "" : `<details class="calls-fold" data-ev="calls:${esc(event.id)}"${live ? " open data-auto" : ""}><summary>${esc(icons)} ${calls.length}단계</summary>${toolCallsSurface(event.id, calls)}</details>`;
+    const side = direction === "in" && !USER_TYPES.has(event.type) ? "sys" : direction;
+    // A system event (deploy result, idle compaction, watched source) is one quiet line that opens to its details; a message shows only its time.
+    if (side === "sys") {
+      const t = (event.payload as { title?: unknown } | null)?.title;
+      // A dispatch's report links back to its child page (its steps and instructions).
+      const child = event.type === "task.done" ? (event.payload as { id?: unknown } | null)?.id : undefined;
+      if (typeof child === "string" && /^[A-Za-z0-9_-]+$/.test(child)) {
+        return `<details class="msg sys" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.source)}">↳ 파견 결과 · <a href="/threads/${child}">${esc(typeof t === "string" ? t : child)}</a> · ${time}</summary>${body}</details>${folded}${after(event.id)}`;
+      }
+      const hint = typeof t === "string" && t !== "" ? ` · <span class="hint">${esc(t)}</span>` : "";
+      return `<details class="msg sys" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.source)}">${esc(event.type)}${hint} · ${time}</summary>${body}</details>${folded}${after(event.id)}`;
+    }
+    return `<div class="msg ${side}${react === "" ? "" : " reacted"}">${body}<div class="meta" title="${full} · ${esc(event.type)}">${time}</div>${react}</div>${folded}${after(event.id)}`;
+  });
+  for (const surface of surfaces) if (surface.anchor === undefined || !known.has(surface.anchor)) items.push(surfaceHtml(surface));
+  // A string is the thread's progress draft, shown where its message will land.
+  if (typeof composing === "string") items.push(`<div class="msg out draft"><div class="meta">writing...</div><div class="text">${telegramHtml(esc(composing))}</div></div>`);
+  else if (composing) items.push(`<div class="msg out"><div class="meta">writing...</div></div>`);
+  if (busy) items.push(`<p class="meta thinking">thinking...</p>`);
+  return items.length === 0 ? "<p>No messages yet.</p>" : items.join("");
+}
+
+/**
+ * A dispatch (파견) as a child thread's page: the sending thread's instructions on the right (it is this child's "user"),
+ * the fork's steps, and its report on the left; while it runs, only that it is working (the fork's steps show once it ends).
+ */
+export function renderDispatch(d: Dispatch, calls: ToolCall[]): string {
+  const time = (iso: string) => {
+    const at = new Date(iso);
+    return `<div class="meta" title="${esc(at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }))}">${esc(at.toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" }))}</div>`;
+  };
+  const ask = `<div class="msg in"><div class="text">${esc(d.instructions)}</div>${time(d.startedAt)}</div>`;
+  const shown = calls.filter((c) => !HIDDEN_TOOLS.has(shortTool(c.name)));
+  const icons = [...new Set(shown.map((c) => describeCall(c.name, c.input).icon))].slice(0, 4).join("");
+  const steps = shown.length === 0 ? "" : `<details class="calls-fold" data-ev="calls:${esc(d.id)}"><summary>${esc(icons)} ${shown.length}단계</summary>${toolCallsSurface(d.id, shown)}</details>`;
+  if (d.finishedAt === undefined) return `${ask}<p class="meta thinking">파견 중...</p>`;
+  const report = `<div class="msg out"><div class="text">${d.ok === false ? `⚠ ${esc(d.text ?? "실패")}` : telegramHtml(esc(d.text ?? ""))}</div>${time(d.finishedAt)}</div>`;
+  return `${ask}${steps}${report}<p class="meta">파견이 끝나 결과를 보낸 스레드로 돌려줬어.</p>`;
+}
+
+/** The floating browser window (PiP): follows the host browser's tabs, paints the screencast on a canvas and sends mouse, wheel and key input back. No backticks or backslashes: it lives in a template string. */
+export const BROWSER_SCRIPT = [
+  ";(function(){",
+  // The agent's own headless browser looking at the panel would see its own screencast inside it, recursively.
+  "if(navigator.webdriver)return;",
+  // On a phone the window would cover the conversation: it starts folded as the pill until the person opens it.
+  "var narrow=window.matchMedia('(max-width: 700px)').matches,opened=false;",
+  "var win=null,canvas=null,ctx=null,es=null,cur=null,size={w:1280,h:800},closed={};",
+  "function post(b){fetch('/api/browser/input',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}).catch(function(){});}",
+  "function pt(e){var r=canvas.getBoundingClientRect();return {x:Math.round((e.clientX-r.left)*size.w/r.width),y:Math.round((e.clientY-r.top)*size.h/r.height)};}",
+  "function btn(e){return e.button===2?'right':e.button===1?'middle':'left';}",
+  "function build(){",
+  "win=document.createElement('div');",
+  "win.style.cssText='position:fixed;right:1rem;bottom:6.5rem;width:420px;z-index:50;background:var(--surface);border:1px solid var(--border-strong);border-radius:.6rem;box-shadow:0 8px 30px rgba(0,0,0,.35);resize:horizontal;overflow:hidden;min-width:240px;max-width:90vw';",
+  "var bar=document.createElement('div');bar.style.cssText='display:flex;gap:.4rem;align-items:center;padding:.3rem .5rem;cursor:move;background:var(--sunken);font-size:.8rem';",
+  "var title=document.createElement('span');title.style.cssText='flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';title.textContent='browser';",
+  "var x=document.createElement('button');x.textContent='×';x.title='Fold';x.setAttribute('aria-label','Fold the browser window');x.onclick=function(){closed[cur]=true;hide();pill(true);};",
+  "bar.appendChild(title);bar.appendChild(x);win.appendChild(bar);win._title=title;",
+  "canvas=document.createElement('canvas');canvas.width=1280;canvas.height=800;canvas.tabIndex=0;canvas.style.cssText='display:block;width:100%;height:auto;outline:none;background:#fff';",
+  "ctx=canvas.getContext('2d');win.appendChild(canvas);document.body.appendChild(win);",
+  "var drag=null;bar.onmousedown=function(e){var r=win.getBoundingClientRect();drag={dx:e.clientX-r.left,dy:e.clientY-r.top};e.preventDefault();};",
+  "window.addEventListener('mousemove',function(e){if(!drag)return;win.style.left=(e.clientX-drag.dx)+'px';win.style.top=(e.clientY-drag.dy)+'px';win.style.right='auto';win.style.bottom='auto';});",
+  "window.addEventListener('mouseup',function(){drag=null;});",
+  "canvas.addEventListener('mousemove',function(e){var p=pt(e);post({tab:cur,kind:'move',x:p.x,y:p.y});});",
+  "canvas.addEventListener('mousedown',function(e){canvas.focus();var p=pt(e);post({tab:cur,kind:'down',x:p.x,y:p.y,button:btn(e)});e.preventDefault();});",
+  "canvas.addEventListener('mouseup',function(e){var p=pt(e);post({tab:cur,kind:'up',x:p.x,y:p.y,button:btn(e)});});",
+  "canvas.addEventListener('contextmenu',function(e){e.preventDefault();});",
+  "canvas.addEventListener('wheel',function(e){var p=pt(e);post({tab:cur,kind:'wheel',x:p.x,y:p.y,dx:e.deltaX,dy:e.deltaY});e.preventDefault();},{passive:false});",
+  "canvas.addEventListener('keydown',function(e){if(e.metaKey||e.ctrlKey)return;if(e.key.length===1){post({tab:cur,kind:'text',text:e.key});}else{post({tab:cur,kind:'key',key:e.key});}e.preventDefault();});",
+  "}",
+  "var pl=null;function pill(on){if(!on){if(pl){pl.remove();pl=null;}return;}if(pl)return;pl=document.createElement('button');pl.textContent='browser';pl.style.cssText='position:fixed;right:1rem;bottom:6.5rem;z-index:50;padding:.3rem .7rem;border-radius:1rem;cursor:pointer';pl.onclick=function(){closed={};opened=true;pill(false);poll();};document.body.appendChild(pl);}",
+  "function hide(){if(es){es.close();es=null;}if(win){win.remove();win=null;}}",
+  "function show(t){",
+  "if(cur===t.id&&win)return;hide();cur=t.id;build();win._title.textContent=t.url;",
+  "var img=new Image();img.onload=function(){ctx.drawImage(img,0,0,canvas.width,canvas.height);};",
+  "es=new EventSource('/api/browser/stream?tab='+encodeURIComponent(t.id));",
+  "es.onmessage=function(m){var f=JSON.parse(m.data);size={w:f.width,h:f.height};if(canvas.width!==f.width||canvas.height!==f.height){canvas.width=f.width;canvas.height=f.height;}img.src='data:image/jpeg;base64,'+f.data;};",
+  "}",
+  // A thread's tabs show only while that thread is on screen; tabs no thread owns show everywhere.
+  "function here(){var p=location.pathname.split('/threads/');return p.length>1?p[1].split('/')[0]:null;}",
+  "function poll(){var th=here();fetch('/api/browser/tabs').then(function(r){return r.json();}).then(function(all){",
+  "if(th!==here())return;var tabs=all.filter(function(x){return !x.owner||x.owner===th;});",
+  "var t=tabs.filter(function(x){return !closed[x.id];}).pop();",
+  "if(!t||(narrow&&!opened)){hide();cur=null;pill(tabs.length>0);return;}pill(false);",
+  "if(win)win._title.textContent=t.url;show(t);",
+  "}).catch(function(){});}",
+  // The SPA moves with pushState, which fires no event: wrap it so switching threads hides or shows the window at once.
+  "var ps=history.pushState;history.pushState=function(){var r=ps.apply(this,arguments);setTimeout(poll,0);return r;};window.addEventListener('popstate',function(){setTimeout(poll,0);});",
+  "poll();setInterval(poll,2500);",
+  "})();",
+].join("\n");
+
+const STYLE = `body{font:15px/1.5 system-ui,sans-serif;margin:0;height:100dvh;display:grid;grid-template-columns:16rem minmax(0,1fr);grid-template-rows:minmax(0,1fr);overflow:hidden}nav{overflow:auto;padding:.75rem;border-right:1px solid #ddd}nav .links{margin-top:0}nav ul{list-style:none;margin:0;padding:0}nav li{display:flex;align-items:center;gap:.25rem}nav li a{flex:1;min-width:0}nav li button{flex:none;border:0;background:none;color:inherit;opacity:.45;cursor:pointer;font-size:1rem;padding:.1rem .4rem;border-radius:.4rem}nav li button:hover{opacity:1;background:#fee2e2}nav li a,nav a.current{display:block;padding:.25rem .5rem;border-radius:.4rem;text-decoration:none;word-break:break-all}nav .links a.current{display:inline;padding:.1rem .4rem}nav a.current{background:#dbeafe;font-weight:600}nav .twig{flex:none;color:#999;font-size:12px}nav a.ended{opacity:.55}nav details{margin-top:.75rem}nav summary{cursor:pointer;color:#666}.busy{color:#16a34a;font-size:10px}.thinking{margin:.75rem 0}.badge{display:inline-block;min-width:1.2em;padding:0 .35em;border-radius:1em;background:#dc2626;color:#fff;font-size:12px;text-align:center}.chat{display:flex;flex-direction:column;min-width:0;min-height:0}header{flex:none;display:flex;flex-wrap:wrap;gap:.25rem 1rem;align-items:baseline;padding:0 1rem;border-bottom:1px solid #ddd}header .agent{font-size:13px}.agent-pick{display:block;margin-bottom:.4rem;font-size:13px}h1{font-size:1.2rem;margin:.5rem 0}h2{font-size:1.05rem}main{flex:1;min-height:0;overflow:auto;padding:0 1rem 1rem}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:.25rem .5rem;text-align:left;vertical-align:top;word-break:break-all}#log{flex:1;min-height:0;overflow:auto;padding:0 1rem}#reqs{flex:none;max-height:30%;overflow:auto;padding:0 1rem}#reqs .item pre{font-size:12px;max-height:12rem;overflow:auto}#reqs .item .q{overflow-wrap:anywhere;margin:.25rem 0;font-size:14px}#reqs .item summary.q{cursor:pointer}#reqs .item p{display:flex;flex-wrap:wrap;gap:.35rem;margin:.35rem 0}#reqs .item input{flex:1 1 12rem;min-width:0}.item{border:1px solid #ccc;padding:.25rem .75rem;margin:.5rem 0;border-radius:.5rem}.msg{margin:.75rem 0;max-width:85%;padding:.5rem .75rem;border-radius:.75rem;background:#f1f1f1}.msg.in{margin-left:auto;background:#dbeafe}.msg.sys{margin-left:auto;margin-right:auto;background:transparent;border:1px dashed #9ca3af;font-size:.85em;opacity:.8}.meta{font-size:12px;color:#666}.msg.pending{opacity:.6}.msg.pending.failed{opacity:1;box-shadow:inset 0 0 0 1px #dc2626}.msg.failed .meta{color:#dc2626}::highlight(hl-code){background-color:rgba(127,127,127,.22)}::highlight(hl-heading){color:#7c3aed}::highlight(hl-strong){color:#c2410c}::highlight(hl-link){color:#2563eb;text-decoration:underline}::highlight(hl-repo){color:#15803d;background-color:rgba(22,163,74,.14)}.hl-wrap{flex:1;min-width:0;display:flex;position:relative}.hl-wrap>textarea.hl-front{flex:1;min-width:0;position:relative;z-index:1;background:transparent;color:transparent;caret-color:FieldText}.hl-front::placeholder{color:GrayText}.hl-back{position:absolute;top:0;left:0;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;pointer-events:none;border-style:solid;border-color:transparent;background:Field;color:FieldText}.hl-back .hl-code{background:rgba(127,127,127,.22)}.hl-back .hl-heading{color:#7c3aed}.hl-back .hl-strong{color:#c2410c}.hl-back .hl-link{color:#2563eb;text-decoration:underline}.hl-back .hl-repo{color:#15803d;background:rgba(22,163,74,.14)}@media (prefers-color-scheme:dark){.hl-back{background:#222;color:#eee}.hl-wrap>textarea.hl-front{background:transparent;caret-color:#eee}}.mention{color:#15803d;background:rgba(22,163,74,.14);border-radius:.3rem;padding:0 .15rem;font-weight:500;text-decoration:none}a.mention:hover{text-decoration:underline}#mention-pop{position:fixed;z-index:20;min-width:14rem;max-height:16rem;overflow:auto;padding:.25rem;background:#fff;border:1px solid #ccc;border-radius:.5rem;box-shadow:0 4px 12px rgba(0,0,0,.15);font-size:14px}#mention-pop[hidden]{display:none}#mention-pop div{padding:.2rem .5rem;border-radius:.3rem;cursor:pointer;white-space:nowrap}#mention-pop div.on,#mention-pop div:hover{background:#dbeafe}@media (prefers-color-scheme:dark){.mention{color:#4ade80;background:rgba(74,222,128,.15)}#mention-pop{background:#1e1e1e;border-color:#444}#mention-pop div.on,#mention-pop div:hover{background:#1e3a5f}}.text{white-space:pre-wrap;word-break:break-word}pre{white-space:pre-wrap;word-break:break-all;font-size:12px;margin:.25rem 0}details{font-size:13px;margin-top:.25rem}form{flex:none;border-top:1px solid #ddd;padding:.75rem}form>div{display:flex;gap:.5rem}textarea{flex:1;font:inherit;min-height:3rem;resize:vertical}.surface{margin:.75rem 0;max-width:85%;padding:.5rem .75rem;border:1px solid #ccc;border-radius:.75rem;background:#fafafa;overflow-wrap:anywhere}.surface.tools{margin:.25rem 0;padding:.15rem .6rem;border-style:dashed;width:fit-content}.surface.tools .ui-text{margin:0}.surface p,.surface h1,.surface h2,.surface h3,.surface h4,.surface h5{margin:.25rem 0}.surface h1{font-size:1.3rem}.surface h2{font-size:1.15rem}.surface h3,.surface h4,.surface h5{font-size:1rem}.ui-caption{font-size:12px;color:#777}.ui-row,.ui-column{display:flex;gap:.5rem}.ui-row{flex-direction:row;flex-wrap:wrap;align-items:center}.ui-column{flex-direction:column}.ui-list{overflow:auto}.ui-card{border:1px solid #ccc;border-radius:.5rem;padding:.5rem;background:#fff}.ui-field{display:flex;flex-direction:column;gap:.15rem}.ui-label{font-size:12px;color:#666}.ui-check{display:flex;gap:.4rem;align-items:center}.ui-choices{display:flex;flex-direction:column;gap:.15rem}.ui-sliderrow{display:flex;gap:.5rem;align-items:center}.ui-image{max-width:100%;border-radius:.4rem}.ui-icon{font-size:1.1em}.ui-vdivider{align-self:stretch;border-left:1px solid #ccc}.ui-button{font:inherit;padding:.25rem .75rem;border:1px solid #bbb;border-radius:.4rem;background:#f4f4f4;cursor:pointer}.ui-button.primary{background:#2563eb;color:#fff;border-color:#2563eb}.ui-button.borderless{border-color:transparent;background:none}.ui-button>.ui-text{margin:0}.ui-tabbar{display:flex;gap:.25rem;border-bottom:1px solid #ccc;margin-bottom:.4rem}.ui-tab{font:inherit;border:0;background:none;padding:.25rem .6rem;cursor:pointer;border-radius:.4rem .4rem 0 0}.ui-tab.on{background:#dbeafe;font-weight:600}.ui-overlay{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;z-index:10}.ui-dialog{background:#fff;color:inherit;border:1px solid #ccc;border-radius:.6rem;padding:.75rem;max-width:90vw;max-height:80vh;overflow:auto}.ui-unknown{font-size:12px;color:#888;font-style:italic}.surface input,.surface textarea{font:inherit;max-width:100%;box-sizing:border-box}@media (max-width:640px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}nav{max-height:25dvh;border-right:0;border-bottom:1px solid #ddd}}@media (prefers-color-scheme:dark){body,form{background:#161616;color:#eee}.msg{background:#2a2a2a}.msg.in,nav a.current{background:#1e3a5f}.meta{color:#aaa}form,nav,header{border-color:#333}.item,td,th{border-color:#444}textarea{background:#222;color:#eee}a{color:#8ab4f8}.surface{background:#222;border-color:#444}.ui-card,.ui-dialog{background:#1e1e1e;border-color:#444}.surface input,.surface textarea{background:#222;color:#eee;border-color:#555}.ui-button{background:#2a2a2a;color:#eee;border-color:#555}.ui-button.primary{background:#2563eb;color:#fff;border-color:#2563eb}.ui-tab.on{background:#1e3a5f}}`;
+/**
+ * The design layer over the base rules above: one set of tokens (color, radius, shadow) for light and dark, and styled
+ * controls (buttons, fields, tables, sidebar, bubbles) instead of the browser defaults. Later rules win, so it only restyles.
+ */
+const THEME = `:root{--bg:#f7f7f8;--surface:#fff;--sunken:#f1f2f4;--border:#e4e4e7;--border-strong:#d4d4d8;--text:#18181b;--muted:#71717a;--accent:#2563eb;--accent-soft:#e0eaff;--accent-text:#fff;--danger:#dc2626;--ok:#16a34a;--radius:.6rem;--radius-sm:.4rem;--shadow:0 1px 2px rgba(0,0,0,.05),0 1px 3px rgba(0,0,0,.06);color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#0f0f11;--surface:#18181b;--sunken:#1f1f23;--border:#27272a;--border-strong:#3f3f46;--text:#e4e4e7;--muted:#a1a1aa;--accent:#3b82f6;--accent-soft:#1e2a44;--shadow:0 1px 2px rgba(0,0,0,.4)}}
+body,form{background:var(--bg);color:var(--text)}
+.panel-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);padding:1rem 1.25rem;margin:0 0 1rem}
+.panel-card>h2{margin:0 0 .75rem;font-size:1.05rem}.news{max-width:46rem;line-height:1.6}.news summary{cursor:pointer}.news-body h3{color:var(--text);font-size:.95rem;margin:1.25rem 0 .4rem}.news-body ul,.news-body ol{padding-left:1.25rem;margin:.3rem 0}.news-body li{margin:.2rem 0}.news-body blockquote{margin:.5rem 0;padding-left:.7rem;border-left:3px solid var(--border-strong);color:var(--muted)}.news-body a{color:var(--accent)}.panel-card h3{font-size:.9rem;color:var(--muted);margin:1rem 0 .5rem}
+.empty{color:var(--muted);padding:.25rem 0;margin:0}
+.scroll-x{overflow-x:auto}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.6rem}
+.tile{padding:.1rem 0}.tile-label{font-size:12.5px;color:var(--muted);margin-bottom:.15rem}
+.pill{display:inline-block;font-size:12px;padding:.05rem .5rem;border-radius:999px;background:var(--sunken);border:1px solid var(--border)}
+.pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);border-color:transparent;color:var(--ok)}.pill.bad{background:color-mix(in srgb,var(--danger) 14%,transparent);border-color:transparent;color:var(--danger)}.pill.wait{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
+main h2:first-child,.panel-card>h2{margin-top:0}
+#side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+body{font:14.5px/1.55 ui-sans-serif,system-ui,-apple-system,"Apple SD Gothic Neo","Pretendard",sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--sunken);padding:.05rem .3rem;border-radius:.3rem}
+pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--sunken);padding:.5rem .65rem;border-radius:var(--radius-sm)}
+.meta,.ui-caption,.ui-label,nav summary{color:var(--muted)}
+nav{background:var(--surface);border-color:var(--border);padding:.75rem .6rem}
+nav .links{display:flex;flex-wrap:wrap;gap:.15rem;font-size:13px;color:var(--muted);margin:0 0 .5rem}nav .links a{color:var(--muted);padding:.2rem .5rem;border-radius:var(--radius-sm);flex:none;white-space:nowrap;word-break:normal}
+nav li a,nav a.current{color:var(--text);font-size:13.5px;padding:.35rem .55rem}nav li a:hover{background:var(--sunken);text-decoration:none}
+nav a.current,nav .links a.current{background:var(--accent-soft);color:var(--accent)}
+nav li.meta{padding:.6rem .55rem .2rem;font-size:12px}
+nav li button:hover{background:color-mix(in srgb,var(--danger) 15%,transparent);color:var(--danger)}
+header{background:var(--surface);border-color:var(--border);padding:.15rem 1.25rem;min-height:3rem;align-items:center}header .agent{color:var(--muted)}
+h1{font-size:1.05rem;font-weight:600}
+#log{padding:.5rem 1.25rem}
+.shot{display:block;max-width:100%;margin-top:.4rem;border-radius:var(--radius-sm);border:1px solid var(--border)}
+.msg{background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow);border-radius:1rem;border-bottom-left-radius:.3rem;padding:.55rem .85rem}
+.msg.in{background:var(--accent);color:var(--accent-text);border-color:transparent;border-radius:1rem;border-bottom-right-radius:.3rem}.msg.in .meta{color:rgba(255,255,255,.75)}.msg.sys{background:transparent;box-shadow:none;border:1px dashed var(--border-strong);border-radius:var(--radius);color:var(--muted)}.msg.in a{color:#fff;text-decoration:underline}
+.surface,.ui-card,.ui-dialog,.item{background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow);border-radius:var(--radius)}
+.msg .surface.event{border:0;box-shadow:none;background:transparent;padding:0;margin:0}.surface.event .ui-row{gap:.5rem}.surface.event .ui-list .ui-caption{min-width:5.5rem;flex:none}.surface.event .ui-text{margin:.1rem 0;overflow-wrap:anywhere}.surface.event .ui-dialog .ui-caption{white-space:pre-wrap;font-family:ui-monospace,monospace}.surface.event .ui-column{gap:.3rem}.surface.event .ui-list{gap:0}.surface.event .ui-list .ui-text{font-size:12.5px;margin:0}.surface.event .ui-button.borderless{padding:.1rem 0;font-size:12px;color:var(--accent);text-decoration:underline;text-underline-offset:2px}.surface.event .ui-button.borderless .ui-caption{color:inherit}
+.msg.reacted{position:relative;margin-bottom:.75rem}.reacts{position:absolute;bottom:-.8rem;left:.7rem;display:flex;gap:3px}.msg.in .reacts{left:auto;right:.7rem}.reacts span{background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:.05rem .4rem;font-size:13px;line-height:1.3;box-shadow:var(--shadow)}
+.calls{display:flex;flex-wrap:wrap;gap:.4rem;align-items:flex-start;margin:.3rem 0;max-width:min(92%,60rem)}
+.surface.call{box-shadow:none;background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent-soft);border-radius:var(--radius-sm);padding:.3rem .65rem;margin:0;flex:0 1 auto;min-width:min(14rem,100%);max-width:min(100%,30rem);font-size:13px}
+.surface.call .ui-column{gap:.15rem}.surface.call .ui-list{gap:0}.surface.call .ui-text,.surface.call .ui-caption{margin:0}.surface.call .ui-caption:empty{display:none}
+.surface.call>.ui-column>.ui-row{gap:.4rem;align-items:baseline;padding-bottom:.2rem;margin-bottom:.1rem;border-bottom:1px solid var(--border)}
+.surface.call>.ui-column>.ui-row>.ui-text:not(.ui-caption){font-weight:650;color:var(--text)}
+.surface.call>.ui-column>.ui-row>.ui-caption{margin-left:auto;font-size:11px;color:var(--muted)}
+.surface.call .ui-list>.ui-column{padding:.12rem 0}
+.surface.call.group .ui-list>.ui-column+.ui-column{border-top:1px dashed var(--border)}
+.surface.call .ui-list>.ui-column>.ui-row{flex-wrap:nowrap;gap:.4rem;align-items:baseline;min-width:0}
+.surface.call .ui-icon{flex:none;font-size:13px;width:1.2em;text-align:center}
+.surface.call .ui-list>.ui-column>.ui-row>.ui-text:not(.ui-caption){flex:none;font-weight:600;color:var(--text)}
+.surface.call.group .ui-list>.ui-column>.ui-row>.ui-text:not(.ui-caption){font-weight:500}
+.surface.call .ui-list>.ui-column>.ui-row>.ui-caption{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted)}
+.surface.call .ui-list>.ui-column>.ui-row>.ui-modal{margin-left:auto;flex:none}
+.surface.call .ui-button.borderless{padding:0 .3rem;opacity:.55;font-size:11px}.surface.call .ui-button.borderless:hover{opacity:1}
+.surface.call .ui-list>.ui-column>.ui-row>.ui-modal{margin-left:0}
+.surface.call .ui-row>.ui-text:empty{display:none}
+.surface.call.code .ui-list>.ui-column>.ui-row>.ui-modal>.ui-button.borderless{padding:0;opacity:1;font-size:13px;font-weight:500;color:var(--text);background:none}
+.surface.call.code .ui-list>.ui-column>.ui-row>.ui-modal>.ui-button.borderless:hover{text-decoration:underline}
+.surface.call:not(.code) .ui-row>.ui-modal>.ui-button.borderless{padding:0;opacity:1;font-size:13px;font-weight:600;color:var(--text);background:none}
+.surface.call.group:not(.code) .ui-row>.ui-modal>.ui-button.borderless{font-weight:500}
+.surface.call:not(.code) .ui-row>.ui-modal>.ui-button.borderless:hover{text-decoration:underline}
+.surface.call.explore .ui-list>.ui-row{flex-wrap:nowrap;gap:.4rem;align-items:baseline;min-width:0;padding:.08rem 0}
+.surface.call.explore .ui-list>.ui-row>.ui-modal{flex:none}
+.surface.call.explore .ui-list>.ui-row>.ui-caption{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted)}
+.surface.call.explore .ui-list>.ui-row>.ui-list{flex-wrap:wrap;gap:.25rem;min-width:0}
+.surface.call.explore .ui-list>.ui-row>.ui-list>.ui-caption{padding:0 .4rem;border:1px solid var(--border);border-radius:999px;background:var(--bg);font:11px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--text);white-space:nowrap}
+.surface.call .ui-image{display:block;max-width:min(220px,100%);max-height:140px;object-fit:contain;margin:.2rem 0 .1rem 1.6em;border:1px solid var(--border);border-radius:4px}
+.ui-tone-add{color:#1a7f37!important}.ui-tone-change{color:#9a6700!important}.ui-tone-remove{color:#cf222e!important}
+@media (prefers-color-scheme:dark){.ui-tone-add{color:#3fb950!important}.ui-tone-change{color:#d29922!important}.ui-tone-remove{color:#f85149!important}}
+.surface.call.code .ui-list>.ui-column>.ui-caption:first-child{margin-left:0;max-height:none;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);padding-top:.15rem}
+.surface.call.code .ui-list>.ui-column>.ui-list{padding-left:.55rem;margin-left:.35rem;border-left:1px solid var(--border)}
+.surface.call.code .ui-list>.ui-column>.ui-list>.ui-row{flex-wrap:nowrap;gap:.35rem;align-items:baseline;padding:.05rem 0;border:0}
+.surface.call.code .ui-list>.ui-column>.ui-list>.ui-row>.ui-text:not(.ui-caption){font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.surface.call.code .ui-list>.ui-column>.ui-list>.ui-row>.ui-caption{flex:none;font:11px ui-monospace,SFMono-Regular,Menlo,monospace}
+.surface.call.code .ui-list>.ui-column>.ui-list>.ui-row>.ui-modal{margin-left:auto;flex:none}
+.surface.call.code .ui-list>.ui-column+.ui-column{border-top:0}
+.surface.call.code .ui-list>.ui-column>.ui-row>.ui-text:not(.ui-caption){white-space:normal;flex:0 1 auto}
+.surface.call .ui-list>.ui-column>.ui-caption{margin-left:1.6em;font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere;max-height:6em;overflow:hidden}
+.surface.call .ui-dialog .ui-row{flex-wrap:nowrap;gap:.6rem;align-items:baseline}.surface.call .ui-dialog .ui-caption{flex:none;min-width:5rem}
+.surface.call .ui-dialog .ui-text:not(.ui-caption){min-width:0;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.ui-card{background:var(--sunken);box-shadow:none}
+button,.ui-button{font:inherit;font-size:13.5px;padding:.35rem .8rem;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--surface);color:var(--text);cursor:pointer;transition:background .12s,border-color .12s}
+button:hover,.ui-button:hover{background:var(--sunken)}button:disabled{opacity:.5;cursor:default}
+form button,.ui-button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text);font-weight:500}form button:hover,.ui-button.primary:hover{filter:brightness(1.08);background:var(--accent)}
+nav li button,.ui-button.borderless,.ui-tab{border:0;background:none}
+input,select,textarea,.surface input,.surface textarea{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:.4rem .6rem}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
+form{border-color:var(--border);padding:.75rem 1.25rem 1rem}form>div{align-items:flex-end}form textarea{border-radius:var(--radius);padding:.6rem .8rem;resize:none;max-height:40dvh}
+.hl-back{background:var(--surface);color:var(--text)}
+table{border:1px solid var(--border);border-radius:var(--radius);border-collapse:separate;border-spacing:0;overflow:hidden;background:var(--surface);font-size:13.5px}
+td,th{border:0;border-bottom:1px solid var(--border);padding:.45rem .7rem;word-break:normal;overflow-wrap:break-word}th{white-space:nowrap}nav li a{word-break:normal;overflow-wrap:anywhere}tr:last-child td{border-bottom:0}th{background:var(--sunken);font-weight:600;font-size:12.5px;color:var(--muted)}
+main{padding:.5rem 1.25rem 1.5rem}main h2{margin:1.5rem 0 .5rem}
+.ui-tabbar{border-color:var(--border)}.ui-tab.on{background:var(--accent-soft);color:var(--accent)}
+.badge{background:var(--danger)}.busy{color:var(--ok);font-size:.7em;vertical-align:middle}
+.msg .text code{font-family:ui-monospace,monospace;font-size:.9em;background:var(--sunken);padding:.05rem .3rem;border-radius:4px}.msg .text pre{background:var(--sunken);padding:.5rem .7rem;border-radius:var(--radius-sm);overflow-x:auto;white-space:pre}.msg .text pre code{background:none;padding:0}
+.msg .text blockquote{margin:.3rem 0;padding-left:.7rem;border-left:3px solid var(--border-strong);color:var(--muted)}.msg .text a{color:var(--accent)}.spoiler{background:var(--text);color:transparent;border-radius:3px;cursor:pointer}.spoiler:hover{background:transparent;color:inherit}
+#mention-pop{background:var(--surface);border-color:var(--border);box-shadow:0 8px 24px rgba(0,0,0,.12)}#mention-pop div.on,#mention-pop div:hover{background:var(--accent-soft)}
+nav li>details{flex:1;min-width:0;margin-top:.35rem}
+nav details>summary{font-size:11.5px;letter-spacing:.03em;padding:.3rem .55rem;border-radius:var(--radius-sm);user-select:none}nav details>summary:hover{background:var(--sunken)}nav details>summary .meta{display:inline-block;min-width:1.3em;padding:0 .4em;border-radius:1em;background:var(--sunken);text-align:center;font-size:11px}
+nav .links{font-size:0;gap:.2rem;margin-bottom:.6rem;padding-bottom:.6rem;border-bottom:1px solid var(--border)}nav .links a{font-size:13px}nav .links a:hover{background:var(--sunken);text-decoration:none}
+.msg{box-shadow:none;max-width:min(85%,46rem)}.msg>.meta{font-size:11px;margin-top:.15rem;text-align:right;opacity:.75}
+details.msg.sys{max-width:100%;margin:.3rem auto;padding:0;border:0;text-align:center;font-size:12px;opacity:1}
+details.msg.sys>summary{display:inline-block;cursor:pointer;list-style:none;padding:.1rem .7rem;border-radius:999px;background:var(--sunken);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:top}details.msg.sys>summary::-webkit-details-marker{display:none}details.msg.sys>summary:hover{color:var(--text)}
+details.msg.sys .hint{color:var(--text)}details.msg.sys[open]{text-align:left;border:1px dashed var(--border-strong);border-radius:var(--radius);padding:.4rem .75rem}details.msg.sys[open]>summary{background:none;padding:0;white-space:normal}
+form>div{align-items:stretch}form button{border-radius:var(--radius);padding:0 1.1rem}form textarea:focus{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent)}
+#log>.meta.thinking{text-align:center}
+form .attach{display:flex;flex-wrap:wrap;gap:.4rem}form .attach:not(:empty){margin-bottom:.5rem}form .attach button{padding:0;border:1px solid var(--border);border-radius:var(--radius-sm);background:none;overflow:hidden;cursor:pointer}form .attach button:hover{border-color:var(--danger)}form .attach img{display:block;height:4rem;width:auto;max-width:8rem;object-fit:cover}
+form button{flex:none;white-space:nowrap}.hl-wrap{flex:1 1 0}
+form>div>button{position:relative;z-index:2;min-width:max-content}
+#log,#reqs,form#send{padding-inline:max(1.25rem,calc((100% - 48rem)/2))}#log{padding-block:1.5rem}
+.msg.out{background:none;border:0;border-radius:0;padding:0;max-width:100%;margin:.25rem 0 1.25rem;line-height:1.65}
+.msg.in{background:var(--sunken);color:var(--text);border-radius:1.25rem;padding:.5rem 1rem;max-width:80%;margin-block:.5rem 1.25rem}.msg.in a{color:var(--accent)}.msg.in .meta{color:var(--muted)}
+.msg:not(.sys)>.meta{opacity:0;transition:opacity .15s}.msg:not(.sys):hover>.meta{opacity:.7}.msg.out{position:relative}.msg.out>.meta{position:absolute;left:0;bottom:-1.15rem;margin:0}.msg.in{position:relative;width:fit-content;margin-left:auto}.msg.in>.meta{position:absolute;right:calc(100% + .5rem);bottom:.375rem;margin:0;white-space:nowrap}
+.calls{max-width:100%}
+details.calls-fold{margin:.25rem 0 .5rem}details.calls-fold>summary{display:inline-flex;align-items:center;gap:.25rem;cursor:pointer;list-style:none;font-size:12.5px;color:var(--muted);padding:.125rem .5rem;margin-left:-.5rem;border-radius:var(--radius-sm);user-select:none}
+details.calls-fold>summary::-webkit-details-marker{display:none}details.calls-fold>summary::after{content:"›";transition:transform .15s}details.calls-fold[open]>summary::after{transform:rotate(90deg)}details.calls-fold>summary:hover{background:var(--sunken);color:var(--text)}
+form#send{border-top:0;background:var(--bg);padding-block:.5rem 1rem}
+form#send>div:not(.attach){gap:.25rem;align-items:flex-end;background:var(--surface);border:1px solid var(--border-strong);border-radius:1.5rem;padding:.375rem .375rem .375rem .5rem;box-shadow:var(--shadow);transition:border-color .12s,box-shadow .12s}
+form#send>div:not(.attach):focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+form#send textarea,form#send textarea:focus{border-color:transparent;box-shadow:none;background:transparent;padding:.375rem .5rem}
+form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-radius:50%;font-size:1.1rem;font-weight:600;line-height:1;align-self:flex-end}`;
+/** The Solid app's page: the shared styles and the classic helpers it calls as globals (toast, renderSurface, the browser window), then the bundle. */
+const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='13' font-size='13'%3E%F0%9F%A4%96%3C/text%3E%3C/svg%3E"><title>rhobot</title>
+<style>${STYLE}${THEME}${CONFIRM_STYLE}#root{display:contents}</style></head>
+<body><div id="root"></div><script>${CONFIRM_SCRIPT}${SURFACE_SCRIPT}${BROWSER_SCRIPT}</script><script type="module" src="/app.js"></script></body></html>`;
+
+/** Starts the panel on 127.0.0.1. Every request needs the cookie that the one-time URL (?token=) sets, except that URL itself. */
+export async function startPanel(options: { port: number; deps: PanelDeps; token?: string; log?: (message: string) => void; uploadDir?: string }): Promise<Panel> {
+  const token = options.token ?? randomBytes(24).toString("base64url");
+  // The agent's own browser is logged in too, so it can open the panel, look at it and judge its own UI.
+  browserHub.authorize(COOKIE, token);
+  const log = options.log ?? ((m) => console.error(m));
+  const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  const authorized = (req: IncomingMessage) => {
+    const match = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]*)`).exec(req.headers.cookie ?? "");
+    return match?.[1] !== undefined && same(match[1], token);
+  };
+  const send = (res: ServerResponse, status: number, type: string, body: string, headers: Record<string, string> = {}) => res.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store", ...headers }).end(body);
+  const readJson = (req: IncomingMessage, max = MAX_BODY) =>
+    new Promise<Record<string, unknown>>((resolve, reject) => {
+      let size = 0;
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => {
+        size += c.length;
+        if (size > max) reject(new Error("body too large"));
+        else chunks.push(c);
+      });
+      req.on("end", () => {
+        try {
+          const value = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+          if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("body must be a JSON object");
+          resolve(value as Record<string, unknown>);
+        } catch (error) {
+          reject(error);
+        }
+      });
+      req.on("error", reject);
+    });
+
+  const server: Server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const port = (server.address() as AddressInfo).port;
+      // A rebinding page reaches 127.0.0.1 under its own hostname; only our own host names pass.
+      if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host ?? "")) return void send(res, 403, "text/plain", "bad host");
+      if (req.method === "GET" && url.pathname === "/" && url.searchParams.has("token")) {
+        if (!same(url.searchParams.get("token") ?? "", token)) return void send(res, 401, "text/plain", "unauthorized");
+        return void res.writeHead(302, { Location: "/", "Set-Cookie": `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, "Cache-Control": "no-store" }).end();
+      }
+      // The supervisor's health probe: says only that the process serves requests, so it needs no cookie.
+      if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
+      if (!authorized(req)) return void send(res, 401, "text/plain", "unauthorized");
+      // The Solid app: one page for every view; it draws the view from the path and fetches its data from /api.
+      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news)?$/.test(url.pathname)) {
+        if (url.pathname === "/threads/new") return void res.writeHead(302, { Location: "/", "Cache-Control": "no-store" }).end();
+        return void send(res, 200, "text/html", appPage());
+      }
+      // Links to the app's former home under /app keep working.
+      if (req.method === "GET" && (url.pathname === "/app" || url.pathname.startsWith("/app/"))) {
+        return void res.writeHead(302, { Location: url.pathname.slice(4) || "/", "Cache-Control": "no-store" }).end();
+      }
+      if (req.method === "GET" && url.pathname === "/app.js") {
+        const js = await appBundle().catch((error: unknown) => {
+          log(`panel: app bundle failed: ${error instanceof Error ? error.stack : String(error)}`);
+          return undefined;
+        });
+        return void (js === undefined ? send(res, 500, "text/plain", "the panel app did not build; see the log") : send(res, 200, "text/javascript", js));
+      }
+      if (req.method === "GET" && url.pathname === "/api/sidebar") {
+        const waiting = new Map<string, number>();
+        for (const r of options.deps.requests()) waiting.set(r.threadId ?? "", (waiting.get(r.threadId ?? "") ?? 0) + 1);
+        const dispatches = options.deps.dispatches?.() ?? [];
+        const forest = threadForest(options.deps.threads().map((t) => withTitle(options.deps, t)), options.deps.endedThreads().map((t) => withTitle(options.deps, t)), waiting, dispatches);
+        const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
+        return void send(res, 200, "application/json", JSON.stringify({ ...forest, waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] }));
+      }
+      const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
+      if (req.method === "GET" && viewPath) {
+        const id = viewPath[1] as string;
+        const thread = options.deps.conversation(id);
+        const dispatch = thread ? undefined : options.deps.dispatches?.().find((d) => d.id === id);
+        if (dispatch) {
+          const calls = await (options.deps.dispatchCalls?.(id) ?? Promise.resolve([])).catch(() => []);
+          const parentTitle = options.deps.threadTitle?.(dispatch.threadId) ?? dispatch.threadId;
+          const header = `<span class="agent">↳ <a href="/threads/${encodeURIComponent(dispatch.threadId)}">${esc(parentTitle)}</a>에서 파견</span>`;
+          return void send(res, 200, "application/json", JSON.stringify({ id, title: `파견 · ${dispatch.title}`, open: dispatch.finishedAt === undefined, kind: "dispatch", header, log: renderDispatch(dispatch, calls), requests: [] }));
+        }
+        if (!thread) return void send(res, 404, "text/plain", `no thread ${id}`);
+        const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
+        const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui) + (thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off.</p>`);
+        return void send(res, 200, "application/json", JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId === id) }));
+      }
+      if (req.method === "GET" && url.pathname === "/api/page/news") {
+        return void send(res, 200, "application/json", JSON.stringify({ title: "What's New", html: renderWhatsNew(options.deps.whatsNew?.() ?? []) }));
+      }
+      const pagePath = /^\/api\/page\/(status|settings|journal|storybook)$/.exec(url.pathname);
+      if (req.method === "GET" && pagePath) {
+        const infoPages: Record<string, [string, (s: State) => string]> = { status: ["Status", renderStatus], settings: ["Settings", renderSettings], journal: ["Journal", renderJournal], storybook: ["Storybook", () => renderStorybook(options.deps.tools?.() ?? [], (name, input) => (HIDDEN_TOOLS.has(shortTool(name)) ? undefined : toolCallsSurface(`story-${name}`, [{ name, input }])))] };
+        const page = infoPages[pagePath[1] as string];
+        if (!page) return void send(res, 404, "text/plain", "no such page");
+        return void send(res, 200, "application/json", JSON.stringify({ title: page[0], html: page[1](await snapshot(options.deps)) }));
+      }
+      if (req.method === "GET" && url.pathname === "/api/browser/tabs") return void send(res, 200, "application/json", JSON.stringify(browserHub.list()));
+      if (req.method === "GET" && url.pathname === "/api/browser/stream") {
+        const tab = url.searchParams.get("tab") ?? "";
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+        const stop = await browserHub.watch(tab, (f) => { res.write(`data: ${JSON.stringify(f)}\n\n`); }).catch((error: unknown) => {
+          res.end(`event: error\ndata: ${JSON.stringify(error instanceof Error ? error.message : String(error))}\n\n`);
+          return undefined;
+        });
+        if (stop) req.on("close", stop);
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/browser/input") {
+        if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
+        const body = await readJson(req);
+        const tab = typeof body["tab"] === "string" ? body["tab"] : "";
+        await browserHub.input(tab, body as unknown as BrowserInput).catch(() => {});
+        return void send(res, 200, "application/json", "{\"ok\":true}");
+      }
+      if (req.method === "GET" && url.pathname === "/api/github/repos") return void send(res, 200, "application/json", JSON.stringify(await (options.deps.githubRepos?.() ?? Promise.resolve([])).catch(() => [])));
+      if (req.method === "GET" && url.pathname === "/api/state")return void send(res, 200, "application/json", JSON.stringify(await snapshot(options.deps)));
+      if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/threads/close", "/api/ui/action", "/api/deploy/decide"].includes(url.pathname)) {
+        // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
+        if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
+        const body = await readJson(req, url.pathname === "/api/chat/send" ? MAX_UPLOAD : MAX_BODY);
+        const ok = (extra: object = {}) => send(res, 200, "application/json", JSON.stringify({ ok: true, ...extra }));
+        try {
+          if (url.pathname === "/api/jira/login") {
+            options.deps.jiraLogin.start(body["force"] === true);
+            return void ok();
+          }
+          if (url.pathname === "/api/gemini-app/login") {
+            if (!options.deps.geminiApp) return void send(res, 409, "text/plain", "the Gemini App backend is not set up");
+            return void ok(await options.deps.geminiApp.login({ acceptTerms: body["acceptTerms"] === true }));
+          }
+          if (url.pathname === "/api/gemini-app/complete") {
+            if (!options.deps.geminiApp) return void send(res, 409, "text/plain", "the Gemini App backend is not set up");
+            if (typeof body["url"] !== "string") return void send(res, 400, "text/plain", "url is required");
+            await options.deps.geminiApp.complete(body["url"]);
+            return void ok();
+          }
+          if (url.pathname === "/api/mcp/login") {
+            if (typeof body["server"] !== "string") return void send(res, 400, "text/plain", "server is required");
+            options.deps.mcpLogin.start(body["server"]);
+            return void ok();
+          }
+          if (url.pathname === "/api/jira/site") {
+            if (typeof body["siteId"] !== "string") return void send(res, 400, "text/plain", "siteId is required");
+            options.deps.jiraLogin.choose(body["siteId"]);
+            return void ok();
+          }
+          if (url.pathname === "/api/chat/send") {
+            const typed = typeof body["text"] === "string" ? body["text"].trim().replace(IMAGE_MARK, "") : "";
+            const dir = options.uploadDir ?? join(tmpdir(), "rhobot-uploads");
+            const images = (Array.isArray(body["images"]) ? body["images"] : []).slice(0, 6).filter((x): x is string => typeof x === "string").map((x) => saveUpload(dir, x)).filter((p): p is string => p !== undefined);
+            const text = [typed, ...images.map((p) => `[이미지: ${p}]`)].filter((s) => s !== "").join("\n");
+            if (!text) return void send(res, 400, "text/plain", "text is required");
+            const to = body["newThread"] === true ? { newThread: true as const } : typeof body["threadId"] === "string" ? { threadId: body["threadId"] } : undefined;
+            if (!to) return void send(res, 400, "text/plain", "threadId or newThread is required");
+            return void ok({ threadId: await options.deps.chatSend(to, text) });
+          }
+          if (url.pathname === "/api/ui/action") {
+            const threadId = body["threadId"];
+            const surfaceId = body["surfaceId"];
+            if (typeof threadId !== "string" || typeof surfaceId !== "string") return void send(res, 400, "text/plain", "threadId and surfaceId are required");
+            if (!options.deps.uiAction(threadId, { surfaceId, action: body["action"], dataModel: body["dataModel"] })) return void send(res, 409, "text/plain", `thread ${threadId} is not open`);
+            return void ok();
+          }
+          const id = body["id"];
+          if (typeof id !== "string") return void send(res, 400, "text/plain", "id is required");
+          if (url.pathname === "/api/deploy/decide") {
+            if (!options.deps.deployDecide?.(id, body["approve"] === true)) return void send(res, 409, "text/plain", `deploy ${id} is not waiting for approval`);
+            return void ok();
+          }
+          if (url.pathname === "/api/threads/close") {
+            const result = options.deps.closeThread(id);
+            if (!result) return void send(res, 409, "text/plain", `thread ${id} is not open`);
+            return void ok({ result });
+          }
+          if (url.pathname === "/api/requests/close") {
+            if (!options.deps.close(id)) return void send(res, 409, "text/plain", `request ${id} is not open`);
+            return void ok();
+          }
+          if (url.pathname === "/api/requests/answer") {
+            const text = typeof body["text"] === "string" ? body["text"].trim() : "";
+            if (!text) return void send(res, 400, "text/plain", "text is required");
+            if (!options.deps.answer(id, text)) return void send(res, 409, "text/plain", `request ${id} is not open or does not take that answer`);
+            return void ok();
+          }
+          if (url.pathname.endsWith("/drop")) {
+            options.deps.dropParked(id);
+            return void ok();
+          }
+          const to = body["newThread"] === true ? { newThread: true as const } : typeof body["threadId"] === "string" ? { threadId: body["threadId"] } : undefined;
+          if (!to) return void send(res, 400, "text/plain", "threadId or newThread is required");
+          return void ok({ threadId: await options.deps.sendParked(id, to) });
+        } catch (error) {
+          return void send(res, 409, "text/plain", error instanceof Error ? error.message : String(error));
+        }
+      }
+      send(res, 404, "text/plain", "not found");
+    } catch (error) {
+      log(`panel ${req.method} ${req.url}: ${error instanceof Error ? error.stack : String(error)}`);
+      if (!res.headersSent) send(res, 500, "text/plain", error instanceof Error ? error.message : "error");
+    }
+  });
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(options.port, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}/?token=${token}`,
+    port,
+    token,
+    close: () => new Promise<void>((resolve) => { void browserHub.shutdown(); server.close(() => resolve()); server.closeAllConnections(); }),
+  };
+}

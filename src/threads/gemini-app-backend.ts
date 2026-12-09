@@ -1,0 +1,204 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { z } from "zod";
+import { GEMINI_APP_BACKEND, withBlocks, type AgentBackend, type AgentRun, type AgentTools, type ToolCallRecord } from "./agent-thread.ts";
+import { toolCatalog, toolResult, type ToolDeps } from "./tools.ts";
+import type { ResolvedAgent } from "../agents/agents.ts";
+import type { OkfMemory } from "../memory/okf.ts";
+import { SEPARATOR, type McpHub } from "../mcp/hub.ts";
+
+/** OpenAI chat-completions messages, the shape opencode-gemini-app's fetch takes and returns. */
+type Call = { id: string; type: "function"; function: { name: string; arguments: string } };
+type Message =
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: Call[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+type Completion = { choices?: { message?: { content?: string | null; tool_calls?: Call[] }; finish_reason?: string | null }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; error?: { message?: string; code?: string } };
+
+export type GeminiAppBackendOptions = {
+  /** The chat-completions fetch over the Gemini app's native protocol (src/threads/gemini-app-auth.ts); undefined while logged out. */
+  fetch: () => Promise<typeof fetch | undefined>;
+  /** Directory of the transcripts this backend keeps, one JSON file per session (the Gemini app keeps no conversation for us). */
+  sessionsDir: string;
+  /** Fallback system prompt file, used when a run carries no agent settings. */
+  systemPromptFile: string;
+  /** The shared tools' backends (the same as Claude's). */
+  deps: ToolDeps;
+  /** The host's MCP hub (parallel search and the rest), offered as server__tool like Claude sees them. */
+  hub?: Pick<McpHub, "listTools" | "callTool">;
+  memory?: Pick<OkfMemory, "renderBlocks">;
+  /** Most model calls in one turn before it stops. Default 40. */
+  maxSteps?: number;
+};
+
+const CONTEXT_WINDOW = 512_000;
+/** Transcript budget in characters (about 4 per token, leaving room for the system prompt and the tools). */
+const TRANSCRIPT_CHARS = 1_200_000;
+const TOOL_RESULT_CHARS = 60_000;
+
+/** gemini-app → gemini-neon; gemini-app-hydrogen or gemini-app/gemini-hydrogen → gemini-hydrogen. */
+export function geminiAppModel(model: string | undefined): string {
+  const rest = (model ?? "").replace(/^gemini-app[-/]?/i, "");
+  if (rest === "") return "gemini-neon";
+  return /^gemini-/i.test(rest) ? rest : `gemini-${rest}`;
+}
+
+const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Drops the oldest turns until the transcript fits, always starting at a user message so no tool result loses its call. */
+function trim(messages: Message[]): Message[] {
+  let size = messages.reduce((n, m) => n + JSON.stringify(m).length, 0);
+  let start = 0;
+  while (size > TRANSCRIPT_CHARS && start < messages.length - 1) {
+    size -= JSON.stringify(messages[start]).length;
+    start++;
+    while (start < messages.length - 1 && messages[start]?.role !== "user") {
+      size -= JSON.stringify(messages[start]).length;
+      start++;
+    }
+  }
+  return messages.slice(start);
+}
+
+const sessionFile = (dir: string, id: string) => `${dir}/${id.replace(/[^\w-]/g, "")}.json`;
+
+/** A session's tool calls by the event whose turn made them, for the panel (like sessionToolCalls for Claude sessions). */
+export function geminiAppToolCalls(sessionsDir: string, sessionId: string): Map<string, ToolCallRecord[]> {
+  const byEvent = new Map<string, ToolCallRecord[]>();
+  if (!existsSync(sessionFile(sessionsDir, sessionId))) return byEvent;
+  const byCallId = new Map<string, ToolCallRecord>();
+  let current: ToolCallRecord[] | undefined;
+  for (const m of JSON.parse(readFileSync(sessionFile(sessionsDir, sessionId), "utf8")) as Message[]) {
+    if (m.role === "user") {
+      const id = /\[event ([^\]]+)\]/.exec(m.content)?.[1];
+      if (id !== undefined) byEvent.set(id, (current = []));
+    } else if (m.role === "assistant" && current !== undefined) {
+      for (const c of m.tool_calls ?? []) {
+        let input: unknown = c.function.arguments;
+        try { input = JSON.parse(c.function.arguments || "{}"); } catch { /* shown as the raw string */ }
+        const call: ToolCallRecord = { name: c.function.name, input };
+        current.push(call);
+        byCallId.set(c.id, call);
+      }
+    } else if (m.role === "tool") {
+      const call = byCallId.get(m.tool_call_id);
+      if (call === undefined) continue;
+      const error = m.content.startsWith("ERROR: ");
+      const text = (error ? m.content.slice(7) : m.content).trim();
+      call.result = { ...(text === "" ? {} : { text: text.length > 2000 ? `${text.slice(0, 2000)}…` : text }), ...(error ? { error: true as const } : {}) };
+    }
+  }
+  return byEvent;
+}
+
+/**
+ * Backend over the Gemini app's native protocol (opencode-gemini-app, on the user's Google AI subscription): rhobot runs the
+ * tool loop itself, declaring its tool catalog as functions and running each call, so no connector, browser or DOM is involved.
+ * The Gemini app keeps no conversation for this client: the session id names a transcript file here, resent every turn.
+ */
+export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend {
+  mkdirSync(options.sessionsDir, { recursive: true });
+  const file = (id: string) => sessionFile(options.sessionsDir, id);
+  const load = (id: string): Message[] => {
+    if (!existsSync(file(id))) throw new Error(`no Gemini app session ${id}`);
+    return JSON.parse(readFileSync(file(id), "utf8")) as Message[];
+  };
+  const save = (id: string, messages: Message[]) => {
+    writeFileSync(`${file(id)}.tmp`, JSON.stringify(messages));
+    renameSync(`${file(id)}.tmp`, file(id));
+  };
+
+  return {
+    toolCalls: async (sessionId) => geminiAppToolCalls(options.sessionsDir, sessionId),
+    async run({ prompt, sessionId, tools: given, agent, threadId, fork }: { threadId: string; prompt: string; sessionId?: string; tools: AgentTools; agent?: ResolvedAgent; fork?: boolean }): Promise<AgentRun> {
+      if (prompt === "/compact") {
+        if (sessionId === undefined) throw new Error("nothing to compact: no Gemini app session");
+        save(sessionId, trim(load(sessionId)));
+        return { sessionId, text: "", usage: undefined, backend: GEMINI_APP_BACKEND };
+      }
+      const f = await options.fetch();
+      if (f === undefined) throw new Error("the Gemini App backend is logged out: sign in with Google in the control panel (Gemini App login)");
+      // A fork copies the transcript into a new session; the live one is left as is.
+      const history = sessionId === undefined ? [] : load(sessionId);
+      const id = sessionId === undefined || fork === true ? randomBytes(12).toString("hex") : sessionId;
+
+      let answered = false;
+      const mark = <A extends unknown[], R>(g: (...args: A) => R) => (...args: A): R => { answered = true; return g(...args); };
+      const tools: AgentTools = { ...given, sendMessage: mark(given.sendMessage), sendFile: mark(given.sendFile), react: mark(given.react), sendSticker: mark(given.sendSticker) };
+      const catalog = toolCatalog({ tools, deps: options.deps, threadId, ...(agent?.tools === undefined ? {} : { groups: agent.tools }) });
+      const hubbed = options.hub === undefined ? [] : await options.hub.listTools().catch((error: unknown) => {
+        console.error(`gemini-app: hub tools unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        return [];
+      });
+      const declared = [
+        ...catalog.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description, parameters: z.toJSONSchema(z.object(t.shape)) } })),
+        ...hubbed.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description ?? "", parameters: t.inputSchema } })),
+      ].slice(0, 256);
+      // The system prompt is built every turn, so the memory blocks are fresh (the transcript keeps no system message).
+      const system = withBlocks(agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8"), options.memory);
+
+      const messages: Message[] = [...history, { role: "user", content: prompt }];
+      const abort = new AbortController();
+      tools.interruptible?.(() => abort.abort());
+      const model = geminiAppModel(agent?.model);
+      let text = "";
+      let usage: Completion["usage"];
+      try {
+        for (let step = 0; ; step++) {
+          if (step >= (options.maxSteps ?? 40)) throw new Error(`Gemini app turn stopped after ${step} model calls`);
+          tools.activity?.({ tool: "gemini-app" });
+          const res = await f("https://gemini-app.local/v1/chat/completions", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ model, stream: false, messages: [{ role: "system", content: system }, ...trim(messages)], tools: declared }),
+            signal: abort.signal,
+          });
+          const body = (await res.json()) as Completion;
+          if (!res.ok) throw new Error(`Gemini app ${res.status}: ${body.error?.message ?? body.error?.code ?? "request failed"}`);
+          usage = body.usage;
+          const reply = body.choices?.[0]?.message;
+          const calls = reply?.tool_calls ?? [];
+          messages.push({ role: "assistant", content: reply?.content ?? null, ...(calls.length > 0 ? { tool_calls: calls } : {}) });
+          if (calls.length === 0) {
+            text = reply?.content ?? "";
+            break;
+          }
+          for (const call of calls) {
+            const name = call.function.name;
+            let args: Record<string, unknown> = {};
+            try { args = JSON.parse(call.function.arguments || "{}") as Record<string, unknown>; } catch { /* a bad argument string runs with none and the tool says what is missing */ }
+            tools.activity?.({ tool: name });
+            const tool = catalog.find((t) => t.name === name);
+            let out: Awaited<ReturnType<typeof toolResult>>;
+            if (tool !== undefined) out = await toolResult(() => tool.run(args));
+            else if (options.hub !== undefined && name.includes(SEPARATOR)) out = await toolResult(async () => {
+              const r = (await options.hub!.callTool(name, args)) as { content?: { type: string; text?: string }[]; isError?: boolean };
+              const joined = (r.content ?? []).map((c) => c.text ?? `[${c.type}]`).join("\n");
+              if (r.isError === true) throw new Error(joined);
+              return joined;
+            });
+            else out = { isError: true, content: [{ type: "text", text: `unknown tool ${name}` }] };
+            const content = out.content.map((c) => (c.type === "text" ? c.text : `[image ${c.mimeType}]`)).join("\n").slice(0, TOOL_RESULT_CHARS);
+            messages.push({ role: "tool", tool_call_id: call.id, content: out.isError === true ? `ERROR: ${content}` : content });
+          }
+          // Saved each step, so the panel shows the calls while the turn still runs.
+          save(id, trim(messages));
+          if (abort.signal.aborted) break;
+        }
+      } finally {
+        tools.interruptible?.(undefined);
+        tools.activity?.({ tool: null });
+        save(id, trim(messages));
+      }
+      // A reply that did not go out through a send tool is sent to the user as text.
+      if (!answered && text.trim() !== "") {
+        given.startMessage();
+        await given.sendMessage(escapeHtml(text.trim()));
+      }
+      return {
+        sessionId: id, text, usage, backend: GEMINI_APP_BACKEND,
+        ...(usage?.prompt_tokens === undefined ? {} : { usedTokens: usage.prompt_tokens, contextWindow: CONTEXT_WINDOW }),
+      };
+    },
+  };
+}

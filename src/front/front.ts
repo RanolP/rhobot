@@ -1,0 +1,96 @@
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import { sdkEnv } from "../threads/agent-thread.ts";
+import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
+
+/**
+ * The main session (front): while a thread's worker turn is busy, a user message to that thread gets an immediate answer from a
+ * small, tool-less model instead of waiting for the next tool boundary. It sees the worker's status and the latest lines of the
+ * conversation, and either answers on its own (a status question, small talk) or forwards the message to the worker.
+ */
+export type FrontRequest = {
+  /** The thread the message is for (usage accounting). */
+  threadId?: string;
+  /** The user's new message as text. */
+  message: string;
+  /** What the worker turn is doing: since when, on which request, the tool in flight, the latest progress line. */
+  status: string;
+  /** The conversation's latest lines, oldest first. */
+  recent: string;
+};
+
+export type FrontAnswer = {
+  /** Text sent to the user right away (Telegram HTML); empty: nothing sent. */
+  reply: string;
+  /** A reaction on the user's message; empty: none. */
+  react: string;
+  /** true: the message still goes to the worker (steered into its turn); false: the reply settled it. */
+  forward: boolean;
+  /** true: the user wants the running work stopped; the worker turn is interrupted and the message starts the next turn (implies forward). */
+  stop: boolean;
+};
+
+export type Front = (request: FrontRequest) => Promise<FrontAnswer>;
+
+/** Reactions the front may use: ones Telegram accepts from a bot. */
+export const FRONT_REACTIONS = ["", "👌", "👍", "👀", "🫡"] as const;
+
+export const FRONT_INSTRUCTIONS = `너는 rhobot의 메인 세션이다. 같은 대화의 워커 세션이 지금 일을 하는 중이라, 사용자의 새 메시지에 워커는 다음 도구 호출이 끝나야 반응할 수 있다. 너는 그 사이 사용자에게 즉시 반응한다. 도구는 없고, 아래 워커 상태와 최근 대화만 안다.
+
+판단:
+- 진행 상황이나 상태를 묻는 말("하고 있니?", "어디까지 했어?", "뭐 해?"), 인사·잡담·감사처럼 워커 상태와 최근 대화만으로 완결되게 답할 수 있으면 reply에 답을 쓰고 forward=false.
+- 그 밖에(새 요청, 방향 수정, 추가 정보, 네가 모르는 걸 묻는 질문) forward=true. 이때는 보통 reply를 비우고 react에 👌만 단다. 방향 수정이면 reply에 "그렇게 바꾸라고 전할게"처럼 짧게 전달을 알린다.
+- 사용자가 지금 하던 일을 그만두라고 분명히 말하면("멈춰", "그만", "취소", "그거 하지 마", "잠깐 스톱") stop=true, forward=true. 워커 턴이 바로 끊기고 이 메시지로 다음 턴이 시작된다. reply에 "멈췄어"처럼 짧게 알린다. 방향만 바꾸라는 말은 stop이 아니다. 애매하면 stop=false.
+- 모르는 걸 지어내지 않는다. 상태에 없는 진척은 말하지 않는다. 애매하면 forward=true.
+
+말투: 한국어 반말, 결과 한 줄(최대 2줄). 끝맺는 반말 문장("짜는 중이야."), 음슴체·명사형 금지. 서식은 텔레그램 HTML(<b>, <i>, <code>)만, 마크다운 금지. 도구 이름이나 내부 구현은 말하지 않는다.`;
+
+/** One Agent SDK query with a json_schema answer; a failure throws, and the caller forwards the message as if there were no front. */
+export function claudeFront(options: { oauthToken: string; model: string; instructions?: string; onStats?: (stats: RunStats, threadId: string | undefined) => void }): Front {
+  return async ({ threadId, message, status, recent }) => {
+    const stream = query({
+      prompt: `워커 상태:\n${status}\n\n최근 대화(오래된 것부터):\n${recent || "(없음)"}\n\n사용자의 새 메시지:\n${message}`,
+      options: {
+        model: options.model,
+        systemPrompt: { type: "custom", prompt: options.instructions ?? FRONT_INSTRUCTIONS },
+        maxTurns: 3,
+        tools: [],
+        settingSources: [],
+        outputFormat: {
+          type: "json_schema",
+          schema: {
+            type: "object",
+            properties: {
+              reason: { type: "string", description: "한 문장: 왜 직접 답하거나 넘기는지" },
+              forward: { type: "boolean" },
+              stop: { type: "boolean" },
+              reply: { type: "string" },
+              react: { type: "string", enum: [...FRONT_REACTIONS] },
+            },
+            required: ["reason", "forward", "stop", "reply", "react"],
+            additionalProperties: false,
+          },
+        },
+        env: sdkEnv(options.oauthToken),
+      },
+    });
+    for await (const out of stream) {
+      if (out.type !== "result") continue;
+      const stats = statsOf(out);
+      if (stats) options.onStats?.(stats, threadId);
+      if (out.subtype !== "success" || out.is_error) throw new Error(`front failed (${out.subtype})`);
+      return parseFrontAnswer(out.structured_output);
+    }
+    throw new Error("front ended without a result message");
+  };
+}
+
+/** Normalizes the model's answer; anything malformed forwards, so the worker never loses a message. */
+export function parseFrontAnswer(answer: unknown): FrontAnswer {
+  const o = typeof answer === "object" && answer !== null ? (answer as Record<string, unknown>) : {};
+  const reply = typeof o["reply"] === "string" ? o["reply"].trim() : "";
+  const react = typeof o["react"] === "string" && (FRONT_REACTIONS as readonly string[]).includes(o["react"]) ? o["react"] : "";
+  // Settling a message on its own needs an actual answer.
+  const stop = o["stop"] === true;
+  const forward = stop || o["forward"] !== false || reply === "";
+  return { reply, react, forward, stop };
+}

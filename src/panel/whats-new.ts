@@ -1,0 +1,107 @@
+/** One weekly "What's New" issue as stored in the shared memory (whats-new/<YYYY-Www>.md): its path and raw file text. */
+export type WhatsNewIssue = { path: string; text: string };
+
+const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Inline markdown on escaped text: `code`, **bold**, *italic*, [text](http link). */
+function inline(src: string): string {
+  const codes: string[] = [];
+  let s = esc(src).replace(/`([^`]+)`/g, (_, c: string) => `\u0000${codes.push(c) - 1}\u0000`);
+  s = s
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i: string) => `<code>${codes[Number(i)]}</code>`);
+}
+
+/** A small, safe markdown subset (headings, lists, quotes, fences, paragraphs) to HTML; raw HTML in the source is escaped. */
+export function markdown(src: string): string {
+  const out: string[] = [];
+  let list: "ul" | "ol" | undefined;
+  let para: string[] = [];
+  const flushPara = () => {
+    if (para.length) out.push(`<p>${inline(para.join(" "))}</p>`);
+    para = [];
+  };
+  const closeList = () => {
+    if (list) out.push(`</${list}>`);
+    list = undefined;
+  };
+  const lines = src.replace(/\r\n/g, "\n").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string;
+    if (/^```/.test(line)) {
+      flushPara();
+      closeList();
+      const body: string[] = [];
+      for (i++; i < lines.length && !/^```/.test(lines[i] as string); i++) body.push(lines[i] as string);
+      out.push(`<pre>${esc(body.join("\n"))}</pre>`);
+      continue;
+    }
+    const h = /^(#{1,4})\s+(.*)$/.exec(line);
+    const ul = /^\s*[-*]\s+(.*)$/.exec(line);
+    const ol = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    const q = /^>\s?(.*)$/.exec(line);
+    if (h) {
+      flushPara();
+      closeList();
+      const level = Math.min(4, (h[1] as string).length + 1);
+      out.push(`<h${level}>${inline(h[2] as string)}</h${level}>`);
+    } else if (ul || ol) {
+      flushPara();
+      const kind = ul ? "ul" : "ol";
+      if (list !== kind) {
+        closeList();
+        out.push(`<${kind}>`);
+        list = kind;
+      }
+      out.push(`<li>${inline(((ul ?? ol) as RegExpExecArray)[1] as string)}</li>`);
+    } else if (q) {
+      flushPara();
+      closeList();
+      out.push(`<blockquote>${inline(q[1] as string)}</blockquote>`);
+    } else if (/^\s*$/.test(line)) {
+      flushPara();
+      closeList();
+    } else if (/^---+\s*$/.test(line)) {
+      flushPara();
+      closeList();
+      out.push("<hr>");
+    } else {
+      closeList();
+      para.push(line.trim());
+    }
+  }
+  flushPara();
+  closeList();
+  return out.join("");
+}
+
+/** Splits YAML frontmatter (title, description only) from the body. */
+function parts(text: string): { title?: string; description?: string; body: string } {
+  const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text.replace(/\r\n/g, "\n"));
+  if (!m) return { body: text };
+  const field = (k: string) => {
+    const v = new RegExp(`^${k}:\\s*(.*)$`, "m").exec(m[1] as string)?.[1]?.trim();
+    return v ? v.replace(/^(["'])(.*)\1$/, "$2") : undefined;
+  };
+  const title = field("title");
+  const description = field("description");
+  return { ...(title ? { title } : {}), ...(description ? { description } : {}), body: m[2] as string };
+}
+
+/** The What's New page: the newest issue open, older ones folded under their titles. */
+export function renderWhatsNew(issues: WhatsNewIssue[]): string {
+  if (issues.length === 0) return `<section class="panel-card"><p class="meta">아직 발행된 호가 없어.</p></section>`;
+  return issues
+    .map((issue, i) => {
+      const p = parts(issue.text);
+      const title = esc(p.title ?? issue.path.replace(/^.*\/|\.md$/g, ""));
+      const desc = p.description ? `<p class="meta">${esc(p.description)}</p>` : "";
+      const body = `<div class="news-body">${markdown(p.body)}</div>`;
+      return i === 0
+        ? `<section class="panel-card news"><h2>${title}</h2>${desc}${body}</section>`
+        : `<details class="panel-card news"><summary><b>${title}</b>${p.description ? ` <span class="meta">${esc(p.description)}</span>` : ""}</summary>${body}</details>`;
+    })
+    .join("");
+}

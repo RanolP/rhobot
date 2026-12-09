@@ -1,0 +1,1131 @@
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { defaultPaths } from "../config/paths.ts";
+import { createHash } from "node:crypto";
+import { HUB_SERVER } from "../mcp/hub-server.ts";
+import { serveRunRoutes, type RunRoutes } from "../mcp/run-routes.ts";
+import { createSdkMcpServer, getSessionMessages, query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, tool, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
+import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
+import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tools.ts";
+import { validateA2ui } from "./a2ui.ts";
+import type { UsageReport } from "../observers/token-usage.ts";
+import { firstCallOf, statsOf, type RunStats } from "../observers/usage-ledger.ts";
+import type { RateLimitInfo } from "../observers/budget.ts";
+import type { Scheduler, ScheduleSpec } from "../scheduler/scheduler.ts";
+import type { InterfaceRef } from "../orchestrator/event.ts";
+import type { DeliveryReceipt } from "../interfaces/interface.ts";
+import type { Rollovers, ThreadRegistry } from "../orchestrator/threads.ts";
+import type { Requests } from "../requests/requests.ts";
+import type { JiraReads } from "../jira/cards.ts";
+import type { JiraFlow } from "../jira/flow.ts";
+import type { JiraEdit } from "../jira/edit.ts";
+import type { OkfMemory } from "../memory/okf.ts";
+import { selfToolPermission } from "../supervisor/self.ts";
+import type { GithubReads } from "../github/reads.ts";
+import type { GithubGrants } from "../github/grants.ts";
+import { sameSnapshot, type AgentSnapshot, type PromptStore, type ResolvedAgent, type ToolGroup } from "../agents/agents.ts";
+import type { Annotator } from "../annotator/annotator.ts";
+import { DRIVE_IDLE, DRIVE_PREPARE } from "../drive/drive.ts";
+
+export const BACKEND = "claude-agent-sdk";
+/** The session tag of Codex sessions (src/threads/codex-backend.ts): a thread's record says which backend holds its session. */
+export const CODEX_BACKEND = "codex";
+/** The session tag of Gemini app conversations (src/threads/gemini-app-backend.ts): the session id names a transcript file rhobot keeps. */
+export const GEMINI_APP_BACKEND = "gemini-app";
+
+/** A link button under a message; webApp opens it inside Telegram as a Mini App (an https page made for it, e.g. the relay's /secret). */
+export type MessageButton = { text: string; url: string; webApp?: boolean };
+
+/** A send's outcome: the receipt (message ids on the origin) when the origin gave one in time. */
+export type Sent = void | DeliveryReceipt | undefined | Promise<void | DeliveryReceipt | undefined>;
+
+/** What the agent can call: handoff and exit end the session or thread (acted on after the run); the other two reach the user. */
+export type AgentTools = {
+  /** need: what kind of agent the next session should be; the router then picks it. Absent: the same agent continues. */
+  handoff(document: string, need?: string): void;
+  exit(): void;
+  /** Begins composing a message: the origin interface shows it (e.g. a typing indicator). */
+  startMessage(): void;
+  /** Raises the text to the origin interface as a message and ends the composing state; replyTo (a user's messageId) makes it a reply on Telegram. */
+  /** topic: open a DM topic with this title for the thread (Telegram), when it has none yet; the message and the rest of the thread go there. */
+  sendMessage(text: string, replyTo?: number, button?: MessageButton, initiative?: string, pin?: boolean, topic?: string): Sent;
+  /** Pins (or with unpin, unpins) a message of the conversation by its messageId on the origin (Telegram); other interfaces ignore it. */
+  pin?(messageId: number | undefined, unpin?: boolean): Sent;
+  /** Renames, closes or reopens this thread's DM topic on the origin (Telegram); other interfaces ignore it. */
+  topic?(action: "rename" | "close" | "reopen" | "delete", name?: string): Sent;
+  /** Shows the work's progress as a message being written (a Telegram draft, not kept in the chat); each call replaces it, done ends it. */
+  progress?(text: string, done?: boolean): void;
+  /** Sends a file (a local path, or text content with a file name) to the origin; Telegram gets a document or (asPhoto) a photo, other interfaces a placeholder. */
+  sendFile(file: { path?: string; content?: string; fileName?: string; caption?: string; asPhoto?: boolean; replyTo?: number }): Sent;
+  /** Marks the user's message (its messageId, from the event payload) with an emoji reaction; counts as answering the user. */
+  react(messageId: number, emoji: string): Sent;
+  /** Sends a Telegram sticker (its fileId) to the origin; other interfaces show a text placeholder. Counts as answering the user. */
+  sendSticker(fileId: string, emoji?: string, replyTo?: number): Sent;
+  /** Sends a Telegram widget (Bot API 10.4: a sandboxed HTML block inside the message); caption is the fallback text. Other interfaces show the caption. */
+  sendWidget?(html: string, caption: string, replyTo?: number): Sent;
+  /** Exactly one of at / in / cron; fires a schedule.fired event to this thread. */
+  schedule(spec: ScheduleSpec): { id: string };
+  listSchedules(): ReturnType<Scheduler["list"]>;
+  cancelSchedule(id: string): boolean;
+  /** Every thread the host knows (id, origin, agent, lastActivity), so the agent can address another thread. */
+  listThreads(): ThreadListing[];
+  /** What still keeps a thread open: a running turn or queued events, its schedules, its unanswered user requests (empty: nothing here holds it). */
+  threadHolds?(id: string): string[];
+  /** Ends another open thread as if its agent had called exit: archived now when idle, or after its running turn. */
+  closeThread?(id: string): "archived" | "after-turn" | undefined;
+  /** The Unspecified inbox (events the router parked for a human): list, send one to a thread, or drop it. */
+  inbox?: ParkedInbox;
+  /** Non-blocking: asks the user through the origin interface; the answer returns later as a user.input event. */
+  requestInput(question: string): { id: string };
+  /** Non-blocking: the answer returns later as a user.decision event whose choice is one of options. */
+  requestDecision(question: string, options: string[]): { id: string };
+  /** Validates A2UI v1.0 messages and shows them in the panel at this point of the conversation; returns what the agent should know. */
+  showUi(messages: unknown[]): string;
+  /** Runs instructions in a background fork of this session (its context, nothing sent to the user); its final text returns later as a task.done event of this thread. */
+  delegate?(title: string, instructions: string): { id: string };
+  /** Steering: the user messages that arrived while this turn runs, rendered as text (each taken once); the backend feeds them to the model between tool calls. */
+  steer?(): string[];
+  /**
+   * Set when this turn may only read and prepare (drive.prepare, the user asleep): the outward tools (messages, Jira writes,
+   * self-deploy, logins) stay listed, so the prompt cache holds, but refuse with this reason (tools.ts OUTWARD_TOOLS).
+   */
+  readOnly?: string;
+  /** Reports what the turn is doing (the tool in flight, null when it ended), so the main session can answer status questions while the turn runs. */
+  activity?(update: { tool?: string | null; progress?: string }): void;
+  /** The backend registers how to interrupt the running turn (undefined once it ends). */
+  interruptible?(interrupt: (() => void) | undefined): void;
+  /** Present when self-editing is on: commits the self worktree and asks the supervisor to deploy it; the result returns later as a deploy.* event. */
+  selfDeploy?(message: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean }>;
+};
+
+/** The orchestrator's Unspecified inbox as the agent sees it (orchestrator.inbox/sendParked/dropParked). */
+export type ParkedInbox = {
+  list(): { receivedAt: string; event: { id: string; type: string; source: string; threadId?: string; payload?: unknown; createdAt?: string } }[];
+  send(id: string, to: { threadId: string } | { newThread: true }): Promise<string>;
+  drop(id: string): void;
+};
+
+/** One row of list_threads: a thread's id, the interface that opened it, its agent and when its journal was last written. */
+export type ThreadListing = { id: string; origin: InterfaceRef; agent: string; auto?: true; lastActivity?: string; rollovers?: Rollovers };
+
+export type AgentRun = {
+  sessionId: string;
+  /** The session tag of the backend that ran it (BACKEND or CODEX_BACKEND); absent means BACKEND. */
+  backend?: string;
+  /** The final response text: kept in the session only, never sent to an interface. */
+  text: string;
+  usage: unknown;
+  /** Context size of the last model call (input + cache read + cache creation), and the model's context window; absent when the backend did not report them. */
+  usedTokens?: number;
+  contextWindow?: number;
+  /** Cost, duration and tokens per model of the run, for the usage ledger; absent when the backend did not report them. */
+  stats?: RunStats;
+};
+
+/** Our seam over the model backend, so the thread handler is checkable without spending a subscription. */
+export interface AgentBackend {
+  /** Runs one prompt; a given sessionId resumes that session, otherwise a new one starts. */
+  run(request: {
+    threadId: string;
+    prompt: string;
+    sessionId?: string;
+    tools: AgentTools;
+    /** The settings of this session (model, tool groups, full system prompt); absent: the backend's own defaults. */
+    agent?: ResolvedAgent;
+    /** With sessionId: run in a fork of that session (its context, a new session id), leaving the session itself untouched. */
+    fork?: boolean;
+    /** The final text is the run's output (a dispatch report), not lost to the user: the Stop hook does not push it to send_message. */
+    textIsReport?: boolean;
+  }): Promise<AgentRun>;
+  /**
+   * Redelivery aid: true when the session already holds a finished turn for the user message containing marker
+   * (the event.id line), in which case the event is not run again. False when the marker is absent or the turn is unfinished.
+   */
+  finishedTurn?(sessionId: string, marker: string): Promise<boolean>;
+  /**
+   * The tool calls a session made, by the event whose turn made them, for the panel. backend is the session's tag (AgentRun.backend),
+   * so a backend that routes to others picks the one holding the session. Absent or empty: that backend keeps no readable record.
+   */
+  toolCalls?(sessionId: string, backend?: string): Promise<Map<string, ToolCallRecord[]>>;
+}
+
+export type ClaudeAgentSdkOptions = {
+  /** File read on every run, so edits apply to the next event. */
+  systemPromptFile: string;
+  /** Working directory of the agent; the SDK keys stored sessions by it, so it must stay fixed to resume them. */
+  cwd: string;
+  /** The host's MCP hub (serveHub().config); attached to every session as "rhobot-hub". */
+  hub?: { type: "http"; url: string; headers: Record<string, string> };
+  /** The shared memory (src/memory/okf.ts): the memory_* tools, offered to every session when present. */
+  memory?: OkfMemory;
+  /** The conversation archive: the recall tool, offered to every session when present. */
+  transcript?: ToolDeps["transcript"];
+  /** Initiative (src/drive): the agenda_* / initiative_* / drive_status tools, offered to every session when present. */
+  drive?: ToolDeps["drive"];
+  /** Jira (src/jira): the jira_* tools are offered only when present. */
+  jira?: { reads: JiraReads; flow: JiraFlow; edit: JiraEdit };
+  /** Read-only GitHub (gh CLI): the github_* tools are offered only when present; reads is built over grants.allowed. */
+  github?: { reads: GithubReads; grants: GithubGrants };
+  /** Telegram sticker reads: the telegram_sticker_* tools are offered only when present. */
+  telegram?: ToolDeps["telegram"];
+  /** The relay (src/relay): mcp_login and secret_request are offered only when present. */
+  relay?: ToolDeps["relay"];
+  /** Self-review data: self_review_data is offered only when present. */
+  review?: ToolDeps["review"];
+  /** Web page and feed subscriptions: watch_add / watch_list / watch_remove are offered only when present. */
+  watch?: ToolDeps["watch"];
+  /** Route record and replay: route_log / route_show / route_replay are offered only when present. */
+  routing?: ToolDeps["routing"];
+  /** The intent guard: Jira writes pass a classifier outside the model first (src/guard/intent.ts). */
+  intent?: ToolDeps["intent"];
+  /** Code tasks (src/code/code-tasks.ts): the code_* tools are offered only when present. */
+  code?: ToolDeps["code"];
+  /** Claude OAuth token from the secret store. */
+  oauthToken: string;
+  /**
+   * Self-editing: the built-in file tools are offered, limited to the thread's own worktree of rhobot's own source, plus self_deploy.
+   * The worktree is created lazily: ensure runs (memoized per thread) before the thread's first file tool. forkBefore / forkAfter
+   * give the thread private dependencies at the moment it modifies them (see supervisor/self.ts).
+   */
+  self?: {
+    worktreeFor(threadId: string): string;
+    ensure(threadId: string): Promise<string>;
+    forkBefore(threadId: string, path: string): Promise<void>;
+    forkAfter(threadId: string, path: string): Promise<void>;
+    /** The gate's typecheck and check script in the thread's worktree (self_check); absent: no self_check tool. */
+    check?(threadId: string): Promise<unknown>;
+  };
+  /** The provider's own search: Claude's built-in WebSearch and WebFetch (default on). Parallel and other search servers come through the hub (settings.json mcpServers). */
+  webSearch?: boolean;
+  /** Every rate_limit_event the SDK streams (claude.ai plan windows: status, utilization, resetsAt). */
+  onRateLimit?: (info: RateLimitInfo) => void;
+};
+
+const WEB_TOOLS = ["WebSearch", "WebFetch"];
+/** When the plan's /usage windows were last polled (process-wide, so threads share one poll every 10 minutes). */
+let lastUsagePoll = 0;
+const FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"];
+
+/** The file path a hook's tool_input names (Edit and Write: file_path), absolute or relative. */
+const toolPath = (input: unknown): string | undefined => {
+  const path = typeof input === "object" && input !== null ? (input as Record<string, unknown>)["file_path"] : undefined;
+  return typeof path === "string" ? path : undefined;
+};
+/** Tools whose call counts as reaching the user (or ending/transferring the thread) in a turn. */
+export const USER_FACING_TOOLS = ["send_message", "react", "send_sticker", "send_file", "show_ui", "request_input", "request_decision", "handoff", "exit"] as const;
+
+/** The Stop hook's verdict: a turn that ends in text the user cannot see, without a user-facing tool call, is sent back once (stop_hook_active allows the retry to end). */
+export function stopDecision(input: { lastText: string | undefined; reached: boolean; active: boolean }): { decision: "block"; reason: string } | undefined {
+  if (input.active || input.reached || (input.lastText ?? "").trim() === "") return undefined;
+  return { decision: "block", reason: "최종 응답 텍스트는 사용자에게 보이지 않는다. 전할 말이 있으면 start_message를 호출한 뒤 send_message(또는 show_ui)로 보내고, 전할 말이 없으면 텍스트 없이 끝내라." };
+}
+
+/** The text a steering hook hands the model: the user's messages that came in during the turn; undefined when there are none. */
+export function steerText(messages: string[]): string | undefined {
+  if (messages.length === 0) return undefined;
+  return `[steering] 사용자가 네가 작업하는 동안 아래 메시지를 더 보냈다. 지금 하던 일에 반영하거나(방향 수정, 추가 요청, 취소) 필요하면 바로 답해라. 이 메시지들은 이 턴에서 처리되며 따로 다시 오지 않는다.\n\n${messages.join("\n\n")}`;
+}
+
+/** Concatenates the hook matchers of both sets per event. */
+const mergeHooks = (a: Partial<Record<HookEvent, HookCallbackMatcher[]>>, b: Partial<Record<HookEvent, HookCallbackMatcher[]>>) => {
+  const out: Partial<Record<HookEvent, HookCallbackMatcher[]>> = { ...a };
+  for (const [event, matchers] of Object.entries(b) as [HookEvent, HookCallbackMatcher[]][]) out[event] = [...(out[event] ?? []), ...matchers];
+  return out;
+};
+/** The approval question's options; the first approves. */
+export const DEPLOY_CHOICES = ["deploy", "discard"] as const;
+
+/** The in-process server of CORE_TOOLS: mcp__rhobot-core__<name>. */
+const SERVER = "rhobot-core";
+/**
+ * The tools outside CORE_TOOLS, one HTTP server per domain (src/mcp/run-routes.ts) so ToolSearch and the reader see what
+ * each is for: mcp__rhobot-<domain>__<name>. First match wins; a tool no rule names goes to rhobot-etc.
+ */
+const DOMAINS: readonly [string, RegExp][] = [
+  ["jira", /^jira_/],
+  ["browser", /^(browser_|device_run$)/],
+  ["code", /^code_(?!run$)/],
+  ["github", /^github_/],
+  ["chat", /^(send_file|send_sticker|send_widget|show_ui|pin_message|topic_manage|telegram_)/],
+  ["research", /^(paper_|watch_)/],
+  ["routing", /^(route_|inbox_)/],
+  ["drive", /^(initiative_|drive_|correction_)/],
+  ["threads", /^(close_thread|delegate_task|remote_|list_schedules|cancel_schedule)/],
+  ["self", /^(skill_|self_review_data$|lsp$|code_run$|memory_block_rethink$)/],
+];
+export const domainServer = (name: string): string => `rhobot-${DOMAINS.find(([, re]) => re.test(name))?.[0] ?? "etc"}`;
+/** How long a send tool waits for the origin's delivery before it reports the message as sent. */
+const SEND_WAIT_MS = 30_000;
+
+/** The system prompt with the memory blocks and the skill index (src/memory/okf.ts) appended; a failure to read either leaves it out. */
+export function withBlocks(prompt: string, memory: Pick<OkfMemory, "renderBlocks"> & Partial<Pick<OkfMemory, "renderSkills">> | undefined): string {
+  if (memory === undefined) return prompt;
+  let out = prompt.trimEnd();
+  try {
+    out += `\n\n${memory.renderBlocks()}`;
+  } catch {
+    // leave the blocks out
+  }
+  try {
+    if (memory.renderSkills !== undefined) out += `\n\n${memory.renderSkills()}`;
+  } catch {
+    // leave the skills out
+  }
+  return out === prompt.trimEnd() ? prompt : out;
+}
+
+/** A system prompt as [static config prompt, boundary, dynamic rest] when withBlocks added something after the config prompt; else the whole prompt. */
+export function splitPrompt(base: string, full: string): string | string[] {
+  const head = base.trimEnd();
+  if (!full.startsWith(head)) return full;
+  const rest = full.slice(head.length).trim();
+  return rest === "" ? full : [head, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, rest];
+}
+
+/**
+ * The tools every turn sees in full: talking to the user, ending the turn, memory, agenda and the self-edit loop.
+ * The rest (browser, Jira, code tasks, routing, Telegram extras, ...) stay deferred: their names are listed and
+ * ToolSearch (SEARCH_TOOL) loads a schema when a turn needs it, so the prompt carries a fraction of the ~110 definitions.
+ * Chosen by 14-day call counts (self_review_data tools); move a tool here when turns keep searching for it.
+ */
+export const CORE_TOOLS: ReadonlySet<string> = new Set([
+  "start_message", "send_message", "react", "progress", "request_input", "request_decision",
+  "exit", "handoff", "schedule",
+  "memory_write", "memory_block_append", "memory_block_replace", "recall",
+  "agenda_add", "agenda_assess", "agenda_close", "agenda_list",
+  "skill_read", "self_check", "self_deploy", "git",
+]);
+/** The built-in that loads a deferred tool's schema: offered and allowed explicitly, since `tools` narrows the built-ins and dontAsk denies the rest. */
+const SEARCH_TOOL = "ToolSearch";
+
+/** The one allowed environment use: the SDK reads the token only from its child process environment. */
+/**
+ * DISABLE_TELEMETRY also turns off Claude Code's unrequested "Claude-drafted feedback" reports, which would otherwise spend
+ * the subscription quota rhobot runs on (GeekNews 38510); an explicit value in rhobot's own environment still wins.
+ */
+/**
+ * CLAUDE_CODE_ATTRIBUTION_HEADER=0: Claude Code puts a per-session billing-header block first in the system prompt, ahead of
+ * the static (global-scope) block, so no two sessions share a cache prefix (capture 2026-12-07: the static blocks hashed
+ * alike across sessions, only that block differed). Static first, dynamic later: drop it.
+ */
+export const sdkEnv = (oauthToken: string) => ({ DISABLE_TELEMETRY: "1", CLAUDE_CODE_ATTRIBUTION_HEADER: "0", ...process.env, CLAUDE_CODE_OAUTH_TOKEN: oauthToken });
+
+/**
+ * Opt-in raw request capture for cache debugging: thread runs dump every Messages API request/response
+ * (OTEL_LOG_RAW_API_BODIES=file:<dir>) so the cache prefix of two sessions can be diffed. On when the operator sets
+ * RHOBOT_CAPTURE_API_BODIES=<absolute dir>, or (the operator asked rhobot to run it itself, msg 1017) while
+ * `<dataDir>/memory/ops/capture-api-bodies.md` is younger than CAPTURE_WINDOW_MS: then the dump goes only to the fixed
+ * `<dataDir>/capture-api-bodies/` (0700), never a path from the file, and switches itself off when the window passes.
+ * Telemetry has to be on for it, which also re-enables Claude Code's other telemetry; the OTLP exporter points at a dead
+ * local port. An explicit DISABLE_TELEMETRY in rhobot's environment wins and turns the capture off.
+ */
+export const CAPTURE_WINDOW_MS = 2 * 60 * 60_000;
+export const CAPTURE_KEEP_MS = 24 * 60 * 60_000;
+/** The flag sits in the shared memory bundle because rhobot can only write there (memory_write ops/capture-api-bodies.md). */
+export const CAPTURE_FLAG = "memory/ops/capture-api-bodies.md";
+export function threadEnv(oauthToken: string, dataDir?: string, now: number = Date.now()): Record<string, string | undefined> {
+  // No ENABLE_TOOL_SEARCH override: "true" deferred nothing of the in-process server and even loaded the hub's tools in full (capture 2026-12-08, 80993 bytes).
+  const base = sdkEnv(oauthToken);
+  if (process.env.DISABLE_TELEMETRY !== undefined) return base;
+  let dir = process.env.RHOBOT_CAPTURE_API_BODIES?.trim();
+  if ((dir === undefined || dir === "") && dataDir !== undefined) {
+    try {
+      const age = now - statSync(join(dataDir, CAPTURE_FLAG)).mtimeMs;
+      if (age < CAPTURE_WINDOW_MS) dir = join(dataDir, "capture-api-bodies");
+      // The dumps hold whole prompts: a day after the window opened they are deleted on their own.
+      // The flag goes with them, so a finished capture leaves no note behind in the memory bundle.
+      else if (age > CAPTURE_KEEP_MS) {
+        rmSync(join(dataDir, "capture-api-bodies"), { recursive: true, force: true });
+        rmSync(join(dataDir, CAPTURE_FLAG), { force: true });
+      }
+    } catch {
+      // no flag: capture off
+    }
+  }
+  if (dir === undefined || !dir.startsWith("/")) return base;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    return base;
+  }
+  const { DISABLE_TELEMETRY: _off, ...rest } = base;
+  return {
+    ...rest,
+    CLAUDE_CODE_ENABLE_TELEMETRY: "1",
+    OTEL_LOG_RAW_API_BODIES: `file:${dir}`,
+    OTEL_LOGS_EXPORTER: "otlp",
+    OTEL_METRICS_EXPORTER: "none",
+    OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9",
+  };
+}
+
+/** The environment of a Codex child process: the hub's Authorization header travels here, named by the codex config, never in the TOML. */
+export const codexEnv = (hubAuthorization: string | undefined) => ({ ...process.env, ...(hubAuthorization === undefined ? {} : { RHOBOT_CODEX_HUB_AUTH: hubAuthorization }) });
+
+/**
+ * Asks the SDK one trivial question with this token. false only when the server rejected the token
+ * (authentication_failed); any other failure (network, rate limit) throws so it never triggers re-entry.
+ */
+export async function checkClaudeToken(oauthToken: string): Promise<boolean> {
+  const stream = query({
+    prompt: "ok",
+    options: { maxTurns: 1, tools: [], settingSources: [], env: sdkEnv(oauthToken) },
+  });
+  for await (const message of stream) {
+    if (message.type === "assistant" && message.error === "authentication_failed") return false;
+    if (message.type !== "result") continue;
+    if (message.subtype === "success" && !message.is_error) return true;
+    throw new Error(`token check failed (${message.subtype}): ${"result" in message ? message.result : JSON.stringify(message)}`);
+  }
+  throw new Error("token check ended without a result message");
+}
+
+/**
+ * Real backend over the Claude Agent SDK. The token comes from the secret store and reaches the SDK child process
+ * through options.env, the only channel the SDK reads it from.
+ */
+export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBackend {
+  // Started at the first run; when it cannot start, every tool stays in the in-process server as before.
+  let more: Promise<RunRoutes | undefined> | undefined;
+  return {
+    async run({ prompt, sessionId, tools, agent, threadId, fork, textIsReport }) {
+      more ??= serveRunRoutes("rhobot").catch((error: unknown) => {
+        console.warn(`deferred tool server failed to start: ${error instanceof Error ? error.message : String(error)}`);
+        return undefined;
+      });
+      const routes = await more;
+      mkdirSync(options.cwd, { recursive: true });
+      // The agent definition can only narrow what this host offers.
+      const allow = (group: ToolGroup) => agent?.tools === undefined || agent.tools.includes(group);
+      const self = allow("self") ? options.self : undefined;
+      const worktree = self?.worktreeFor(threadId);
+      const deploy = tools.selfDeploy;
+      const check = self?.check;
+      const web = options.webSearch !== false && allow("web");
+      const hub = allow("hub") ? options.hub : undefined;
+      // The shared tool set (tools.ts): the groups the agent names, with this host's deps; self-deploy needs the worktree.
+      const catalog = toolCatalog({
+        tools,
+        groups: agent?.tools,
+        threadId,
+        deps: {
+          ...(options.memory ? { memory: options.memory } : {}),
+          ...(options.transcript ? { transcript: options.transcript } : {}),
+          ...(options.drive ? { drive: options.drive } : {}),
+          ...(options.relay ? { relay: options.relay } : {}),
+          ...(options.jira ? { jira: options.jira } : {}),
+          ...(options.github ? { github: options.github } : {}),
+          ...(options.telegram ? { telegram: options.telegram } : {}),
+          ...(options.review ? { review: options.review } : {}),
+          ...(options.watch ? { watch: options.watch } : {}),
+          ...(options.routing ? { routing: options.routing } : {}),
+          ...(options.intent ? { intent: options.intent } : {}),
+          ...(options.code ? { code: options.code } : {}),
+          ...(self && worktree && deploy ? { deploy: { worktree, run: deploy, ensure: () => self.ensure(threadId), ...(check ? { check: () => check(threadId) } : {}) } } : {}),
+        },
+      });
+      // Core tools in process (always in the prompt); the rest on this run's HTTP route, which the SDK defers behind ToolSearch.
+      const core = routes === undefined ? catalog : catalog.filter((t) => CORE_TOOLS.has(t.name));
+      const rest = routes === undefined ? [] : catalog.filter((t) => !CORE_TOOLS.has(t.name));
+      const byDomain = new Map<string, NeutralTool[]>();
+      for (const t of rest) byDomain.set(domainServer(t.name), [...(byDomain.get(domainServer(t.name)) ?? []), t]);
+      // alwaysLoad: once any tool is deferred, tool search turns on and would defer the in-process server too (send_message, exit behind ToolSearch).
+      const server = createSdkMcpServer({
+        name: SERVER,
+        alwaysLoad: true,
+        tools: core.map((t) => tool(t.name, t.description, t.shape, async (args) => toolResult(() => t.run(args)))),
+      });
+      const qualified = (name: string) => `mcp__${CORE_TOOLS.has(name) || routes === undefined ? SERVER : domainServer(name)}__${name}`;
+      // The SDK may reject an additionalDirectories entry that does not exist, and the worktree is only created at the first file tool: an empty directory stands in (git worktree add accepts an empty one).
+      if (self && worktree) mkdirSync(worktree, { recursive: true });
+      // One query call is one turn: PostToolUse (successful calls only) marks that a user-facing tool ran; Stop pushes a text-only ending back to the tools.
+      let reached = false;
+      // Meter (after FreeHand, arXiv 2612.02442): every METER_EVERY tool calls the model sees how long this turn has run and how full its context is, so a long turn can plan before the next event's [budget] line.
+      const turnStart = Date.now();
+      let toolCount = 0;
+      const meter = (): string | undefined => {
+        toolCount += 1;
+        if (toolCount % METER_EVERY !== 0) return undefined;
+        const used = compacted ?? contextTokens(lastCall);
+        const window = seenSession === undefined ? undefined : CONTEXT_WINDOWS.get(seenSession);
+        return meterLine({ calls: toolCount, minutes: (Date.now() - turnStart) / 60_000, ...(used === undefined ? {} : { used }), ...(window === undefined ? {} : { window }) });
+      };
+      const turnHooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
+        // Activity: the tool in flight, for the main session's status answers while this turn runs.
+        PreToolUse: [{ hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") tools.activity?.({ tool: input.tool_name }); return {}; }] }],
+        PostToolUseFailure: [{ hooks: [async () => { tools.activity?.({ tool: null }); return {}; }] }],
+        PostToolUse: [
+          { hooks: [async () => { tools.activity?.({ tool: null }); return {}; }] },
+          { matcher: USER_FACING_TOOLS.map(qualified).join("|"), hooks: [async () => { reached = true; return {}; }] },
+          // Steering: user messages that arrived mid-turn reach the model after the next tool call.
+          { hooks: [async (input) => {
+            if (input.hook_event_name !== "PostToolUse") return {};
+            const text = [steerText(tools.steer?.() ?? []), meter()].filter((t): t is string => t !== undefined).join("\n\n");
+            return text !== "" ? { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext: text } } : {};
+          }] },
+        ],
+        Stop: [{
+          hooks: [async (input) => {
+            if (input.hook_event_name !== "Stop") return {};
+            // A message that came in as the turn ends keeps it going.
+            const text = steerText(tools.steer?.() ?? []);
+            if (text !== undefined) return { decision: "block" as const, reason: text };
+            if (textIsReport === true) return {};
+            return stopDecision({ lastText: input.last_assistant_message, reached, active: input.stop_hook_active }) ?? {};
+          }],
+        }],
+      };
+      // Interrupt: the main session can cut the turn short; the session up to that point stays resumable.
+      const abort = new AbortController();
+      // Memory blocks are read fresh every turn, so an edit in any thread shows on the next turn of every thread.
+      const basePrompt = agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8");
+      const systemPrompt = withBlocks(basePrompt, options.memory);
+      // Its hash goes with the first call's cache usage into the usage ledger, so a cache miss can be blamed on a prompt change.
+      const promptHash = createHash("sha1").update(systemPrompt).digest("hex").slice(0, 12);
+      // Opened last, right before the query; a throw before the run's own try/finally closes them here.
+      const domainRoutes = routes === undefined ? [] : [...byDomain].map(([name, list]) => ({ name, route: routes.open(list) }));
+      const closeRoutes = () => { for (const { route } of domainRoutes) route.close(); };
+      let stream: ReturnType<typeof query>;
+      try {
+      stream = query({
+        prompt,
+        options: {
+          abortController: abort,
+          // The config prompt is the same for every thread of an agent: before the boundary it gets cross-session cache scope, so a new thread reads it
+          // from the cache instead of writing it again; memory blocks and skills, which edits change, follow the boundary.
+          systemPrompt: { type: "custom", prompt: splitPrompt(basePrompt, systemPrompt) },
+          ...(agent === undefined ? {} : { model: agent.model }),
+          ...(sessionId === undefined ? {} : { resume: sessionId, ...(fork === true ? { forkSession: true } : {}) }),
+          mcpServers: { [SERVER]: server, ...Object.fromEntries(domainRoutes.map(({ name, route }) => [name, route.config])), ...(hub ? { [HUB_SERVER]: hub } : {}) },
+          // Built-in tools only for self-editing, and only on paths inside the self worktree (canUseTool below); otherwise the harness is MCP only.
+          tools: [SEARCH_TOOL, ...(self ? FILE_TOOLS : []), ...(web ? WEB_TOOLS : [])],
+          hooks: turnHooks,
+          ...(self && worktree
+            ? {
+                additionalDirectories: [worktree],
+                canUseTool: async (name: string, input: Record<string, unknown>, { blockedPath }: { blockedPath?: string }) => selfToolPermission(worktree, name, input, blockedPath),
+                // sdk.d.ts: Options.hooks (HookCallbackMatcher[] per HookEvent). PreToolUse runs before the permission check and canUseTool,
+                // and the SDK awaits it, so the worktree exists (and a write under node_modules has forked its link) by then.
+                hooks: mergeHooks(turnHooks, {
+                  PreToolUse: [
+                    {
+                      matcher: FILE_TOOLS.join("|"),
+                      hooks: [
+                        async (input) => {
+                          if (input.hook_event_name !== "PreToolUse") return {};
+                          try {
+                            await self.ensure(threadId);
+                            const path = toolPath(input.tool_input);
+                            if ((input.tool_name === "Edit" || input.tool_name === "Write") && path !== undefined) await self.forkBefore(threadId, path);
+                            return {};
+                          } catch (error) {
+                            return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `your worktree is not ready: ${error instanceof Error ? error.message : String(error)}` } };
+                          }
+                        },
+                      ],
+                    },
+                  ],
+                  PostToolUse: [
+                    {
+                      matcher: "Edit|Write",
+                      hooks: [
+                        async (input) => {
+                          if (input.hook_event_name !== "PostToolUse") return {};
+                          const path = toolPath(input.tool_input);
+                          if (path === undefined) return {};
+                          try {
+                            await self.forkAfter(threadId, path);
+                            return {};
+                          } catch (error) {
+                            return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: `installing your own dependencies failed: ${error instanceof Error ? error.message : String(error)}` } };
+                          }
+                        },
+                      ],
+                    },
+                  ],
+                }),
+              }
+            : {}),
+          // The hub's tools are the user's own configuration (settings.json mcpServers), allowed as a whole; the SDK keeps them deferred behind ToolSearch.
+          allowedTools: [SEARCH_TOOL, ...catalog.map((t) => qualified(t.name)), ...(web ? WEB_TOOLS : []), ...(hub ? [`mcp__${HUB_SERVER}`] : [])],
+          // dontAsk denies whatever allowedTools misses without asking canUseTool, so self-editing needs default mode for its path check.
+          permissionMode: self ? "default" : "dontAsk",
+          settingSources: [],
+          cwd: options.cwd,
+          env: threadEnv(options.oauthToken, defaultPaths().dataDir),
+        },
+      });
+      } catch (error) {
+        closeRoutes();
+        throw error;
+      }
+      let lastCall: unknown; // usage of the last model call: its prompt is the current context size (result.usage sums every call of the run)
+      let compacted: number | undefined; // context size right after a compaction in this run
+      let firstCall: unknown; // usage of the run's first model call: whether the session prefix came from the cache
+      let seenSession: string | undefined = fork === true ? undefined : sessionId;
+      let toolsHash: string | undefined;
+      const interrupted = (): AgentRun | undefined => {
+        if (!abort.signal.aborted || seenSession === undefined) return undefined;
+        const used = compacted ?? contextTokens(lastCall);
+        return { sessionId: seenSession, text: "", usage: undefined, ...(used === undefined ? {} : { usedTokens: used }) };
+      };
+      tools.interruptible?.(() => abort.abort());
+      try {
+      for await (const message of stream) {
+        if ("session_id" in message && typeof message.session_id === "string") seenSession = message.session_id;
+        if (message.type === "assistant" && message.parent_tool_use_id === null) { lastCall = message.message.usage; compacted = undefined; firstCall ??= message.message.usage; }
+        if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; }
+        if (message.type === "rate_limit_event") options.onRateLimit?.(message.rate_limit_info);
+        // The tool list and MCP status the session starts with: a new thread can only share the cached prefix when these match too.
+        if (message.type === "system" && message.subtype === "init") {
+          toolsHash = createHash("sha1").update(JSON.stringify([message.tools, message.mcp_servers.map((s) => `${s.name}:${s.status}`)])).digest("hex").slice(0, 12);
+        }
+        // rate_limit_event carries utilization only near a limit, so poll the /usage data (plan windows with reset times) at most every 10 minutes.
+        if (message.type === "system" && message.subtype === "init" && options.onRateLimit && Date.now() - lastUsagePoll > 600_000) {
+          lastUsagePoll = Date.now();
+          const report = options.onRateLimit;
+          stream.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }).then(
+            (usage) => {
+              for (const [type, window] of Object.entries(usage.rate_limits ?? {})) {
+                if (window === null || Array.isArray(window) || typeof window !== "object" || !("resets_at" in window)) continue;
+                if (typeof window.utilization !== "number") continue;
+                const resets = window.resets_at === null ? NaN : Date.parse(window.resets_at);
+                // /usage gives 0-100; hand it on as a share so budget's 0-1 / 0-100 guess cannot misread a value under 1%.
+                report({ rateLimitType: type, utilization: Math.min(window.utilization, 100) / 100,...(Number.isFinite(resets) ? { resetsAt: resets } : {}) });
+              }
+            },
+            (error: unknown) => console.warn(`usage poll failed: ${error instanceof Error ? error.message : String(error)}`),
+          );
+        }
+        if (message.type !== "result") continue;
+        if (message.subtype !== "success" || message.is_error) {
+          const cut = interrupted();
+          if (cut) return cut;
+          throw new Error(`agent run failed (${message.subtype}): ${"result" in message ? message.result : JSON.stringify(message)}`);
+        }
+        const used = compacted ?? contextTokens(lastCall ?? message.usage);
+        const window = contextWindowOf(message.modelUsage);
+        if (window !== undefined) CONTEXT_WINDOWS.set(message.session_id, window);
+        const run = statsOf(message);
+        const cache = firstCallOf(firstCall, promptHash, toolsHash);
+        const stats = run === undefined ? undefined : { ...run, ...(cache === undefined ? {} : { cache }) };
+        return { sessionId: message.session_id, text: message.result, usage: message.usage, ...(used === undefined ? {} : { usedTokens: used }), ...(window === undefined ? {} : { contextWindow: window }), ...(stats === undefined ? {} : { stats }) };
+      }
+      } catch (error) {
+        const cut = interrupted();
+        if (cut) return cut;
+        throw error;
+      } finally {
+        tools.interruptible?.(undefined);
+        closeRoutes();
+      }
+      const cut = interrupted();
+      if (cut) return cut;
+      throw new Error("agent run ended without a result message");
+    },
+    toolCalls: (sessionId) => sessionToolCalls(sessionId, options.cwd),
+    async finishedTurn(sessionId, marker) {
+      const messages = await getSessionMessages(sessionId, { dir: options.cwd });
+      const start = messages.findIndex((m) => m.type === "user" && JSON.stringify(m.message).includes(marker));
+      if (start < 0) return false;
+      let finished = false;
+      for (const m of messages.slice(start + 1)) {
+        const blocks = contentBlocks(m.message);
+        if (m.type === "user" && blocks.some((b) => b.type === "text")) break; // the next prompt; tool_result "user" messages continue the turn
+        if (m.type === "assistant" && blocks.some((b) => b.type === "text" && typeof b.text === "string" && b.text !== "")) finished = true; // the turn ended with assistant text
+      }
+      return finished;
+    },
+  };
+}
+
+/** How often (in tool calls within one turn) the meter line rides on a tool result. */
+const METER_EVERY = 10;
+/** The context window each session's model reported at its last result, for the in-turn meter. */
+const CONTEXT_WINDOWS = new Map<string, number>();
+
+/** The in-turn meter: tool calls so far, minutes elapsed, context use (percent when the window is known). */
+export function meterLine(m: { calls: number; minutes: number; used?: number; window?: number }): string {
+  const ctx = m.used === undefined ? undefined : m.window ? `ctx ${Math.round((m.used / m.window) * 100)}%` : `ctx ${Math.round(m.used / 1000)}k tokens`;
+  return `[meter] this turn: ${m.calls} tool calls · ${Math.round(m.minutes)} min${ctx === undefined ? "" : ` · ${ctx}`}`;
+}
+
+function contextTokens(usage: unknown): number | undefined {
+  if (typeof usage !== "object" || usage === null) return undefined;
+  const u = usage as Record<string, unknown>;
+  const n = (key: string) => (typeof u[key] === "number" ? u[key] : 0);
+  return typeof u["input_tokens"] === "number" ? n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens") : undefined;
+}
+
+/** SDKResultMessage.modelUsage[model].contextWindow; with several models the one that handled the most tokens is the main model. */
+function contextWindowOf(modelUsage: Record<string, { contextWindow: number; inputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }> | undefined): number | undefined {
+  const total = (m: { inputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }) => m.inputTokens + m.cacheReadInputTokens + m.cacheCreationInputTokens;
+  const main = Object.values(modelUsage ?? {}).sort((a, b) => total(b) - total(a))[0];
+  return typeof main?.contextWindow === "number" ? main.contextWindow : undefined;
+}
+
+/**
+ * The tool calls of a stored session, grouped by the event whose turn made them: a prompt starts with "[event <id>]",
+ * and every assistant tool_use until the next prompt belongs to that event. For the panel's conversation page.
+ */
+export async function sessionToolCalls(sessionId: string, cwd: string): Promise<Map<string, ToolCallRecord[]>> {
+  const byEvent = new Map<string, ToolCallRecord[]>();
+  const byUseId = new Map<string, ToolCallRecord>();
+  let current: ToolCallRecord[] | undefined;
+  for (const m of await getSessionMessages(sessionId, { dir: cwd })) {
+    const blocks = contentBlocks(m.message) as { type?: unknown; text?: unknown; name?: unknown; input?: unknown; id?: unknown; tool_use_id?: unknown; content?: unknown; is_error?: unknown }[];
+    if (m.type === "user") {
+      const text = blocks.find((b) => b.type === "text" && typeof b.text === "string")?.text;
+      // A dispatch (delegate_task) fork's own turn starts with "[background task <id>: title]"; its calls key under that id.
+      const id = typeof text === "string" ? /\[(?:event ([^\]]+)\]|background task ([^\]:\s]+):)/.exec(text)?.slice(1).find((x) => x !== undefined) : undefined;
+      if (id !== undefined) byEvent.set(id, (current = []));
+      for (const b of blocks) {
+        const call = b.type === "tool_result" && typeof b.tool_use_id === "string" ? byUseId.get(b.tool_use_id) : undefined;
+        if (call !== undefined) call.result = resultOf(b.content, b.is_error === true);
+      }
+    } else if (m.type === "assistant" && current) {
+      for (const b of blocks) {
+        if (b.type !== "tool_use" || typeof b.name !== "string") continue;
+        const call: ToolCallRecord = { name: b.name, input: b.input };
+        current.push(call);
+        if (typeof b.id === "string") byUseId.set(b.id, call);
+      }
+    }
+  }
+  return byEvent;
+}
+
+/** A tool call as the panel shows it: what was called with what, and what came back (the text cut short, the first image). */
+export interface ToolCallRecord { name: string; input: unknown; result?: { text?: string; image?: string; error?: true } }
+
+function resultOf(content: unknown, error: boolean): NonNullable<ToolCallRecord["result"]> {
+  const parts = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? (content as { type?: unknown; text?: unknown; source?: { data?: unknown; media_type?: unknown } }[]) : [];
+  const text = parts.filter((p) => p.type === "text" && typeof p.text === "string").map((p) => p.text as string).join("\n").trim();
+  const img = parts.find((p) => p.type === "image" && typeof p.source?.data === "string");
+  const image = img === undefined ? undefined : `data:${typeof img.source?.media_type === "string" ? img.source.media_type : "image/png"};base64,${img.source!.data as string}`;
+  return { ...(text === "" ? {} : { text: text.length > 2000 ? `${text.slice(0, 2000)}…` : text }), ...(image === undefined ? {} : { image }), ...(error ? { error: true as const } : {}) };
+}
+
+function contentBlocks(message: unknown): { type?: unknown; text?: unknown }[] {
+  const content = typeof message === "object" && message !== null && "content" in message ? message.content : undefined;
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  return Array.isArray(content) ? content.filter((b): b is object => typeof b === "object" && b !== null) : [];
+}
+
+function render(payload: unknown): string {
+  if (typeof payload === "string") return payload;
+  return JSON.stringify(payload, null, 2) ?? "";
+}
+
+/** The event that asks a sleeping thread to compact its session (payload.mode "compact") or hand it off ("handoff"); main.ts submits it when IdleCompaction.wake fires. */
+export const IDLE_EVENT = "thread.idle";
+
+export type IdleMode = "compact" | "handoff";
+
+/**
+ * Work while asleep: a turn that ends with at least minTokens of context arms a timer, cleared by the thread's next
+ * event; afterMs is set just under the prompt cache lifetime so the wake reads the context from cache. At handoffTokens
+ * or more the session hands itself off to a fresh one (memory first, then a handoff document) instead of compacting.
+ */
+export type IdleCompaction = { afterMs: number; minTokens: number; handoffTokens?: number; wake(threadId: string, mode: IdleMode): void };
+
+/** Which idle work a turn that ended with usedTokens of context arms; undefined: none. */
+export function idleModeFor(idle: Pick<IdleCompaction, "minTokens" | "handoffTokens">, usedTokens: number): IdleMode | undefined {
+  if (idle.handoffTokens !== undefined && usedTokens >= idle.handoffTokens) return "handoff";
+  return usedTokens >= idle.minTokens ? "compact" : undefined;
+}
+
+/** When a quiet thread is over rather than paused: shared by both idle prompts, so the agent judges, not the harness. */
+const IDLE_OVER = `The thread is over when its topic concluded (the user got the result, or said "ㅇㅋ", "고마워" and the like), nothing promised ("~할게") is left undone, and nothing will come back to this thread (a schedule, an open agenda item, a running code_task or delegate_task, a self_deploy waiting for approval or its result, an unanswered request_input / request_decision). A thread opened by an event with no user conversation is over once the event is handled. When in doubt (an open question to the user, a conversation that may well go on), it is not over.`;
+
+const IDLE_SAVE = `If this session learned lasting facts, decisions or preferences (about the user, projects, how they like things done) that the shared memory lacks, save them: what every session should know goes into the memory blocks (memory_block_append / memory_block_replace), the rest with memory_search / memory_write. Skip this when there is nothing new.`;
+
+/** The prompt that judges a quiet thread before compacting it: exit when over (no compaction then), else answer and compact. */
+export const IDLE_JUDGE_PROMPT = `[idle] The conversation has gone quiet and this session's context is large, so it is about to be compacted. Decide first whether to compact it or end the thread. The user is not waiting and must not be messaged.
+${IDLE_OVER}
+- Over: ${IDLE_SAVE} Then call exit (the conversation stays searchable with recall; a later reply from the user opens a new thread).
+- Not over: call no tool and answer with one word, compact.
+Call no user-facing tool.`;
+
+/** The prompt of an idle handoff: the session ends the thread when it is over; otherwise saves what lasts and writes its handoff; nothing reaches the user. */
+export const IDLE_HANDOFF_PROMPT = `[idle handoff] The conversation has gone quiet and this session's context is large, so this session ends now: either the thread ends, or the next event starts a fresh session from your handoff document. The user is not waiting and must not be messaged.
+${IDLE_OVER}
+1. ${IDLE_SAVE}
+2. Over: call exit and stop. Not over: call handoff once, without agent_description, with a document the next session can start from: who the user is and how to talk to them, what this conversation was about, what was agreed, work in progress and its exact state, open request ids, schedule ids and pending approvals, and the next steps. Keep it compact: the full conversation stays searchable with the recall tool, so point to it for verbatim details instead of copying them.
+Call no user-facing tool.`;
+
+/** The facts line an idle wake carries: what will still come back to the thread (schedules, deploy approvals, open questions). */
+export function idleHoldsLine(threadId: string, scheduler: Pick<Scheduler, "list"> | undefined, requests: Partial<Pick<Requests, "all">> | undefined): string {
+  const holds: string[] = [];
+  const schedules = scheduler?.list(threadId).length ?? 0;
+  if (schedules > 0) holds.push(`${schedules} schedule(s)`);
+  const asked = requests?.all?.().filter((r) => r.threadId === threadId) ?? [];
+  const deploys = asked.filter((r) => r.question.startsWith("rhobot self-deploy")).length;
+  if (deploys > 0) holds.push(`${deploys} self_deploy layer(s) waiting for approval (deploy.succeeded/failed will come back here)`);
+  if (asked.length > deploys) holds.push(`${asked.length - deploys} unanswered request_input/request_decision`);
+  return holds.length > 0 ? `Still pointing at this thread: ${holds.join("; ")}.` : "Nothing scheduled or awaiting an answer points at this thread (agenda items and code tasks are not listed here).";
+}
+
+/** Events that are the user talking: the turns a background review follows. */
+export const USER_TURN_EVENTS = ["telegram.message", "webchat.message", "stdin", "user.input", "user.decision"] as const;
+
+/**
+ * Background review (after Hermes Agent): every `every`-th user turn of a thread, a fork of the session (same context,
+ * a new session id; the thread's own session never sees it) looks back over the conversation and saves what lasts.
+ */
+export type BackgroundReview = { every: number; log?: (message: string) => void };
+
+/** Background tasks (delegate): at most max per thread at once; done delivers a finished task to the thread as a task.done event. */
+export type BackgroundTasks = { max: number; started?(threadId: string, task: { id: string; title: string; instructions: string }): void; done(threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }): void };
+export const TASK_DONE_EVENT = "task.done";
+
+/** The prompt of a background review: memory only, nothing to the user. */
+export const REVIEW_PROMPT = `[background review] This is a background fork of the conversation above; the user never sees it and the thread does not remember it. Look back over the recent turns and save what should outlast this session:
+- In the memory blocks (memory_block_append / memory_block_replace / memory_block_rethink): what every session must know each turn. human: the user's lasting preferences, corrections of how you work, their style and work context. rhobot: environment facts, rules you agreed to, pitfalls and their fixes. Remove lines that turned out wrong or stale; keep each block compact and never duplicate a line already there.
+- In the correction ledger (correction_stats, then correction_log): each correction the user made to how you work that is not logged yet, under a reused kind. If it returns escalate, write a structural fix draft to prepared/ and an agenda item pointing to it (a fork cannot deploy).
+- In shared memory notes (memory_search first, then memory_write): lasting details too long or too narrow for a block (project facts, decisions).
+- In skills (skill_write, or skill_read then skill_patch for one listed under # Skills): a reusable procedure, when the recent turns solved a task likely to recur through several steps, trial and error, or a correction from the user. Name it by the task, give a one-line description of when to use it, and write the steps, pitfalls and checks. Fix a skill the conversation showed to be wrong or stale.
+Save only what is durable and new: skip one-off tasks, what tools can re-read, and anything already saved. Usually there is little or nothing to save; then do nothing. Message nobody, schedule nothing, and end with no text.`;
+
+/** How a thread's agent id becomes session settings (read now, so edits reach the next session), and where session prompts are kept. */
+export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: PromptStore };
+
+/**
+ * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
+ * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
+ */
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel">; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
+  const selfDeploy = options.selfDeploy;
+  let taskSeq = 0;
+  const runningTasks = new Map<string, number>();
+  /** Fire and forget: a fork of the session does the work; its final text (or failure) returns as a task.done event of the thread. */
+  const delegate = (threadId: string, sessionId: string | undefined, agent: ResolvedAgent | undefined, eventType: string, agentId: string | undefined, title: string, instructions: string): { id: string } => {
+    const t = options.tasks;
+    if (t === undefined) throw new Error("background tasks are not available");
+    // No session yet (a thread's first turn, right after a handoff): the task runs in a new session; instructions are self-contained anyway.
+    const forked = sessionId !== undefined;
+    if ((runningTasks.get(threadId) ?? 0) >= t.max) throw new Error(`${t.max} background tasks already run in this thread; wait for one to finish`);
+    const id = `t${++taskSeq}-${Date.now().toString(36)}`;
+    runningTasks.set(threadId, (runningTasks.get(threadId) ?? 0) + 1);
+    t.started?.(threadId, { id, title, instructions });
+    const noMessage = () => { throw new Error("not available in a background task: nobody is messaged; the final text of your last turn is the report the thread gets"); };
+    void backend
+      .run({
+        threadId,
+        ...(forked ? { sessionId, fork: true } : {}),
+        textIsReport: true,
+        prompt: `[background task ${id}: ${title}] ${forked ? "This is a background fork of the conversation above" : "This is a background task for a rhobot thread; you do not see its conversation, only the task below"}; the user never sees it and the thread does not remember it. Do this task with your read and research tools, then end with a report: your final response text goes to the main thread, which tells the user. Be concise and put the result first. Do not message the user, do not deploy, and do not ask questions; if blocked, say what is missing in the report.\n\nTask: ${instructions}`,
+        ...(agent === undefined ? {} : { agent }),
+        tools: { handoff: noMessage, exit: () => {}, startMessage: () => {}, sendMessage: noMessage, progress: noMessage, sendFile: noMessage, react: noMessage, sendSticker: noMessage, schedule: noMessage, listSchedules: noMessage, cancelSchedule: noMessage, listThreads: noMessage, requestInput: noMessage, requestDecision: noMessage, showUi: noMessage },
+      })
+      .then((run) => {
+        if (run.stats !== undefined) options.onRunStats?.({ threadId, eventType: `task:${eventType}`, ...(agentId === undefined ? {} : { agent: agentId }), stats: run.stats });
+        t.done(threadId, { id, title, ok: true, text: run.text, sessionId: run.sessionId, ...(run.backend === undefined ? {} : { backend: run.backend }) });
+      })
+      .catch((error: unknown) => t.done(threadId, { id, title, ok: false, text: error instanceof Error ? error.message : String(error) }))
+      .finally(() => runningTasks.set(threadId, Math.max(0, (runningTasks.get(threadId) ?? 1) - 1)));
+    return { id };
+  };
+  const userTurns = new Map<string, number>();
+  const reviewing = new Set<string>();
+  const silent = () => { throw new Error("not available in a background review: nobody is messaged; save to memory or end"); };
+  /** Fire and forget: a fork of the session reviews it; a failure is only logged, and one review per thread runs at a time. */
+  const review = (threadId: string, sessionId: string, agent: ResolvedAgent | undefined, eventType: string, agentId: string | undefined) => {
+    const r = options.review;
+    if (r === undefined || reviewing.has(threadId)) return;
+    reviewing.add(threadId);
+    void backend
+      .run({
+        threadId,
+        sessionId,
+        fork: true,
+        prompt: REVIEW_PROMPT,
+        ...(agent === undefined ? {} : { agent }),
+        tools: { handoff: silent, exit: () => {}, startMessage: () => {}, sendMessage: silent, progress: silent, sendFile: silent, react: silent, sendSticker: silent, schedule: silent, listSchedules: silent, cancelSchedule: silent, listThreads: silent, requestInput: silent, requestDecision: silent, showUi: silent },
+      })
+      .then((run) => { if (run.stats !== undefined) options.onRunStats?.({ threadId, eventType: `review:${eventType}`, ...(agentId === undefined ? {} : { agent: agentId }), stats: run.stats }); })
+      .catch((error: unknown) => r.log?.(`background review of ${threadId} failed: ${error instanceof Error ? error.message : String(error)}`))
+      .finally(() => reviewing.delete(threadId));
+  };
+  const idle = options.idle;
+  const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const unavailable = () => { throw new Error("not available during a forced handoff: call handoff only"); };
+  const quiet = () => { throw new Error("not available during idle housekeeping (idle handoff or compaction): the user is not messaged; save to memory if needed, then call exit if the thread is over, else go on with the idle prompt"); };
+  /**
+   * The old session writes its handoff under the settings it started with (old; the backend defaults when its prompt text is gone).
+   * Nothing reaches the user from this run. A session that does not call handoff leaves its final text as the document.
+   */
+  const forcedHandoff = async (threadId: string, sessionId: string, from: AgentSnapshot, to: AgentSnapshot, old: ResolvedAgent | undefined): Promise<string> => {
+    let document: string | undefined;
+    const changed = [from.id !== to.id ? `agent ${from.id} → ${to.id}` : "", from.model !== to.model ? `model ${from.model} → ${to.model}` : "", from.prompt !== to.prompt ? "system prompt" : "", JSON.stringify(from.tools ?? null) !== JSON.stringify(to.tools ?? null) ? `tools ${from.tools?.join(",") ?? "all"} → ${to.tools?.join(",") ?? "all"}` : ""].filter((s) => s !== "").join(", ");
+    const run = await backend.run({
+      threadId,
+      sessionId,
+      ...(old === undefined ? {} : { agent: old }),
+      prompt: `[agent change] This thread's agent settings changed (${changed}), so this session ends here and a new session continues the thread. Call the handoff tool now, once, with a document the new session can start from: the conversation so far, what was agreed with the user, work in progress, open request and schedule ids, and the next steps. Call no other tool and do not message the user.`,
+      tools: { handoff: (d) => { document = d; }, exit: () => {}, startMessage: () => {}, sendMessage: unavailable, sendFile: unavailable, react: unavailable, sendSticker: unavailable, schedule: unavailable, listSchedules: unavailable, cancelSchedule: unavailable, listThreads: unavailable, requestInput: unavailable, requestDecision: unavailable, showUi: unavailable },
+    });
+    return document ?? run.text;
+  };
+  return {
+    name: "AgentThread",
+    async receive(event, ctx) {
+      const threadId = event.threadId;
+      const thread = ctx.thread;
+      if (threadId === undefined) throw new Error(`AgentThread got event ${event.id} without a thread`);
+      clearTimeout(idleTimers.get(threadId));
+      idleTimers.delete(threadId);
+      const record = thread.session();
+      let live = record?.backend === BACKEND || record?.backend === CODEX_BACKEND || record?.backend === GEMINI_APP_BACKEND ? record : undefined;
+      const idleWake = event.type === IDLE_EVENT;
+      const retiring = idleWake && (event.payload as { mode?: unknown } | undefined)?.mode === "handoff";
+      const compacting = idleWake && !retiring;
+      if (idleWake && live?.sessionId === undefined) return; // nothing to compact or hand off: no session, or a handoff already shrank it
+      const marker = `[event ${event.id}]`;
+
+      // A redelivered event may already have been answered in the session (crash after the turn, before the session was recorded):
+      // its messages were emitted durably then, so asking the agent again would only duplicate them.
+      if (!idleWake && ctx.attempt > 1 && live?.sessionId !== undefined && (await backend.finishedTurn?.(live.sessionId, marker))) return;
+
+      // The thread's agent as of now. A session never changes its settings midway: a live session keeps the ones it started
+      // with, and when the thread's agent (or its model, prompt or tools) changed, the old session hands off under its own
+      // settings before the event runs in a new session.
+      const agents = options.agents;
+      const agentId = thread.agent?.();
+      const wanted = agents && agentId !== undefined ? agents.resolve(agentId) : undefined;
+      const wantedSnap = wanted && agents ? agents.prompts.snapshot(wanted) : undefined;
+      let settings: ResolvedAgent | undefined = wanted;
+      if (agents && wantedSnap && live?.sessionId !== undefined) {
+        const started = live.agent;
+        if (started === undefined) {
+          // A session from before agents: it adopts the current settings rather than handing off at the first deploy.
+          live = { ...live, agent: wantedSnap };
+          thread.recordSession(live);
+        } else if (!sameSnapshot(started, wantedSnap)) {
+          const old = agents.prompts.restore(started);
+          if (idleWake) settings = old ?? wanted; // idle work belongs to the old session; the next real event hands it off
+          else {
+            const document = await forcedHandoff(threadId, live.sessionId, started, wantedSnap, old);
+            live = { backend: BACKEND, handoff: document, reason: "settings", at: new Date().toISOString(), from: live.sessionId };
+            thread.recordSession(live);
+          }
+        } else settings = wanted;
+      }
+
+      let handoff: string | undefined;
+      let need: string | undefined;
+      let exit = false;
+      // Composing started and not yet followed by a send; the interface ends the state itself when the message lands.
+      let composing = false;
+      // A progress draft is showing; the end of the turn takes it down with the composing state.
+      let progressing = false;
+      // The type is part of the prompt: the agent acts on some kinds (usage.threshold) by what they are, not by their payload.
+      // A compaction runs the CLI's own /compact in the same session with the same tools and system prompt, so it reads the
+      // context from the still-warm cache and the next wake reads only the summary.
+      let prompt = compacting ? IDLE_JUDGE_PROMPT : retiring ? IDLE_HANDOFF_PROMPT : `${marker} ${event.type}\n${render(event.payload)}`;
+      // The idle judge decides from what it remembers, and a self_deploy approved minutes ago is easy to forget: hand it the
+      // facts of what still points at this thread, so the judgement stays the agent's but is not made blind.
+      if (idleWake) prompt = `${prompt}\n${idleHoldsLine(threadId, options.scheduler, options.requests)}`;
+      // The annotator's guess at the hidden context rides under the message (inject mode); in shadow mode it is only logged.
+      // It never fails the turn: a failure or a late answer leaves the message as it came.
+      if (!idleWake && options.annotator) {
+        const note = await options.annotator.forPrompt(threadId, event).catch(() => undefined);
+        if (note !== undefined) prompt = `${prompt}\n\n${note}`;
+      }
+      // The budget line rides on the event (never the system prompt, so the prompt cache holds) and only when a share changed band.
+      const budget = idleWake ? undefined : options.budgetLine?.(threadId, live?.sessionId);
+      if (budget !== undefined) prompt = `${prompt}\n\n${budget}`;
+      // No live session but a handoff document: it opens the new session.
+      // It also carries the last few lines of the conversation verbatim, so the new session picks up mid-talk (same thread, same tone), not from a summary alone.
+      if (live?.sessionId === undefined && live?.handoff !== undefined) {
+        let tail = "";
+        try {
+          const recent = (options.transcript?.search({ threadId, limit: 7 }) ?? []).filter((e: { eventId: string }) => e.eventId !== event.id).slice(0, 6).reverse();
+          if (recent.length > 0) tail = `\n\n[직전 대화 원문]\n${recent.map((e) => `${e.direction === "in" ? "사용자" : "나"}: ${e.text.slice(0, 400)}`).join("\n")}`;
+        } catch { /* the document alone still opens the session */ }
+        prompt = `[이 스레드의 대화가 새 세션으로 이어지는 중이다. 같은 대화이니 처음 만나는 듯 굴거나 상황을 다시 묻지 말고, 이어서 말한다.]\n${live.handoff}${tail}\n\n${prompt}`;
+      }
+
+      const scheduler = () => {
+        if (!options.scheduler) throw new Error("scheduling is not available");
+        return options.scheduler;
+      };
+      // The question is a message to the origin interface; payload.request tells it to render an answer affordance.
+      // held: the buttons wait until something else hands the decision to the user (the interface's release).
+      const ask = (kind: "input" | "decision", question: string, choices?: string[], held?: boolean) => {
+        if (!options.requests) throw new Error("user requests are not available");
+        const request = options.requests.open(threadId, kind, question, choices);
+        ctx.emit({ type: "message", threadId, target: thread.origin, payload: { text: question, request: { id: request.id, kind, ...(choices === undefined ? {} : { options: choices }), ...(held === true ? { held: true } : {}) } } });
+        return { id: request.id };
+      };
+
+      // What goes to the user waits for the origin's delivery, so a refusal (Telegram's error) is the send tool's error the agent reads.
+      // A delivery not settled in SEND_WAIT_MS (the loop draining, a slow upload) counts as sent: the tool must not hang the turn.
+      // Resolves to the delivery's receipt (the message ids the origin gave it), undefined when it has none or the wait ran out.
+      const send = async (input: Parameters<ThreadContext["emit"]>[0]): Promise<DeliveryReceipt | undefined> => {
+        if (ctx.emitDelivered === undefined) {
+          ctx.emit(input);
+          return undefined;
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([ctx.emitDelivered(input), new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), SEND_WAIT_MS); })]);
+        } catch (error) {
+          throw new Error(`${input.type} was not delivered: ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      let run: AgentRun;
+      try {
+        const tools: AgentTools = {
+            handoff: (document, wanted) => { handoff = document; need = wanted; },
+            exit: () => { exit = true; },
+            startMessage: () => { composing = true; ctx.composing("start"); },
+            react: (messageId, emoji) => {
+              return send({ type: "reaction", threadId, target: thread.origin, payload: { messageId, emoji } });
+            },
+            // payload.text is the placeholder an interface without stickers (web chat, console) shows instead.
+            sendSticker: (fileId, emoji, replyTo) => {
+              composing = false;
+              return send({ type: "sticker", threadId, target: thread.origin, payload: { fileId, ...(emoji === undefined ? {} : { emoji }), ...(replyTo === undefined ? {} : { replyTo }), text: `[스티커${emoji === undefined ? "" : ` ${emoji}`}]` } });
+            },
+            sendWidget: (html, caption, replyTo) => {
+              composing = false;
+              return send({ type: "widget", threadId, target: thread.origin, payload: { html, caption, text: caption, ...(replyTo === undefined ? {} : { replyTo }) } });
+            },
+            // With a button, payload.text carries the link too (for interfaces without buttons); Telegram sends payload.body with the button.
+            sendMessage: (text, replyTo, button, initiative, pin, topic) => {
+              composing = false;
+              const withButton = button === undefined ? {} : { text: `${text}\n${button.url}`, body: text, button };
+              const openTopic = topic === undefined || topic.trim() === "" ? {} : { openTopic: topic.trim() };
+              return send({ type: "message", threadId, target: thread.origin, payload: { text, ...withButton, ...(replyTo === undefined ? {} : { replyTo }), ...(initiative === undefined ? {} : { initiative }), ...(pin === true ? { pin: true } : {}), ...openTopic } });
+            },
+            // payload.text is the placeholder an interface without pinning shows instead.
+            pin: (messageId, unpin) => {
+              return send({ type: "pin", threadId, target: thread.origin, payload: { ...(messageId === undefined ? {} : { messageId }), ...(unpin === true ? { unpin: true } : {}), text: unpin === true ? "[고정 해제]" : "[고정]" } });
+            },
+            topic: (action, name) => {
+              const label = action === "rename" ? `[토픽 이름: ${name ?? ""}]` : action === "close" ? "[토픽 닫음]" : "[토픽 다시 엶]";
+              return send({ type: "topic", threadId, target: thread.origin, payload: { action, ...(name === undefined ? {} : { name }), text: label } });
+            },
+            // The origin's draft resource (mux: each thread's draft drawn side by side); an origin without one shows each update as its own message.
+            progress: (text, done) => {
+              ctx.activity?.({ progress: done === true ? "" : text });
+              const draft = ctx.resource?.("draft");
+              if (draft !== undefined) {
+                if (done === true) draft.release();
+                else draft.use({ text });
+                return;
+              }
+              progressing = done !== true;
+              ctx.emit({ type: "message", threadId, target: thread.origin, payload: { text, progress: { ...(done === true ? { done: true } : {}) } } });
+            },
+            // payload.text is the placeholder (file name and caption) an interface without file sending shows instead.
+            sendFile: (file) => {
+              if ((file.path === undefined) === (file.content === undefined)) throw new Error("give exactly one of path and content");
+              if (file.content !== undefined && file.fileName === undefined) throw new Error("content needs a file_name");
+              composing = false;
+              const name = file.fileName ?? file.path?.split("/").pop() ?? "file";
+              return send({ type: "file", threadId, target: thread.origin, payload: { ...file, text: `[파일 ${name}]${file.caption ? ` ${file.caption}` : ""}` } });
+            },
+            schedule: (spec) => scheduler().add(threadId, spec),
+            listSchedules: () => scheduler().list(threadId),
+            cancelSchedule: (id) => scheduler().cancel(threadId, id),
+            listThreads: () => {
+              const registry = options.threads;
+              if (!registry) throw new Error("thread listing is not available");
+              return registry.list().map((t) => {
+                const rollovers = registry.rollovers?.(t.id);
+                return { id: t.id, origin: t.origin, agent: t.agent, ...(t.auto ? { auto: true as const } : {}), ...(registry.lastActivity(t.id) === undefined ? {} : { lastActivity: registry.lastActivity(t.id) as string }), ...(rollovers && rollovers.count > 0 ? { rollovers } : {}) };
+              });
+            },
+            ...(options.threads?.busy && options.threads.close && !retiring
+              ? {
+                  threadHolds: (id: string) => {
+                    const holds: string[] = [];
+                    if (id === threadId) holds.push("this thread");
+                    if (options.threads?.busy?.().has(id)) holds.push("running or queued events");
+                    const schedules = scheduler().list(id).length;
+                    if (schedules > 0) holds.push(`${schedules} schedule(s)`);
+                    const asked = options.requests?.all?.().filter((r) => r.threadId === id).length ?? 0;
+                    if (asked > 0) holds.push(`${asked} unanswered request(s)`);
+                    return holds;
+                  },
+                  closeThread: (id: string) => {
+                    if (id === threadId) throw new Error("use exit to end this thread");
+                    return options.threads?.close?.(id);
+                  },
+                }
+              : {}),
+            ...(options.threads?.inbox && !retiring ? { inbox: options.threads.inbox } : {}),
+            showUi: (messages) => {
+              const valid = messages.map(validateA2ui);
+              for (const message of valid) thread.recordUi(message, event.id);
+              return `${valid.length} message(s) shown in the panel only; Telegram users don't see it, so also send_message a short pointer if the user may be on Telegram.`;
+            },
+            // Only the user talking steers a turn; schedules, deploy results and the like wait for the next one.
+            // The sleep-time preparation acts on nothing outside: enforced here, not only by the prompt (a page read during it cannot talk it into sending).
+            ...(event.type === DRIVE_PREPARE && !compacting && !retiring ? { readOnly: "drive.prepare is read-only (the user is asleep): put the result in memory prepared/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
+            ...(event.type === DRIVE_IDLE && (event.payload as { quiet?: unknown } | undefined)?.quiet === true && !compacting && !retiring ? { readOnly: "drive.idle in quiet hours is read-only (the user is asleep): put the result in memory prepared/ or experiments/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
+            ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => (ctx.takeSteers?.((e) => (USER_TURN_EVENTS as readonly string[]).includes(e.type)) ?? []).map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}`) } : {}),
+            ...(ctx.activity && !idleWake && !retiring ? { activity: (update: { tool?: string | null; progress?: string }) => ctx.activity?.(update) } : {}),
+            ...(ctx.interruptible && !idleWake && !retiring ? { interruptible: (interrupt: (() => void) | undefined) => ctx.interruptible?.(interrupt) } : {}),
+            ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string) => delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions) } : {}),
+            requestInput: (question) => ask("input", question),
+            requestDecision: (question, choices) => ask("decision", question, choices),
+            ...(selfDeploy && !retiring ? { selfDeploy: (message: string) => selfDeploy(threadId, message, (question, held) => ask("decision", question, [...DEPLOY_CHOICES], held).id) } : {}),
+            // Idle work is housekeeping: the user is not part of it. exit stays: the idle prompts let the agent end a thread that is over.
+            ...(idleWake ? { startMessage: () => {}, sendMessage: quiet, progress: quiet, sendFile: quiet, react: quiet, pin: quiet, topic: quiet, sendSticker: quiet, requestInput: quiet, requestDecision: quiet, showUi: quiet } : {}),
+            // Judging whether to compact is not a turn for a handoff: only the idle handoff writes one.
+            ...(compacting ? { handoff: () => { throw new Error("not available while judging an idle compaction: call exit if the thread is over, else answer compact"); } } : {}),
+        };
+        run = await backend.run({
+          threadId,
+          prompt,
+          ...(live?.sessionId === undefined ? {} : { sessionId: live.sessionId }),
+          ...(settings === undefined ? {} : { agent: settings }),
+          tools,
+        });
+        // The judgement said the thread goes on: compact the same session, still warm in the cache.
+        if (compacting && !exit) {
+          run = await backend.run({ threadId, prompt: "/compact", sessionId: run.sessionId, ...(settings === undefined ? {} : { agent: settings }), tools });
+        }
+      } finally {
+        // A turn that ends (or fails) without send_message ends the composing state.
+        if (composing || progressing) ctx.composing("stop");
+      }
+
+      if (run.stats !== undefined) options.onRunStats?.({ threadId, eventType: event.type, ...(agentId === undefined ? {} : { agent: agentId }), stats: run.stats });
+      // A session that just retired is not observed: its size no longer matters.
+      if (!(retiring && handoff !== undefined)) options.onUsage?.({ threadId, sessionId: run.sessionId, ...(run.usedTokens === undefined ? {} : { usedTokens: run.usedTokens }), ...(run.contextWindow === undefined ? {} : { contextWindow: run.contextWindow }) });
+
+      if (handoff !== undefined) {
+        // The agent is chosen before the handoff is recorded: a crash between the two leaves the old session live on a
+        // changed agent, which the next event hands off by force anyway. An idle handoff keeps the agent.
+        if (!retiring && need !== undefined && thread.reassignAgent) await thread.reassignAgent(need, handoff);
+        thread.recordSession({ backend: BACKEND, handoff, reason: retiring ? "idle" : "agent", at: new Date().toISOString(), ...(live?.sessionId === undefined ? {} : { from: live.sessionId }) });
+      } else if (run.sessionId !== live?.sessionId) {
+        thread.recordSession({ backend: run.backend ?? BACKEND, sessionId: run.sessionId, ...(live?.sessionId === undefined && live?.handoff !== undefined ? { handoff: live.handoff } : {}), ...(wantedSnap === undefined ? {} : { agent: wantedSnap }) });
+      }
+      // Every `every`-th user turn of a Claude session that goes on, a fork reviews it in the background.
+      if (options.review && !idleWake && !exit && handoff === undefined && (USER_TURN_EVENTS as readonly string[]).includes(event.type) && (run.backend ?? BACKEND) === BACKEND) {
+        const n = (userTurns.get(threadId) ?? 0) + 1;
+        userTurns.set(threadId, n);
+        if (n % Math.max(1, options.review.every) === 0) review(threadId, run.sessionId, settings, event.type, agentId);
+      }
+      if (exit) { userTurns.delete(threadId); ctx.endThread(); }
+      // Asleep with a large context: compact (or, when very large, hand off) once before the prompt cache expires. Idle work does not re-arm.
+      else if (idle && !idleWake && handoff === undefined) {
+        const mode = idleModeFor(idle, run.usedTokens ?? 0);
+        if (mode !== undefined) {
+          const timer = setTimeout(() => { idleTimers.delete(threadId); idle.wake(threadId, mode); }, idle.afterMs);
+          timer.unref();
+          idleTimers.set(threadId, timer);
+        }
+      }
+    },
+  };
+}

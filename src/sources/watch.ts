@@ -1,0 +1,305 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { XMLParser } from "fast-xml-parser";
+import type { EventInput } from "../orchestrator/event.ts";
+import type { Rule } from "../orchestrator/pipeline.ts";
+import type { SourceStatus } from "./status.ts";
+
+export type WatchSource = { url: string; kind: "page" | "rss"; everyMin: number };
+/** A subscription the agent added (watch_add), kept in the data dir apart from settings.json. */
+export type Subscription = WatchSource & { note?: string; addedAt: string };
+export const WATCH_SOURCE = "Watch";
+
+/** Official rule: rss.item events of every feed are held until quietMs without news (or maxWaitMs since the first), then arrive as one batch. */
+export function rssDebounce(quietMs = 120_000, maxWaitMs = 600_000): Rule {
+  return {
+    name: "rss-debounce",
+    evaluate: (event) => (event.type === "rss.item" ? { key: "rss", quietMs, maxWaitMs } : "pass"),
+  };
+}
+const EXCERPT = 2000;
+const KEEP_TEXT = 200_000;
+const KEEP_SEEN = 1000;
+
+/** Last-seen state per url, in the durable state dir so a restart does not re-emit. A page keeps its text for the line diff; a feed keeps item ids. */
+type State = { [url: string]: { hash: string; text: string } | { seen: string[] } };
+
+const ENTITIES: { [name: string]: string } = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+/** HTML to lines of text: scripts, styles and comments go, block tags break lines, entities decode, blank lines vanish. */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|noscript)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<\/?(p|div|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|nav|blockquote|pre|hr)\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
+      if (body.startsWith("#")) {
+        const code = body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : Number(body.slice(1));
+        return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : whole;
+      }
+      return ENTITIES[body.toLowerCase()] ?? whole;
+    })
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter((line) => line !== "")
+    .join("\n");
+}
+
+/** Lines present in one text and not in the other, joined and cut to EXCERPT chars. */
+function onlyIn(text: string, other: string): string {
+  const known = new Set(other.split("\n"));
+  return text.split("\n").filter((line) => !known.has(line)).join("\n").slice(0, EXCERPT);
+}
+
+/** The text cut to KEEP_TEXT at a line end, so a half line at the cut never reads as a changed line. */
+function keepLines(text: string): string {
+  if (text.length <= KEEP_TEXT) return text;
+  const cut = text.slice(0, KEEP_TEXT);
+  const end = cut.lastIndexOf("\n");
+  return end > 0 ? cut.slice(0, end) : cut;
+}
+
+/** A bare-number line (vote and view counters tick on their own) masked; a number inside text ("price 10") stays. */
+const shape = (line: string): string => (/^[\d,.:+\-%kKmM ]+$/.test(line) && /\d/.test(line) ? "#" : line);
+
+/** Whether two page texts differ beyond reordered lines and bare counters (a line set compared by shape). */
+export function meaningfulChange(before: string, after: string): boolean {
+  const left = new Set(before.split("\n").map(shape));
+  const right = new Set(after.split("\n").map(shape));
+  if (left.size !== right.size) return true;
+  for (const line of left) if (!right.has(line)) return true;
+  return false;
+}
+
+const text = (value: unknown): string => {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number") return String(value);
+  if (typeof value === "object" && value !== null && "#text" in value) return text((value as { "#text": unknown })["#text"]);
+  return "";
+};
+const list = (value: unknown): unknown[] => (value === undefined ? [] : Array.isArray(value) ? value : [value]);
+
+export type FeedItem = { id: string; title: string; link: string; published?: string };
+
+/** RSS 2.0 (rss.channel.item) and Atom (feed.entry); throws when the document is neither. */
+export function parseFeed(xml: string): FeedItem[] {
+  const doc = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@_" }).parse(xml) as { rss?: { channel?: { item?: unknown } }; feed?: { entry?: unknown } };
+  const rows = doc.rss ? list(doc.rss.channel?.item) : doc.feed ? list(doc.feed.entry) : undefined;
+  if (!rows) throw new Error("not an RSS or Atom document");
+  return rows.map((row) => {
+    const r = row as Record<string, unknown>;
+    const links = list(r["link"]);
+    const alternate = links.find((l) => typeof l === "object" && l !== null && ((l as Record<string, unknown>)["@_rel"] ?? "alternate") === "alternate") ?? links[0];
+    const link = typeof alternate === "object" && alternate !== null ? text((alternate as Record<string, unknown>)["@_href"]) : text(alternate);
+    const title = text(r["title"]);
+    const published = text(r["pubDate"]) || text(r["published"]) || text(r["updated"]);
+    return { id: text(r["guid"]) || text(r["id"]) || link || title, title, link, ...(published === "" ? {} : { published }) };
+  });
+}
+
+/** The feed an HTML page advertises (<link rel="alternate" type="application/rss+xml" href>), resolved against the page url. */
+export function discoverFeed(html: string, base: string): string | undefined {
+  for (const tag of html.match(/<link\b[^>]*>/gi) ?? []) {
+    const attr = (name: string) => new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, "i").exec(tag)?.[1];
+    if (!/alternate/i.test(attr("rel") ?? "") || !/(rss|atom)\+xml/i.test(attr("type") ?? "")) continue;
+    const href = attr("href");
+    if (href === undefined || href === "") continue;
+    try {
+      return new URL(href.replaceAll("&amp;", "&"), base).toString();
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Event source: polls each configured url every everyMin minutes (the first poll right at start).
+ * page: strips the HTML to text and hashes it; a changed hash emits watch.changed { url, before?, after } (excerpts of the changed lines).
+ * rss: emits rss.item { url, title, link, published? } per item not seen before. A url's first successful poll only records the baseline.
+ * A failed fetch is logged and leaves the state as it was; the next interval tries again. State is saved after emitting, so a crash in between repeats an event rather than losing it.
+ */
+export class Watch {
+  readonly #file: string;
+  readonly #emit: (input: EventInput) => void;
+  readonly #log: (message: string) => void;
+  readonly #fetch: typeof fetch;
+  readonly #timers = new Map<string, ReturnType<typeof setInterval>>();
+  readonly #last = new Map<string, { at: string; error?: string }>();
+  #entries: readonly WatchSource[] = [];
+  /** settings.json's sources.watch, as last configured; the polled set is it plus the agent's subscriptions. */
+  #configured: readonly WatchSource[] = [];
+  readonly #subsFile: string | undefined;
+  #subs: Subscription[] = [];
+  #state: State;
+  #stopped = false;
+
+  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; subscriptionsFile?: string }) {
+    this.#file = options.stateFile;
+    this.#emit = options.emit;
+    this.#log = options.log;
+    this.#fetch = options.fetch ?? fetch;
+    this.#subsFile = options.subscriptionsFile;
+    try {
+      this.#state = JSON.parse(readFileSync(this.#file, "utf8")) as State;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.#log(`watch state ${this.#file} unreadable, starting from baselines: ${(error as Error).message}`);
+      this.#state = {};
+    }
+    if (this.#subsFile !== undefined) {
+      try {
+        const raw: unknown = JSON.parse(readFileSync(this.#subsFile, "utf8"));
+        if (Array.isArray(raw)) this.#subs = raw.filter((s): s is Subscription => typeof s === "object" && s !== null && typeof s.url === "string" && (s.kind === "page" || s.kind === "rss") && typeof s.everyMin === "number");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.#log(`watch subscriptions ${this.#subsFile} unreadable: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  /** The agent's own subscriptions (watch_add), apart from settings.json. */
+  subscriptions(): readonly (WatchSource & { note?: string; addedAt: string })[] {
+    return this.#subs;
+  }
+
+  /**
+   * Subscribes to a url (replacing an earlier subscription of it). An rss subscription to an HTML page follows the page's
+   * feed link (<link rel="alternate" type="application/rss+xml|atom+xml">). Checks the url once before saving: a feed must
+   * parse. The first poll only records the baseline, so nothing old is emitted.
+   */
+  async subscribe(entry: WatchSource & { note?: string }): Promise<WatchSource & { note?: string; addedAt: string; items?: number }> {
+    if (this.#subsFile === undefined) throw new Error("subscriptions are not set up here");
+    if (!/^https?:\/\//.test(entry.url)) throw new Error("url must be http(s)");
+    let url = entry.url;
+    let items: number | undefined;
+    const response = await this.#fetch(url);
+    let body = await response.text();
+    if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+    if (entry.kind === "rss") {
+      try {
+        items = parseFeed(body).length;
+      } catch {
+        const found = discoverFeed(body, url);
+        if (found === undefined) throw new Error(`${url} is not an RSS/Atom feed and links to none`);
+        url = found;
+        const again = await this.#fetch(url);
+        body = await again.text();
+        if (!again.ok) throw new Error(`feed ${url} answered ${again.status}`);
+        items = parseFeed(body).length;
+      }
+    }
+    const saved = { url, kind: entry.kind, everyMin: entry.everyMin, ...(entry.note === undefined ? {} : { note: entry.note }), addedAt: new Date().toISOString() };
+    this.#subs = [...this.#subs.filter((s) => s.url !== url), saved];
+    this.#saveSubs();
+    this.configure(this.#configured);
+    return { ...saved, ...(items === undefined ? {} : { items }) };
+  }
+
+  /** Drops the agent's subscription of url; false when there was none (a settings.json entry stays). */
+  unsubscribe(url: string): boolean {
+    const before = this.#subs.length;
+    this.#subs = this.#subs.filter((s) => s.url !== url);
+    if (this.#subs.length === before) return false;
+    this.#saveSubs();
+    this.configure(this.#configured);
+    return true;
+  }
+
+  #saveSubs(): void {
+    if (this.#subsFile === undefined) return;
+    mkdirSync(dirname(this.#subsFile), { recursive: true });
+    writeFileSync(`${this.#subsFile}.tmp`, JSON.stringify(this.#subs, null, 2));
+    renameSync(`${this.#subsFile}.tmp`, this.#subsFile);
+  }
+
+  /** Makes the polled set equal to entries (plus the agent's subscriptions): new ones are polled now and then every everyMin, removed or changed ones stop. */
+  configure(configured: readonly WatchSource[]): void {
+    this.#configured = configured;
+    const entries = [...configured, ...this.#subs.filter((s) => !configured.some((c) => c.url === s.url)).map(({ url, kind, everyMin }) => ({ url, kind, everyMin }))];
+    this.#entries = entries;
+    const wanted = new Map(entries.map((entry) => [JSON.stringify(entry), entry]));
+    for (const [key, timer] of this.#timers) {
+      if (wanted.has(key)) continue;
+      clearInterval(timer);
+      this.#timers.delete(key);
+    }
+    for (const [key, entry] of wanted) {
+      if (this.#timers.has(key)) continue;
+      this.#timers.set(key, setInterval(() => void this.poll(entry), entry.everyMin * 60_000).unref());
+      void this.poll(entry);
+    }
+  }
+
+  stop(): void {
+    this.#stopped = true;
+    this.configure([]);
+  }
+
+  /** Per polled url: when it was last polled and how that poll ended. */
+  status(): SourceStatus[] {
+    return this.#entries.map((entry) => {
+      const last = this.#last.get(entry.url);
+      return { source: "Watch", target: entry.url, ...(last ? { lastPollAt: last.at } : {}), ...(last?.error === undefined ? {} : { lastError: last.error }) };
+    });
+  }
+
+  /** One poll of one entry; never throws. */
+  async poll(entry: WatchSource): Promise<void> {
+    const note = (error?: string) => this.#last.set(entry.url, { at: new Date().toISOString(), ...(error === undefined ? {} : { error }) });
+    try {
+      const response = await this.#fetch(entry.url);
+      const body = await response.text();
+      if (!response.ok) {
+        const message = `fetch failed with status ${response.status}: ${body.slice(0, 200)}`;
+        this.#log(`watch ${entry.url}: ${message}`);
+        note(message);
+        return;
+      }
+      if (this.#stopped) return;
+      if (entry.kind === "page") this.#page(entry.url, body);
+      else this.#rss(entry.url, body);
+      note();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.#log(`watch ${entry.url}: ${message}`);
+      note(message);
+    }
+  }
+
+  #page(url: string, html: string): void {
+    const after = htmlToText(html);
+    const hash = createHash("sha256").update(after).digest("hex");
+    const previous = this.#state[url];
+    const before = previous && "hash" in previous ? previous : undefined;
+    const kept = keepLines(after);
+    // Only numbers or line order moved (vote counters, trending order): save quietly, no event.
+    if (before && before.hash !== hash && meaningfulChange(keepLines(before.text), kept)) {
+      const gone = onlyIn(before.text, kept);
+      const added = onlyIn(kept, before.text);
+      // The same excerpt on both sides (a cut line, a duplicate shuffled) is no change to report.
+      if (gone !== added && added.split("\n").map(shape).join("\n") !== gone.split("\n").map(shape).join("\n")) {
+        this.#emit({ type: "watch.changed", payload: { url, ...(gone === "" ? {} : { before: gone }), after: added } });
+      }
+    }
+    if (!before || before.hash !== hash) this.#save(url, { hash, text: kept });
+  }
+
+  #rss(url: string, xml: string): void {
+    const items = parseFeed(xml);
+    const previous = this.#state[url];
+    const seen = previous && "seen" in previous ? previous.seen : undefined;
+    const known = new Set(seen);
+    const fresh = seen ? items.filter((item) => !known.has(item.id)) : [];
+    // Feeds list the newest first; events go oldest first.
+    for (const item of fresh.reverse()) this.#emit({ type: "rss.item", payload: { url, title: item.title, link: item.link, ...(item.published === undefined ? {} : { published: item.published }) } });
+    if (!seen || fresh.length > 0) this.#save(url, { seen: [...(seen ?? []), ...items.map((i) => i.id).filter((id) => !known.has(id))].slice(-KEEP_SEEN) });
+  }
+
+  #save(url: string, entry: State[string]): void {
+    this.#state[url] = entry;
+    mkdirSync(dirname(this.#file), { recursive: true });
+    writeFileSync(`${this.#file}.tmp`, JSON.stringify(this.#state));
+    renameSync(`${this.#file}.tmp`, this.#file);
+  }
+}

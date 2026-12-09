@@ -1,0 +1,177 @@
+import { Cron } from "croner";
+import { randomUUID } from "node:crypto";
+import { JsonlFile } from "../durable/journal.ts";
+
+export const TIMEZONE = "Asia/Seoul";
+const KST_OFFSET_MS = 9 * 3_600_000;
+
+/** Exactly one of at / in / cron. A zone-less `at` is read as Asia/Seoul. */
+export type ScheduleSpec = { at?: string; in?: string; cron?: string; text: string; skill?: string };
+
+/** at: absolute due time (ms) of a one-shot; cron: recurring; cursor: the time up to which a cron has been evaluated (created, or last fired); skill: a skill the run follows. */
+export type Schedule = { id: string; threadId: string; text: string; createdAt: number; at?: number; cron?: string; cursor: number; skill?: string };
+
+type Record = { kind: "added"; schedule: Schedule } | { kind: "fired"; id: string; at: number } | { kind: "cancelled"; id: string };
+
+const UNITS: { [unit: string]: number } = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+/** "10m", "1h30m", "2d". */
+export function parseDuration(text: string): number {
+  if (!/^(\d+[smhd])+$/.test(text)) throw new Error(`in: "${text}" is not a duration like 10m, 1h30m or 2d`);
+  let total = 0;
+  for (const [, n, unit] of text.matchAll(/(\d+)([smhd])/g)) total += Number(n) * (UNITS[unit as string] as number);
+  if (total <= 0) throw new Error(`in: "${text}" must be longer than zero`);
+  return total;
+}
+
+export function parseAt(text: string): number {
+  const zoned = /(Z|[+-]\d{2}:?\d{2})$/.test(text);
+  if (!zoned && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text)) throw new Error(`at: "${text}" is not an ISO datetime like 2026-12-01T09:00`);
+  const ms = Date.parse(zoned ? text : `${text}+09:00`);
+  if (Number.isNaN(ms)) throw new Error(`at: "${text}" is not a valid datetime`);
+  return ms;
+}
+
+/** ISO text in Asia/Seoul (+09:00), the zone every time shown to the agent uses. */
+export function kst(ms: number): string {
+  return new Date(ms + KST_OFFSET_MS).toISOString().replace("Z", "+09:00");
+}
+
+export function nextCron(expression: string, after: number): number | undefined {
+  return new Cron(expression, { timezone: TIMEZONE, paused: true }).nextRun(new Date(after))?.getTime();
+}
+
+export type SchedulerOptions = {
+  /** JSONL file in the state dir; the schedules are rebuilt from it at construction. */
+  file: string;
+  now?: () => number;
+  /** Called once per due schedule. Called before the fired record, so a crash in between repeats a fire rather than losing it. */
+  fire: (schedule: Schedule) => void;
+  log?: (message: string) => void;
+};
+
+/**
+ * Persistent one-shot and cron schedules. tick() fires whatever is due; start() runs it at startup (so anything missed while
+ * down fires then, a recurrence once however many runs were missed) and again whenever the next schedule falls due.
+ */
+export class Scheduler {
+  readonly #file: JsonlFile;
+  readonly #now: () => number;
+  readonly #fire: (schedule: Schedule) => void;
+  readonly #log: (message: string) => void;
+  readonly #active = new Map<string, Schedule>();
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #started = false;
+
+  constructor(options: SchedulerOptions) {
+    this.#file = new JsonlFile(options.file);
+    this.#now = options.now ?? Date.now;
+    this.#fire = options.fire;
+    this.#log = options.log ?? ((message) => console.error(message));
+    for (const record of this.#file.read(this.#log) as Partial<Record>[]) {
+      if (record.kind === "added" && record.schedule) this.#active.set(record.schedule.id, record.schedule);
+      else if (record.kind === "cancelled" && record.id !== undefined) this.#active.delete(record.id);
+      else if (record.kind === "fired" && record.id !== undefined) {
+        const schedule = this.#active.get(record.id);
+        if (schedule?.cron === undefined) this.#active.delete(record.id);
+        else if (record.at !== undefined) schedule.cursor = record.at;
+      }
+    }
+  }
+
+  add(threadId: string, spec: ScheduleSpec): { id: string } {
+    const given = [spec.at, spec.in, spec.cron].filter((v) => v !== undefined).length;
+    if (given !== 1) throw new Error("give exactly one of at, in, cron");
+    if (spec.text === "") throw new Error("text must not be empty");
+    const now = this.#now();
+    const schedule: Schedule = { id: randomUUID().slice(0, 8), threadId, text: spec.text, createdAt: now, cursor: now, ...(spec.skill === undefined ? {} : { skill: spec.skill }) };
+    if (spec.at !== undefined) {
+      schedule.at = parseAt(spec.at);
+      if (schedule.at <= now) throw new Error(`at: ${spec.at} is already past`);
+    } else if (spec.in !== undefined) {
+      schedule.at = now + parseDuration(spec.in);
+    } else if (spec.cron !== undefined) {
+      try {
+        nextCron(spec.cron, now);
+      } catch (error) {
+        throw new Error(`cron: "${spec.cron}" is not a valid cron expression (${error instanceof Error ? error.message : String(error)})`);
+      }
+      schedule.cron = spec.cron;
+    }
+    this.#file.append({ kind: "added", schedule } satisfies Record);
+    this.#active.set(schedule.id, schedule);
+    this.#arm();
+    return { id: schedule.id };
+  }
+
+  /** The thread's own schedules with their next due time (Asia/Seoul). */
+  list(threadId: string): { id: string; text: string; next: string | null; cron?: string; skill?: string }[] {
+    return [...this.#active.values()]
+      .filter((s) => s.threadId === threadId)
+      .map((s) => {
+        const next = this.#due(s);
+        return { id: s.id, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.skill === undefined ? {} : { skill: s.skill }) };
+      });
+  }
+
+  /** Every thread's schedules with their next due time (Asia/Seoul). */
+  listAll(): { id: string; threadId: string; text: string; next: string | null; cron?: string }[] {
+    return [...this.#active.values()].map((s) => {
+      const next = this.#due(s);
+      return { id: s.id, threadId: s.threadId, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }) };
+    });
+  }
+
+  /** false when the thread has no such schedule. */
+  cancel(threadId: string, id: string): boolean {
+    const schedule = this.#active.get(id);
+    if (!schedule || schedule.threadId !== threadId) return false;
+    this.#file.append({ kind: "cancelled", id } satisfies Record);
+    this.#active.delete(id);
+    this.#arm();
+    return true;
+  }
+
+  #due(schedule: Schedule): number | undefined {
+    return schedule.cron === undefined ? schedule.at : nextCron(schedule.cron, schedule.cursor);
+  }
+
+  tick(): void {
+    const now = this.#now();
+    for (const schedule of [...this.#active.values()]) {
+      const due = this.#due(schedule);
+      if (due === undefined || due > now) continue;
+      try {
+        this.#fire(schedule);
+      } catch (error) {
+        this.#log(`schedule ${schedule.id} fire failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      this.#file.append({ kind: "fired", id: schedule.id, at: now } satisfies Record);
+      if (schedule.cron === undefined) this.#active.delete(schedule.id);
+      else schedule.cursor = now;
+    }
+    this.#arm();
+  }
+
+  start(): void {
+    this.#started = true;
+    this.tick();
+  }
+
+  stop(): void {
+    this.#started = false;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    this.#file.close();
+  }
+
+  #arm(): void {
+    if (!this.#started) return;
+    clearTimeout(this.#timer);
+    const dues = [...this.#active.values()].map((s) => this.#due(s)).filter((d): d is number => d !== undefined);
+    if (dues.length === 0) return;
+    const delay = Math.min(Math.max(Math.min(...dues) - this.#now(), 0), 2 ** 31 - 1);
+    this.#timer = setTimeout(() => this.tick(), delay);
+    this.#timer.unref();
+  }
+}

@@ -1,0 +1,12 @@
+[tools]
+node = "24"
+pnpm = "12"
+
+[tasks.start]
+run = "node src/main.ts"
+
+[tasks.check]
+run = "node scripts/check.ts"
+
+[tasks.set-secret]
+run = "node scripts/set-secret.ts"

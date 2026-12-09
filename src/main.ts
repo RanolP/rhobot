@@ -1,0 +1,929 @@
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { Orchestrator } from "./orchestrator/orchestrator.ts";
+import { ResourceBroker } from "./orchestrator/resources.ts";
+import { PluginDirectory } from "./plugins/loader.ts";
+import { DispatchLog } from "./threads/dispatches.ts";
+import { BACKEND, CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, sessionToolCalls, type AgentTools, type IdleCompaction } from "./threads/agent-thread.ts";
+import { toolCatalog } from "./threads/tools.ts";
+import { toolEntry } from "./panel/storybook.ts";
+import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
+import { checkTelegramToken, createTelegramDm, telegramNewThreadRule, type FeedbackOutcome } from "./interfaces/telegram-dm.ts";
+import { createTokenUsageObserver } from "./observers/token-usage.ts";
+import { createBudget } from "./observers/budget.ts";
+import { limitResumeAt } from "./observers/limit-resume.ts";
+import { summarizeCapture } from "./observers/capture.ts";
+import { parseAnswer, createConsole } from "./interfaces/console.ts";
+import { readFile } from "node:fs/promises";
+import { ClaudeRouter } from "./router/claude.ts";
+import { claudeFront } from "./front/front.ts";
+import { JevRouter } from "./router/jev.ts";
+import { evaluate as evaluateRouting, RecordingRouter, RouteLog, replay, type ChooseRecord } from "./router/recording.ts";
+import { defaultPaths } from "./config/paths.ts";
+import { loadSettings, readAnnotate, readDrive, readMcpServers, readSources } from "./config/settings.ts";
+import { claudeAnnotatorRun, createAnnotator, summarizeAnnotations } from "./annotator/annotator.ts";
+import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
+import { createIntentGuard } from "./guard/intent.ts";
+import { stackLog, statusBoard, type RunningTask } from "./observers/status.ts";
+import { UsageLedger } from "./observers/usage-ledger.ts";
+import { ToolCallLedger } from "./observers/tool-calls.ts";
+import { probeQuota } from "./observers/quota-probe.ts";
+import { dirname } from "node:path";
+import { recentLogs, stampOutput, tailLog } from "./observers/process-log.ts";
+import { silenceWarnings } from "./observers/quiet-warnings.ts";
+import { AGENDA_DUE, DRIVE_BOUNDARY, DRIVE_IDLE, DRIVE_PREPARE, DRIVE_SOURCE, DRIVE_TICK, Drive, digestKey, driveRoute, idlePayload } from "./drive/drive.ts";
+
+const roundSlack = (value: number | undefined): number | null => (value === undefined ? null : Math.round(value));
+silenceWarnings();
+import { kst } from "./scheduler/scheduler.ts";
+import { FILE_SOURCE, FileWatcher, fileDebounce } from "./sources/files.ts";
+import { WATCH_SOURCE, Watch, rssDebounce } from "./sources/watch.ts";
+import { JIRA_SOURCE, JiraWatch, jiraDebounce } from "./sources/jira.ts";
+import { GITHUB_SOURCE, GithubWatch, githubDebounce } from "./sources/github.ts";
+import { GithubReads } from "./github/reads.ts";
+import { GRANT_CHOICES, GithubGrants } from "./github/grants.ts";
+import { McpHub } from "./mcp/hub.ts";
+import { AgentCatalog, PromptStore } from "./agents/agents.ts";
+import { JiraAuth } from "./jira/auth.ts";
+import { startPanel, titleOf } from "./panel/panel.ts";
+
+/** Sidebar titles of threads, read once from each thread's journal (a thread's first message does not change). */
+const threadTitles = new Map<string, string>();
+import { repoMentions } from "./panel/mentions.ts";
+import { JiraLogin } from "./jira/login.ts";
+import { McpLogin } from "./mcp/login.ts";
+import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
+import { SecretIntake } from "./relay/secrets.ts";
+import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
+import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
+import { relayAutoDeploy } from "./relay/deploy.ts";
+import { NETWORK_CHOICES, RepoNetwork } from "./code/network.ts";
+
+/** The source name of events the relay raises (mcp.login, secret.stored). */
+const RELAY_SOURCE = "Relay";
+import { JiraMcp } from "./jira/mcp.ts";
+import { JiraReads } from "./jira/cards.ts";
+import { JiraFlow } from "./jira/flow.ts";
+import { JiraEdit } from "./jira/edit.ts";
+import { OkfMemory } from "./memory/okf.ts";
+import { Transcript } from "./memory/transcript.ts";
+import { serveHub } from "./mcp/hub-server.ts";
+import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
+import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
+import { geminiAppBackend } from "./threads/gemini-app-backend.ts";
+import { existsSync, readdirSync, readFileSync, watch } from "node:fs";
+import { Scheduler } from "./scheduler/scheduler.ts";
+import { Requests } from "./requests/requests.ts";
+import { SECRET_NAMES, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
+import { randomBytes } from "node:crypto";
+import { coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
+import { changedFiles, changedLines, classifyTier, reviewApproves, tierLine } from "./supervisor/tier.ts";
+import { claudeDeployReviewer } from "./supervisor/reviewer.ts";
+
+/** The middle review tier's verdict when it leaves the approval to the user (payload: id, sha, safe, confidence, summary, findings). */
+const DEPLOY_REVIEWED_EVENT = "deploy.reviewed";
+import { deliverOutcomes, pendingLayers, pendingStacks, readDeployHistory, readDeployQueue, readState, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, type DeployQueueItem } from "./supervisor/state.ts";
+import { runCommand } from "./supervisor/releases.ts";
+import { SUPERVISOR_SOURCE, deployRoute } from "./supervisor/deploy-route.ts";
+import { ensureThreadWorktree, forkAfterWrite, forkBeforeWrite, removeThreadWorktree, sweepThreadWorktrees, selfCheck, isAncestor, layerStat, selfCommit, selfDiscard, selfRestack, threadWorktree } from "./supervisor/self.ts";
+
+// Under the supervisor stdout/stderr go to the release log; stamp each line so log_tail can filter by time.
+if (typeof process.send === "function") stampOutput();
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+const { configDir, dataDir } = defaultPaths();
+const settings = await loadSettings({ configDir, defaultsDir: `${root}config` });
+const secrets = secretsFrom(keyringStore(), ttyAsk());
+const oauthToken = await secrets.requireValid(SECRET_NAMES.claudeToken, checkClaudeToken);
+/** A router of the configured backend with the given instructions: the live one reads the prompt file, a replay may try another. */
+const makeRouter = async (instructions: string) =>
+  settings.router.backend === "jev"
+    ? new JevRouter({ baseUrl: settings.router.baseUrl, apiKey: await secrets.require(SECRET_NAMES.routerApiKey), model: settings.router.model, instructions })
+    : new ClaudeRouter({ model: settings.router.model, instructions, oauthToken });
+const liveRouter = await makeRouter(await readFile(settings.prompts.routing, "utf8"));
+// Route record and replay (src/router/recording.ts): every choice and dispatch to <data>/routes/<day>.jsonl, for route_log / route_replay.
+const routeLog = new RouteLog(`${dataDir}/routes`);
+const router = new RecordingRouter(liveRouter, routeLog);
+const routing = {
+  records: () => routeLog.read(),
+  promptFile: settings.prompts.routing,
+  replay: async (id: string, options: { times: number; instructions?: string }) => {
+    const record = routeLog.get(id);
+    if (!record) throw new Error(`no route record ${id}`);
+    if (record.kind !== "choose") throw new Error(`${id} is a dispatch record; replay a choose record (route_log kind=choose)`);
+    // The live prompt is re-read, so an edited routing prompt is what a plain replay tests.
+    const target = await makeRouter(options.instructions ?? (await readFile(settings.prompts.routing, "utf8")));
+    return replay(record, target, options.times, options.instructions === undefined ? "live" : "override");
+  },
+  /** A teacher (worker thread) labels a router choice wrong; ref is the routed event's id or the choose record's id. */
+  label: (by: string, input: { ref: string; expected: string; why: string }) => {
+    const chooses = routeLog.read().filter((r): r is ChooseRecord => r.kind === "choose");
+    const record = chooses.find((r) => r.id === input.ref) ?? chooses.reverse().find((r) => r.stateId === input.ref);
+    if (!record) throw new Error(`no router choice for ${input.ref}: give the routed event's id (the eventId this thread received) or a choose record id from route_log`);
+    if (!(input.expected in record.criteria)) throw new Error(`expected must be one of the options the router saw: ${Object.keys(record.criteria).join(", ")}`);
+    const label = { kind: "label" as const, id: routeLog.nextId(), at: new Date().toISOString(), chooseId: record.id, stateId: record.stateId, ...(record.choice === undefined ? {} : { recorded: record.choice }), expected: input.expected, why: input.why, by };
+    routeLog.append(label);
+    return label;
+  },
+  evaluate: async (options: { instructions?: string; labels: number; regressions: number }) => {
+    const target = await makeRouter(options.instructions ?? (await readFile(settings.prompts.routing, "utf8")));
+    return evaluateRouting(routeLog.read(), target, options.instructions === undefined ? "live" : "override", { labels: options.labels, regressions: options.regressions });
+  },
+};
+/** Telegram feedback presses reach the drive ledger through this, set once the drive exists. */
+let recordFeedback: ((id: string, outcome: FeedbackOutcome) => void) | undefined;
+/** The /status board, bound once the drive and the task registry exist. */
+let statusText: (() => string) | undefined;
+const telegram = settings.telegram.enabled
+  ? createTelegramDm({
+      token: await secrets.requireValid(SECRET_NAMES.telegramBotToken, (token) => checkTelegramToken(token)),
+      allowedUserIds: settings.telegram.allowedUserIds,
+      stateFile: `${dataDir}/telegram-dm.json`,
+      log: (message) => console.error(message),
+      // Bound late: drive is built further down, and a press can only arrive after polling starts.
+      onFeedback: (id, outcome) => {
+        if (recordFeedback === undefined) throw new Error("drive is not up yet");
+        recordFeedback(id, outcome);
+      },
+      status: () => statusText?.() ?? "아직 시작 중이야.",
+    })
+  : undefined;
+const jiraAuth = new JiraAuth({ store: keyringStore() });
+const jiraMcp = new JiraMcp({ auth: jiraAuth });
+const jira = new JiraReads(jiraMcp);
+const hub = new McpHub({ secret: (name) => keyringStore().get(name), store: keyringStore(), log: (message) => console.error(message) });
+await hub.configure(settings.mcpServers);
+hub.start();
+const hubServer = await serveHub(hub);
+const plugins = new PluginDirectory(`${root}plugins`);
+await plugins.start();
+
+// The usage observer reports into whichever orchestrator activate() builds; it is inert until then.
+const live: { orchestrator?: Orchestrator } = {};
+// The plan's rate-limit windows as the SDK last reported them, and per session the bands its last [budget] line showed.
+const budget = createBudget();
+const usageObserver = createTokenUsageObserver({
+  threshold: settings.observer.usageThreshold,
+  submit: (source, input) => live.orchestrator?.submit(source, input),
+  log: (message) => console.error(message),
+});
+
+const DRAIN_TIMEOUT_MS = 120_000;
+/** How long a self-deploy approval waits for another approval in the same stack before the deploy starts (debounce). */
+const DEPLOY_SETTLE_MS = 15_000;
+const supervised = typeof process.send === "function";
+const standby = process.argv.includes("--standby");
+const send = (message: { type: "standby" } | { type: "active"; port: number } | { type: "drained" }) => void process.send?.(message);
+const EXIT_WAIT_MS = 5_000;
+let exitRequested: (() => void) | undefined;
+const exitAsked = new Promise<void>((resolve) => (exitRequested = resolve));
+
+// Everything that owns mutable state or a singleton resource lives in activate(): a standby process (--standby, under the
+// supervisor) holds only what is safe twice and waits for the supervisor to hand it the baton.
+const activate = async () => {
+  let annotateConfig = settings.annotate;
+  const fileWatcher = new FileWatcher({ emit: (input) => orchestrator.submit(FILE_SOURCE, input), log: (message) => console.error(message) });
+  const watcher = new Watch({ stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });
+  const jiraWatch = new JiraWatch({ stateFile: `${dataDir}/jira-state.json`, emit: (input) => orchestrator.submit(JIRA_SOURCE, input), log: (message) => console.error(message), search: (jql, fields, max) => jira.searchRaw(jql, fields, max) });
+  const githubWatch = new GithubWatch({ stateFile: `${dataDir}/github-state.json`, emit: (input) => orchestrator.submit(GITHUB_SOURCE, input), log: (message) => console.error(message) });
+  // Edits of mcpServers apply to the next call without a restart; a broken edit is reported and the previous set stays.
+  let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+  const settingsWatcher = watch(configDir, (_event, name) => {
+    if (name !== "settings.json") return;
+    clearTimeout(reloadTimer);
+    const failed = (what: string) => (error: unknown) => console.error(`${what} not reloaded: ${error instanceof Error ? error.message : String(error)}`);
+    reloadTimer = setTimeout(() => {
+      readMcpServers(configDir).then((servers) => hub.configure(servers), failed("mcpServers"));
+      readSources(configDir).then((sources) => { fileWatcher.configure(sources.files); watcher.configure(sources.watch); jiraWatch.configure(sources.jira); githubWatch.configure(sources.github); }, failed("sources"));
+      readDrive(configDir).then((config) => drive.configure(config), failed("drive"));
+      readAnnotate(configDir).then((config) => { annotateConfig = config; }, failed("annotate"));
+    }, 200);
+  });
+  const requests = new Requests(`${dataDir}/requests.jsonl`);
+  // A schedule with a skill carries the skill's procedure as it stands at the fire (read then, so later skill_patch edits apply).
+  const scheduleSkill = (name: string | undefined): { skill?: string; procedure?: string; skillError?: string } => {
+    if (name === undefined) return {};
+    try {
+      return { skill: name, procedure: memory.skillRead(name) };
+    } catch (error) {
+      return { skill: name, skillError: error instanceof Error ? error.message : String(error) };
+    }
+  };
+  // drive-events (the per-event drive procedure) first, then the event's own skill, as one procedure.
+  const driveSkills = (extra?: string): { skill?: string; procedure?: string; skillError?: string } => {
+    const parts = ["drive-events", ...(extra === undefined ? [] : [extra])].map(scheduleSkill);
+    const procedures = parts.flatMap((part) => (part.procedure === undefined ? [] : [part.procedure]));
+    const errors = parts.flatMap((part) => (part.skillError === undefined ? [] : [`${part.skill}: ${part.skillError}`]));
+    return {
+      skill: parts.map((part) => part.skill).join(" + "),
+      ...(procedures.length === 0 ? {} : { procedure: procedures.join("\n\n") }),
+      ...(errors.length === 0 ? {} : { skillError: errors.join("; ") }),
+    };
+  };
+  const scheduler = new Scheduler({
+    file: `${dataDir}/schedules.jsonl`,
+    fire: (s) =>
+      orchestrator.submit("Scheduler", {
+        type: "schedule.fired",
+        payload: { scheduleId: s.id, threadId: s.threadId, text: s.text, ...scheduleSkill(s.skill) },
+        // An open scheduling thread gets the event directly; otherwise the router places it.
+        ...(orchestrator.threads.has(s.threadId) ? { threadId: s.threadId } : {}),
+      }),
+  });
+  // Initiative: agenda items that fall due go back to their thread; the musing tick (and an item whose thread closed) opens a new
+  // thread at the user's interface (driveRoute below). A tick is skipped while the 5-hour quota is at 75% or more.
+  const drive = new Drive({
+    file: `${dataDir}/drive.jsonl`,
+    config: settings.drive,
+    due: (item) =>
+      orchestrator.submit(DRIVE_SOURCE, {
+        type: AGENDA_DUE,
+        payload: { agendaId: item.id, threadId: item.threadId, drive: item.drive, what: item.what, why: item.why, createdAt: kst(item.createdAt), ...(item.expires === undefined ? {} : { expires: kst(item.expires) }) },
+        ...(orchestrator.threads.has(item.threadId) ? { threadId: item.threadId } : {}),
+      }),
+    // The drive procedures (drive-events, dreaming) ride on the event instead of sitting in every session's system prompt.
+    tick: (digest) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_TICK, payload: { ...digest, ...driveSkills() } }),
+    prepare: (digest) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_PREPARE, payload: { ...digest, ...driveSkills("dreaming") } }),
+    boundary: (input) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_BOUNDARY, payload: { ...input, ...driveSkills() } }),
+    mayTick: () => (budget.percent("five_hour") ?? 0) < 75,
+    // Idle thinking: whenever nothing runs and quota would go unused at this pace, one more piece of self-directed work.
+    // A reused idle thread gets the procedure and digest again only when they changed (idlePayload).
+    idle: ({ digest, quiet }) => {
+      const skill = driveSkills("quota-leftover-experiments");
+      const reuse = idleThreadId !== undefined && orchestrator.threads.has(idleThreadId) ? idleThreadId : undefined;
+      const seen = reuse !== undefined && idleSeen?.threadId === reuse ? idleSeen : undefined;
+      idlePending = { ...(skill.procedure === undefined ? {} : { procedure: skill.procedure }), digestKey: digestKey(digest) };
+      orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_IDLE, payload: idlePayload({ quiet, slack: { sevenDay: roundSlack(budget.slack("seven_day", 7 * 86_400_000)), fiveHour: roundSlack(budget.slack("five_hour", 5 * 3_600_000)) } }, skill, digest, seen) });
+    },
+    busy: () => orchestrator.busyThreads().size > 0,
+    mayIdle: () => {
+      const five = budget.percent("five_hour") ?? 0;
+      if (five >= 75) return false;
+      const week = budget.slack("seven_day", 7 * 86_400_000);
+      const fiveSlack = budget.slack("five_hour", 5 * 3_600_000);
+      // A week behind pace, or a 5h window ending within the hour (slack above 80 points) with half of it left.
+      return (week !== undefined && week >= 5) || (fiveSlack !== undefined && fiveSlack >= 80 && five < 50);
+    },
+  });
+  recordFeedback = (id, outcome) => { drive.feedback({ id, outcome, threadId: "" }); };
+  const driveOrigin = () =>
+    telegram && settings.telegram.allowedUserIds[0] !== undefined
+      ? { interface: telegram.iface.name, address: settings.telegram.allowedUserIds[0] }
+      : { interface: WEB_CHAT, address: `drive-${Date.now().toString(36)}` };
+  const webChat = createWebChat();
+  // 4.5 minutes: under the 5-minute prompt cache lifetime (assumed, not measured), so the compaction reads a warm cache.
+  // A wake for a thread closed meanwhile is dropped rather than routed as a new conversation.
+  // At 100k tokens or more the session hands itself off instead (memory first, then a handoff document), so the next
+  // conversation starts small; the transcript keeps every verbatim detail for recall.
+  const IDLE_COMPACTION: IdleCompaction = { afterMs: 270_000, minTokens: 30_000, handoffTokens: 100_000, wake: (threadId, mode) => { if (orchestrator.threads.has(threadId)) orchestrator.submit("IdleCompactor", { type: IDLE_EVENT, threadId, payload: { mode } }); } };
+  // The conversation archive: every event in and out of every thread, searchable with the recall tool.
+  const transcript = new Transcript(`${dataDir}/transcripts`);
+  const agentCwd = `${dataDir}/agent-cwd`;
+  // Agent definitions: built-ins per model plus <config>/agents/<id>/AGENT.md, re-read on use; each session keeps a snapshot of its settings.
+  const agents = new AgentCatalog({ dir: `${configDir}/agents`, defaultAgent: settings.defaultAgent, models: settings.models, log: (message) => console.error(message) });
+  if (agents.default !== settings.defaultAgent) console.error(`defaultAgent "${settings.defaultAgent}" is not defined; using ${agents.default}`);
+  const agentSettings = { resolve: (id: string) => agents.resolve(id, settings.prompts.agentThread), prompts: new PromptStore(`${dataDir}/prompts`) };
+  // Self-editing only under the supervisor (it passes --supervised): elsewhere no one would act on a deploy request.
+  // Each thread gets its own worktree at its first file-tool call (ensure is memoized per thread); a failure is that thread's
+  // tool denial, never a crash.
+  const worktrees = new Map<string, Promise<string>>();
+  const ensureWorktree = (threadId: string): Promise<string> => {
+    let ready = worktrees.get(threadId);
+    if (!ready) {
+      ready = ensureThreadWorktree(runCommand, root, dataDir, threadId);
+      worktrees.set(threadId, ready);
+      ready.catch(() => worktrees.delete(threadId)); // a failed attempt is retried by the next file tool
+    }
+    return ready;
+  };
+  const self = process.argv.includes("--supervised") && !process.argv.includes("--probe")
+    ? {
+        worktreeFor: (threadId: string) => threadWorktree(dataDir, threadId),
+        ensure: ensureWorktree,
+        forkBefore: (threadId: string, path: string) => forkBeforeWrite(runCommand, threadWorktree(dataDir, threadId), path),
+        forkAfter: (threadId: string, path: string) => forkAfterWrite(runCommand, threadWorktree(dataDir, threadId), path),
+        check: async (threadId: string) => selfCheck(runCommand, process.execPath, await ensureWorktree(threadId)),
+      }
+    : undefined;
+  // The agent reads a GitHub repo only after the user allowed that repo once (asked on the first call).
+  const githubGrants = new GithubGrants(`${dataDir}/github-grants.json`);
+  const githubReads = new GithubReads({ allowed: (repo) => githubGrants.allowed(repo) });
+  // The Jira and GitHub backends the shared tools (src/threads/tools.ts) reach: the same objects for Claude and Codex agents.
+  const jiraFlow = new JiraFlow({ mcp: jiraMcp, cacheFile: `${dataDir}/jira-workflow.json` });
+  // One resource ledger for the host: the orchestrator's interface resources and the host locks (a Jira card being written).
+  const resources = new ResourceBroker();
+  const jiraEdit = new JiraEdit({ mcp: jiraMcp, queueFile: `${dataDir}/jira-edit-queue.json`, lock: (name, holder, fn) => resources.lock(name, holder, fn) });
+  // The shared memory (an OKF bundle under the data directory): every thread reads and writes it.
+  const memory = new OkfMemory(`${dataDir}/memory`);
+  // The message annotator (src/annotator): a read-only pass over the context a chat message points to; settings.annotate, hot-reloaded.
+  // Every model run's cost and tokens (thread turns, annotator, classifier), for the self-review tool.
+  const usageLedger = new UsageLedger(`${dataDir}/usage.jsonl`);
+  const annotator = createAnnotator({
+    config: () => annotateConfig,
+    run: claudeAnnotatorRun({ oauthToken, model: () => annotateConfig.model, cwd: `${dataDir}/annotator-cwd`, deps: { memory, transcript, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit } }, onStats: (stats, threadId) => usageLedger.record({ kind: "annotator", threadId, ...stats }) }),
+    recent: (threadId, exclude) => transcript.search({ threadId, limit: 13 }).filter((e) => e.eventId !== exclude).slice(0, 12).reverse(),
+    logFile: `${dataDir}/annotations.jsonl`,
+    log: (message) => console.error(message),
+  });
+  // The relay (relay/, scripts/relay-deploy.ts): an outbound WebSocket to a Cloudflare Durable Object, so OAuth callbacks and secret
+  // pages work from any device. Its URL and key live in the keychain and are re-read until they appear. Started below, active only.
+  const toThread = (threadId: string, type: string, payload: unknown) => orchestrator.submit(RELAY_SOURCE, { type, payload, ...(orchestrator.threads.has(threadId) ? { threadId } : {}) });
+  // Remote compute (src/relay/remote.ts): Claude Code cloud sessions report back through the relay as remote.done.
+  const remoteTasks = new RemoteTasks({ store: keyringStore(), relayUrl: () => relay.url(), file: `${dataDir}/remote-tasks.json`, onDone: (threadId, done) => toThread(threadId, REMOTE_DONE_EVENT, done) });
+  // Code tasks (src/code/code-tasks.ts): sandboxed coding agents on the user's GitHub repos, each in its own worktree; results as code.done.
+  const codeGrants = new GithubGrants(`${dataDir}/code-grants.json`);
+  const codeNetwork = new RepoNetwork(`${dataDir}/code-network.json`);
+  const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
+  const codeTasks = new CodeTasks({ dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken) }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
+  const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
+  const secretIntake = new SecretIntake({ store: keyringStore(), relayUrl: () => relay.url(), onStored: (threadId, name) => toThread(threadId, "secret.stored", { name }) });
+  const relay = new RelayClient({
+    config: async () => {
+      const [url, key] = await Promise.all([keyringStore().get(RELAY_SECRETS.url), keyringStore().get(RELAY_SECRETS.hostKey)]);
+      return url && key ? { url, key } : undefined;
+    },
+    onSecret: (envelope) => secretIntake.receive(envelope),
+    onRemote: (query, body) => remoteTasks.receive(query, body),
+    // The Telegram menu button opens the relay's /app (a Mini App): the status board, for the allowed user only.
+    onApp: async (initData) => {
+      if (telegram === undefined) return { ok: false, message: "텔레그램이 꺼져 있어." };
+      if (telegram.verifyInitData(initData) === undefined) return { ok: false, message: "텔레그램 안에서 허용된 사용자만 열 수 있어." };
+      return { ok: true, message: statusText?.() ?? "아직 시작 중이야." };
+    },
+    onReady: (url) => void telegram?.setMenuApp(`${url}/app`),
+  });
+  const mcpLogin = new McpLogin({ hub });
+  const relayTools = {
+    mcpLogin: async (threadId: string, server: string) => {
+      if (relay.url() === undefined) throw new Error("the relay is not set up: the user runs node scripts/relay-deploy.ts on the host");
+      const url = await mcpLogin.startRemote(server, relay.oauthCallback(), (result) => toThread(threadId, "mcp.login", { server, ...result }));
+      return { url };
+    },
+    secretRequest: (threadId: string, name: string) => secretIntake.request(threadId, name),
+    remote: {
+      start: (threadId: string, title: string, instructions: string) => remoteTasks.start(threadId, title, instructions),
+      send: (id: string, text: string) => remoteTasks.send(id, text),
+      list: (threadId: string) => remoteTasks.list(threadId),
+    },
+  };
+  const watchTools = {
+    subscribe: (entry: { url: string; kind: "page" | "rss"; everyMin: number; note?: string }) => watcher.subscribe(entry),
+    unsubscribe: (url: string) => watcher.unsubscribe(url),
+    list: () => ({ subscriptions: watcher.subscriptions(), polled: watcher.status() }),
+  };
+  const toolCalls = new ToolCallLedger(`${dataDir}/tool-calls.jsonl`);
+  const review = {
+    usage: (days: number) => usageLedger.summary(days),
+    calls: (row: Parameters<ToolCallLedger["record"]>[0]) => toolCalls.record(row),
+    tools: (days: number) => toolCalls.summary(days),
+    deploys: (limit: number) => readDeployHistory(dataDir, limit),
+    feedback: (days: number) => summarizeClassified(`${dataDir}/feedback-classified.jsonl`, Date.now() - days * 86_400_000),
+    annotations: (days: number) => summarizeAnnotations(`${dataDir}/annotations.jsonl`, Date.now() - days * 86_400_000, annotateConfig.timeoutMs),
+    limits: () => budget.snapshot(),
+    capture: () => summarizeCapture(`${dataDir}/capture-api-bodies`),
+    // Under the supervisor this process runs in <dataDir>/releases/<sha> and its stdout/stderr go to <dataDir>/releases/<sha>.log.
+    ...(supervised ? { logs: (options: { lines: number; query?: string; since?: string }) => tailLog(recentLogs(`${process.cwd()}.log`, dirname(process.cwd())), options) } : {}),
+  };
+  // The router's decision model as a batch classifier: the feedback classifier and the intent guard share it.
+  const batchClassify =
+    settings.router.backend === "jev"
+      ? jevBatch({ baseUrl: settings.router.baseUrl, apiKey: await secrets.require(SECRET_NAMES.routerApiKey), model: settings.router.model })
+      : claudeBatch({ model: settings.router.model, oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", ...stats }) });
+  // The intent guard (src/guard/intent.ts): every Jira write is checked against the thread's conversation by that model first.
+  const intent = createIntentGuard({ classify: batchClassify, transcript, logFile: `${dataDir}/intent-guard.jsonl` });
+  const toolDeps = { memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}) };
+  // Codex agents (a gpt-*/o-series model): their own working directory, the only place Codex may write; the hub is attached as for Claude.
+  const codex = await codexBackend({ cwd: `${dataDir}/codex-cwd`, systemPromptFile: settings.prompts.agentThread, hub: hubServer.config, deps: toolDeps });
+  // The Gemini app's native protocol over Google OAuth (opencode-gemini-app); the credential is in the keychain.
+  const geminiApp = geminiAppAuth(keyringStore());
+  // Gemini app agents (model gemini-app*): rhobot runs the tool loop itself over that protocol (src/threads/gemini-app-backend.ts).
+  const geminiAppAgents = geminiAppBackend({ fetch: geminiApp.fetch, sessionsDir: `${dataDir}/gemini-app-sessions`, systemPromptFile: settings.prompts.agentThread, deps: toolDeps, hub, memory });
+  let repoCache: { at: number; repos: string[] } | undefined;
+  // Background tasks in flight (delegate_task), for the /status board.
+  const runningTasks = new Map<string, RunningTask>();
+  // Every dispatch with its fork's session, for the panel's child-thread view of it.
+  const dispatches = new DispatchLog(`${dataDir}/dispatches.json`);
+  // The one thread drive.idle keeps going to (driveRoute), learned from where the last one was routed; a restart opens a new one.
+  let idleThreadId: string | undefined;
+  // What the idle thread last got (procedure, digest key), and what the drive.idle being routed carries until onRoute sees it.
+  let idleSeen: { threadId: string; procedure?: string; digestKey: string } | undefined;
+  let idlePending: { procedure?: string; digestKey: string } | undefined;
+  // The thread handler's backend (every model's side), kept for what the panel reads of sessions.
+  let agentBackend: ReturnType<typeof routedBackend> | undefined;
+  statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), now: Date.now() });
+  const orchestrator = new Orchestrator({
+    router,
+    resources,
+    // A turn cut by the usage limit comes back as a schedule after the reset, instead of being dropped.
+    onTurnFailed: ({ threadId, request, error }) => {
+      const at = limitResumeAt(error, budget.snapshot(), Date.now());
+      if (at === undefined || !orchestrator.threads.has(threadId)) return;
+      const { id } = scheduler.add(threadId, { at: kst(at), text: `사용 한도에 걸려 끊긴 턴을 리셋 뒤 다시 깨웠다. 끊긴 요청: ${request.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
+      console.error(`turn of ${threadId} hit the usage limit; resume scheduled ${kst(at)} (${id})`);
+    },
+    interfaces: () => plugins.interfaces,
+    rules: () => [deployRoute(), driveRoute(driveOrigin, () => (idleThreadId !== undefined && orchestrator.threads.has(idleThreadId) ? idleThreadId : undefined)),telegramNewThreadRule(), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
+    builtinInterfaces: [createConsole(), webChat.iface, ...(telegram ? [telegram.iface] : [])],
+    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, hub: hubServer.config, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, ...(telegram ? { telegram: telegram.stickers } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ onUsage: (report) => usageObserver.report(report), transcript,onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); return budget.line(sessionId ?? `new:${threadId}`, u !== undefined && u.sessionId === sessionId ? u.ratio : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, idle: IDLE_COMPACTION, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, started: (threadId: string, task: { id: string; title: string; instructions: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string) => {
+      const worktree = await self.ensure(threadId);
+      const { sha, committed } = await selfCommit(runCommand, worktree, dataDir, message);
+      // Stacking, like stacked PRs: this thread's approvals still waiting stay open as the lower layers; this one is a new layer
+      // on top with its own approval. A waiting layer this commit no longer carries (the worktree was reset past it) is stale.
+      const layers: DeployQueueItem[] = [];
+      for (const layer of pendingLayers(dataDir, threadId)) {
+        if (await isAncestor(runCommand, worktree, layer.sha, sha)) layers.push(layer);
+        else closeDeployApproval(layer.id, "superseded", "새 배포 요청으로 대체됨");
+      }
+      // Nothing new since the top layer: asked again (its approval got lost from the chat, or was pressed away by mistake), so
+      // that layer's approval is posted afresh in place of the old one rather than pointing at a request the user cannot see.
+      const stale = layers.at(-1);
+      if (stale !== undefined && stale.sha === sha) {
+        closeDeployApproval(stale.id, "superseded", "같은 층을 다시 요청함");
+        layers.pop();
+      }
+      const top = layers.at(-1);
+      // The approval is the stack log (newest on top, like git log --oneline): one line per layer, this one marked, so the
+      // user reviews layer by layer.
+      const stat = await layerStat(runCommand, worktree, top?.sha ?? readState(dataDir).good, sha);
+      const log = stackLog([...layers, { sha, reason: message, ...(stat === "" ? {} : { stat }) }], { mark: sha });
+      // Risk-tiered review (src/supervisor/tier.ts): the whole stack's diff from the running version decides the tier.
+      const good = readState(dataDir).good;
+      const files = await changedFiles(runCommand, worktree, good, sha);
+      const tier = files === undefined ? undefined : classifyTier(files, await changedLines(runCommand, worktree, good, sha));
+      // The review tier holds the buttons back: the AI reviewer answers first, and only a verdict it will not approve hands it to the user.
+      const aiReview = tier?.tier === "review";
+      const tierText = `${tier === undefined ? "리뷰 등급: 사람(diff 확인 실패)" : tierLine(tier)}${aiReview ? "\n🤖 AI 리뷰 중…" : ""}`;
+      const approvalRequest = approve(top === undefined ? `rhobot self-deploy\n${log.join("\n")}\n${tierText}` : `rhobot self-deploy 스택 ${layers.length + 1}층 (●를 승인하면 아래 층도 함께 배포돼)\n${log.join("\n")}\n${tierText}`, aiReview);
+      stagePendingDeploy(dataDir, approvalRequest, { sha, reason: message, threadId, ...(top === undefined ? {} : { base: top.sha }), ...(stat === "" ? {} : { stat }) });
+      // An auto-tier stack approves itself the way a user's press does; the request stays on record with its buttons retired.
+      if (tier?.tier === "auto") {
+        void telegram?.retire(approvalRequest, "자동 승인됨(문서만 바뀜)");
+        requests.close(approvalRequest);
+        holdDeployApproval(threadId, approvalRequest);
+        return { sha, committed, approvalRequest, autoApproved: true, ...(layers.length === 0 ? {} : { stackedOn: layers.map((layer) => layer.reason) }) };
+      }
+      // The middle tier: an LLM reviewer reads the stack's diff in the background. A safe verdict approves the way a press does;
+      // otherwise the request keeps waiting for the user and the thread hears the findings (deploy.reviewed).
+      if (aiReview) {
+        const waiting = () => readDeployQueue(dataDir).some((item) => item.box === "pending" && item.id === approvalRequest);
+        void deployReviewer(runCommand, worktree, good, sha).then((verdict) => {
+          const open = waiting();
+          console.error(`deploy review ${approvalRequest} ${sha.slice(0, 7)}: safe=${verdict.safe} confidence=${verdict.confidence} findings=${verdict.findings.length}${open ? "" : " (already answered)"}`);
+          if (!open) return;
+          if (reviewApproves(verdict)) {
+            void telegram?.retire(approvalRequest, `✅ AI 리뷰 통과, 자동 승인됐어(확신 ${verdict.confidence}/10): ${verdict.summary}`);
+            requests.close(approvalRequest);
+            holdDeployApproval(threadId, approvalRequest);
+            return;
+          }
+          void telegram?.release(approvalRequest, `⚠️ AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}`);
+          toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, ...verdict });
+        }, (error: unknown) => {
+          console.error(`deploy review ${approvalRequest} failed: ${error instanceof Error ? error.message : String(error)}`);
+          if (waiting()) void telegram?.release(approvalRequest, "⚠️ AI 리뷰가 실패해서 직접 승인이 필요해");
+        });
+      }
+      return { sha, committed, approvalRequest, ...(tier?.tier === "review" ? { llmReview: true } : {}), ...(layers.length === 0 ? {} : { stackedOn: layers.map((layer) => layer.reason) }) };
+    } } : {}) }),
+    unspecifiedFile: `${dataDir}/unspecified.jsonl`,
+    dataDir,
+    agents,
+    transcript,
+    // Main/worker split: a fast tool-less model answers a user at once while the thread's worker turn is busy.
+    // Debounced read: messages sent one after another (within 2 s of each other) become one turn.
+    chatSettleMs: 2_000,
+    front: claudeFront({ oauthToken, model: "haiku", onStats: (stats, threadId) => usageLedger.record({ kind: "front", ...(threadId === undefined ? {} : { threadId }), ...stats }) }),
+    onRoute: (record) => {
+      // The thread the latest drive.idle went to is the idle thread; the next drive.idle reuses it while it is open.
+      if (record.type === DRIVE_IDLE && record.destination.startsWith("thread:")) {
+        idleThreadId = record.destination.slice("thread:".length);
+        if (idlePending !== undefined) idleSeen = { threadId: idleThreadId, ...idlePending };
+        idlePending = undefined;
+      }
+      routeLog.append({ kind: "dispatch", id: routeLog.nextId(), at: new Date().toISOString(), ...record });
+    },
+    onArchive: (threadId) => {
+      // A thread that exits right after self_deploy (drive.idle does) must not take its waiting approvals with it: the
+      // deploy layers stay open for the user, and the worktree stays for their restack; the rest of its requests close.
+      const deploys = new Set(pendingLayers(dataDir, threadId).map((layer) => layer.id));
+      if (self && deploys.size === 0) {
+        const ready = worktrees.get(threadId) ?? Promise.resolve();
+        worktrees.delete(threadId);
+        void ready.catch(() => undefined).then(() => removeThreadWorktree(runCommand, root, dataDir, threadId)).catch((error: unknown) => console.error(`archive: worktree of ${threadId} not removed: ${error instanceof Error ? error.message : String(error)}`));
+      }
+      for (const request of requests.all()) if (request.threadId === threadId && !deploys.has(request.id)) { requests.close(request.id); void telegram?.retire(request.id, "스레드가 닫혀 취소됨"); } },
+  });
+  live.orchestrator = orchestrator;
+  // --probe (the supervisor's deploy gate): settings, prompts, secrets and the full wiring load, then exit before anything runs.
+  if (process.argv.includes("--probe")) {
+    await plugins.stop();
+    settingsWatcher.close();
+    await hub.stop();
+    await hubServer.close();
+    console.error("probe: wiring ok");
+    process.exit(0);
+  }
+  // Threads from before the archive existed: their history is rebuilt once from the event journals, so recall reaches it too.
+  for (const t of orchestrator.threads.list()) {
+    if (transcript.has(t.id)) continue;
+    try {
+      for (const { direction, event } of orchestrator.threadLog(t.id)?.log ?? []) transcript.record(t.id, direction, event);
+    } catch (error) {
+      console.error(`transcript backfill ${t.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  orchestrator.start();
+  // Code tasks a restart cut off: their threads hear so (code_send resumes them).
+  codeTasks.recover();
+  // Dispatches (delegate_task) a restart cut off: their threads would otherwise wait forever for the task.done.
+  for (const d of dispatches.takeInterrupted()) {
+    if (orchestrator.threads.has(d.threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId: d.threadId, payload: { id: d.id, title: d.title, ok: false, text: d.text ?? "" } });
+  }
+  // Worktrees of threads archived while deploy layers waited (onArchive keeps those) go once the thread is gone and no layer waits.
+  if (self) void sweepThreadWorktrees(runCommand, root, dataDir, (id) => orchestrator.threads.has(id) || pendingLayers(dataDir, id).length > 0)
+    .then((removed) => { if (removed.length > 0) console.error(`worktree sweep: removed ${removed.join(", ")}`); })
+    .catch((error: unknown) => console.error(`worktree sweep failed: ${error instanceof Error ? error.message : String(error)}`));
+  // Deploy history rows stuck at "queued" whose commit already runs get their "succeeded" (the panel and deploys review read them).
+  if (self) void settleStaleQueued(runCommand, process.cwd(), dataDir)
+    .then((ids) => { if (ids.length > 0) console.error(`deploy history: settled ${ids.join(", ")}`); })
+    .catch((error: unknown) => console.error(`deploy history settle failed: ${error instanceof Error ? error.message : String(error)}`));
+  // Deploy results the supervisor left in its outbox become deploy.succeeded / deploy.failed events.
+  const outbox = setInterval(() => deliverOutcomes(dataDir, (input) => { if (input.type === "deploy.succeeded") drive.deployDone(); return orchestrator.submit(SUPERVISOR_SOURCE, input); }, (id) => orchestrator.threads.has(id), (message) => console.error(message)), 3_000);
+  // The plan's 5h / 7d windows (self_review_data limits, the budget line, drive's quota check): read off the API's own
+  // rate-limit headers every 20 minutes, since the SDK reports them only near a limit. Logged on the first result and on a change of outcome.
+  let quotaOk: boolean | undefined;
+  const pollQuota = () =>
+    probeQuota(oauthToken).then(
+      (windows) => {
+        for (const w of windows) budget.rateLimit(w);
+        if (quotaOk !== true) console.error(`quota: ${budget.snapshot().map((s) => `${s.type} ${s.percent}%`).join(", ")}`);
+        quotaOk = true;
+      },
+      (error: unknown) => {
+        if (quotaOk !== false) console.error(`quota probe failed: ${error instanceof Error ? error.message : String(error)}`);
+        quotaOk = false;
+      },
+    );
+  void pollQuota();
+  const quotaTimer = setInterval(() => void pollQuota(), 20 * 60_000);
+  // Feedback classifier (src/feedback): hourly, the router's decision model grades shadow annotations and turns worded replies to
+  // initiatives into outcomes, in batches.
+  const feedbackClassifier = new FeedbackClassifier({
+    classify: batchClassify,
+    unanswered: () => drive.unanswered(30 * 60_000),
+    record: (id, outcome) => { drive.feedback({ id, outcome, threadId: "" }); },
+    transcript,
+    annotationsFile: `${dataDir}/annotations.jsonl`,
+    logFile: `${dataDir}/feedback-classified.jsonl`,
+  });
+  const classifyTimer = setInterval(() => void feedbackClassifier.run(), 60 * 60_000);
+  fileWatcher.configure(settings.sources.files);
+  watcher.configure(settings.sources.watch);
+  jiraWatch.configure(settings.sources.jira);
+  githubWatch.configure(settings.sources.github);
+  // Answers to user requests get their thread from the request registry; unknown or repeated answers are dropped there.
+  // closeDeployApproval: a stack layer's approval ends without the user's answer (included in a deploy above, stale or lost in
+  // a restack): its staged deploy is dropped, the request closed and its Telegram buttons retired.
+  function closeDeployApproval(id: string, why: "superseded" | "discarded", note: string): void {
+    if (resolvePendingDeploy(dataDir, id, false, why) === undefined) return;
+    void telegram?.retire(id, note);
+    requests.close(id);
+  }
+  // Approved stack layers held per thread until DEPLOY_SETTLE_MS pass with no further approval there; then the highest one
+  // still pending deploys and every layer below it closes as included (the same as approving the top layer alone).
+  const heldApprovals = new Map<string, { ids: Set<string>; timer: ReturnType<typeof setTimeout> }>();
+  function holdDeployApproval(threadId: string, id: string): void {
+    const held = heldApprovals.get(threadId) ?? { ids: new Set<string>(), timer: undefined as unknown as ReturnType<typeof setTimeout> };
+    clearTimeout(held.timer);
+    held.ids.add(id);
+    held.timer = setTimeout(() => releaseDeployApprovals(threadId), DEPLOY_SETTLE_MS);
+    heldApprovals.set(threadId, held);
+  }
+  function releaseDeployApprovals(threadId: string): void {
+    const held = heldApprovals.get(threadId);
+    if (held === undefined) return;
+    clearTimeout(held.timer);
+    heldApprovals.delete(threadId);
+    const stack = pendingLayers(dataDir, threadId);
+    const top = stack.findLastIndex((layer) => held.ids.has(layer.id));
+    if (top < 0) return;
+    if (resolvePendingDeploy(dataDir, stack[top]!.id, true) === undefined) return;
+    for (const layer of stack.slice(0, top)) closeDeployApproval(layer.id, "superseded", "위 층 승인으로 함께 배포됨");
+    void coalesceQueue(runCommand, process.cwd(), dataDir, (message) => console.error(message));
+  }
+  // A restart must not lose a held approval (its request is already answered): drain and shutdown release them at once.
+  const flushDeployApprovals = (): void => {
+    for (const threadId of [...heldApprovals.keys()]) releaseDeployApprovals(threadId);
+  };
+  const submit =(source: string, input: Parameters<typeof orchestrator.submit>[1]) => {
+    const accepted = requests.accept(input);
+    if (!accepted) return;
+    // A user's chat message moves the work boundary (drive.boundary) past the end of this conversation.
+    if (accepted.type === "telegram.message" || accepted.type === "webchat.message") drive.userActive();
+    // The user's answer to a self-deploy approval releases (or drops) the staged deploy; the agent still sees the answer.
+    const answer = accepted.payload as { requestId?: unknown; choice?: unknown } | undefined;
+    // The answer to a GitHub repo grant records it before the agent hears of it, so its retry already reads.
+    if (accepted.type === "user.decision" && typeof answer?.requestId === "string") {
+      githubGrants.resolve(answer.requestId, answer.choice === GRANT_CHOICES[0]);
+      codeGrants.resolve(answer.requestId, answer.choice === GRANT_CHOICES[0]);
+      codeNetwork.resolve(answer.requestId, answer.choice === NETWORK_CHOICES[0]);
+      // A PR approval pushes and opens it here, from the user's answer, never from the model; the outcome follows as code.shipped.
+      codeTasks.resolveShip(answer.requestId, answer.choice === SHIP_CHOICES[0], (threadId, shipped) => toThread(threadId, CODE_SHIPPED_EVENT, shipped));
+      // A cleanup approval removes the worktrees here, from the user's answer; the agent hears the answer as usual.
+      void codeTasks.resolveCleanup(answer.requestId, answer.choice === CLEANUP_CHOICES[0]).catch((error: unknown) => console.error(`code cleanup failed: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    const approved = answer?.choice === DEPLOY_CHOICES[0];
+    const requestId = accepted.type === "user.decision" && typeof answer?.requestId === "string" ? answer.requestId : undefined;
+    // The stack this answer belongs to, read before the answer takes its layer out of pending/.
+    const answered = requestId === undefined ? undefined : readDeployQueue(dataDir).find((item) => item.box === "pending" && item.id === requestId);
+    const stack = answered?.threadId === undefined ? [] : pendingLayers(dataDir, answered.threadId);
+    const at = stack.findIndex((layer) => layer.id === requestId);
+    // A stack layer's approval is debounced per thread: approvals pressed one after another (deploy 연타) become one deploy
+    // of the highest approved layer once DEPLOY_SETTLE_MS pass without another, instead of one restart per layer.
+    if (approved && answered !== undefined && answered.threadId !== undefined && requestId !== undefined) {
+      holdDeployApproval(answered.threadId, requestId);
+      // The layers below are in this deploy whatever comes next (the highest approved layer wins), so their approvals close
+      // now rather than after the settle window, and their buttons stop asking.
+      for (const layer of stack.slice(0, Math.max(at, 0))) closeDeployApproval(layer.id, "superseded", "위 층 승인으로 함께 배포됨");
+      // The agent has nothing to do on an approval (deploy.succeeded/failed follows), and waking a big thread for it cost
+      // ~$1 a time (reviews/2026-12-07: user.decision 67 runs $72 in a week), so an approval stays out of the thread.
+      return;
+    }
+    const pending = requestId === undefined ? undefined : resolvePendingDeploy(dataDir, requestId, approved);
+    const good = readState(dataDir).good;
+    // Approving a layer deploys every layer below with it: their approvals close as included. The layers above keep waiting.
+    if (pending && approved) for (const layer of stack.slice(0, Math.max(at, 0))) closeDeployApproval(layer.id, "superseded", "위 층 승인으로 함께 배포됨");
+    if (pending && approved) void coalesceQueue(runCommand, process.cwd(), dataDir, (message) => console.error(message));
+    // A discard fixes the agent's worktree before the agent hears of it, so a rejected change cannot ride along with a later deploy:
+    // the discarded layer's commits go, and the layers above are replayed onto its base (restack) and keep their approvals.
+    if (pending && !approved && self && good !== undefined && pending.threadId !== undefined) {
+      const worktree = threadWorktree(dataDir, pending.threadId);
+      const base = pending.base ?? good;
+      const above = at < 0 ? [] : stack.slice(at + 1);
+      const fix = async () => {
+        if (above.length === 0) return selfDiscard(runCommand, worktree, base);
+        const shas = await selfRestack(runCommand, worktree, { base, sha: pending.sha }, above.map((layer) => layer.sha));
+        if (shas === undefined) {
+          for (const layer of above) closeDeployApproval(layer.id, "discarded", "아래 층을 버리다 충돌해 함께 버려짐");
+          return;
+        }
+        above.forEach((layer, i) => restagePendingDeploy(dataDir, layer.id, { sha: shas[i]!, ...(i === 0 ? (pending.base === undefined ? {} : { base: pending.base }) : { base: shas[i - 1]! }) }));
+      };
+      fix()
+        .catch((error: unknown) => console.error(`self-deploy discard: worktree not reset: ${error instanceof Error ? error.message : String(error)}`))
+        .finally(() => orchestrator.submit(source, accepted));
+      return;
+    }
+    // The entered event goes back to the interface: TelegramDM keys its reply topic on the event id (an undefined here left every answer in the main chat).
+    return orchestrator.submit(source, accepted);
+  };
+  telegram?.start(submit);
+  scheduler.start();
+  drive.start();
+  relay.start();
+  // A deploy that changed relay/ also redeploys the Worker, in the background with the host's wrangler login.
+  void relayAutoDeploy({
+    relayDir: fileURLToPath(new URL("../relay", import.meta.url)),
+    stateFile: `${dataDir}/relay-deploy.json`,
+    configured: async () => (await keyringStore().get(RELAY_SECRETS.url)) !== undefined,
+    log: (message) => console.error(message),
+  }).then((result) => {
+    // The socket opened before the deploy may still talk to the Durable Object running the old code: reconnect to the new one.
+    if (result !== "deployed") return;
+    relay.stop();
+    relay.start();
+  });
+  // The panel is the user's own door to the host: loopback only, and the token in this URL is the key.
+  const panel = settings.panel.enabled
+    ? await startPanel({
+        uploadDir: `${dataDir}/uploads`,
+        // Under the supervisor the panel takes a free port and the supervisor's proxy owns settings.panel.port.
+        port: supervised ? 0 : settings.panel.port,
+        // One token kept in the keychain, so the browser cookie survives service restarts; `pnpm panel` opens it.
+        token: await (async () => {
+          const stored = await keyringStore().get(SECRET_NAMES.panelToken);
+          if (stored) return stored;
+          const fresh = randomBytes(24).toString("base64url");
+          await keyringStore().set(SECRET_NAMES.panelToken, fresh);
+          return fresh;
+        })(),
+        deps: {
+          inbox: () => orchestrator.inbox(),
+          sendParked: (id, to) => orchestrator.sendParked(id, to),
+          dropParked: (id) => orchestrator.dropParked(id),
+          agents: () => agents.list().map((a) => ({ id: a.id, model: a.model, description: [a.description, agents.modelNote(a.model)].filter((s) => s !== undefined && s !== "").join(" / "), builtin: a.builtin, ...(a.tools === undefined ? {} : { tools: a.tools }) })),
+          defaultAgent: () => agents.default,
+          threads: () => { const parents = orchestrator.threadParents(); return orchestrator.threads.list().map((t) => ({ id: t.id, origin: t.origin, agent: t.agent, createdAt: t.createdAt, ...(parents.has(t.id) ? { parent: parents.get(t.id) as string } : {}),...(t.cause === undefined ? {} : { causeType: t.cause.type }),...(t.auto ? { auto: true } : {}), ...(orchestrator.threads.lastActivity(t.id) === undefined ? {} : { lastActivity: orchestrator.threads.lastActivity(t.id) as string }), ...(usageObserver.usage(t.id) === undefined ? {} : { usageRatio: (usageObserver.usage(t.id) as { ratio: number }).ratio }), ...(() => { const r = orchestrator.threads.rollovers(t.id); return r && r.count > 0 ? { rollovers: r } : {}; })() })); },
+          schedules: () => scheduler.listAll(),
+          requests: () => requests.all(),
+          answer: (id, text) => {
+            const request = requests.get(id);
+            const input = requests.answerInput(id, text);
+            if (!request || !input) return false;
+            if (request.kind === "decision" && !request.options?.includes(String((input.payload as { choice?: unknown }).choice))) return false;
+            submit("Panel", input);
+            void telegram?.retire(id, `패널에서 답함: ${String((input.payload as { choice?: unknown; text?: unknown }).choice ?? "")}`.trim());
+            return true;
+          },
+          close: (id) => {
+            const closed = requests.close(id);
+            void telegram?.retire(id, "패널에서 닫음");
+            resolvePendingDeploy(dataDir, id, false, "closed");
+            return closed;
+          },
+          journal: (n) => orchestrator.journalTail(n),
+          mcp: () => hub.status(),
+          sources: () => [...fileWatcher.status(), ...watcher.status(), ...jiraWatch.status(), ...githubWatch.status()],
+          jira: async () => {
+            const status = await jiraAuth.status();
+            if (status.state !== "ok") return status;
+            // Who is logged in; a slow or failed lookup leaves the panel without it rather than holding the page.
+            const account = await Promise.race([jiraMcp.account().catch(() => undefined), new Promise<undefined>((r) => setTimeout(r, 3_000))]);
+            return account === undefined ? status : { ...status, account };
+          },
+          conversation: (id) => orchestrator.threadLog(id),
+          // Storybook: the catalog as a thread would see it (core tools are stubs; only names and schemas are read).
+          tools: () => {
+            const no = (): never => {
+              throw new Error("storybook only lists tools");
+            };
+            const stub: AgentTools = { handoff: no, exit: no, startMessage: no, sendMessage: no, sendFile: no, react: no, sendSticker: no, schedule: no, listSchedules: no, cancelSchedule: no, listThreads: no, requestInput: no, requestDecision: no, showUi: no };
+            // Grouped by the MCP server a thread sees the tool under (rhobot-core, rhobot-jira, ...).
+            return toolCatalog({ tools: stub, deps: toolDeps, threadId: "storybook" }).map((t) => ({ ...toolEntry(t), group: CORE_TOOLS.has(t.name) ? "core" : domainServer(t.name).replace(/^rhobot-/, "") }));
+          },
+          // What's New: the weekly issues rhobot writes to the shared memory (whats-new-weekly skill), newest first.
+          whatsNew: () => {
+            const dir = `${dataDir}/memory/whats-new`;
+            if (!existsSync(dir)) return [];
+            return readdirSync(dir)
+              .filter((n) => n.endsWith(".md"))
+              .sort()
+              .reverse()
+              .map((n) => ({ path: `whats-new/${n}`, text: readFileSync(`${dir}/${n}`, "utf8") }));
+          },
+          threadTitle: (id) => {
+            if (threadTitles.has(id)) return threadTitles.get(id);
+            const log = orchestrator.threadLog(id)?.log;
+            const title = log === undefined ? undefined : titleOf(log);
+            if (title !== undefined) threadTitles.set(id, title);
+            return title;
+          },
+          uiAction: (threadId, action) => {
+            if (!orchestrator.threads.has(threadId)) return false;
+            orchestrator.submit("Panel", { type: "ui.action", threadId, payload: action });
+            return true;
+          },
+          endedThreads: () => orchestrator.endedThreads(20),
+          closeThread: (id) => orchestrator.closeThread(id),
+          toolCalls: async (id) => {
+            const session = orchestrator.threadLog(id)?.session;
+            if (session?.sessionId === undefined) return new Map();
+            return (await agentBackend?.toolCalls?.(session.sessionId, session.backend)) ?? new Map();
+          },
+          dispatches: () => dispatches.list(),
+          dispatchCalls: async (id) => {
+            const d = dispatches.get(id);
+            if (d?.sessionId === undefined) return [];
+            return (await agentBackend?.toolCalls?.(d.sessionId, d.backend))?.get(id) ?? [];
+          },
+          busy: () => orchestrator.busyThreads(),
+          composing: (id) => {
+            const origin = orchestrator.threads.origin(id);
+            if (origin?.interface !== WEB_CHAT) return false;
+            return webChat.draft(origin.address) ?? webChat.isComposing(origin.address);
+          },
+          // A new chat opens its WebChat thread here, so the first message cannot be routed into some other thread.
+          // Its agent is the router's pick for the first message.
+          chatSend: async (to, text) => {
+            const chatId = webChat.newAddress();
+            // Repos mentioned as @owner/repo ride along in the payload, so the thread knows which repositories are meant.
+            const mentions = repoMentions(text);
+            const extra = mentions.length === 0 ? {} : { mentions };
+            const opening = { id: `chat-${chatId}`, type: "webchat.message", source: WEB_CHAT, payload: { chatId, text, ...extra }, createdAt: new Date().toISOString() };
+            // Writing into an ended thread reopens it: the same thread and session pick up where they left off.
+            const reopened = "threadId" in to && !orchestrator.threads.has(to.threadId) && orchestrator.reviveThread(to.threadId);
+            const threadId = "threadId" in to && orchestrator.threads.has(to.threadId) ? to.threadId : (await orchestrator.openThread({ interface: WEB_CHAT, address: chatId }, opening)).id;
+            const origin = orchestrator.threads.origin(threadId);
+            submit(WEB_CHAT, { type: "webchat.message", threadId, payload: { chatId: origin?.interface === WEB_CHAT ? origin.address : chatId, text, ...extra, ...(reopened ? { reopened: true } : {}) } });
+            return threadId;
+          },
+          // Mention candidates: the gh login's repos (cached for 10 minutes) plus every repo already allowed for reading.
+          githubRepos: async () => {
+            if (!repoCache || Date.now() - repoCache.at > 10 * 60_000) repoCache = { at: Date.now(), repos: await githubReads.repos().catch(() => repoCache?.repos ?? []) };
+            const seen = new Set(repoCache.repos.map((r) => r.toLowerCase()));
+            return [...repoCache.repos, ...githubGrants.list().filter((r) => !seen.has(r))];
+          },
+          deploy: () => readState(dataDir),
+          // A deploy.* event that went to the router names the thread it landed in, read back from the event journal.
+          deployHistory: () => {
+            const history = readDeployHistory(dataDir, 30);
+            const routed = orchestrator.destinations(new Set(history.flatMap((r) => (r.eventId === undefined ? [] : [r.eventId]))));
+            return { queue: readDeployQueue(dataDir), history: history.map((r) => (r.eventId !== undefined && routed.has(r.eventId) ? { ...r, routedTo: routed.get(r.eventId) as string } : r)) };
+          },
+          // The Status page's deploy/discard on a waiting layer: an open request is answered as a press would; a lost one
+          // (its thread closed, or a restart) still releases or drops the staged deploy.
+          deployDecide: (id, approve) => {
+            const item = readDeployQueue(dataDir).find((q) => q.box === "pending" && q.id === id);
+            if (item === undefined) return false;
+            const choice = DEPLOY_CHOICES[approve ? 0 : 1];
+            const input = requests.get(id) === undefined ? undefined : requests.answerInput(id, choice);
+            if (input !== undefined) submit("Panel", input);
+            else if (!approve) closeDeployApproval(id, "discarded", "패널에서 버림");
+            else if (item.threadId !== undefined) holdDeployApproval(item.threadId, id);
+            else {
+              if (resolvePendingDeploy(dataDir, id, true) === undefined) return false;
+              void coalesceQueue(runCommand, process.cwd(), dataDir, (message) => console.error(message));
+            }
+            void telegram?.retire(id, `패널에서 답함: ${choice}`);
+            return true;
+          },
+          mcpLogin,
+          jiraLogin: new JiraLogin({ auth: jiraAuth, sites: () => jiraMcp.sites(), reset: () => jiraMcp.forget() }),
+          geminiApp: { loginState: geminiApp.loginState, login: geminiApp.login, complete: geminiApp.complete },
+        },
+      })
+    : undefined;
+  if (panel) console.error(`panel: ${panel.url}`);
+
+  // Manual test input: each stdin line becomes an event of type "stdin".
+  const lines = createInterface({ input: process.stdin });
+  lines.on("line", (line) => {
+    const answer = parseAnswer(line);
+    if (!answer) return void submit("Console", { type: "stdin", payload: line });
+    const input = requests.answerInput(answer.id, answer.text);
+    if (input) submit("Console", input);
+    else console.error(`no open request ${answer.id}`);
+  });
+
+  // launchd stops the service with SIGTERM; a terminal stops it with SIGINT. Both shut down cleanly.
+  const shutdown = async () => {
+    flushDeployApprovals();
+    clearInterval(outbox);
+    clearInterval(quotaTimer);
+    clearInterval(classifyTimer);
+    lines.close();
+    telegram?.stop();
+    relay.stop();
+    scheduler.stop();
+    drive.stop();
+    requests.stop();
+    await plugins.stop();
+    settingsWatcher.close();
+    fileWatcher.stop();
+    watcher.stop();
+    jiraWatch.stop();
+    githubWatch.stop();
+    await panel?.close();
+    await orchestrator.stop();
+    await hub.stop();
+    await hubServer.close();
+    process.exit(0);
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+
+  // The supervisor's handover: stop taking new work, finish what runs, leave the rest journaled for the next process.
+  drainNow = async () => {
+    flushDeployApprovals();
+    clearInterval(outbox);
+    clearInterval(quotaTimer);
+    clearInterval(classifyTimer);
+    lines.close();
+    telegram?.stop();
+    // The next process connects its own; the relay lets the newer connection replace this one anyway.
+    relay.stop();
+    scheduler.stop();
+    drive.stop();
+    settingsWatcher.close();
+    fileWatcher.stop();
+    watcher.stop();
+    jiraWatch.stop();
+    githubWatch.stop();
+    // An unfinished event replays in the next process, so a timeout is not a failure.
+    await Promise.race([orchestrator.drain(), new Promise((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS))]);
+    requests.stop();
+    await plugins.stop();
+    // Tell the supervisor the work is done so it holds requests at the proxy, then wait for its go before the panel closes
+    // (an older supervisor never answers, hence the cap).
+    send({ type: "drained" });
+    await Promise.race([exitAsked, new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS))]);
+    await panel?.close();
+    await hub.stop();
+    await hubServer.close();
+    process.exit(0);
+  };
+  send({ type: "active", port: panel?.port ?? 0 });
+};
+
+let drainNow: (() => Promise<void>) | undefined;
+let activating: Promise<void> | undefined;
+if (supervised) {
+  process.on("message", (message: { type?: string }) => {
+    if (message.type === "exit") exitRequested?.();
+    else if (message.type === "activate") activating ??= activate();
+    else if (message.type === "drain") void (activating ?? Promise.resolve()).then(() => drainNow?.());
+  });
+}
+if (standby && supervised) send({ type: "standby" });
+else activating = activate();

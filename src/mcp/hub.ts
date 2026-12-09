@@ -1,0 +1,254 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { SecretStore } from "../config/secrets.ts";
+import { McpOAuth } from "./oauth.ts";
+
+/** A value that is a plain string or a reference to a keychain secret ({"secret": "<name>"}, stored with scripts/set-secret.ts). */
+export type Value = string | { secret: string };
+/** Same entry format as Claude Code's .mcp.json; secrets are references, so settings.json holds none. */
+export type McpServerConfig =
+  | { command: string; args?: string[]; env?: Record<string, Value> }
+  | { url: string; headers?: Record<string, Value>; oauth?: true };
+export type McpServers = Record<string, McpServerConfig>;
+
+export type HubTool = { name: string; description?: string; inputSchema: { type: "object"; [key: string]: unknown } };
+
+/** Tool names are server + SEPARATOR + tool, so a server name must not contain the separator. */
+export const SEPARATOR = "__";
+export const IDLE_MS = 10 * 60_000;
+
+type Live = { client: Client; lastUsed: number; inflight: number };
+
+/**
+ * One router for the host: each configured server gets one connection (a stdio process or an HTTP session) shared by every thread,
+ * opened on the first call, closed after IDLE_MS without calls and opened again by the next one. The tool list of a server is kept
+ * after the connection closes, so listing never wakes an idle server; it changes only with the server's config.
+ */
+export class McpHub {
+  readonly #secret: (name: string) => Promise<string | undefined>;
+  readonly #now: () => number;
+  readonly #log: (message: string) => void;
+  #servers: McpServers = {};
+  readonly #live = new Map<string, Live>();
+  readonly #connecting = new Map<string, Promise<Live>>();
+  readonly #tools = new Map<string, HubTool[]>();
+  /** Last failure to open or list a server; cleared when it opens again. */
+  readonly #failed = new Map<string, string>();
+  #timer: ReturnType<typeof setInterval> | undefined;
+  readonly #store: SecretStore | undefined;
+  readonly #fetch: typeof fetch | undefined;
+  /** One OAuth client per server that logs in; dropped when the server's config changes. */
+  readonly #oauth = new Map<string, McpOAuth>();
+
+  constructor(options: { secret: (name: string) => Promise<string | undefined>; store?: SecretStore; fetch?: typeof fetch; now?: () => number; log?: (message: string) => void }) {
+    this.#secret = options.secret;
+    this.#store = options.store;
+    this.#fetch = options.fetch;
+    this.#now = options.now ?? Date.now;
+    this.#log = options.log ?? ((message) => console.error(message));
+  }
+
+  /** Replaces the server set; a removed or changed server is closed and forgotten, the rest keep running. */
+  async configure(servers: McpServers): Promise<void> {
+    const before = this.#servers;
+    this.#servers = servers;
+    for (const name of Object.keys(before)) {
+      if (JSON.stringify(before[name]) === JSON.stringify(servers[name])) continue;
+      this.#tools.delete(name);
+      this.#failed.delete(name);
+      this.#oauth.delete(name);
+      await this.#close(name);
+    }
+  }
+
+  /** The OAuth client of a server configured with oauth: true (login, status), or undefined for any other server. */
+  oauth(server: string): McpOAuth | undefined {
+    const config = this.#servers[server];
+    if (!config || !("url" in config) || config.oauth !== true) return undefined;
+    let client = this.#oauth.get(server);
+    if (!client) {
+      if (!this.#store) return undefined;
+      client = new McpOAuth({
+        store: this.#store,
+        mcpUrl: config.url,
+        secretName: `mcp-oauth:${server}`,
+        clientName: `rhobot-${server}`,
+        userAgent: "rhobot",
+        label: server,
+        loginHint: "log in from the control panel (MCP section)",
+        ...(this.#fetch ? { fetch: this.#fetch } : {}),
+        now: this.#now,
+      });
+      this.#oauth.set(server, client);
+    }
+    return client;
+  }
+
+  /** After a login: forget the server's failure and cached tools and close its connection, so the next call opens with the new token. */
+  async loggedIn(server: string): Promise<void> {
+    this.#failed.delete(server);
+    this.#tools.delete(server);
+    await this.#close(server);
+  }
+
+  /** Checks idle servers every 30 s; call stop() to end it. */
+  start(): void {
+    this.#timer ??= setInterval(() => void this.sweep(), 30_000).unref();
+  }
+
+  async stop(): Promise<void> {
+    clearInterval(this.#timer);
+    this.#timer = undefined;
+    await Promise.all([...this.#live.keys()].map((name) => this.#close(name)));
+  }
+
+  /** Closes every server idle for IDLE_MS. */
+  async sweep(): Promise<void> {
+    const due = [...this.#live].filter(([, live]) => live.inflight === 0 && this.#now() - live.lastUsed >= IDLE_MS).map(([name]) => name);
+    await Promise.all(due.map((name) => this.#close(name)));
+  }
+
+  /** Every configured server: running (open now), idle (closed after IDLE_MS or never called) or failed (last open failed, with the error). */
+  async status(): Promise<{ name: string; state: "running" | "idle" | "failed"; lastError?: string; auth?: "not-logged-in" | "ok" | "refresh-failing" }[]> {
+    return Promise.all(
+      Object.keys(this.#servers).map(async (name) => {
+        const lastError = this.#failed.get(name);
+        const auth = await this.oauth(name)?.status();
+        const extra = auth ? { auth: auth.state } : {};
+        if (this.#live.has(name)) return { name, state: "running" as const, ...extra };
+        return lastError === undefined ? { name, state: "idle" as const, ...extra } : { name, state: "failed" as const, lastError, ...extra };
+      }),
+    );
+  }
+
+  /** Names of servers with an open connection. */
+  running(): string[] {
+    return [...this.#live.keys()];
+  }
+
+  /** Every server's tools as server__tool; a server that cannot be reached is logged and left out. */
+  async listTools(): Promise<HubTool[]> {
+    const lists = await Promise.all(
+      Object.keys(this.#servers).map(async (server) => {
+        try {
+          return await this.#toolsOf(server);
+        } catch (error) {
+          this.#log(`mcp server ${server}: cannot list tools: ${error instanceof Error ? error.message : String(error)}`);
+          return [];
+        }
+      }),
+    );
+    return lists.flat();
+  }
+
+  async callTool(name: string, args: Record<string, unknown> | undefined): Promise<unknown> {
+    const at = name.indexOf(SEPARATOR);
+    const server = name.slice(0, at);
+    if (at <= 0 || !(server in this.#servers)) throw new Error(`unknown tool ${name}`);
+    const live = await this.#connection(server);
+    live.inflight++;
+    try {
+      return await live.client.callTool({ name: name.slice(at + SEPARATOR.length), arguments: args ?? {} });
+    } finally {
+      live.inflight--;
+      live.lastUsed = this.#now();
+    }
+  }
+
+  async #toolsOf(server: string): Promise<HubTool[]> {
+    const cached = this.#tools.get(server);
+    if (cached) return cached;
+    const live = await this.#connection(server);
+    live.inflight++;
+    try {
+      const { tools } = await live.client.listTools();
+      const named = tools.map((tool) => ({ name: `${server}${SEPARATOR}${tool.name}`, ...(tool.description === undefined ? {} : { description: tool.description }), inputSchema: tool.inputSchema }));
+      if (this.#servers[server] !== undefined) this.#tools.set(server, named);
+      return named;
+    } finally {
+      live.inflight--;
+      live.lastUsed = this.#now();
+    }
+  }
+
+  #connection(server: string): Promise<Live> {
+    const live = this.#live.get(server);
+    if (live) {
+      live.lastUsed = this.#now();
+      return Promise.resolve(live);
+    }
+    let pending = this.#connecting.get(server);
+    if (!pending) {
+      pending = this.#open(server)
+        .catch((error: unknown) => {
+          this.#failed.set(server, error instanceof Error ? error.message : String(error));
+          throw error;
+        })
+        .finally(() => this.#connecting.delete(server));
+      this.#connecting.set(server, pending);
+    }
+    return pending;
+  }
+
+  async #open(server: string): Promise<Live> {
+    const config = this.#servers[server];
+    if (!config) throw new Error(`no server ${server}`);
+    const client = new Client({ name: "rhobot-hub", version: "1.0.0" });
+    const live: Live = { client, lastUsed: this.#now(), inflight: 0 };
+    client.onclose = () => {
+      if (this.#live.get(server) === live) this.#live.delete(server);
+    };
+    await client.connect(await this.#transport(server, config));
+    this.#live.set(server, live);
+    this.#failed.delete(server);
+    this.#log(`mcp server ${server}: started`);
+    return live;
+  }
+
+  async #transport(server: string, config: McpServerConfig): Promise<Transport> {
+    const resolve = async (values: Record<string, Value> | undefined): Promise<Record<string, string>> => {
+      const out: Record<string, string> = {};
+      for (const [key, value] of Object.entries(values ?? {})) {
+        if (typeof value === "string") out[key] = value;
+        else {
+          const found = await this.#secret(value.secret);
+          if (found === undefined) throw new Error(`server ${server}: secret "${value.secret}" is not stored: run node scripts/set-secret.ts ${value.secret}`);
+          out[key] = found;
+        }
+      }
+      return out;
+    };
+    if ("command" in config) return new StdioClientTransport({ command: config.command, args: config.args ?? [], env: await resolve(config.env), stderr: "ignore" });
+    const headers = await resolve(config.headers);
+    if (config.oauth !== true) return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers } });
+    const oauth = this.oauth(server);
+    if (!oauth) throw new Error(`server ${server}: oauth needs the hub's keychain store`);
+    // Fail before connecting when nothing is stored, with the way out in the message.
+    await oauth.accessToken();
+    const base = this.#fetch ?? fetch;
+    const send = async (input: string | URL | Request, init: RequestInit | undefined, token: string): Promise<Response> => {
+      const merged = new Headers(input instanceof Request ? input.headers : undefined);
+      new Headers(init?.headers).forEach((value, key) => merged.set(key, value));
+      merged.set("authorization", `Bearer ${token}`);
+      return base(input, { ...init, headers: merged });
+    };
+    const authed = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const response = await send(input, init, await oauth.accessToken());
+      if (response.status !== 401) return response;
+      // The token may have been revoked or expired early: refresh once and retry once.
+      const refreshed = await oauth.refresh();
+      return send(input, init, refreshed.access_token as string);
+    };
+    return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers }, fetch: authed as typeof fetch });
+  }
+
+  async #close(server: string): Promise<void> {
+    const live = this.#live.get(server);
+    this.#live.delete(server);
+    if (!live) return;
+    this.#log(`mcp server ${server}: stopped`);
+    await live.client.close().catch(() => undefined);
+  }
+}

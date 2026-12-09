@@ -1,0 +1,176 @@
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { JsonlFile } from "../durable/journal.ts";
+import type { Event } from "../orchestrator/event.ts";
+
+/**
+ * One line of a thread's conversation as the user and the agent saw it: an event delivered to the thread ("in") or one the
+ * thread raised ("out"), reduced to text. Kept outside every session, so what a compaction or handoff dropped can be recalled.
+ */
+export type TranscriptEntry = {
+  at: string; threadId: string; direction: "in" | "out"; type: string; eventId: string; text: string;
+  /** The chat message id(s) on the interface: an incoming message's own, or what a sent one got (from its receipt line). */
+  messageIds?: number[];
+  /** The message an incoming one replied to. */
+  replyTo?: number;
+};
+
+/** A later line for an out entry: the message ids its delivery got. Merged into the entry on read. */
+type ReceiptLine = { receipt: true; eventId: string; messageIds: number[] };
+
+/** An incoming event's own message id and the one it replied to (Telegram payload.messageId, payload.replyTo.messageId). */
+function idsOf(event: Pick<Event, "payload">): Pick<TranscriptEntry, "messageIds" | "replyTo"> {
+  const p = event.payload;
+  if (typeof p !== "object" || p === null) return {};
+  const o = p as Record<string, unknown>;
+  const reply = o["replyTo"];
+  const replyTo = typeof reply === "number" ? reply : typeof reply === "object" && reply !== null && typeof (reply as Record<string, unknown>)["messageId"] === "number" ? (reply as Record<string, number>)["messageId"] : undefined;
+  return { ...(typeof o["messageId"] === "number" ? { messageIds: [o["messageId"]] } : {}), ...(replyTo === undefined ? {} : { replyTo }) };
+}
+
+/** Housekeeping events that are not conversation (idle compaction and handoff wakes). */
+export const TRANSCRIPT_SKIP = new Set(["thread.idle"]);
+
+const MAX_TEXT = 4000;
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/** The text an event stands for: its payload.text (with sticker, file and reply hints), or its payload as JSON; a batch joins its members. */
+export function eventText(event: Pick<Event, "type" | "payload">): string {
+  const p = event.payload;
+  if (event.type === "batch" && typeof p === "object" && p !== null && Array.isArray((p as { events?: unknown }).events)) {
+    return ((p as { events: Pick<Event, "type" | "payload">[] }).events).map((e) => `[${e.type}] ${eventText(e)}`).join("\n");
+  }
+  if (typeof p === "string") return clip(p, MAX_TEXT);
+  if (typeof p !== "object" || p === null) return "";
+  const o = p as Record<string, unknown>;
+  const parts: string[] = [];
+  const sticker = o["sticker"] as { emoji?: unknown } | undefined;
+  const file = o["file"] as { fileName?: unknown; kind?: unknown } | undefined;
+  const reply = o["replyTo"] as { text?: unknown } | undefined;
+  if (typeof reply === "object" && reply !== null && typeof reply.text === "string" && reply.text !== "") parts.push(`(답장 대상: ${clip(reply.text, 200)})`);
+  if (typeof sticker === "object" && sticker !== null) parts.push(`[스티커${typeof sticker.emoji === "string" ? ` ${sticker.emoji}` : ""}]`);
+  if (typeof file === "object" && file !== null) parts.push(`[파일 ${typeof file.fileName === "string" ? file.fileName : String(file.kind ?? "")}]`);
+  if (event.type === "reaction" && typeof o["emoji"] === "string") parts.push(`[반응 ${o["emoji"]}]`);
+  const request = o["request"] as { options?: unknown } | undefined;
+  if (typeof o["text"] === "string" && o["text"] !== "") parts.push(o["text"]);
+  if (typeof request === "object" && request !== null && Array.isArray(request.options)) parts.push(`[선택지: ${request.options.join(" / ")}]`);
+  if (parts.length === 0) return clip(JSON.stringify(p) ?? "", MAX_TEXT);
+  return clip(parts.join(" "), MAX_TEXT);
+}
+
+export type RecallQuery = {
+  /** Words that must all appear (case-insensitive); empty or absent: every entry. */
+  query?: string;
+  /** One thread; absent: every thread. */
+  threadId?: string;
+  /** ISO bounds on the entry time, inclusive. */
+  since?: string;
+  until?: string;
+  /** The entries around this event id (radius each side) instead of a search. */
+  around?: string;
+  radius?: number;
+  limit?: number;
+};
+
+/** <dir>/<threadId>.jsonl per thread, append-only; never archived, so ended threads stay searchable. */
+export class Transcript {
+  readonly #dir: string;
+  readonly #files = new Map<string, { file: JsonlFile; seen: Set<string> }>();
+
+  constructor(dir: string) {
+    this.#dir = dir;
+  }
+
+  #valid(threadId: string): boolean {
+    return /^[A-Za-z0-9_-]+$/.test(threadId);
+  }
+
+  #handle(threadId: string) {
+    let h = this.#files.get(threadId);
+    if (!h) {
+      const file = new JsonlFile(join(this.#dir, `${threadId}.jsonl`));
+      const seen = new Set((file.read(() => {}) as Partial<TranscriptEntry>[]).map((e) => `${e.direction}:${e.eventId}`));
+      h = { file, seen };
+      this.#files.set(threadId, h);
+    }
+    return h;
+  }
+
+  has(threadId: string): boolean {
+    return existsSync(join(this.#dir, `${threadId}.jsonl`));
+  }
+
+  /** Records an event of the thread once (a redelivery is a no-op); housekeeping types are skipped. */
+  record(threadId: string, direction: "in" | "out", event: Event): void {
+    if (!this.#valid(threadId) || TRANSCRIPT_SKIP.has(event.type)) return;
+    const h = this.#handle(threadId);
+    const key = `${direction}:${event.id}`;
+    if (h.seen.has(key)) return;
+    // An out event's payload.messageId is the message it acts on (a reaction, a pin), not its own: its ids come by receipt().
+    const ids = idsOf(event);
+    const own = direction === "in" ? ids : ids.replyTo === undefined ? {} : { replyTo: ids.replyTo };
+    const entry: TranscriptEntry = { at: event.createdAt, threadId, direction, type: event.type, eventId: event.id, text: eventText(event), ...own };
+    h.file.append(entry);
+    h.seen.add(key);
+  }
+
+  /** The message ids an out event got once delivered; appended as its own line (the file stays append-only) and merged on read. */
+  receipt(threadId: string, eventId: string, messageIds: number[]): void {
+    if (!this.#valid(threadId) || messageIds.length === 0) return;
+    const line: ReceiptLine = { receipt: true, eventId, messageIds };
+    this.#handle(threadId).file.append(line);
+  }
+
+  #read(threadId: string): TranscriptEntry[] {
+    const lines = new JsonlFile(join(this.#dir, `${threadId}.jsonl`)).read(() => {}) as (TranscriptEntry | ReceiptLine)[];
+    const receipts = new Map<string, number[]>();
+    for (const l of lines) if ("receipt" in l && l.receipt === true && Array.isArray(l.messageIds)) receipts.set(l.eventId, l.messageIds);
+    return (lines.filter((e) => !("receipt" in e) && typeof e.text === "string" && typeof e.at === "string") as TranscriptEntry[])
+      .map((e) => (e.direction === "out" && receipts.has(e.eventId) ? { ...e, messageIds: receipts.get(e.eventId)! } : e));
+  }
+
+  #threads(): string[] {
+    if (!existsSync(this.#dir)) return [];
+    return readdirSync(this.#dir).filter((n) => n.endsWith(".jsonl")).map((n) => n.slice(0, -".jsonl".length));
+  }
+
+  /**
+   * Search: entries holding every word, newest first, up to limit (default 20, at most 100), each text clipped around the
+   * first match. With around: the entries of that event's thread within radius (default 5) of it, oldest first, unclipped.
+   */
+  search(q: RecallQuery): TranscriptEntry[] {
+    const ids = q.threadId !== undefined ? (this.#valid(q.threadId) ? [q.threadId] : []) : this.#threads();
+    if (q.around !== undefined) {
+      const radius = Math.max(0, Math.min(q.radius ?? 5, 30));
+      for (const id of ids) {
+        const all = this.#read(id);
+        const i = all.findIndex((e) => e.eventId === q.around);
+        if (i >= 0) return all.slice(Math.max(0, i - radius), i + radius + 1);
+      }
+      return [];
+    }
+    const words = (q.query ?? "").toLowerCase().split(/\s+/).filter((w) => w !== "");
+    const limit = Math.max(1, Math.min(q.limit ?? 20, 100));
+    const hits: { e: TranscriptEntry; n: number }[] = [];
+    for (const id of ids) {
+      for (const e of this.#read(id)) {
+        if (q.since !== undefined && e.at < q.since) continue;
+        if (q.until !== undefined && e.at > q.until) continue;
+        // Message ids are searchable too: a query of a bare id finds the message and its replies.
+        const hay = `${e.type} ${e.text} ${(e.messageIds ?? []).join(" ")} ${e.replyTo ?? ""}`.toLowerCase();
+        if (words.every((w) => hay.includes(w))) hits.push({ e, n: hits.length });
+      }
+    }
+    // Newest first; entries of the same millisecond keep their file order, reversed.
+    hits.sort((a, b) => b.e.at.localeCompare(a.e.at) || b.n - a.n);
+    return hits.slice(0, limit).map(({ e }) => ({ ...e, text: snippet(e.text, words[0]) }));
+  }
+}
+
+/** About 600 characters of text, centred on the first occurrence of word. */
+function snippet(text: string, word: string | undefined, size = 600): string {
+  if (text.length <= size) return text;
+  const at = word === undefined ? -1 : text.toLowerCase().indexOf(word);
+  const start = at < 0 ? 0 : Math.max(0, Math.min(at - size / 3, text.length - size));
+  return `${start > 0 ? "…" : ""}${text.slice(start, start + size)}${start + size < text.length ? "…" : ""}`;
+}

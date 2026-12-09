@@ -1,0 +1,94 @@
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { every, getJson, href, navigate, post, refresh, route } from "./api.ts";
+
+type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
+type Row = { node: Node; depth: number };
+type Side = { live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[] };
+
+/** The thread list: lives for the whole app, so its scroll, folds and the ended section survive every view change. */
+export function Sidebar() {
+  const [data, setData] = createSignal<Side>({ live: [], ended: [], waiting: {}, busy: [] });
+  const [archived, setArchived] = createSignal<Set<string>>(new Set());
+  onSettled(() =>
+    every(2000, async () => {
+      const d = await getJson<Side>("/api/sidebar");
+      if (d) setData(d);
+    }),
+  );
+  const current = createMemo(() => /^\/threads\/(.+)$/.exec(route())?.[1]);
+  // Optimistic archive: the row leaves the live list on click; a failure puts it back.
+  const archive = async (id: string, _name: string) => {
+    setArchived((s) => new Set(s).add(id));
+    if (current() === id) navigate("/");
+    const res = await post("/api/threads/close", { id });
+    if (!res.ok) {
+      setArchived((s) => { const n = new Set(s); n.delete(id); return n; });
+      return void toast(await res.text());
+    }
+    const { result } = (await res.json()) as { result?: string };
+    if (result === "after-turn") toast(`Thread ${id} is mid-turn; it is archived when the turn finishes.`, "ok");
+    refresh();
+  };
+  // An archived row shows as ended at once (dimmed, no ×) until the server's list catches up.
+  const row = (r: () => Row) => <ThreadRow row={archived().has(r().node.id) && r().node.open ? { ...r(), node: { ...r().node, open: false } } : r()}current={r().node.id === current()} busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} onArchive={archive} />;
+  return (
+    <nav id="side">
+      <p class="links">
+        <a href={href("/news")} class={{ current: route() === "/news" }}>What's New</a> · <a href={href("/status")} class={{ current: route() === "/status" }}>Status</a> · <a href={href("/settings")} class={{ current: route() === "/settings" }}>Settings</a> · <a href={href("/storybook")} class={{ current: route() === "/storybook" }}>Storybook</a>      </p>
+      <ul class="tree">
+        <li>
+          <a href={href("/")} class={{ current: route() === "/" }}>+ New chat</a>
+        </li>
+        <For each={data().live} keyed={(r: Row) => r.node.id}>{row}</For>
+      </ul>
+      <details>
+        <summary>끝난 스레드</summary>
+        <Show when={data().ended.length > 0} fallback={<p class="meta">None.</p>}>
+          <ul class="tree">
+            <For each={data().ended} keyed={(r: Row) => r.node.id}>{row}</For>
+          </ul>
+        </Show>
+      </details>
+    </nav>
+  );
+}
+
+/** Threads the user started by writing: their cause says nothing the title does not. */
+const USER_CAUSES = new Set(["webchat.message", "telegram.message", "user.input", "user.decision", "ui.action"]);
+
+function ThreadRow(props: { row: Row; current: boolean; busy: boolean; waiting: number | undefined; onArchive: (id: string, name: string) => void }) {
+  const n = () => props.row.node;
+  // Machine metadata (cause type, agent) goes to the tooltip; the second line only says what a person would want to know: an event opened it, or it ended.
+  const tip = () => `${n().id} · ${n().causeType ?? n().origin.interface}${n().agent === undefined ? "" : ` · ${n().agent}`}${n().parent === undefined ? "" : ` · ${n().parent}에서 열림`}`;
+  // A dispatch (파견) is a fork working for its parent: it says so, and ends by itself (no archive button).
+  const dispatch = () => n().kind === "dispatch";
+  const meta = () => (dispatch() ? (n().open ? "파견 중" : "파견 · 끝남") : [n().causeType !== undefined && !USER_CAUSES.has(n().causeType as string) ? n().causeType : "", n().open ? "" : "끝남"].filter(Boolean).join(" · "));
+  return (
+    <li style={props.row.depth === 0 ? undefined : { "padding-left": `${(props.row.depth * 0.9).toFixed(1)}rem` }}>
+      <Show when={props.row.depth > 0}>
+        <span class="twig">└</span>
+      </Show>
+      <a href={href(`/threads/${encodeURIComponent(n().id)}`)} class={{ ended: !n().open, current: props.current }} aria-current={props.current ? "page" : undefined} title={tip()}>
+        <span class="tt">
+          <Show when={props.busy}>
+            <span class="busy" title="thinking...">●</span>{" "}
+          </Show>
+          <Show when={props.waiting}>
+            <span class="badge" title={`답 대기 ${props.waiting}건`}>{props.waiting}</span>{" "}
+          </Show>
+          <Show when={dispatch()}>🚩 </Show>
+          {n().title ?? n().id}
+        </span>
+        <Show when={meta()}>
+          {" "}
+          <span class="meta">{meta()}</span>
+        </Show>
+      </a>
+      <Show when={n().open && !dispatch()}>
+        <button type="button" title="Archive (end) this thread" aria-label={`Archive thread ${n().id}`} onClick={() => props.onArchive(n().id, n().title ?? n().id)}>
+          ×
+        </button>
+      </Show>
+    </li>
+  );
+}

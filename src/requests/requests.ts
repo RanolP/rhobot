@@ -1,0 +1,89 @@
+import { randomUUID } from "node:crypto";
+import { JsonlFile } from "../durable/journal.ts";
+import type { EventInput } from "../orchestrator/event.ts";
+
+/** A question an agent asked the user and has not seen answered. */
+export type UserRequest = { id: string; threadId: string; kind: "input" | "decision"; question: string; options?: string[] };
+
+type Record = { kind: "opened"; request: UserRequest } | { kind: "answered"; id: string } | { kind: "closed"; id: string };
+
+export const ANSWER_TYPES = { input: "user.input", decision: "user.decision" } as const;
+
+/**
+ * Open user requests (request_input / request_decision), persisted so an answer that arrives after a restart still finds its thread.
+ * An answer event from an interface carries only the requestId; accept() adds the thread and refuses unknown, repeated or invalid answers.
+ */
+export class Requests {
+  readonly #file: JsonlFile;
+  readonly #log: (message: string) => void;
+  readonly #open = new Map<string, UserRequest>();
+
+  constructor(file: string, log: (message: string) => void = (message) => console.error(message)) {
+    this.#file = new JsonlFile(file);
+    this.#log = log;
+    for (const record of this.#file.read(log) as Partial<Record>[]) {
+      if (record.kind === "opened" && record.request) this.#open.set(record.request.id, record.request);
+      else if ((record.kind === "answered" || record.kind === "closed") && record.id !== undefined) this.#open.delete(record.id);
+    }
+  }
+
+  open(threadId: string, kind: UserRequest["kind"], question: string, options?: string[]): UserRequest {
+    if (kind === "decision" && (options === undefined || options.length === 0)) throw new Error("a decision needs at least one option");
+    const request: UserRequest = { id: randomUUID().slice(0, 8), threadId, kind, question, ...(options === undefined ? {} : { options }) };
+    this.#file.append({ kind: "opened", request } satisfies Record);
+    this.#open.set(request.id, request);
+    return request;
+  }
+
+  /** Every request still waiting for an answer. */
+  all(): UserRequest[] {
+    return [...this.#open.values()];
+  }
+
+  get(id: string): UserRequest | undefined {
+    return this.#open.get(id);
+  }
+
+  /** Console form of an answer: the text of an input, or an option's text or 1-based number for a decision. */
+  answerInput(id: string, text: string): EventInput | undefined {
+    const request = this.#open.get(id);
+    if (!request) return undefined;
+    if (request.kind === "input") return { type: ANSWER_TYPES.input, payload: { requestId: id, text } };
+    const choice = request.options?.[Number(text) - 1] ?? text;
+    return { type: ANSWER_TYPES.decision, payload: { requestId: id, choice } };
+  }
+
+  /** Non-answer events pass unchanged; an answer returns with its thread set, or undefined (logged) when it must not be submitted. */
+  accept(input: EventInput): EventInput | undefined {
+    if (input.type !== ANSWER_TYPES.input && input.type !== ANSWER_TYPES.decision) return input;
+    const payload = input.payload as { requestId?: unknown; text?: unknown; choice?: unknown } | undefined;
+    const request = typeof payload?.requestId === "string" ? this.#open.get(payload.requestId) : undefined;
+    if (!request) {
+      this.#log(`${input.type}: no open request ${String(payload?.requestId)}, answer ignored`);
+      return undefined;
+    }
+    if (ANSWER_TYPES[request.kind] !== input.type) {
+      this.#log(`${input.type}: request ${request.id} is a ${request.kind}, answer ignored`);
+      return undefined;
+    }
+    if (request.kind === "decision" && !request.options?.includes(String(payload?.choice))) {
+      this.#log(`${input.type}: "${String(payload?.choice)}" is not an option of request ${request.id}, answer ignored`);
+      return undefined;
+    }
+    this.#file.append({ kind: "answered", id: request.id } satisfies Record);
+    this.#open.delete(request.id);
+    return { ...input, threadId: request.threadId };
+  }
+
+  /** Drop a request without answering it (no event reaches the agent). False when it is not open. */
+  close(id: string): boolean {
+    if (!this.#open.has(id)) return false;
+    this.#file.append({ kind: "closed", id } satisfies Record);
+    this.#open.delete(id);
+    return true;
+  }
+
+  stop(): void {
+    this.#file.close();
+  }
+}

@@ -1,0 +1,851 @@
+import { z, type ZodRawShape } from "zod";
+import type { AgentTools } from "./agent-thread.ts";
+import type { ToolGroup } from "../agents/agents.ts";
+import type { JiraReads } from "../jira/cards.ts";
+import type { JiraFlow } from "../jira/flow.ts";
+import type { JiraEdit } from "../jira/edit.ts";
+import { OPS } from "../jira/html-edit.ts";
+import { GithubGrantNeeded, type GithubReads } from "../github/reads.ts";
+import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
+import { MEMORY_BASES, type OkfMemory } from "../memory/okf.ts";
+import type { Transcript } from "../memory/transcript.ts";
+import { fetchImage, listFigures, readPaper, renderPdfPage } from "../papers/papers.ts";
+import { DRIVES, MODES, OUTCOMES, VERDICTS, type Drive } from "../drive/drive.ts";
+import { summarize, type ReplayResult, type RouteRecord } from "../router/recording.ts";
+import { GUARDED_TOOLS, intentRefusal, type IntentGuard } from "../guard/intent.ts";
+import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
+import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
+
+/**
+ * The rhobot tools, defined once for every backend. A backend only exposes them: the Claude Agent SDK as in-process MCP tools
+ * (agent-thread.ts), Codex as a local MCP route per run (codex-backend.ts). Name, description, input schema and behaviour live here.
+ */
+export type NeutralTool = {
+  name: string;
+  description: string;
+  /** The zod shape of the arguments; zod.toJSONSchema gives the JSON schema a protocol needs. */
+  shape: ZodRawShape;
+  /** Parses the arguments (throws on a bad shape) and runs the tool; the value is text, or JSON for anything else. */
+  run(args: unknown): unknown;
+};
+
+/** What a run may reach: the Jira and GitHub backends, and self-deploy where the run's worktree exists. */
+export type ToolDeps = {
+  /** The shared memory (src/memory/okf.ts): every thread reads and writes it, whatever its agent's tool groups. */
+  memory?: OkfMemory;
+  /** The conversation archive (src/memory/transcript.ts): recall searches it. */
+  transcript?: Pick<Transcript, "search">;
+  /** Initiative (src/drive/drive.ts): the agenda, the intervention gate and the ledger of how the user took each initiative. */
+  drive?: Pick<Drive, "agendaAdd" | "agendaAssess" | "agendaClose" | "agendaOpen" | "gate" | "log" | "feedback" | "status" | "setDial">;
+  jira?: { reads: JiraReads; flow: JiraFlow; edit: JiraEdit };
+  github?: { reads: GithubReads; grants: GithubGrants };
+  /** Telegram sticker reads (src/interfaces/telegram-dm.ts telegramStickers): present when the Telegram bot is on. */
+  telegram?: {
+    set(name: string): Promise<unknown>;
+    image(fileId: string): Promise<{ data: string; mimeType: string }>;
+    file(fileId: string): Promise<{ kind: "image"; data: string; mimeType: string } | { kind: "text"; text: string }>;
+  };
+  /** Present only where a run may commit and deploy rhobot's own source (the worktree it names). */
+  deploy?: { worktree: string; ensure?(): Promise<unknown>; run(message: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean }>; check?(): Promise<unknown> };
+  /** Self-review data the host keeps outside the agent's reach: model usage and cost, deploys, the feedback classifier's verdicts. */
+  review?: {
+    usage(days: number): unknown;
+    deploys(limit: number): unknown;
+    feedback(days: number): unknown;
+    annotations(days: number): unknown;
+    /** The plan's rate-limit windows (5h, 7d, ...) as the SDK last reported them: use and reset time. */
+    limits?: () => unknown;
+    /** A digest of the raw API request dumps, while capture is on (src/observers/capture.ts). */
+    capture?: () => unknown;
+    /** Records one tool call (src/observers/tool-calls.ts); with it, every tool of the run is timed. */
+    calls?: (row: { threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown }) => void;
+    /** The tool-call ledger summed per tool over the last days. */
+    tools?: (days: number) => unknown;
+    /** The running process's own log (stdout and stderr), when it has one: log_tail is offered only then. */
+    logs?: (options: { lines: number; query?: string; since?: string }) => string;
+  };
+  /** Route record and replay (src/router/recording.ts): every router choice and dispatch, and re-running a recorded choice. */
+  routing?: {
+    records(): readonly RouteRecord[];
+    replay(id: string, options: { times: number; instructions?: string }): Promise<ReplayResult>;
+    /** Teacher labels (route_label) and the student check against them (route_eval); optional so older wirings still build. */
+    label?(by: string, input: { ref: string; expected: string; why: string }): unknown;
+    evaluate?(options: { instructions?: string; labels: number; regressions: number }): Promise<unknown>;
+    /** Path of the routing prompt the live router runs with. */
+    promptFile: string;
+  };
+  /** The relay (src/relay): MCP logins and secret pages the user opens on any device; results come back as events to threadId. */
+  relay?: {
+    mcpLogin(threadId: string, server: string): Promise<{ url: string }>;
+    secretRequest(threadId: string, name: string): Promise<{ url: string; expiresAt: string }>;
+    /** Remote compute on Claude Code cloud sessions (src/relay/remote.ts); reports come back as remote.done events. */
+    remote?: {
+      start(threadId: string, title: string, instructions: string): Promise<unknown>;
+      send(id: string, text: string): Promise<unknown>;
+      list(threadId: string): unknown;
+    };
+  };
+  /** The intent guard (src/guard/intent.ts): a classifier outside the model checks each Jira write against the conversation. */
+  intent?: IntentGuard;
+  /** Code tasks (src/code/code-tasks.ts): a sandboxed coding agent per task on a GitHub repo, in its own worktree; results come back as code.done events. */
+  code?: {
+    start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; investigate?: boolean }): Promise<unknown>;
+    send(id: string, text: string): unknown;
+    stop(id: string): boolean;
+    list(threadId?: string): unknown;
+    /** Stages a PR of a finished task under an approval question (ask returns its request id); the user's answer pushes it (code.shipped). */
+    stageShip(input: { id: string; title: string; body: string; draft: boolean }, ask: (question: string) => string): Promise<unknown>;
+    /** Stages removal of finished tasks' worktrees under an approval question; the user's answer removes them. */
+    stageCleanup(input: { ids?: string[]; olderThanDays?: number }, ask: (question: string) => string): unknown;
+    /** A read-only reviewer on a task's worktree (id) or a pull request (repo, pr); code.done with kind review follows. */
+    review(threadId: string, input: { id?: string; repo?: string; pr?: number; focus?: string }): Promise<unknown>;
+    verify(threadId: string, input: { id: string; focus?: string }): Promise<unknown>;
+    /** Per-repo permission to clone and change a repo locally, asked once per repo (apart from the read grant). */
+    grants: GithubGrants;
+    /** Per-repo extra sandbox domains; widening is staged under the user's approval. */
+    network?: RepoNetwork;
+  };
+  /** Web page and feed subscriptions (src/sources/watch.ts): changes come back as watch.changed / rss.item events. */
+  watch?: {
+    subscribe(entry: { url: string; kind: "page" | "rss"; everyMin: number; note?: string }): Promise<unknown>;
+    unsubscribe(url: string): boolean;
+    list(): unknown;
+  };
+};
+
+/** One run's tool set: its AgentTools, its dependencies, the agent's tool groups (absent: every group the host offers) and its thread. */
+export type ToolRun = { tools: AgentTools; deps: ToolDeps; groups?: readonly ToolGroup[]; threadId?: string };
+
+const def = <S extends ZodRawShape>(name: string, description: string, shape: S, run: (args: z.infer<z.ZodObject<S>>) => unknown): NeutralTool => {
+  const schema = z.object(shape);
+  return { name, description, shape, run: (args) => run(schema.parse(args)) };
+};
+
+/** The tool set of one run, in the order the agent sees it. Group gating: a group the agent does not name is not offered. */
+export function toolCatalog(run: ToolRun): NeutralTool[] {
+  const base = baseCatalog(run);
+  const record = run.deps.review?.calls;
+  for (const name of [...base.map((t) => t.name), "code_run"]) catalogNames.add(name);
+  const all = [...base, codeRunTool(base)].map((t) => (record === undefined ? t : timed(t, record, run.threadId)));
+  const reason = run.tools.readOnly;
+  if (reason !== undefined) return all.map((t) => (OUTWARD_TOOLS.has(t.name) ? refuse(t, reason) : t));
+  const guard = run.deps.intent, threadId = run.threadId;
+  if (guard === undefined || threadId === undefined) return all;
+  // jira_edit_apply's arguments say nothing of what it writes: the guard sees the staged edits instead.
+  const staged = all.find((t) => t.name === "jira_edit_status");
+  return all.map((t) => (GUARDED_TOOLS.has(t.name) ? guarded(t, guard, threadId, t.name === "jira_edit_apply" ? staged : undefined) : t));
+}
+
+/** Records each call of t (observability): time, outcome, the head of an error, and for code_run its sandbox usage. Never changes the result. */
+const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"]>["calls"]>, threadId: string | undefined): NeutralTool => ({
+  ...t,
+  run: async (args) => {
+    const started = Date.now();
+    const note = (ok: boolean, extra: { error?: string; sandbox?: unknown }) => {
+      try {
+        record({ ...(threadId === undefined ? {} : { threadId }), tool: t.name, ms: Date.now() - started, ok, ...extra });
+      } catch {
+        // A ledger failure never fails the tool.
+      }
+    };
+    try {
+      const value = await t.run(args);
+      if (t.name === "code_run" && typeof value === "object" && value !== null) {
+        const v = value as Record<string, unknown>;
+        const failed = typeof v["error"] === "string";
+        note(!failed, { ...(failed ? { error: String(v["error"]).slice(0, 300) } : {}), sandbox: { ...(typeof v["usage"] === "object" && v["usage"] !== null ? v["usage"] : {}), ...(typeof v["kind"] === "string" ? { kind: v["kind"] } : {}) } });
+      } else note(true, {});
+      return value;
+    } catch (error) {
+      note(false, { error: (error instanceof Error ? error.message : String(error)).slice(0, 300) });
+      throw error;
+    }
+  },
+});
+
+const guarded = (t: NeutralTool, guard: IntentGuard, threadId: string, detailOf?: NeutralTool): NeutralTool => ({
+  ...t,
+  run: async (args) => {
+    const detail = detailOf === undefined ? undefined : await Promise.resolve(detailOf.run({})).catch(() => undefined);
+    const { ok, verdict } = await guard({ threadId, tool: t.name, args, ...(detail === undefined ? {} : { detail }) });
+    if (!ok) throw new Error(intentRefusal(t.name, verdict));
+    return t.run(args);
+  },
+});
+
+/** Tools that act outside rhobot (the chat, Jira, a deploy, a login): a read-only turn (AgentTools.readOnly) keeps them listed but refuses them. */
+export const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
+  "start_message", "send_message", "pin_message", "topic_manage", "progress", "send_file", "react", "send_sticker", "send_widget",
+  "request_input", "request_decision", "show_ui", "mcp_login", "secret_request", "remote_task", "remote_send", "code_task", "code_send", "code_ship",
+  "jira_comment_add", "jira_move", "jira_edit_apply", "self_deploy", "inbox_resolve",
+]);
+
+const refuse = (t: NeutralTool, reason: string): NeutralTool => ({ ...t, run: () => { throw new Error(`${t.name} refused: ${reason}`); } });
+
+/** Tools code_run may call: reads only (no messages, no writes, no self-deploy), so a script cannot act on the world. */
+export const CODE_RUN_TOOLS: ReadonlySet<string> = new Set(["recall", "jira_search", "jira_info", "jira_show", "jira_comments", "paper_read", "github_read", "github_search", "github_tree", "git", "lsp"]);
+
+/** Code mode v0: the model writes JS that calls read-only tools as `await tools.name(args)`; it runs in the sandbox (src/sandbox) with its default limits. */
+function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
+  const allowed = catalog.filter((t) => CODE_RUN_TOOLS.has(t.name));
+  const names = allowed.map((t) => `${t.name}(${Object.keys(t.shape).join(", ")})`).join("; ");
+  return def("code_run", `Run JavaScript in a sandbox (QuickJS: no shell, files or network; 5s, 64MB, 50 tool calls). The code is an async function body: use \`await tools.<name>({...})\`, \`console.log\`, and \`return\` a JSON value. A tool result is text; JSON text is returned as a string, so JSON.parse it when needed. Use it to chain several reads and filter them before they reach your context. Read-only tools: ${names || "(none)"}.`, { code: STR }, async ({ code }) => {
+    const { runSandbox } = await import("../sandbox/sandbox.ts");
+    const host: Record<string, (args: unknown) => Promise<unknown>> = {};
+    for (const t of allowed) {
+      host[t.name] = async (args) => {
+        const value = await t.run(args ?? {});
+        if (value instanceof ToolImage) throw new Error(`${t.name} returns an image; call it directly`);
+        return typeof value === "string" ? value : (JSON.stringify(value) ?? null);
+      };
+    }
+    const result = await runSandbox(code, { tools: host });
+    return result.ok ? { value: result.value, logs: result.logs, usage: result.usage } : { error: result.error, kind: result.kind, logs: result.logs, usage: result.usage };
+  });
+}
+
+function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] {
+  const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
+  return [
+    ...coreTools(tools, deps.memory, threadId),
+    ...(deps.memory ? memoryTools(deps.memory, threadId) : []),
+    ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs)] : []),
+    ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
+    ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
+    ...(deps.telegram ? telegramTools(deps.telegram) : []),
+    ...(deps.review ? [reviewTool(deps.review)] : []),
+    ...(deps.watch ? watchTools(deps.watch) : []),
+    ...(deps.routing ? routingTools(deps.routing, threadId) : []),
+    ...(tools.threadHolds && tools.closeThread ? [closeThreadTool(tools, deps)] : []),
+    ...(tools.inbox ? inboxTools(tools.inbox) : []),
+    def("paper_read", "Read an arXiv or Hugging Face paper: pass an arXiv id (2401.12345) or an arxiv.org / huggingface.co/papers URL. Returns title, authors, abstract and the full text (truncated at max_chars, default 60000).", { id_or_url: STR, max_chars: z.number().int().optional() }, ({ id_or_url, max_chars }) => readPaper(id_or_url, max_chars)),
+    def("paper_figure", "Look at a figure of an arXiv paper as an image. Without figure: lists the figures {index, caption} from the arXiv HTML version. With figure (index from the list): returns that figure's image. With page (and no figure): renders that PDF page as an image (needs poppler), for papers without HTML or for figures embedded in PDF pages.", { id_or_url: STR, figure: z.number().int().optional(), page: z.number().int().optional() }, async ({ id_or_url, figure, page }) => {
+      if (figure === undefined && page !== undefined) {
+        const image = await renderPdfPage(id_or_url, page);
+        return new ToolImage(image.data, image.mimeType);
+      }
+      const figures = await listFigures(id_or_url);
+      if (figure === undefined) return figures.length === 0 ? "No HTML figures for this paper; pass page to render PDF pages." : figures.map((f) => ({ index: f.index, caption: f.caption.slice(0, 400) }));
+      const found = figures.find((f) => f.index === figure);
+      if (!found) throw new Error(`No figure ${figure}; the paper has ${figures.length}.`);
+      const image = await fetchImage(found.url);
+      return new ToolImage(image.data, image.mimeType);
+    }),
+    ...(allow("github") && deps.github ? githubTools(tools, deps.github) : []),
+    ...(allow("github") && deps.code && threadId !== undefined ? codeTools(tools, deps.code, threadId) : []),
+    ...(allow("jira") && deps.jira ? jiraTools(deps.jira, threadId ?? "") : []),
+    ...(allow("self") && deps.deploy ? [...selfTools(deps.deploy), gitTool(deps.deploy), lspTool(deps.deploy)] : []),
+  ];
+}
+
+/**
+ * Ends another thread on the agent's judgement, after it read the thread's conversation (recall thread) and found it over.
+ * The mechanical holds (a running turn, schedules, unanswered requests, open agenda items, running code tasks) still refuse.
+ */
+function closeThreadTool(tools: AgentTools, deps: ToolDeps): NeutralTool {
+  return def(
+    "close_thread",
+    "End another thread that is effectively over, as if its agent had called exit (its journal moves to the archive; recall still reads it). Judge it first: read its conversation with recall (thread: its id) and close only when its topic concluded and nothing it promised (\"~할게\") is left undone. why: one line on what shows it is over. Refused while something still holds it (a running turn or queued event, a schedule, an unanswered request_input/decision, an open agenda item, a running code task); the error lists them, so settle those first or leave the thread open. Never this thread (use exit).",
+    { id: STR, why: STR },
+    ({ id, why }) => {
+      const holds = tools.threadHolds?.(id) ?? [];
+      const agenda = deps.drive?.agendaOpen(id).length ?? 0;
+      if (agenda > 0) holds.push(`${agenda} open agenda item(s)`);
+      const running = deps.code ? (deps.code.list(id) as { state?: string }[]).filter((c) => c.state === "running").length : 0;
+      if (running > 0) holds.push(`${running} running code task(s)`);
+      if (holds.length > 0) throw new Error(`thread ${id} is still held open: ${holds.join(", ")}`);
+      const result = tools.closeThread?.(id);
+      if (result === undefined) throw new Error(`no open thread ${id}`);
+      return { id, result, why };
+    },
+  );
+}
+
+/** The Unspecified inbox: events the router could not place, parked until someone sends them to a thread or drops them. */
+function inboxTools(inbox: NonNullable<AgentTools["inbox"]>): NeutralTool[] {
+  const brief = (payload: unknown): string => {
+    const text = JSON.stringify(payload ?? null) ?? "null";
+    return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+  };
+  return [
+    def(
+      "inbox_list",
+      "The Unspecified inbox, oldest first: events the router could not place (it did not know which thread or interface they belonged to), parked until someone handles them. Each row: id, receivedAt, type, source, threadId (the thread it was meant for, if any) and the payload (cut at 600 chars). Judge each with inbox_resolve.",
+      {},
+      () => inbox.list().map(({ receivedAt, event }) => ({ id: event.id, receivedAt, type: event.type, source: event.source, ...(event.threadId === undefined ? {} : { threadId: event.threadId }), payload: brief(event.payload) })),
+    ),
+    def(
+      "inbox_resolve",
+      "Handle one parked event of the Unspecified inbox. action send: deliver it to an open thread (thread: its id from list_threads, the one whose conversation it continues) or, with new_thread, to a new thread (an event that still needs acting on but belongs to no thread). action drop: discard it (stale, a duplicate, already handled elsewhere, or a notice nobody needs). why: one line on the judgement. Also route_label a misrouted user message so the router learns.",
+      { id: STR, action: z.enum(["send", "drop"]), thread: STR.optional(), new_thread: z.boolean().optional(), why: STR },
+      async ({ id, action, thread, new_thread, why }) => {
+        if (action === "drop") {
+          inbox.drop(id);
+          return { id, dropped: true, why };
+        }
+        if ((thread === undefined) === (new_thread !== true)) throw new Error("send needs exactly one of thread or new_thread");
+        const threadId = await inbox.send(id, thread !== undefined ? { threadId: thread } : { newThread: true });
+        return { id, sentTo: threadId, why };
+      },
+    ),
+  ];
+}
+
+/** Code navigation in the worktree through a language server (src/threads/lsp.ts), one per worktree, shared across calls. */
+function lspTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
+  return def(
+    "lsp",
+    `Read-only code navigation in rhobot's source worktree (its path is under Additional working directories in # Environment) through TypeScript's language server: definition (where a name is defined), references (every use), hover (its type and doc), diagnostics (type errors of a file, without a full self_check), symbols (a file's outline). path: relative to the worktree; line: 1-based; give symbol (the name on that line) instead of character (1-based). Faster and more exact than Grep for "who calls this" or "what type is this". The first call starts the server (a few seconds).`,
+    { action: z.enum(["definition", "references", "hover", "diagnostics", "symbols"]), path: STR, line: z.number().int().min(1).optional(), character: z.number().int().min(1).optional(), symbol: STR.optional() },
+    async (input) => {
+      await ensure?.(); // the worktree is made lazily at the first file tool; before that it is an empty directory
+      const { lspQuery } = await import("./lsp.ts");
+      return lspQuery(worktree, { action: input.action, path: input.path, ...(input.line === undefined ? {} : { line: input.line }), ...(input.character === undefined ? {} : { character: input.character }), ...(input.symbol === undefined ? {} : { symbol: input.symbol }) });
+    },
+  );
+}
+
+const GIT_SUBCOMMANDS =["log", "show", "diff", "blame", "grep", "status", "ls-files", "rev-parse", "branch"] as const;
+/** Flags that write files, run programs or change the repo; refused whatever the subcommand. */
+const GIT_DENIED = /^(--output|--ext-diff|--textconv|--exec|--open-files-in-pager|-O|-c|--git-dir|--work-tree|--config|-D|-d|-m|-M|-f|--delete|--move|--force|--set-upstream|--edit)(=|$)/;
+
+/** Read-only git on rhobot's own worktree: a fixed subcommand list, no shell, writing flags refused, output capped. */
+function gitTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
+  return def("git", `Read-only git on rhobot's source worktree. command: ${GIT_SUBCOMMANDS.join(" | ")}; args: extra arguments (e.g. log: ["-n","10","--oneline","--","src/x.ts"]; blame: ["-L","10,40","--","src/x.ts"]; grep: ["-n","pattern","--","src"]). Output is capped at 100KB.`, { command: z.enum(GIT_SUBCOMMANDS), args: z.array(z.string()).optional() }, async ({ command, args }) => {
+    const rest = args ?? [];
+    for (const a of rest) if (GIT_DENIED.test(a) || (command === "branch" && !/^(--list|-l|-a|-r|-v|-vv|--show-current|--contains|--merged|--no-merged)$/.test(a) && a.startsWith("-"))) throw new Error(`git: argument not allowed: ${a}`);
+    if (command === "branch" && rest.some((a) => !a.startsWith("-") && !rest.includes("--list") && !rest.includes("--contains"))) throw new Error("git branch: only listing is allowed");
+    await ensure?.();
+    const { execFile } = await import("node:child_process");
+    return await new Promise<string>((resolve, reject) => {
+      execFile("git", ["--no-pager", "-C", worktree, command, ...rest], { maxBuffer: 100_000, timeout: 15_000 }, (err, stdout, stderr) => {
+        // git grep exits 1 with nothing on stderr when nothing matches: an answer, not a failure
+        if (err && !stdout && command === "grep" && (err as { code?: unknown }).code === 1 && !stderr) resolve("(no matches)");
+        else if (err && !stdout) reject(new Error(`git ${command} failed: ${String(stderr || err.message).slice(0, 500)}`));
+        else resolve(stdout.length >= 100_000 ? `${stdout}\n[truncated]` : stdout);
+      });
+    });
+  });
+}
+
+/** A tool value shown to the model as an image (base64 data), not as JSON text. */
+export class ToolImage {
+  readonly data: string;
+  readonly mimeType: string;
+  constructor(data: string, mimeType: string) {
+    this.data = data;
+    this.mimeType = mimeType;
+  }
+}
+
+/** A tool result: a string is text, a ToolImage is an image, any other value is JSON; a failure is the message (isError), so the agent can correct its call. */
+export async function toolResult(body: () => unknown): Promise<{ isError?: true; content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] }> {
+  try {
+    const value = await body();
+    if (value instanceof ToolImage) return { content: [{ type: "image", data: value.data, mimeType: value.mimeType }] };
+    return { content: [{ type: "text" as const, text: typeof value === "string" ? value : (JSON.stringify(value) ?? "") }] };
+  } catch (error) {
+    return { isError: true as const, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] };
+  }
+}
+
+const STR = z.string();
+/** A self_deploy message is one line of the stack log the user reviews, like a commit subject. */
+export const DEPLOY_MESSAGE_MAX = 60;
+export function deployMessageProblem(message: string): string | undefined {
+  const line = message.trim();
+  if (line === "") return "the message is empty";
+  if (/[\r\n]/.test(line)) return "the message has more than one line";
+  if ([...line].length > DEPLOY_MESSAGE_MAX) return `the message is ${[...line].length} characters long`;
+  return undefined;
+}
+/** The sent message ids for a send tool's result, so the agent can reply to, pin or react to its own message later. */
+function idsNote(sent: unknown): string {
+  const ids = typeof sent === "object" && sent !== null && Array.isArray((sent as { messageIds?: unknown }).messageIds) ? (sent as { messageIds: unknown[] }).messageIds.filter((n): n is number => typeof n === "number") : [];
+  // where: the interface's word on where it landed (e.g. a Telegram topic, or the main chat and why), so a misroute shows in the tool result.
+  const where = typeof sent === "object" && sent !== null && typeof (sent as { where?: unknown }).where === "string" ? ` (${(sent as { where: string }).where})` : "";
+  if (ids.length === 0) return where;
+  return (ids.length === 1 ? ` messageId: ${ids[0]}` : ` messageIds: ${ids.join(", ")} (split into ${ids.length} messages)`) + where;
+}
+
+function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): NeutralTool[] {
+  return [
+    def("handoff", "End this session and continue the same thread in a new session that starts from the document alone (a clean context, no compaction). Give agent_description when the work now calls for a different kind of agent (heavier or lighter, or another specialty): describe what the next session needs to do and be good at, not an agent name, and the router picks the agent from it. Without it the same agent continues.", { document: STR, agent_description: STR.optional() }, ({ document, agent_description }) => {
+      tools.handoff(document, agent_description === undefined || agent_description.trim() === "" ? undefined : agent_description);
+      return "Handoff recorded. Stop now.";
+    }),
+    def("exit", "End this thread for good. Call it only when the user said the conversation is over, or when a thread opened by an event (no user conversation) has handled it. After replying to the user, end the turn instead: the thread sleeps and wakes on their next message.", {}, () => {
+      tools.exit();
+      return "Thread will be archived. Stop now.";
+    }),
+    def("start_message", "Call before writing a message for the user: it shows them that you are writing. Then call send_message with the text.", {}, () => {
+      tools.startMessage();
+      return "Composing started. Call send_message with the text.";
+    }),
+    def("send_message", "Send text to the user. Your final response text is not shown to them; only what you send here is. On Telegram the text is sent with parse_mode HTML: use <b>, <i>, <code>, <pre>, <a href>, <blockquote>, <tg-spoiler> for formatting, and write a literal & < > as &amp; &lt; &gt; (if the HTML is invalid it falls back to plain text). Markdown is not rendered.reply_to (a messageId from an event payload) makes it a Telegram reply to that message; use it when answering one of several messages. button {text, url, web_app?} puts a link button under the message (interfaces without buttons show the url); web_app: true opens it inside Telegram as a Mini App, for pages made for it such as secret_request's url. initiative: the id initiative_log returned, when this message IS that unsolicited intervention; Telegram puts 👍/👎/🔕 buttons under it and a press records the feedback itself (no initiative_feedback needed for it). pin: true pins the sent message in the chat (Telegram, silently), for something the user should keep in sight (a running status, a decision, a link); unpin it later with pin_message. topic: a short title (Telegram DM topics); when this thread has no topic yet, a new topic with that title opens, this message starts it and the thread's later messages and the user's replies in it stay there. Use it when you start a conversation of your own (drive, an event) that deserves its own topic; ignored when the thread already has one.", { text: STR, reply_to: z.number().int().optional(), button: z.object({ text: STR, url: STR, web_app: z.boolean().optional() }).optional(), initiative: STR.optional(), pin: z.boolean().optional(), topic: STR.optional() }, async ({ text, reply_to, button, initiative, pin, topic }) => {
+      if (button !== undefined && !/^https:\/\//.test(button.url)) throw new Error("button.url must be https");
+      if (initiative !== undefined && !/^[A-Za-z0-9-]+$/.test(initiative)) throw new Error("initiative must be an id from initiative_log");
+      const sent = await tools.sendMessage(text, reply_to, button === undefined ? undefined : { text: button.text, url: button.url, ...(button.web_app === true ? { webApp: true } : {}) }, initiative, pin, topic);
+      return `${pin === true ? "Message sent and pinned." : "Message sent."}${idsNote(sent)}`;
+    }),
+    def("pin_message", "Pin a message of the Telegram chat (silently), or with unpin: true unpin it. message_id: a messageId from an event payload (the user's message, or payload.replyTo.messageId for a message they replied to, the bot's own included). With unpin and no message_id, the most recently pinned message is unpinned. To pin your own new message, use send_message's pin instead. Pin only what the user should keep in sight; unpin it once it is stale.", { message_id: z.number().int().optional(), unpin: z.boolean().optional() }, async ({ message_id, unpin }) => {
+      if (!tools.pin) throw new Error("pin_message is not available here");
+      if (message_id === undefined && unpin !== true) throw new Error("pinning needs a message_id");
+      await tools.pin(message_id, unpin);
+      return unpin === true ? "Unpinned." : "Pinned.";
+    }),
+    def("topic_manage", "This thread's Telegram DM topic: action rename (name: the new title, up to 60 chars, e.g. when the conversation's subject changed), close (the conversation is done; the topic stays readable for 7 days, then is deleted on its own), reopen, or delete (removes the topic with all its messages now, irreversible; ask the user first; the thread then talks in the main chat). Fails when the thread has no topic.", { action: z.enum(["rename", "close", "reopen", "delete"]), name: STR.optional() }, async ({ action, name }) => {
+      if (!tools.topic) throw new Error("topic_manage is not available here");
+      if (action === "rename" && (name === undefined || name.trim() === "")) throw new Error("rename needs a name");
+      await tools.topic(action, name?.trim());
+      return action === "rename" ? "Renamed." : action === "close" ? "Closed." : action === "delete" ? "Deleted." : "Reopened.";
+    }),
+    def("progress", "Show the progress of long work as a message being written (Telegram: a live draft under the chat, replaced by each call and never kept). Write the whole status each time (e.g. '✅ 읽기\\n⏳ 수정\\n▫️ 배포'). It disappears when you send_message or the turn ends, or with done: true; it is not an answer, so send the result with send_message.", { text: STR, done: z.boolean().optional() }, ({ text, done }) => {
+      if (!tools.progress) throw new Error("progress is not available here");
+      if (text.trim() === "") throw new Error("text is empty");
+      tools.progress(text, done);
+      return "Progress shown.";
+    }),
+    def("send_file","Send a file to the user: path (an absolute local file) or content (text, with file_name). caption goes under it; as_photo sends an image as a Telegram photo instead of a document; reply_to as in send_message. Interfaces without files show a [파일 name] placeholder.", { path: STR.optional(), content: STR.optional(), file_name: STR.optional(), caption: STR.optional(), as_photo: z.boolean().optional(), reply_to: z.number().int().optional() }, async (a) => {
+      if (a.path !== undefined && !a.path.startsWith("/")) throw new Error("path must be absolute");
+      const sent = await tools.sendFile({ ...(a.path === undefined ? {} : { path: a.path }), ...(a.content === undefined ? {} : { content: a.content }), ...(a.file_name === undefined ? {} : { fileName: a.file_name }), ...(a.caption === undefined ? {} : { caption: a.caption }), ...(a.as_photo === undefined ? {} : { asPhoto: a.as_photo }), ...(a.reply_to === undefined ? {} : { replyTo: a.reply_to }) });
+      return `File sent.${idsNote(sent)}`;
+    }),
+    def("react", "React to the user's message with an emoji (Telegram: one reaction per message for a non-Premium bot). Use the messageId from the event payload. A reaction alone can answer the user without a text reply; it also acknowledges a request before work that takes several tool calls.", { message_id: z.number().int(), emoji: STR }, async ({ message_id, emoji }) => {
+      await tools.react(message_id, emoji);
+      return "Reaction sent.";
+    }),
+    def("send_sticker", "Send a Telegram sticker to the user by its fileId (from a received sticker or telegram_sticker_set); pass its emoji too. Web chat and other interfaces show a [스티커 emoji] placeholder instead. A sticker alone answers the user. reply_to as in send_message.", { file_id: STR, emoji: STR.optional(), reply_to: z.number().int().optional() }, async ({ file_id, emoji, reply_to }) => {
+      return `Sticker sent.${idsNote(await tools.sendSticker(file_id, emoji, reply_to))}`;
+    }),
+    def("send_widget", "Send a Telegram widget (Bot API 10.4): one self-contained HTML document (inline CSS+JS, max 32 KB, 4 KB after zlib) drawn inside the message, run in a sandbox with no network. Private chat only. caption is the fallback text older apps and other interfaces show; always give it. Use it for small interactive or visual blocks (a card, a table, a tap-to-copy code); plain text still goes through send_message.", { html: STR, caption: STR, reply_to: z.number().int().optional() }, async ({ html, caption, reply_to }) => {
+      if (!tools.sendWidget) throw new Error("send_widget is not available here");
+      return `Widget sent.${idsNote(await tools.sendWidget(html, caption, reply_to))}`;
+    }),
+    def("schedule","Schedule a reminder for this thread: give exactly one of at (ISO datetime, Asia/Seoul unless it carries an offset), in (duration such as 10m, 1h30m, 2d) or cron (cron expression, Asia/Seoul). When due, a schedule.fired event with your text arrives in this thread. skill (optional): the name of a skill under # Skills; the event then carries that skill's current procedure in full, so a recurring run follows it. Returns {id}.", { at: STR.optional(), in: STR.optional(), cron: STR.optional(), text: STR, skill: STR.optional() }, (args) => {
+      if (args.skill !== undefined) {
+        if (memory === undefined) throw new Error("skills need the shared memory, which this host does not have");
+        memory.skillRead(args.skill, { track: false });
+      } // fails now on an unknown skill rather than at the fire
+      return tools.schedule({ text: args.text, ...(args.at === undefined ? {} : { at: args.at }), ...(args.in === undefined ? {} : { in: args.in }), ...(args.cron === undefined ? {} : { cron: args.cron }), ...(args.skill === undefined ? {} : { skill: args.skill }) });
+    }),
+    def("list_schedules", "List this thread's schedules with the next due time.", {}, () => tools.listSchedules()),
+    def("cancel_schedule", "Cancel one of this thread's schedules by id.", { id: STR }, ({ id }) => ({ cancelled: tools.cancelSchedule(id) })),
+    def("browser_open", "Open a URL in the host's headless Chrome tab (portless .localhost URLs work). The user sees the same tab live in a floating, interactive window in the web panel and can click and type in it too. rhobot's own web panel (http://127.0.0.1:7333/ by default) opens already logged in, so you can look at your own UI (ui-review skill). width/height set the viewport (default 1280x800; a phone is 390x844) and color_scheme the prefers-color-scheme. Returns the tab id; other browser_* tools default to the newest tab.", { url: STR, width: z.number().int().min(200).max(4000).optional(), height: z.number().int().min(200).max(4000).optional(), color_scheme: z.enum(["light", "dark"]).optional() }, async ({ url, width, height, color_scheme }) => (await import("../browser/hub.ts")).browserHub.open(url, threadId, { ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }), ...(color_scheme === undefined ? {} : { colorScheme: color_scheme }) })),
+    def("browser_view", "Resize a browser tab's viewport or switch its color scheme (light/dark) without reloading, e.g. to check the same page at phone width (390x844) and in dark mode. Returns the viewport size.", { width: z.number().int().min(200).max(4000).optional(), height: z.number().int().min(200).max(4000).optional(), color_scheme: z.enum(["light", "dark"]).optional(), tab: STR.optional() }, async ({ width, height, color_scheme, tab }) => (await import("../browser/hub.ts")).browserHub.setView(tab, { ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }), ...(color_scheme === undefined ? {} : { colorScheme: color_scheme }) }, threadId)),
+    def("browser_console", "What went wrong in a browser tab since it opened: console errors and warnings, uncaught page errors (with stack), failed requests and HTTP ≥400 responses, oldest first (last 200). clear: empty the list after reading, to see only what the next action causes.", { clear: z.boolean().optional(), tab: STR.optional() }, async ({ clear, tab }) => { const lines = (await import("../browser/hub.ts")).browserHub.console(tab, clear === true, threadId); return lines.length === 0 ? "no errors" : lines.join("\n"); }),
+    def("browser_eval", "Evaluate a JavaScript expression in a browser tab and return its JSON value: measure what a screenshot cannot say exactly (getComputedStyle, getBoundingClientRect, elements overflowing their box, contrast colors, scroll sizes). Wrap statements in an IIFE: (() => { …; return x; })(). purpose: what this measures, one short Korean sentence the user sees in place of the code (e.g. 카드가 옆으로 나란히 놓였는지 재기). expect: the JSON value the check should return when the page is right (e.g. true, or {\"overflow\":0}); the result then starts with matched: true|false, and the user sees only whether it matched, not the value. Give it whenever you know what right looks like.", { expression: STR, purpose: STR.optional(), expect: z.any().optional(), tab: STR.optional() }, async ({ expression, expect, tab }) => {
+      const v = await (await import("../browser/hub.ts")).browserHub.evaluate(tab, expression, threadId);
+      const body = v === undefined ? "undefined" : JSON.stringify(v, null, 1).slice(0, 20_000);
+      if (expect === undefined) return body;
+      const matched = (await import("node:util")).isDeepStrictEqual(v === undefined ? undefined : JSON.parse(JSON.stringify(v)), expect);
+      return `matched: ${matched}${matched ? "" : ` (expected ${JSON.stringify(expect)})`}\n${body}`;
+    }),
+    def("browser_navigate", "Navigate a browser tab to a URL; returns the page title.", { url: STR, tab: STR.optional() }, async ({ url, tab }) => (await import("../browser/hub.ts")).browserHub.navigate(tab, url, threadId)),
+    def("browser_screenshot", "Screenshot a browser tab as an image (full_page for the whole page). Use it for visual checks.", { tab: STR.optional(), full_page: z.boolean().optional() }, async ({ tab, full_page }) => new ToolImage(await (await import("../browser/hub.ts")).browserHub.screenshot(tab, full_page === true, threadId), "image/png")),
+    def("browser_text", "The visible text of a browser tab, to check content without pixels.", { tab: STR.optional() }, async ({ tab }) => (await import("../browser/hub.ts")).browserHub.text(tab, threadId)),
+    def("browser_snapshot", "Accessibility tree of a browser tab with element refs (@e1 …), like agent-browser's snapshot. Take one before interacting, click/fill by ref, and snapshot again after the page changes (refs die with their document).", { tab: STR.optional() }, async ({ tab }) => (await import("../browser/hub.ts")).browserHub.snapshot(tab, threadId)),
+    def("browser_click", "Click a snapshot ref (@e2) or a CSS / text=… selector in a browser tab.", { target: STR, tab: STR.optional() }, async ({ target, tab }) => { await (await import("../browser/hub.ts")).browserHub.click(tab, target, threadId); return "clicked"; }),
+    def("browser_fill", "Clear and fill the input a snapshot ref (@e3) or selector points at.", { target: STR, text: STR, tab: STR.optional() }, async ({ target, text, tab }) => { await (await import("../browser/hub.ts")).browserHub.type(tab, target, text, threadId); return "filled"; }),
+    def("device_run", "Run the agent-device CLI (mobile iOS/Android simulators and devices, same ref workflow as browser_snapshot): args is its argv, e.g. [\"open\",\"MyApp\",\"--platform\",\"ios\"], [\"snapshot\",\"-i\"], [\"press\",\"@e2\"], [\"fill\",\"@e3\",\"text\"], [\"screenshot\",\"/tmp/x.png\"], [\"close\"]. Returns its output; 60s limit. Needs agent-device installed (npm i -g agent-device).", { args: z.array(STR) }, async ({ args }) => {
+      const { execFile } = await import("node:child_process");
+      return new Promise<string>((resolve, reject) => execFile("agent-device", args, { timeout: 60_000, maxBuffer: 2_000_000 }, (error, stdout, stderr) => (error && !stdout ? reject(new Error(`${error.message}\n${stderr}`.trim())) : resolve(`${stdout}${stderr ? `\n${stderr}` : ""}`.slice(0, 20_000)))));
+    }),
+    def("browser_close", "Close a browser tab (default: the newest).", { tab: STR.optional() }, async ({ tab }) => { await (await import("../browser/hub.ts")).browserHub.close(tab, threadId); return "closed"; }),
+    def("delegate_task", "Dispatch (파견; call it that to the user) work to run in the background, shown in the panel as a child thread of this one: a fork of this session (same context, nothing sent to the user) does `instructions` with the read and research tools while this thread stays free for the user's next message. When it finishes, a task.done event (id, title, ok, text) arrives in this thread; then report the result to the user. Use it for a request that takes several tool calls when the user has other things in flight; instructions must be self-contained. Returns {id} at once.", { title: STR, instructions: STR }, ({ title, instructions }) => {
+      if (!tools.delegate) throw new Error("delegate_task is not available here");
+      return tools.delegate(title, instructions);
+    }),
+    def("request_input", "Ask the user a free-text question without waiting. Returns {id}; the answer arrives later in this thread as a user.input event with that requestId.", { question: STR }, ({ question }) => tools.requestInput(question)),
+    def("request_decision", "Ask the user to pick one of the options without waiting. Returns {id}; the pick arrives later in this thread as a user.decision event with that requestId and the chosen option.", { question: STR, options: z.array(STR).min(1) }, ({ question, options }) => tools.requestDecision(question, options)),
+    def("show_ui", "Show interactive UI in the user's panel chat as A2UI v1.0 messages (https://a2ui.org/specification/v1_0/), each wrapped as {\"version\":\"1.0\", <key>: {...}} with key createSurface {surfaceId, components?, dataModel?}, updateComponents {surfaceId, components}, updateDataModel {surfaceId, path?, value} or deleteSurface {surfaceId}. Components use the Basic catalog (Text, Image, Icon, Row, Column, List, Card, Tabs, Modal, Divider, Button, TextField, CheckBox, ChoicePicker, Slider, DateTimeInput) as {id, component, ...props}; exactly one has id root. Bind inputs with {\"@path\":\"/form/name\"}. A Button's action {event:{name, context}} arrives later in this thread as a ui.action event; a Button with action {functionCall:{call:'openUrl',args:{url}}} opens a link instead (surfaceId, action, context, dataModel). Reusing a surfaceId updates that surface. callRendererFunction and agentFunctionResponse are not supported. Invalid input returns an error to fix.", { messages: z.array(z.record(z.string(), z.unknown())).min(1) }, ({ messages }) => tools.showUi(messages)),
+  ];
+}
+
+/** The shared memory: an OKF bundle every thread reads and writes (src/memory/okf.ts). */
+function memoryTools(memory: OkfMemory, threadId: string | undefined): NeutralTool[] {
+  const thread = threadId === undefined ? {} : { threadId };
+  return [
+    def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept.", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, basis, source, body }) => {
+      memory.write(path, { type, ...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
+      return `Saved ${path}.`;
+    }),
+    def("memory_block_append", "Append a line to a memory block (the always-in-prompt memory shown under # Memory blocks in the system prompt, shared by every thread). Fails over the block's char limit.", { label: STR, content: STR }, ({ label, content }) => memory.blockAppend(label, content)),
+    def("memory_block_replace", "Replace the one exact occurrence of old_content in a memory block with new_content (empty new_content deletes it). Copy old_content exactly from the system prompt.", { label: STR, old_content: STR, new_content: STR }, ({ label, old_content, new_content }) => memory.blockReplace(label, old_content, new_content)),
+    def("memory_block_rethink", "Rewrite a memory block whole (to reorganize or condense it). A label that does not exist yet creates a new block and needs description (what belongs in it); limit is its char limit (default 2000, max 5000).", { label: STR, new_value: STR, description: STR.optional(), limit: z.number().int().positive().optional() }, ({ label, new_value, description, limit }) => memory.blockRethink(label, new_value, { ...(description === undefined ? {} : { description }), ...(limit === undefined ? {} : { limit }) })),
+    def("skill_read", "Load one skill (a reusable procedure listed under # Skills in the system prompt) in full: when to use it and its steps. Read it before doing a task it covers.", { name: STR }, ({ name }) => memory.skillRead(name, thread)),
+    def("skill_write", "Create or replace a skill: a reusable procedure in the shared memory (skills/<name>.md), listed by name and description in every session's prompt. name: lowercase-with-dashes, named by the task; description: one line saying when to use it; body: the steps, pitfalls and checks in markdown. Write one after a task likely to recur took several steps, trial and error or a correction; for a small fix to an existing skill use skill_patch.", { name: STR, description: STR, body: STR }, ({ name, description, body }) => memory.skillWrite(name, description, body)),
+    def("skill_patch", "Replace the one exact occurrence of old_text in a skill's body with new_text (empty new_text deletes it). skill_read it first and copy old_text exactly. evidence: why the edit is right, e.g. the user correction or the failure that showed it (an eventId or one line); an edit with no evidence is flagged by skill_stats. Write the new text as a rule for the whole kind of task, not for the one case that prompted it.", { name: STR, old_text: STR, new_text: STR, evidence: STR.optional() }, ({ name, old_text, new_text, evidence }) => memory.skillPatch(name, old_text, new_text, evidence)),
+    def("skill_stats", "Health of every skill from its usage ledger and text: reads, reads since the last edit, repairs (patched right after being read, so it was wrong in use), edits without evidence, literal ids/dates/paths in the body (overfit sign), size, canary (the last edit judged by repairs per read after it against before it, after 5 reads: pending / validated / regressed / inconclusive-*), and flags (canary-regressed, never-read, stale-60d, often-repaired, patched-without-evidence, overfit-literals, no-checks, long). Use it in skill-review.", {}, () => JSON.stringify(memory.skillStats(), null, 1)),
+    def("correction_log", "Record a correction the user made to how rhobot works (tone, length, format, asking instead of doing, a wrong habit), in the turn it happens, next to the block edit. kind: a short stable lowercase-with-dashes name reused for the same kind (check correction_stats first, e.g. message-tone); what: what the user corrected (quote briefly); rule: the general rule it implies; evidence: the eventId or messageId. Returns the kind's history, escalate and advice: escalate true (seen twice without a structural fix, or back after one) means fix it structurally now (config prompt, skill or code, then self_deploy and correction_resolve).", { kind: STR, what: STR, rule: STR, evidence: STR.optional() }, ({ kind, what, rule, evidence }) => memory.correctionLog({ kind, what, rule, ...(evidence === undefined ? {} : { evidence }), ...thread })),
+    def("correction_resolve", "Mark a correction kind as structurally fixed: ref is the deploy sha, skill name or config path of the fix. A correction of the same kind after this counts as the fix not holding. note: what this fix changed and, when it replaces a fix that did not hold, why that one missed; the next attempt starts from it.", { kind: STR, ref: STR, note: STR.optional() }, ({ kind, ref, note }) => memory.correctionResolve(kind, ref, note)),
+    def("correction_stats", "The correction ledger per kind, most open first: corrections, fixes, openSinceFix, recurredAfterFix, the last fix and the latest rules. Read it before correction_log to reuse a kind, and in dreaming / self-review to find corrections still waiting for a structural fix.", {}, () => JSON.stringify(memory.correctionStats(), null, 1)),
+  ];
+}
+
+/** Every tool name offered to any run since start, so the tools review can list registered tools nobody called. */
+const catalogNames = new Set<string>();
+
+/** Registered tools with no call in the window (by the tools summary's per-tool rows). */
+function withUnused(summary: unknown): unknown {
+  if (typeof summary !== "object" || summary === null) return summary;
+  const rows = (summary as { tools?: { tool: string }[] }).tools ?? [];
+  const called = new Set(rows.map((r) => r.tool));
+  const unused = [...catalogNames].filter((n) => !called.has(n)).sort();
+  const stale = rows.map((r) => r.tool).filter((n) => catalogNames.size > 0 && !catalogNames.has(n));
+  return { ...summary, unused, notInCatalog: stale };
+}
+
+/** rhobot's own numbers for a periodic self-review. */
+function reviewTool(review: NonNullable<ToolDeps["review"]>): NeutralTool {
+  return def(
+    "self_review_data",
+    "Read-only numbers for reviewing rhobot itself over the last days (default 7): usage (model runs of thread turns, the annotator and the classifier: cost in USD, tokens, cache hit rate, per day, kind, model, event type, top threads and the costliest runs), deploys (the latest self-deploys with message, result and stage), feedback (the feedback classifier's verdicts on initiatives and shadow annotations) and annotations (shadow annotator runs: count, errors, run time), limits (the plan's rate-limit windows now: 5h / 7d use and reset time, as the SDK last reported them; empty right after a restart until the next model run), tools (every tool call of agent runs: per tool calls, errors with the latest error heads, p50/p95/max ms; code_run sandbox runs, limit hits by kind, cpu and io; the slowest calls; unused: offered tools with no call in the window; notInCatalog: called tools no longer offered, i.e. removed or renamed). capture (only when asked): per dumped API request, hashes of each tool and system block and where cache_control sits, to diff cache prefixes.",
+    { days: z.number().int().min(1).max(60).optional(), section: z.enum(["all", "usage", "deploys", "feedback", "annotations", "limits", "tools", "capture"]).optional() },
+    ({ days = 7, section = "all" }) => ({
+      ...(section === "capture" && review.capture ? { capture: review.capture() } : {}),
+      ...((section === "all" || section === "tools") && review.tools ? { tools: withUnused(review.tools(days)) } : {}),
+      ...((section === "all" || section === "limits") && review.limits ? { limits: review.limits() } : {}),
+      ...(section === "all" || section === "usage" ? { usage: review.usage(days) } : {}),
+      ...(section === "all" || section === "deploys" ? { deploys: review.deploys(30) } : {}),
+      ...(section === "all" || section === "feedback" ? { feedback: review.feedback(days) } : {}),
+      ...(section === "all" || section === "annotations" ? { annotations: review.annotations(days) } : {}),
+    }),
+  );
+}
+
+/** Subscriptions the agent manages itself: feeds and pages polled by the Watch source, apart from settings.json. */
+function watchTools(watch: NonNullable<ToolDeps["watch"]>): NeutralTool[] {
+  return [
+    def("watch_add", "Subscribe to a blog/news feed or a web page for the user. kind rss: new posts arrive as rss.item events (an HTML page's advertised feed is found by itself); kind page: text changes arrive as watch.changed. every_min: poll interval (default 60 for rss, 180 for page). note: why (the user's interest it serves), shown in watch_list. The first poll only records what is there, so old posts are not sent. Replaces an earlier subscription of the same url.", { url: STR, kind: z.enum(["rss", "page"]).optional(), every_min: z.number().int().min(5).max(10_080).optional(), note: STR.optional() }, ({ url, kind = "rss", every_min, note }) => watch.subscribe({ url, kind, everyMin: every_min ?? (kind === "rss" ? 60 : 180), ...(note === undefined ? {} : { note }) })),
+    def("watch_list", "Every subscribed feed and page: the agent's own (watch_add, with note and addedAt) and settings.json's sources.watch, with the last poll and error.", {}, () => watch.list()),
+    def("watch_remove", "Unsubscribe a url added with watch_add (settings.json entries stay; those the user edits).", { url: STR }, ({ url }) => (watch.unsubscribe(url) ? "Unsubscribed." : "No watch_add subscription of that url.")),
+  ];
+}
+
+/**
+ * Debugging the orchestrator's routing from inside: route_log lists what was placed where and why (newest first), route_show
+ * gives one record's full recorded input, route_replay re-runs a recorded choice (with the live prompt or a candidate one).
+ */
+function routingTools(routing: NonNullable<ToolDeps["routing"]>, threadId: string | undefined): NeutralTool[] {
+  const { label, evaluate } = routing;
+  return [
+    ...(label && threadId !== undefined
+      ? [
+          def(
+            "route_label",
+            "Teacher label for the router (the student): say an event this thread received was routed wrong and where it belonged. Use it the moment you see a misroute: a message that continues another thread's conversation landed here (or opened a new thread), a new topic was pushed into this thread, or a notice nobody needed reached you. ref: the eventId you received (or a choose record id from route_log); expected: one of the option labels the router saw (e.g. thread:<id>, 새 스레드, Null; route_show lists them); why: one line on the clue the router missed. Labels feed route_eval and the router-distill skill.",
+            { ref: STR, expected: STR, why: STR },
+            (a) => label(threadId, { ref: a.ref, expected: a.expected, why: a.why }),
+          ),
+        ]
+      : []),
+    ...(evaluate
+      ? [
+          def(
+            "route_eval",
+            "Check a routing prompt against the teacher labels: every labeled choice (latest labels first, up to labels, default 10) should now give the expected destination (fixed), and recent unlabeled choices (up to regressions, default 10) should keep their recorded choice (kept). instructions: a candidate routing prompt; without it the live prompt. One real model call per case. Use it before deploying a routing-prompt change: fixed must rise and kept must not fall.",
+            { instructions: STR.optional(), labels: z.number().int().min(0).max(20).optional(), regressions: z.number().int().min(0).max(20).optional() },
+            ({ instructions, labels = 10, regressions = 10 }) => evaluate({ labels, regressions, ...(instructions === undefined ? {} : { instructions }) }),
+          ),
+        ]
+      : []),
+    def(
+      "route_log",
+      `The orchestrator's route log, newest first: dispatch records (eventId, type, source, via: replay|rule|notice|target|threadId|router, destination such as thread:<id>, sink:<name>, interface:<name>, and a note when a fallback or a new thread was involved) and choose records (each router call: the state's gist, the offered option labels, the choice, the router's one-line reason, error, ms). Filter by query (words in the record's JSON, e.g. an event id, a thread id, a message text), kind, or since (ISO). Kept 14 days. The live routing prompt is config/routing-prompt.md of the running release (edit it in your worktree).`,
+      { query: STR.optional(), kind: z.enum(["choose", "dispatch", "label"]).optional(), since: STR.optional(), limit: z.number().int().min(1).max(200).optional() },
+      ({ query, kind, since, limit = 30 }) => {
+        const words = (query ?? "").toLowerCase().split(/\s+/).filter((w) => w !== "");
+        const from = since === undefined ? undefined : Date.parse(since);
+        return routing
+          .records()
+          .filter((r) => (kind === undefined || r.kind === kind) && (from === undefined || Date.parse(r.at) >= from))
+          .filter((r) => {
+            if (words.length === 0) return true;
+            const text = JSON.stringify(r).toLowerCase();
+            return words.every((w) => text.includes(w));
+          })
+          .reverse()
+          .slice(0, limit)
+          .map(summarize);
+      },
+    ),
+    def("route_show", "One route record in full by id (from route_log): for a choose record the exact state event and criteria (option label to description) the router saw, its answer and reason.", { id: STR }, ({ id }) => {
+      const record = routing.records().find((r) => r.id === id);
+      if (!record) throw new Error(`no route record ${id}`);
+      return record;
+    }),
+    def(
+      "route_replay",
+      "Re-run a recorded router choice (a choose record id from route_log) with its recorded input, times times (default 3, max 5) to see whether the choice is stable. instructions: a candidate routing prompt to try instead of the live one; without it the live prompt runs. Same choice under the live prompt points at the prompt or the offered options (code), a different one at nondeterminism or a prompt change since. Each run is a real model call.",
+      { id: STR, times: z.number().int().min(1).max(5).optional(), instructions: STR.optional() },
+      ({ id, times = 3, instructions }) => routing.replay(id, { times, ...(instructions === undefined ? {} : { instructions }) }),
+    ),
+  ];
+}
+
+/** The conversation archive: what compaction and handoffs dropped stays findable here. */
+function recallTool(transcript: ToolDeps["transcript"], threadId: string | undefined, tools: AgentTools, memory: OkfMemory | undefined, logs: NonNullable<NonNullable<ToolDeps["review"]>["logs"]> | undefined): NeutralTool {
+  return def(
+    "recall",
+    "Look things up in what rhobot remembers. source (default conversation): threads = list every thread the host knows (id, origin, agent, auto, lastActivity; find a thread to address or judge); log = the last lines of rhobot's own process log (query: words that must all appear in a line, e.g. \"error\" or a thread id; since: ISO time; limit: lines, default 100, max 500; read it yourself when something failed); memory = the shared memory (OKF bundle): with path (e.g. people/ranolp.md) read that concept in full, else search by query (every concept whose text contains all the words: path, type, title, description; limit). conversation = the following. " +
+      "Search the full conversation archive:every message and event this thread (or, with all_threads, any thread) received or sent, kept verbatim outside your context. Use it when a detail from before a compaction or handoff is missing (what the user said, a decision, an id, a link). query: words that must all appear (case-insensitive; empty lists the latest entries). since/until: ISO time bounds. Hits come newest first as {at, threadId, direction (in: to the thread, out: from it), type, eventId, text, messageIds?, replyTo?}: messageIds are the chat message ids (Telegram message_id; the user's message, or what a sent one got), replyTo the message it answered; a bare id as query finds that message and its replies (e.g. to read what payload.replyTo.messageId points at). around: an eventId from a hit, to read the conversation around it (radius entries each side, default 5). thread: one other thread's id (from list_threads) to read only its conversation, e.g. to judge whether it is over before close_thread.",
+    { source: z.enum(["conversation", "threads", "log", "memory"]).optional(), path: STR.optional(), query: STR.optional(), all_threads: z.boolean().optional(), thread: STR.optional(), since: STR.optional(), until: STR.optional(), around: STR.optional(), radius: z.number().int().optional(), limit: z.number().int().optional() },
+    (a) => {
+      if (a.source === "threads") return tools.listThreads();
+      if (a.source === "log") {
+        if (!logs) throw new Error("this host has no process log");
+        return logs({ lines: Math.min(500, Math.max(1, a.limit ?? 100)), ...(a.query === undefined ? {} : { query: a.query }), ...(a.since === undefined ? {} : { since: a.since }) });
+      }
+      if (a.source === "memory") {
+        if (!memory) throw new Error("this host has no shared memory");
+        if (a.path !== undefined) return memory.read(a.path);
+        if (a.query === undefined) throw new Error("source memory needs path (read) or query (search)");
+        return memory.search(a.query, a.limit);
+      }
+      if (!transcript) throw new Error("this host has no conversation archive");
+      return transcript.search({
+        ...(a.thread !== undefined ? { threadId: a.thread } : a.all_threads === true || threadId === undefined ? {} : { threadId }),
+        ...(a.query === undefined ? {} : { query: a.query }),
+        ...(a.since === undefined ? {} : { since: a.since }),
+        ...(a.until === undefined ? {} : { until: a.until }),
+        ...(a.around === undefined ? {} : { around: a.around }),
+        ...(a.radius === undefined ? {} : { radius: a.radius }),
+        ...(a.limit === undefined ? {} : { limit: a.limit }),
+      });
+    },
+  );
+}
+
+/** Initiative: intentions that outlive the turn, the gate an unsolicited intervention passes, and the ledger it learns from. */
+function driveTools(drive: NonNullable<ToolDeps["drive"]>, threadId: string): NeutralTool[] {
+  return [
+    def("agenda_add", `Keep an intention past this turn (prospective memory): something worth doing or raising later that nobody asked for yet. drive: ${DRIVES.join(" | ")} (closure: an open loop to close; anticipation: a need coming up; curiosity: something worth finding out; competence: a recurring friction in rhobot itself). why: the evidence. due (ISO datetime in Asia/Seoul, or a duration like 3h, 2d): an agenda.due event reaches this thread then. expires: dropped after it. urgency, impact, effort (0-1, Eisenhower-style): the drive.tick digest sorts by them. implementable: a rhobot change (code, config, skill) that waits on nothing outside; build it now if you can, otherwise the next drive.tick builds it. notify_if: for a responsibility the user handed over (a recurring check), the threshold they set for being told ("only when a new bug hits more than 3 users"); a check below it adds evidence silently instead of messaging. Returns {id}.`, { drive: z.enum(DRIVES), what: STR, why: STR, due: STR.optional(), expires: STR.optional(), condition: STR.optional(), notify_if: STR.optional(), occurrence: z.enum(["once", "recurring"]).optional(), evidence: z.array(STR).optional(), urgency: z.number().min(0).max(1).optional(), impact: z.number().min(0).max(1).optional(), effort: z.number().min(0).max(1).optional(), implementable: z.boolean().optional() }, (a) =>
+      drive.agendaAdd(threadId, { drive: a.drive, what: a.what, why: a.why, ...(a.due === undefined ? {} : { due: a.due }), ...(a.expires === undefined ? {} : { expires: a.expires }), ...(a.condition === undefined ? {} : { condition: a.condition }), ...(a.notify_if === undefined ? {} : { notifyIf: a.notify_if }), ...(a.occurrence === undefined ? {} : { occurrence: a.occurrence }), ...(a.evidence === undefined ? {} : { evidence: a.evidence }), ...(a.urgency === undefined ? {} : { urgency: a.urgency }), ...(a.impact === undefined ? {} : { impact: a.impact }), ...(a.effort === undefined ? {} : { effort: a.effort }), ...(a.implementable === undefined ? {} : { implementable: a.implementable }) }),
+    ),
+    def("agenda_assess", `Judge an open agenda item against a new observation (prospective memory: remembering an intention is not the same as it being due). verdict: ${VERDICTS.join(" | ")} (act: due now, do it; observe: one specific fact is missing, go get it; wait: related but not yet actionable, relevance is not readiness; satisfied: already fulfilled; invalidated: withdrawn). A once item that is acted on, satisfied or invalidated closes; a recurring one stays open after act or satisfied. evidence: new observations (memory paths, event ids, links) appended to the item. Judge each item whose condition or topic a new event touches; do not act on an item merely because it is related. agenda_add's condition says when an item becomes actionable; occurrence once (default) or recurring. wait counts as a deferral (NOW/LATER went LATER); an item deferred again and again is either not worth keeping or should be built. urgency, impact, effort (0-1) and implementable re-score the item.`, { id: STR, verdict: z.enum(VERDICTS), note: STR.optional(), evidence: z.array(STR).optional(), urgency: z.number().min(0).max(1).optional(), impact: z.number().min(0).max(1).optional(), effort: z.number().min(0).max(1).optional(), implementable: z.boolean().optional() }, ({ id, verdict, note, evidence, urgency, impact, effort, implementable }) => drive.agendaAssess(id, verdict, note, evidence, { urgency, impact, effort, implementable }) ?? { error: "no such open agenda item" }),
+    def("drive_dial", "Set how often rhobot speaks first, when the user says so in words (\"좀 덜 연락해\", \"더 적극적으로 챙겨\", \"급한 것만\"): level -2 only urgent, -1 fewer, 0 default, 1 more, 2 much more. It scales the daily cap of unsolicited messages and the cost of interrupting, and stays until changed. note: the user's words. Returns the new level and daily cap.", { level: z.number().int().min(-2).max(2), note: STR.optional() }, ({ level, note }) => drive.setDial(level, note)),
+    def("agenda_list","Open agenda items: this thread's, or with all_threads every thread's, soonest due first.", { all_threads: z.boolean().optional() }, ({ all_threads }) => drive.agendaOpen(all_threads === true ? undefined : threadId)),
+    def("agenda_close", "Close an agenda item: done (handled) or dropped (no longer worth it), with an optional note.", { id: STR, status: z.enum(["done", "dropped"]), note: STR.optional() }, ({ id, status, note }) => ({ closed: drive.agendaClose(id, status, note) })),
+    def("initiative_gate", "Before any intervention the user did not ask for (an unsolicited message, suggestion or action), ask whether it beats staying silent now and at which mode: silent, prepare (do the reversible groundwork quietly, send nothing, leave an agenda item to show it later), ask, suggest or execute. Look up the evidence first (recall, jira, memory) and set p_need from it, not from a hunch: premature and overreaching help is the usual failure. category: a short stable kind (e.g. jira-deadline, pr-review, reminder, research, memory-cleanup, self-fix). p_need and value: 0-1. reversible: can it be undone cheaply. urgent: late is much worse than now (passes quiet hours and the daily cap). Follow the verdict; hard rules (Jira writes, outgoing messages to others, deletions need the user's approval) still hold whatever it says. situation: one line on what the user is doing now (e.g. '배포 직후 결과 확인 중', '새벽, 사용자 자는 중', 'PR 리뷰 요청 받고 아직 안 봄'); past initiatives in a similar situation come back as precedents with how the user took them, and two or more of them move trust (preferences are situated, not per category). Read the precedents: a rejection in the same kind of moment outweighs a high p_need hunch.", { category: STR, p_need: z.number(), value: z.number(), reversible: z.boolean(), urgent: z.boolean().optional(), situation: STR.optional() }, (a) =>
+      drive.gate({ category: a.category, pNeed: a.p_need, value: a.value, reversible: a.reversible, ...(a.urgent === undefined ? {} : { urgent: a.urgent }), ...(a.situation === undefined ? {} : { situation: a.situation }) }),
+    ),
+    def("initiative_log", `Record an unsolicited intervention as you make it (mode: ${MODES.join(" | ")}; the gate's verdict). situation: the same line given to the gate. Returns {id}; mention nothing of it to the user, but use it with initiative_feedback when they react.`, { category: STR, mode: z.enum(MODES), what: STR, why: STR, situation: STR.optional() }, (a) => drive.log(threadId, { category: a.category, mode: a.mode, what: a.what, why: a.why, ...(a.situation === undefined ? {} : { situation: a.situation }) })),
+    def("initiative_feedback", `How the user took an initiative: ${OUTCOMES.join(" | ")} (stop: "그만"/"이런 건 하지 마" — mutes the category for 7 days). missed: the user had to ask for something rhobot could have raised first, or kept doing by hand what rhobot could have taken over; give category, what and situation (what the user was doing before they asked) instead of id. Unanswered initiatives count as ignored after 48h on their own. Returns the category's new trust.`, { id: STR.optional(), outcome: z.enum(OUTCOMES), category: STR.optional(), what: STR.optional(), situation: STR.optional() }, (a) =>
+      drive.feedback({ threadId, outcome: a.outcome, ...(a.id === undefined ? {} : { id: a.id }), ...(a.category === undefined ? {} : { category: a.category }), ...(a.what === undefined ? {} : { what: a.what }), ...(a.situation === undefined ? {} : { situation: a.situation }) }),
+    ),
+    def("drive_status", "The initiative state: open agenda (every thread), trust per category, muted categories, unsolicited count today against the daily cap, whether it is quiet hours, and the recent initiatives with outcomes.", {}, () => drive.status()),
+  ];
+}
+
+/** Through the relay: things the user finishes in their own browser, on any device, with the result coming back as an event. */
+function relayTools(relay: NonNullable<ToolDeps["relay"]>, threadId: string): NeutralTool[] {
+  return [
+    def("mcp_login", "Start the OAuth login of an MCP server configured with oauth: true (settings.json mcpServers), with its callback through the relay, so the user can approve on any device. Returns {url}: send it to the user as is. The outcome arrives in this thread as an mcp.login event (server, ok, error?). One login at a time; it expires after 5 minutes.", { server: STR }, ({ server }) => relay.mcpLogin(threadId, server)),
+    def("secret_request", "Ask the user for a secret value without it ever reaching you: returns {url, expiresAt}, a one-time page (15 minutes) where the user pastes it. Their browser encrypts it for the host, which stores it in the OS keychain (service rhobot) under name. Send the url to the user as a send_message button with web_app: true (it opens inside Telegram); a secret.stored event (name only) arrives in this thread when it is saved. Reference it in settings.json as {\"secret\": name}. Never ask the user to paste a secret in chat.", { name: STR }, ({ name }) => relay.secretRequest(threadId, name)),
+    ...(relay.remote === undefined ? [] : remoteTools(relay.remote, threadId)),
+  ];
+}
+
+/** Remote compute (src/relay/remote.ts): Claude Code cloud sessions on the subscription, reporting back through the relay. */
+function remoteTools(remote: NonNullable<NonNullable<ToolDeps["relay"]>["remote"]>, threadId: string): NeutralTool[] {
+  return [
+    def("remote_task", "Run a task on remote compute: a new Claude Code cloud session (Anthropic's VM, on the Claude subscription) started from the user's routine, with the routine's repository checked out, a shell, and network as its environment allows. It does not have rhobot's tools or memory, so instructions must be self-contained; code changes come back as a pushed branch. Use it for heavy or long work (builds, test runs, large refactors, long research) that should not occupy this machine or this session. Returns {id, sessionId, url} at once; when the session reports, a remote.done event (id, title, ok, text, branch?, url) arrives in this thread. Send the url to the user if they may want to watch.", { title: STR, instructions: STR }, ({ title, instructions }) => remote.start(threadId, title, instructions)),
+    def("remote_send", "Queue a follow-up message into a running remote_task's cloud session (steer it, add a step). Does not wait for a reply; the result still comes as remote.done.", { id: STR, text: STR }, ({ id, text }) => remote.send(id, text)),
+    def("remote_list", "Remote tasks of this thread still in flight: id, title, sessionId, url, started at.", {}, () => remote.list(threadId)),
+  ];
+}
+
+function telegramTools(telegram: NonNullable<ToolDeps["telegram"]>): NeutralTool[] {
+  return [
+    def("telegram_sticker_set", "Every sticker of a Telegram sticker set by its name (a sticker's setName, or the part after t.me/addstickers/): title, and per sticker index, emoji, kind (static, animated, video), fileId and viewFileId.", { name: STR }, ({ name }) => telegram.set(name)),
+    def("telegram_sticker_view", "Look at a Telegram sticker as an image: pass its viewFileId (a static sticker's own file, or the thumbnail of an animated or video one).", { file_id: STR }, async ({ file_id }) => {
+      const image = await telegram.image(file_id);
+      return new ToolImage(image.data, image.mimeType);
+    }),
+    def("telegram_file_read", "Read a file the user sent on Telegram (payload.file.fileId of a telegram.message): an image (photo, png, jpg, webp, gif) comes back as an image, UTF-8 text as text; other files (pdf, audio, video, archives) cannot be read here. Bot API limit: 20 MB.", { file_id: STR }, async ({ file_id }) => {
+      const file = await telegram.file(file_id);
+      return file.kind === "image" ? new ToolImage(file.data, file.mimeType) : file.text;
+    }),
+  ];
+}
+
+function selfTools(deploy: NonNullable<ToolDeps["deploy"]>): NeutralTool[] {
+  const check = deploy.check;
+  return [
+    ...(check ? [def("self_check", `Run the deploy gate's typecheck (tsc --noEmit -p .) and check script (scripts/check.ts) in your worktree as it stands, uncommitted edits included. Returns {ok:true, stages} or {ok:false, stage, reason} with the log tail. Takes a while; run it before self_deploy and fix what fails.`, {}, () => check())] : []),
+    selfDeployTool(deploy),
+    selfRemoveTool(deploy),
+  ];
+}
+
+/** Deletes files in the self worktree (Write and Edit cannot): files only, inside the worktree, never under .git; self_deploy commits the deletion. */
+function selfRemoveTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
+  return def("self_rm", "Delete files from your own source worktree (Write and Edit cannot): paths are absolute or relative to the worktree, files git tracks only (no directories, no untracked files), never under .git. The next self_deploy commits the deletion like any edit. Returns {removed}.", { paths: z.array(STR).min(1).max(50) }, async ({ paths }) => {
+    await ensure?.();
+    const { resolve, relative, isAbsolute, sep, dirname, basename, join } = await import("node:path");
+    const { lstat, rm, realpath } = await import("node:fs/promises");
+    // Symlinks are resolved on the parent directory, so a linked directory (e.g. a shared node_modules) cannot lead outside.
+    const root = await realpath(worktree);
+    const inside = (rel: string) => rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+    const targets: { abs: string; rel: string }[] = [];
+    for (const p of paths) {
+      const given = resolve(worktree, p);
+      if (!inside(relative(worktree, given))) throw new Error(`self_rm: outside the worktree: ${p}; nothing was removed`);
+      const parent = await realpath(dirname(given)).catch(() => undefined);
+      if (parent === undefined) throw new Error(`self_rm: no such file: ${p}; nothing was removed`);
+      const abs = join(parent, basename(given));
+      const rel = relative(root, abs);
+      if (!inside(rel)) throw new Error(`self_rm: resolves outside the worktree: ${p}; nothing was removed`);
+      const lower = rel.toLowerCase(); // macOS file systems ignore case: .GIT is .git
+      if (lower === ".git" || lower.startsWith(`.git${sep}`)) throw new Error(`self_rm: refusing .git: ${p}; nothing was removed`);
+      const s = await lstat(abs).catch(() => undefined);
+      if (s === undefined) throw new Error(`self_rm: no such file: ${rel}; nothing was removed`);
+      if (!s.isFile() && !s.isSymbolicLink()) throw new Error(`self_rm: not a file: ${rel}; nothing was removed`);
+      targets.push({ abs, rel });
+    }
+    // Only files git tracks: a deletion stays recoverable from history, and untracked files (secrets, uncommitted work) are out of reach.
+    const { execFile } = await import("node:child_process");
+    const tracked = await new Promise<Set<string>>((ok, fail) => {
+      execFile("git", ["-C", root, "ls-files", "-z", "--", ...targets.map((t) => t.rel)], { maxBuffer: 1_000_000, timeout: 15_000 }, (err, stdout) => (err ? fail(new Error(`self_rm: git ls-files failed: ${err.message}`)) : ok(new Set(stdout.split("\0").filter((s) => s !== "")))));
+    });
+    const untracked = targets.filter((t) => !tracked.has(t.rel.split(sep).join("/")));
+    if (untracked.length > 0) throw new Error(`self_rm: only files git tracks can be removed; untracked: ${untracked.map((t) => t.rel).join(", ")}; nothing was removed`);
+    for (const t of targets) await rm(t.abs);
+    return { removed: targets.map((t) => t.rel) };
+  });
+}
+
+function selfDeployTool(deploy: NonNullable<ToolDeps["deploy"]>): NeutralTool {
+  return def("self_deploy", `Commit every change in your own source worktree (its path is under Additional working directories in # Environment; created when you first use a file tool) with message and ask the supervisor to deploy it. message is the layer's line in the stack log the user reviews, like a commit subject: one line, at most ${DEPLOY_MESSAGE_MAX} characters, the intent of the change (no how, no background). A change you cannot say in one such line is too big: split it into several layers (edit part, self_deploy, edit the next part, self_deploy) so each layer is reviewed alone. Returns {sha, committed, approvalRequest} at once. The review tier comes from the files the stack changes against the running version: when every one is low-risk (docs only) the layer approves itself (autoApproved: true) and only deploy.succeeded/failed follows; when it is a small change to ordinary (non-core) src only (llmReview: true), an LLM reviewer reads the diff and a safe verdict approves it the same way, while an unsafe one leaves it to the user and a deploy.reviewed event (summary, findings) arrives: tell the user the findings in a line, or fix them and self_deploy again; otherwise the user is asked to approve (a user.decision event with that requestId follows); only on "deploy" do the gate (typecheck, check script, probe) and the switch run, and the result arrives in this thread as a deploy.succeeded or deploy.failed event. You need not wait for the answer: keep editing the same worktree and call self_deploy again to stack the next change on top, like stacked PRs: each call becomes its own layer with its own approval (stackedOn lists the waiting layers below it). Approving a layer deploys it with every layer below (their approvals close); the layers above keep waiting. Discarding a layer drops only its commits: the layers above are replayed onto the layer below it and keep their approvals (on a replay conflict they are dropped too and the worktree sits at the layer below).`, { message: STR }, ({ message }) => {
+    const problem = deployMessageProblem(message);
+    if (problem !== undefined) throw new Error(`${problem}; nothing was committed. Write one line of at most ${DEPLOY_MESSAGE_MAX} characters; if the change needs more, split it into stacked layers.`);
+    return deploy.run(message.trim());
+  });
+}
+
+function githubTools(tools: AgentTools, github: NonNullable<ToolDeps["github"]>): NeutralTool[] {
+  // An unallowed repo asks the user once (a later call while the question is open reuses it); the agent retries after the answer.
+  const call = async (body: () => Promise<unknown>) => {
+    try {
+      return await body();
+    } catch (error) {
+      if (!(error instanceof GithubGrantNeeded)) throw error;
+      let id = github.grants.pendingFor(error.repo);
+      if (id === undefined) {
+        id = tools.requestDecision(`GitHub 저장소 ${error.repo}를 읽어도 될까요? (읽기 전용, 허용하면 이후로 계속 읽을 수 있어요)`, [...GRANT_CHOICES]).id;
+        github.grants.stage(id, error.repo);
+      }
+      throw new Error(`${error.repo} is not allowed yet: the user was asked (request ${id}). End the turn; retry after the user.decision with that requestId says "${GRANT_CHOICES[0]}".`);
+    }
+  };
+  return [
+    def("github_tree", "Read-only; each repository needs the user's one-time permission (the first call asks them). Every file path of a GitHub repository (owner/name) at ref (default branch when absent), optionally only under prefix; directories end with /.", { repo: STR, ref: STR.optional(), prefix: STR.optional() }, ({ repo, ref, prefix }) => call(() => github.reads.tree(repo, ref, prefix))),
+    def("github_read", "Read-only. A file's text (or a directory's listing) in a GitHub repository (owner/name) at ref (default branch when absent). Private repositories work when the gh login can see them.", { repo: STR, path: STR, ref: STR.optional() }, ({ repo, path, ref }) => call(() => github.reads.read(repo, path, ref))),
+    def("github_search", "Read-only. GitHub code search (GitHub query syntax, without repo:/org:/user: qualifiers) inside one repository (owner/name). One row per hit: repository and path.", { query: STR, repo: STR }, ({ query, repo }) => call(() => github.reads.search(query, repo))),
+  ];
+}
+
+/** The question a code-task grant asks (options GRANT_CHOICES; the first allows). */
+export const CODE_GRANT_QUESTION = (repo: string) => `rhobot이 ${repo}를 이 맥에 clone해서, 작업마다 따로 만든 브랜치에서 코드를 고치고 커밋해도 될까? (명령은 샌드박스에서만 돌고, push·PR은 따로 물어볼게)`;
+
+/** Code tasks (src/code/code-tasks.ts): Amp-style coding agents on the user's repos, local and sandboxed; each repo asks the user once. */
+function codeTools(tools: AgentTools, code: NonNullable<ToolDeps["code"]>, threadId: string): NeutralTool[] {
+  return [
+    def(
+      "code_task",
+      "Start a coding agent on a GitHub repository (owner/name) on this machine, in the background: rhobot clones the repo (once), makes a fresh worktree on a new branch rhobot/code/<id> from origin/<base> (default branch when absent), and a Claude Code agent with file tools and a sandboxed shell (writes only in its worktree; network only to package registries, GitHub and the repo's code_network domains) does the instructions, runs tests and commits. Nothing is pushed. It has no rhobot tools or memory: instructions must be self-contained (goal, context, constraints, how to verify). Returns {id, branch, base} at once; a code.done event (id, title, repo, ok, text, branch, commits, diffstat, dirty, costUsd) arrives in this thread when it ends. Each repo needs the user's one-time permission (the first call asks). A deploy of rhobot restarts it and interrupts running tasks (code_send resumes them). goal: a checkable done-condition (e.g. \"pnpm test passes and the header no longer overlaps on mobile\"); then a judge reads each report and, while it is not met, the task goes on by itself for up to 3 more rounds before code.done (whose goal field says met, reason, rounds). investigate: true for a question about the code instead of a change (why does X happen, where is Y handled, how does this repo or a dependency do Z): the agent only reads (no edits) and code.done (kind investigate) carries the answer with file:line evidence.",
+      { repo: STR, title: STR, instructions: STR, base: STR.optional(), goal: STR.optional(), investigate: z.boolean().optional() },
+      async ({ repo, title, instructions, base, goal, investigate }) => {
+        if (!code.grants.allowed(repo)) {
+          let id = code.grants.pendingFor(repo);
+          if (id === undefined) {
+            id = tools.requestDecision(CODE_GRANT_QUESTION(repo), [...GRANT_CHOICES]).id;
+            code.grants.stage(id, repo);
+          }
+          throw new Error(`${repo} is not allowed for code tasks yet: the user was asked (request ${id}). End the turn; retry after the user.decision with that requestId says "${GRANT_CHOICES[0]}".`);
+        }
+        return code.start(threadId, { repo, title, instructions, ...(base === undefined ? {} : { base }), ...(goal === undefined ? {} : { goal }), ...(investigate === true ? { investigate } : {}) });
+      },
+    ),
+    def("code_send", "More instructions for a code task: a running one gets them after its next tool call (steer), or, if it finishes first, resumes with them before its code.done; a finished, blocked (answer its question), failed or interrupted one resumes its session with them in the same worktree, and a new code.done follows.", { id: STR, text: STR }, ({ id, text }) => code.send(id, text)),
+    def(
+      "code_ship",
+      "Open a pull request from a finished code task: asks the user first (a decision with the repo, branch, commit count and title); only when they approve does rhobot push the branch and run gh pr create, and a code.shipped event (id, ok, url or error) arrives. Write title and body like a good PR (what, why, how verified, open points); draft for work that needs review before it counts. Refused while the task runs, has uncommitted changes or has no commits.",
+      { id: STR, title: STR, body: STR, draft: z.boolean().optional() },
+      ({ id, title, body, draft }) => code.stageShip({ id, title, body, draft: draft === true }, (question) => tools.requestDecision(question, [...SHIP_CHOICES]).id),
+    ),
+    def(
+      "code_review",
+      "A read-only reviewer agent (like Amp's oracle): give id to review a finished code task's change in its worktree, or repo (owner/name) and pr (number) to review a pull request at its head. It reads the code around the diff, may run read-only checks in the sandbox, and never edits. Returns {id} at once; a code.done event with kind review brings the verdict and findings (file:line, why, fix). focus narrows what to look at. A PR's repo needs the same one-time permission as code_task. verify: true with id of a finished review instead starts a verifier (choco-pi's) that only tries to reproduce that review's findings at the exact commit it read, fixing nothing; code.done with kind verify gives each item reproduced, not_reproduced (never a refutation) or not_attempted. Use it before fixing a finding you doubt.",
+      { id: STR.optional(), repo: STR.optional(), pr: z.number().int().positive().optional(), focus: STR.optional(), verify: z.boolean().optional() },
+      async ({ id, repo, pr, focus, verify }) => {
+        if (verify === true) {
+          if (id === undefined) throw new Error("verify needs id: the code_review task whose findings to reproduce");
+          return code.verify(threadId, { id, ...(focus === undefined ? {} : { focus }) });
+        }
+        if (id === undefined && repo !== undefined && !code.grants.allowed(repo)) {
+          let req = code.grants.pendingFor(repo);
+          if (req === undefined) {
+            req = tools.requestDecision(CODE_GRANT_QUESTION(repo), [...GRANT_CHOICES]).id;
+            code.grants.stage(req, repo);
+          }
+          throw new Error(`${repo} is not allowed for code tasks yet: the user was asked (request ${req}). End the turn; retry after the user.decision with that requestId says "${GRANT_CHOICES[0]}".`);
+        }
+        return code.review(threadId, { ...(id === undefined ? {} : { id }), ...(repo === undefined ? {} : { repo }), ...(pr === undefined ? {} : { pr }), ...(focus === undefined ? {} : { focus }) });
+      },
+    ),
+    def("code_cleanup", "Free disk from finished code tasks: asks the user first (a decision listing them); on approval their worktrees go, and so do the local branches of tasks never shipped. ids: those tasks; absent: every finished task that shipped or ended more than older_than_days (default 7) ago. Running tasks are never touched.", { ids: z.array(STR).optional(), older_than_days: z.number().positive().optional() }, ({ ids, older_than_days }) =>
+      code.stageCleanup({ ...(ids === undefined ? {} : { ids }), ...(older_than_days === undefined ? {} : { olderThanDays: older_than_days }) }, (question) => tools.requestDecision(question, [...CLEANUP_CHOICES]).id)),
+    ...(code.network === undefined ? [] : [codeNetworkTool(tools, code.network)]),
+    def("code_stop", "Stop a running code task; its worktree, branch and commits stay (code_send continues it).", { id: STR }, ({ id }) => ({ stopped: code.stop(id) })),
+    def("code_status", "Code tasks: this thread's (or with all, every thread's), each with state (running, done, blocked: waits for a human answer, failed, interrupted), repo, branch, base, the last tool calls and cost.", { all: z.boolean().optional() }, ({ all }) => code.list(all === true ? undefined : threadId)),
+  ];
+}
+
+/** The question widening a repo's sandbox network asks (options NETWORK_CHOICES; the first allows). */
+export const CODE_NETWORK_QUESTION = (repo: string, domains: string[]) => `${repo} 코드 작업 샌드박스가 ${domains.join(", ")}에도 접속하게 열어 둘까? (기본 레지스트리·GitHub 외에 이 레포 작업에만 적용돼)`;
+
+/** code_network: the per-repo extra domains; adding asks the user, removing applies at once. */
+function codeNetworkTool(tools: AgentTools, network: RepoNetwork): NeutralTool {
+  return def(
+    "code_network",
+    "Extra domains a repo's code tasks may reach from the sandboxed shell, besides the defaults (package registries, GitHub): e.g. a private registry or an internal API its tests need. Without add/remove: the repo's list (or every repo's, without repo). add: asks the user first (a decision); on approval the domains apply from the next run (a code_send resumes a task with them). remove: applies at once. Domains are hosts like npm.company.com or *.company.com (subdomains).",
+    { repo: STR.optional(), add: z.array(STR).optional(), remove: z.array(STR).optional() },
+    ({ repo, add, remove }) => {
+      if (repo === undefined) return network.list();
+      if (remove !== undefined && remove.length > 0) network.remove(repo, remove);
+      if (add !== undefined && add.length > 0) {
+        const missing = network.missing(repo, add);
+        if (missing.length > 0) {
+          const id = tools.requestDecision(CODE_NETWORK_QUESTION(repo, missing), [...NETWORK_CHOICES]).id;
+          network.stage(id, repo, missing);
+          return { repo, domains: network.domains(repo), asked: { requestId: id, domains: missing, note: `the user was asked; they apply after the user.decision with that requestId says "${NETWORK_CHOICES[0]}"` } };
+        }
+      }
+      return { repo, domains: network.domains(repo) };
+    },
+  );
+}
+
+/** holder: the run's thread; its staged Jira edits are its own (another thread neither sees nor applies them). */
+function jiraTools(jira: NonNullable<ToolDeps["jira"]>, holder: string): NeutralTool[] {
+  const { reads, flow, edit } = jira;
+  return [
+    def("jira_search", "Run a JQL query; one row per card (key, status, assignee, parent, summary). max is 1-100, default 50; fields widens the columns.", { jql: STR, max: z.number().optional(), fields: z.array(STR).optional() }, ({ jql, max, fields }) =>
+      reads.search(jql, { ...(max === undefined ? {} : { max }), ...(fields === undefined ? {} : { fields }) }),
+    ),
+    def("jira_info", "One card's summary, status, assignee, reporter, parent, type, priority, labels and updated time.", { key: STR }, ({ key }) => reads.info(key)),
+    def("jira_show", "A card's description. view rendered (default) is markdown for reading. html is the raw description HTML jira_edit_queue works on, each element carrying a ptr attribute (its child-index pointer, such as /3/1; the attribute exists in this shown copy only). pointer narrows the html view to one element.", { key: STR, pointer: STR.optional(), view: z.enum(["rendered", "html"]).optional() }, ({ key, pointer, view }) => reads.show(key, pointer, view)),
+    def("jira_comments", "Every comment on a card, oldest first: author, time, id and the body as markdown.", { key: STR }, ({ key }) => reads.comments(key)),
+    def("jira_comment_add", "Post a new comment on a card, as markdown. It is written right away and visible to everyone on the card.", { key: STR, text: STR }, ({ key, text }) => reads.commentAdd(key, text)),
+    def("jira_flow", "List every status the card can reach and the transition ids of the route. The graph is sampled from other cards and cached; refresh re-samples it.", { key: STR, refresh: z.boolean().optional() }, ({ key, refresh }) => flow.flow(key, refresh)),
+    def("jira_move", "Move a card to a target status by walking the chain of transitions, one real transition per hop. A refused hop stops the walk; hops already done stay applied.", { key: STR, target: STR }, ({ key, target }) => flow.move(key, target)),
+    def("jira_edit_queue", "Stage ONE edit on a card's description; nothing is written until jira_edit_apply. Select with a CSS selector over the description HTML (see the html view of jira_show; e.g. h2, pre code.language-python, table tr:nth-child(2) td:nth-child(3)) or, when CSS cannot express it, a jq filter evaluated on each element as {tag, attrs, text} (jq). op: replace (html replaces the match), before/after (html becomes the previous/next sibling), append (html goes inside the match, after its last child), delete, text (text replaces the match's whole content; select the innermost element, e.g. li p). A match of several nodes needs all=true.", { key: STR, op: z.enum(OPS as unknown as [string, ...string[]]), selector: STR.optional(), jq: STR.optional(), html: STR.optional(), text: STR.optional(), all: z.boolean().optional() }, (a) =>
+      edit.queue({ key: a.key, op: a.op as (typeof OPS)[number], ...(a.selector === undefined ? {} : { selector: a.selector }), ...(a.jq === undefined ? {} : { jq: a.jq }), ...(a.html === undefined ? {} : { html: a.html }), ...(a.text === undefined ? {} : { text: a.text }), ...(a.all === undefined ? {} : { all: a.all }) }, holder),
+    ),
+    def("jira_edit_status", "Show this thread's staged edits, without a network call.", {}, () => edit.status(holder)),
+    def("jira_edit_drop", "Discard one staged edit by its #n from jira_edit_status, or all of them.", { n: z.number().optional(), all: z.boolean().optional() }, ({ n, all }) => edit.drop(n, all, holder)),
+    def("jira_edit_apply", "Re-fetch every staged card, dry-run the whole batch and write one edit per card only when every check passes (selector still matches, node unchanged since staging, result still round-trips as HTML). On drift nothing is written and a token is returned; pass it back as token to accept the card's current state.", { token: STR.optional() }, ({ token }) => edit.apply(token, holder)),
+  ];
+}

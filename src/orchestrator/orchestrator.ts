@@ -1,0 +1,1136 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { DeliveryReceipt, Interface } from "../interfaces/interface.ts";
+import type { Router } from "../router/router.ts";
+import type { Front, FrontAnswer } from "../front/front.ts";
+import type { DispatchVia } from "../router/recording.ts";
+import type { ThreadContext, ThreadHandle, ThreadHandler } from "../threads/thread-handler.ts";
+import { DeliveryJournals, EventJournal, JsonlFile, type EventRecord } from "../durable/journal.ts";
+import { buildDestinations, type Destination } from "./destinations.ts";
+import type { Event, EventInput, InterfaceRef } from "./event.ts";
+import { Pipeline, type Route, type Rule } from "./pipeline.ts";
+import { AsyncQueue } from "./queue.ts";
+import { ResourceBroker, type ResourceHandle, type ResourceSpec } from "./resources.ts";
+import { createUnspecified, markUnspecified, nullSink, readUnspecified, type Parked, type Sink } from "./sinks.ts";
+import { FALLBACK_AGENT, ORCHESTRATOR, ThreadRegistry, type ThreadCause, type ThreadSession } from "./threads.ts";
+
+/** What the user typed in a chat: the router may not park these in Unspecified (see #route). */
+const CHAT_MESSAGES: ReadonlySet<string> = new Set(["telegram.message", "webchat.message"]);
+
+export { ORCHESTRATOR };
+
+/** The thread an event came from or names (a batch: its first member that names one), other than self. */
+export function parentOf(event: Event, self?: string): string | undefined {
+  const named = event.threadId ?? (event.type === "batch" ? ((event.payload as { events?: Event[] } | undefined)?.events ?? []).find((e) => e.threadId !== undefined)?.threadId : undefined);
+  return named === undefined || named === self ? undefined : named;
+}
+
+/** The cause recorded when a thread opens for this event. */
+const causeOf = (event: Event): ThreadCause => {
+  const parent = parentOf(event);
+  return { eventId: event.id, type: event.type, source: event.source, ...(parent === undefined ? {} : { parent }) };
+};
+
+/** Source of events the orchestrator itself makes (debounce batches, merged thread inboxes); the pipeline does not see them again. */
+export const PIPELINE = "Pipeline";
+
+/** What a thread holds while it writes: a sent message or composing("stop") returns both. */
+const COMPOSING_KINDS = ["typing", "draft"] as const;
+
+export type OrchestratorOptions = {
+  router: Router;
+  /** The resource ledger, when the host shares it with other owners (e.g. Jira card locks); a new one otherwise. */
+  resources?: ResourceBroker;
+  /** Plugin interfaces as of now; read per event so hot reloads take effect immediately. */
+  interfaces: () => readonly Interface[];
+  /** Built-in interfaces (Console, TelegramDM); they shadow a plugin of the same name. */
+  builtinInterfaces?: readonly Interface[];
+  /** Runs the threads (AgentThread). Without it events routed to a thread are parked in Unspecified. */
+  threadHandler?: ThreadHandler;
+  /** Pipeline rules as of now (plugins, hot reloaded); read per event. Without any, every event passes. */
+  rules?: () => readonly Rule[];
+  unspecifiedFile: string;
+  /** Holds events/, deliveries/, threads/ and archive/; survives restarts. */
+  dataDir: string;
+  /** Clock for the weekly event journal rotation; Date.now by default. */
+  now?: () => number;
+  /** Called after a thread's journals are archived, e.g. to close its open user requests. */
+  onArchive?: (threadId: string) => void;
+  /**
+   * Agent definitions a new thread can run with. With them the router picks one (agent.choose) whenever a thread opens
+   * without a given agent; without them every thread gets the fallback agent and the router is not asked.
+   */
+  agents?: { list(): readonly { id: string; model: string; description: string }[]; readonly default: string; modelNote?(model: string): string | undefined };
+  /** The conversation archive (src/memory/transcript.ts): every event delivered to or raised by a thread, with its body. */
+  transcript?: {
+    record(threadId: string, direction: "in" | "out", event: Event): void;
+    /** The message ids an interface gave an out event once delivered, so a recall shows them. */
+    receipt?(threadId: string, eventId: string, messageIds: number[]): void;
+    /** Newest first; the router sees a thread's latest lines from it. */
+    search?(q: { threadId: string; limit: number }): { at: string; direction: "in" | "out"; type: string; text: string }[];
+  };
+  /** Each placement: which branch decided it (via) and where it went, for the route log (src/router/recording.ts). */
+  onRoute?: (record: { eventId: string; type: string; source: string; via: DispatchVia; destination: string; note?: string }) => void;
+  /**
+   * The main session (src/front/front.ts): a user message for a thread whose turn is running gets an immediate answer from it,
+   * and goes on to the worker turn unless that answer settled it. Without it the message only waits for the turn (steering).
+   */
+  front?: Front;
+  /** Debounced read: a user message starting a turn waits this long (ms) for follow-ups, which join the same turn. 0 or absent: no wait. */
+  chatSettleMs?: number;
+  /** A thread turn that threw (its events are settled and not retried): the host may bring the work back later, e.g. after a usage limit resets. request: the turn's events as one line. */
+  onTurnFailed?: (failure: { threadId: string; request: string; error: unknown }) => void;
+  log?: (message: string) => void;
+};
+
+/** User messages the main session answers while the thread's worker turn is busy. */
+const FRONT_EVENTS: readonly string[] = ["telegram.message", "webchat.message"];
+/** Cap on how long a turn waits for the user's follow-up messages (debounced read; options.chatSettleMs is the quiet gap). */
+const CHAT_SETTLE_MAX_MS = 6_000;
+/** A front slower than this is skipped: the message goes to the worker as if there were no front. */
+const FRONT_TIMEOUT_MS = 20_000;
+
+/** What a thread's running turn is doing, for the main session. */
+type Activity = { startedAt: number; request: string; tool?: { name: string; since: number }; progress?: string };
+
+const payloadOf = (event: Event): Record<string, unknown> => (typeof event.payload === "object" && event.payload !== null ? (event.payload as Record<string, unknown>) : {});
+const clip = (text: string, n: number) => { const flat = text.replace(/\s+/g, " ").trim(); return flat.length > n ? `${flat.slice(0, n)}…` : flat; };
+/** A turn's event as one line: a user message's text, otherwise its type. */
+const describeEvent = (event: Event): string => {
+  if (event.type === "batch") {
+    const events = payloadOf(event)["events"];
+    return Array.isArray(events) ? (events as Event[]).map(describeEvent).join(" / ") : "batch";
+  }
+  const text = payloadOf(event)["text"];
+  return typeof text === "string" && text.trim() !== "" ? `${event.type}: ${clip(text, 200)}` : event.type;
+};
+
+/** The pseudo-event the router sees when it picks a new thread's agent; payload.event is the event that opens the thread. */
+export const AGENT_CHOOSE = "agent.choose";
+
+/**
+ * Event loop: queue -> (pre-routed target, or router picks among threads / new thread / sinks) -> delivery.
+ * What a thread raises goes to its origin interface as a message event; the Orchestrator interface (origin of threads
+ * no interface started) asks the router which interface or thread gets it. A thread's ctx.emit re-enters the queue,
+ * and there is deliberately no hop limit (the loop is the agentic loop).
+ */
+export class Orchestrator {
+  readonly threads: ThreadRegistry;
+  /** Who holds which interface resource (typing, draft, ...); threads take them through ctx and return them by the end of a turn. */
+  readonly resources: ResourceBroker;
+  readonly #events: EventJournal;
+  readonly deliveries: DeliveryJournals;
+  readonly #dataDir: string;
+  readonly #onArchive: ((threadId: string) => void) | undefined;
+  readonly #unspecifiedFile: string;
+  readonly #agents: OrchestratorOptions["agents"];
+  readonly #transcript: OrchestratorOptions["transcript"];
+  readonly #onRoute: OrchestratorOptions["onRoute"];
+  /** Journal state of events replayed at startup, consumed when each is dispatched. */
+  readonly #replayed = new Map<string, { destination?: string; attempts: number }>();
+  /** Emitted events a thread awaits (ctx.emitDelivered): settled when the loop has dispatched them. */
+  readonly #outcomes = new Map<string, { resolve: (receipt?: DeliveryReceipt) => void; reject: (error: Error) => void }>();
+  /** What an interface's deliver() returned for an event (its message ids), handed to the awaiting emitDelivered. */
+  readonly #receipts = new Map<string, DeliveryReceipt>();
+  readonly #queue = new AsyncQueue<Event>();
+  readonly #router: Router;
+  readonly #interfaces: () => readonly Interface[];
+  readonly #builtinInterfaces: readonly Interface[];
+  readonly #threadHandler: ThreadHandler | undefined;
+  readonly #unspecified: Sink;
+  readonly #log: (message: string) => void;
+  readonly #onTurnFailed: OrchestratorOptions["onTurnFailed"];
+  readonly #pipeline: Pipeline;
+  /** Per thread: events waiting for the thread's current turn to end; they go to its next turn as one prompt. */
+  readonly #inboxes = new Map<string, { items: { event: Event; attempt: number }[] }>();
+  /** Threads whose turn waits for the user's follow-up messages (debounced read): a message there joins the turn, no front answer. */
+  readonly #settling = new Set<string>();
+  readonly #chatSettleMs: number;
+  readonly #drains = new Set<Promise<void>>();
+  /** Threads the user closed while a turn ran; their drain archives them when it finishes. */
+  readonly #closing = new Set<string>();
+  /** Event id -> thread id for events routed to a thread and not yet finished. */
+  readonly #threadOf = new Map<string, string>();
+  readonly #front: Front | undefined;
+  /** Per thread with a turn running: what it is doing (src/front). */
+  readonly #activity = new Map<string, Activity>();
+  /** Per thread with a turn running: how to interrupt it (the main session's stop). */
+  readonly #interrupts = new Map<string, () => void>();
+  #stopped = false;
+  #draining = false;
+  #dispatching: Promise<boolean> | undefined;
+  #pending = 0;
+  #idlers: (() => void)[] = [];
+  #loop: Promise<void> | undefined;
+  /** The interface the user last spoke through; persisted so a restart keeps it. Undefined until the user first speaks. */
+  #userInterface: string | undefined;
+
+  constructor(options: OrchestratorOptions) {
+    this.#chatSettleMs = options.chatSettleMs ?? 0;
+    this.#router = options.router;
+    this.#interfaces = options.interfaces;
+    this.#builtinInterfaces = options.builtinInterfaces ?? [];
+    this.#threadHandler = options.threadHandler;
+    this.#unspecified = createUnspecified(options.unspecifiedFile);
+    this.#unspecifiedFile = options.unspecifiedFile;
+    this.#log = options.log ?? ((message) => console.error(message));
+    this.#onTurnFailed = options.onTurnFailed;
+    this.resources = options.resources ?? new ResourceBroker({ log: this.#log });
+    this.#pipeline = new Pipeline({ rules: options.rules ?? (() => []), release: (key, events) => this.#release(key, events), log: this.#log });
+    this.#agents = options.agents;
+    this.#transcript = options.transcript;
+    this.#onRoute = options.onRoute;
+    this.#front = options.front;
+    this.threads =new ThreadRegistry(join(options.dataDir, "threads"), this.#log, options.agents?.default);
+    this.#dataDir = options.dataDir;
+    this.#userInterface = this.#readUserInterface();
+    this.#onArchive = options.onArchive;
+    this.deliveries = new DeliveryJournals(join(options.dataDir, "deliveries"), join(options.dataDir, "archive", "deliveries"), this.#log);
+    this.#events = new EventJournal({
+      dir: join(options.dataDir, "events"),
+      archiveDir: join(options.dataDir, "archive", "events"),
+      now: options.now ?? Date.now,
+      warn: this.#log,
+      doneIds: (destination) => this.deliveries.scan(destination).done,
+    });
+    const scans = new Map<string, ReturnType<DeliveryJournals["scan"]>>();
+    const weekIds = this.#events.pending.length > 0 ? this.#events.allIds() : new Set<string>();
+    for (const { event, destination } of this.#events.pending) {
+      let attempts = 0;
+      if (destination !== undefined) {
+        if (!scans.has(destination)) scans.set(destination, this.deliveries.scan(destination));
+        const state = scans.get(destination);
+        attempts = state?.attempts.get(event.id) ?? 0;
+        // A crash between a child's event record and its emitted record leaves the child only in the week file.
+        const children = new Set(state?.emitted.get(event.id) ?? []);
+        for (const id of weekIds) if (id.startsWith(`${event.id}.`)) children.add(id);
+        this.deliveries.adopt(destination, event.id, children);
+      }
+      this.#replayed.set(event.id, { ...(destination === undefined ? {} : { destination }), attempts });
+      this.#pending++;
+      this.#queue.push(event);
+    }
+  }
+
+  start(): void {
+    this.#loop ??= this.#run();
+  }
+
+  /**
+   * Stops taking events off the queue while submit keeps journaling them, so the next process replays what was never
+   * dispatched. Resolves once the event being dispatched and every running thread turn have ended.
+   */
+  async drain(): Promise<void> {
+    this.#draining = true;
+    this.#pipeline.stop();
+    for (;;) {
+      const busy = [...this.#drains, ...(this.#dispatching ? [this.#dispatching.catch(() => false)] : [])];
+      if (busy.length === 0) return;
+      await Promise.all(busy);
+      if (this.#drains.size === 0 && this.#dispatching === undefined) return;
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.#stopped = true;
+    this.#pipeline.stop();
+    // Running thread turns may still emit into the queue, so they end before it closes.
+    await Promise.all(this.#drains);
+    this.#queue.close();
+    await this.#loop;
+    await Promise.all(this.#drains);
+    this.resources.stop();
+  }
+
+  /**
+   * A debounce buffer is due: its events become one batch event, journaled in the same record that finishes them.
+   * Shape: type "batch", source "Pipeline", id "batch-<first member id>", payload { key, events: Event[] } in arrival order.
+   */
+  #release(key: string, events: Event[]): void {
+    if (this.#stopped || this.#draining) return;
+    const first = events[0];
+    if (!first) return;
+    const batch: Event = { id: `batch-${first.id}`, type: "batch", source: PIPELINE, payload: { key, events }, createdAt: new Date().toISOString() };
+    this.#events.append({ kind: "released", ids: events.map((e) => e.id), event: batch });
+    this.#pending++;
+    this.#queue.push(batch);
+  }
+
+  /** The Unspecified inbox: parked events nobody has handled yet, oldest first. */
+  inbox(): Parked[] {
+    return readUnspecified(this.#unspecifiedFile);
+  }
+
+  /**
+   * A human sends a parked event to an open thread or to a new one. The event is journaled again with its new destination
+   * (so a restart replays it to that thread until done), then leaves the inbox. A crash between the two repeats it in the inbox.
+   * Returns the thread id.
+   */
+  async sendParked(id: string, to: { threadId: string } | { newThread: true }): Promise<string> {
+    let parked = this.inbox().find((p) => p.event.id === id);
+    if (!parked) throw new Error(`no parked event ${id}`);
+    if ("threadId" in to && !this.threads.has(to.threadId)) throw new Error(`no open thread ${to.threadId}`);
+    const threadId = "threadId" in to ? to.threadId : (await this.openThread({ interface: ORCHESTRATOR }, parked.event)).id;
+    // The agent choice awaited the router: another send may have taken the event meanwhile.
+    parked = this.inbox().find((p) => p.event.id === id);
+    if (!parked) throw new Error(`no parked event ${id}`);
+    const destination = `thread:${threadId}`;
+    this.#events.append({ kind: "event", event: parked.event });
+    this.#events.append({ kind: "routed", id, destination });
+    markUnspecified(this.#unspecifiedFile, id, "send", destination);
+    this.#replayed.set(id, { destination, attempts: 0 });
+    this.#pending++;
+    this.#queue.push(parked.event);
+    return threadId;
+  }
+
+  /**
+   * Opens a thread whose agent is never empty: the router's pick for the opening event, otherwise the default. No one
+   * picks an agent by hand; it is always the router's choice (auto).
+   */
+  async openThread(origin: InterfaceRef, opening: Event | undefined, causeEvent: Event | undefined = opening) {
+    const cause = causeEvent === undefined ? undefined : causeOf(causeEvent);
+    const agents = this.#agents;
+    if (!agents) return this.threads.open(origin, undefined, cause);
+    const agent = opening ? await this.#chooseAgent(`${opening.id}.agent`, { default: agents.default, event: opening }, agents.default) : agents.default;
+    return this.threads.open(origin, { agent, auto: true }, cause);
+  }
+
+  /**
+   * Which thread led to this one, for the panel's thread tree: the parent recorded at open, else (threads opened before
+   * causes were recorded) the thread named by the first event it received, when that body is still in the active journal.
+   */
+  threadParents(): Map<string, string> {
+    const parents = new Map<string, string>();
+    const wanted = new Map<string, string>();
+    for (const t of this.threads.list()) {
+      if (t.cause !== undefined) {
+        if (t.cause.parent !== undefined) parents.set(t.id, t.cause.parent);
+        continue;
+      }
+      const first = this.threads.firstIn(t.id);
+      if (first !== undefined) wanted.set(first, t.id);
+    }
+    if (wanted.size === 0) return parents;
+    for (const r of this.#events.records()) {
+      const event = (r as { kind?: unknown; event?: Event }).kind === "event" ? (r as { event?: Event }).event : undefined;
+      const self = event === undefined ? undefined : wanted.get(event.id);
+      if (event === undefined || self === undefined) continue;
+      const parent = parentOf(event, self);
+      if (parent !== undefined) parents.set(self, parent);
+    }
+    return parents;
+  }
+
+  /**
+   * A session hands off asking for another kind of agent: the router picks the next session's agent from need (what the
+   * session asked for) and brief (its handoff document). Any failure keeps the current agent. Returns the agent id.
+   */
+  async reassignAgent(threadId: string, need: string, brief: string): Promise<string> {
+    const current = this.threads.agent(threadId);
+    if (current === undefined) throw new Error(`no open thread ${threadId}`);
+    if (!this.#agents) return current;
+    const agent = await this.#chooseAgent(`${threadId}.${Date.now()}.agent`, { default: current, current, need, brief }, current);
+    this.threads.setAgent(threadId, agent, true);
+    return agent;
+  }
+
+  /** The router picks among the agent definitions (agent.choose); one definition, an unknown answer or a failure gives fallback. */
+  async #chooseAgent(stateId: string, payload: Record<string, unknown>, fallback: string): Promise<string> {
+    const agents = this.#agents;
+    if (!agents) return fallback;
+    const list = agents.list();
+    if (list.length < 2) return fallback;
+    // Each criterion: the definition's own description, then what its model is good at.
+    const criteria = Object.fromEntries(
+      list.map((a) => {
+        const note = agents.modelNote?.(a.model);
+        return [a.id, `${a.description || "(설명 없음)"} [모델 ${a.model}${note === undefined ? "" : `: ${note}`}]`];
+      }),
+    );
+    const state: Event = { id: stateId, type: AGENT_CHOOSE, source: ORCHESTRATOR, payload, createdAt: new Date().toISOString() };
+    try {
+      const { choice } = await this.#router.choose({ state, criteria });
+      if (list.some((a) => a.id === choice)) return choice;
+      this.#log(`router chose unknown agent "${choice}" (${stateId}); using ${fallback}`);
+    } catch (error) {
+      this.#log(`agent choice failed (${stateId}): ${error instanceof Error ? error.message : String(error)}; using ${fallback}`);
+    }
+    return fallback;
+  }
+
+  /** A human discards a parked event: journaled as dropped, and it leaves the inbox. */
+  dropParked(id: string): void {
+    if (!this.inbox().some((p) => p.event.id === id)) throw new Error(`no parked event ${id}`);
+    this.#events.append({ kind: "dropped", id });
+    markUnspecified(this.#unspecifiedFile, id, "drop");
+  }
+
+  /** Where each of these events was routed (thread:<id>, sink:<name>, interface:<name>), from the active week file; an id not routed there is absent. */
+  destinations(ids: ReadonlySet<string>): Map<string, string> {
+    const found = new Map<string, string>();
+    if (ids.size === 0) return found;
+    for (const r of this.#events.records()) {
+      const record = r as { kind?: unknown; id?: unknown; destination?: unknown };
+      if (record.kind === "routed" && typeof record.id === "string" && typeof record.destination === "string" && ids.has(record.id)) found.set(record.id, record.destination);
+    }
+    return found;
+  }
+
+  /** The last n routed, dropped and released records of the active week file, oldest first. */
+  journalTail(n: number): (Partial<EventRecord> & { kind: "routed" | "dropped" | "released" })[] {
+    const kept = this.#events.records().filter((r): r is Partial<EventRecord> & { kind: "routed" | "dropped" | "released" } => r.kind === "routed" || r.kind === "dropped" || r.kind === "released");
+    return kept.slice(-n);
+  }
+
+  /**
+   * A thread's record for the panel, open or archived: its origin, latest session, and each journaled event with its body,
+   * oldest first. Bodies come from the active and archived week files; an id found in neither is left out.
+   */
+  threadLog(threadId: string): { open: boolean; origin: InterfaceRef; agent: string; auto?: true; session?: ThreadSession; cause?: ThreadCause; parent?: string; log: { direction: "in" | "out"; event: Event }[]; ui: { afterEventId?: string; message: unknown }[] } | undefined {
+    if (!/^[A-Za-z0-9_-]+$/.test(threadId)) return undefined;
+    const open = this.threads.has(threadId);
+    const file = join(this.#dataDir, ...(open ? ["threads"] : ["archive", "threads"]), `${threadId}.jsonl`);
+    if (!existsSync(file)) return undefined;
+    let origin: InterfaceRef = { interface: ORCHESTRATOR };
+    let agent: { agent: string; auto?: true } = { agent: this.#agents?.default ?? FALLBACK_AGENT };
+    let session: ThreadSession | undefined;
+    let cause: ThreadCause | undefined;
+    const refs: { eventId: string; direction: "in" | "out" }[] = [];
+    const ui: { afterEventId?: string; message: unknown }[] = [];
+    for (const r of new JsonlFile(file).read(() => {}) as Record<string, unknown>[]) {
+      if ((r["kind"] === "opened" || r["kind"] === "agent") && typeof r["agent"] === "string" && r["agent"] !== "") agent = { agent: r["agent"], ...(r["auto"] === true ? { auto: true as const } : {}) };
+      if (r["kind"] === "opened" && typeof r["cause"] === "object" && r["cause"] !== null) cause = r["cause"] as ThreadCause;
+      if (r["kind"] === "opened" && typeof r["origin"] === "object" && r["origin"] !== null) origin = r["origin"] as InterfaceRef;
+      else if (r["kind"] === "event" && typeof r["eventId"] === "string" && (r["direction"] === "in" || r["direction"] === "out")) refs.push({ eventId: r["eventId"], direction: r["direction"] });
+      else if (r["kind"] === "ui" && r["message"] !== undefined) ui.push({ ...(typeof r["afterEventId"] === "string" ? { afterEventId: r["afterEventId"] } : {}), message: r["message"] });
+      else if (r["kind"] === "session" && typeof r["backend"] === "string") session = r as unknown as ThreadSession;
+    }
+    const wanted = new Set(refs.map((r) => r.eventId));
+    const bodies = new Map<string, Event>();
+    for (const dir of [join(this.#dataDir, "archive", "events"), join(this.#dataDir, "events")]) {
+      if (!existsSync(dir)) continue;
+      for (const name of readdirSync(dir).filter((n) => n.endsWith(".jsonl")).sort()) {
+        for (const r of new JsonlFile(join(dir, name)).read(() => {}) as Partial<EventRecord>[]) {
+          const event = r.kind === "event" || r.kind === "released" ? r.event : undefined;
+          if (event !== undefined && wanted.has(event.id)) bodies.set(event.id, event);
+        }
+      }
+    }
+    const log = refs.flatMap((r) => {
+      const event = bodies.get(r.eventId);
+      return event ? [{ direction: r.direction, event }] : [];
+    });
+    const firstIn = log.find((l) => l.direction === "in")?.event;
+    const parent = cause !== undefined ? cause.parent : firstIn === undefined ? undefined : parentOf(firstIn, threadId);
+    return { open, origin, ...agent, ...(session === undefined ? {} : { session }), ...(cause === undefined ? {} : { cause }), ...(parent === undefined ? {} : { parent }), log, ui };
+  }
+
+  /**
+   * Ends an open thread on the user's say, as if its agent had called exit: archived now when idle, or once the
+   * running turn (and what queued behind it) finishes. Returns undefined when no open thread has that id.
+   */
+  closeThread(threadId: string): "archived" | "after-turn" | undefined {
+    if (!this.threads.has(threadId)) return undefined;
+    if (this.#inboxes.has(threadId)) {
+      this.#closing.add(threadId);
+      return "after-turn";
+    }
+    this.archive(`thread:${threadId}`);
+    return "archived";
+  }
+
+  /**
+   * Reopens an ended thread the user wrote into: it is open again under the same id with its history, and its next event
+   * resumes the session it ended in (the backend compacts it when it is long). False when no archived thread has that id.
+   */
+  reviveThread(threadId: string): boolean {
+    if (this.threads.has(threadId)) return true;
+    const revived = this.threads.revive(threadId, join(this.#dataDir, "archive", "threads"), this.#log);
+    if (revived) this.#log(`thread ${threadId} reopened`);
+    return revived;
+  }
+
+  /** Archived threads, most recently ended first, for the panel. */
+  endedThreads(n: number): { id: string; origin: InterfaceRef; agent?: string; parent?: string; endedAt: string }[] {
+    const dir = join(this.#dataDir, "archive", "threads");
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl"))
+      .map((name) => ({ id: name.slice(0, -".jsonl".length), endedAt: statSync(join(dir, name)).mtime.toISOString() }))
+      .sort((a, b) => b.endedAt.localeCompare(a.endedAt))
+      .slice(0, n)
+      .map((t) => {
+        const log = this.threadLog(t.id);
+        return { ...t, origin: log?.origin ?? { interface: ORCHESTRATOR }, ...(log ? { agent: log.agent } : {}), ...(log?.parent === undefined ? {} : { parent: log.parent }) };
+      });
+  }
+
+  submit(source: string, input: EventInput): Event {
+    return this.#enter(source, input, randomUUID());
+  }
+
+  #makeEvent(source: string, input: EventInput, id: string): Event {
+    return {
+      id,
+      type: input.type,
+      source,
+      payload: input.payload,
+      ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+      ...(input.target === undefined ? {} : { target: input.target }),
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  #settle(): void {
+    this.#pending--;
+    if (this.#pending === 0) for (const resolve of this.#idlers.splice(0)) resolve();
+  }
+
+  /** Plugins first, then built-ins, so a plugin cannot take over a built-in's name. */
+  #interfaceMap(): Map<string, Interface> {
+    const map = new Map<string, Interface>();
+    for (const iface of [...this.#interfaces(), ...this.#builtinInterfaces]) map.set(iface.name, iface);
+    return map;
+  }
+
+  async #choose(event: Event, forMessage: boolean, note: (text: string) => void = () => {}): Promise<Destination | undefined> {
+    const { byLabel, criteria } = buildDestinations({
+      sinks: [this.#unspecified, nullSink],
+      threads: this.threads.list(),
+      ...(forMessage ? { interfaces: [...this.#interfaceMap().values()] } : {}),
+      describeThread: (thread) => this.#threadContext(thread.id),
+    });
+    try {
+      const { choice } = await this.#router.choose({ state: event, criteria });
+      const destination = byLabel.get(choice);
+      if (!destination) {
+        this.#log(`router chose unknown destination "${choice}" for event ${event.id}`);
+        note(`unknown choice "${choice}"`);
+      }
+      return destination;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.#log(`router failed for event ${event.id}: ${message}`);
+      note(`router failed: ${message.slice(0, 300)}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * What the router needs to tell one thread of the same chat from another: when it last moved, whether a turn is running or
+   * queued, and its latest conversation lines. Without it the router saw only id, start time and origin, and guessed.
+   */
+  #threadContext(threadId: string): string | undefined {
+    const parts: string[] = [];
+    const last = this.threads.lastActivity(threadId);
+    if (last !== undefined) parts.push(`마지막 활동 ${last}`);
+    if (this.busyThreads().has(threadId)) parts.push("지금 턴을 처리 중이거나 이벤트가 대기 중");
+    try {
+      const recent = (this.#transcript?.search?.({ threadId, limit: 12 }) ?? [])
+        .filter((e) => e.text.trim() !== "" && e.type !== "reaction" && e.type !== "pin")
+        .slice(0, 4)
+        .reverse()
+        .map((e) => `  ${e.direction === "in" ? "←" : "→"} [${e.type}] ${e.text.replace(/\s+/g, " ").slice(0, 160)}`);
+      if (recent.length > 0) parts.push(`최근 대화(오래된 것부터):\n${recent.join("\n")}`);
+    } catch (error) {
+      this.#log(`thread context ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return parts.length > 0 ? parts.join("; ") : undefined;
+  }
+
+  /** The route log is a convenience: a failing callback is logged, never fails the dispatch. */
+  #traceRoute(event: Event, via: DispatchVia, destination: string, note: string | undefined): void {
+    try {
+      this.#onRoute?.({ eventId: event.id, type: event.type, source: event.source, via, destination, ...(note === undefined ? {} : { note }) });
+    } catch (error) {
+      this.#log(`route trace ${event.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  #interfaceDestination(name: string, address: unknown): Destination | undefined {
+    const iface = this.#interfaceMap().get(name);
+    if (!iface) return undefined;
+    const resolved = address ?? iface.defaultAddress;
+    return { kind: "interface", iface, ...(resolved === undefined ? {} : { address: resolved }) };
+  }
+
+  /** The interface that submitted or emitted the event starts the thread's origin; any other source (an observer) leaves it with the Orchestrator. */
+  #originOf(event: Event): InterfaceRef {
+    const iface = this.#interfaceMap().get(event.source);
+    if (!iface) return { interface: ORCHESTRATOR };
+    const address = iface.addressOf?.(event);
+    return { interface: iface.name, ...(address === undefined ? {} : { address }) };
+  }
+
+  #readUserInterface(): string | undefined {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(join(this.#dataDir, "user-interface.json"), "utf8"));
+      const name = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>)["interface"] : undefined;
+      return typeof name === "string" ? name : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** An event an interface (not the Orchestrator) submitted is the user speaking there; their later unaddressed messages go back there. */
+  #noteUserInterface(event: Event): void {
+    if (event.source === ORCHESTRATOR || event.source === this.#userInterface) return;
+    if (!this.#interfaceMap().has(event.source)) return;
+    this.#userInterface = event.source;
+    const file = join(this.#dataDir, "user-interface.json");
+    try {
+      writeFileSync(`${file}.tmp`, JSON.stringify({ interface: event.source }));
+      renameSync(`${file}.tmp`, file);
+    } catch (error) {
+      this.#log(`user interface: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  #enter(source: string, input: EventInput, id: string): Event {
+    const event = this.#makeEvent(source, input, id);
+    this.#events.append({ kind: "event", event });
+    this.#pending++;
+    this.#queue.push(event);
+    return event;
+  }
+
+  /** Resolves when every submitted event, including ones threads emitted meanwhile, has been handled. */
+  idle(): Promise<void> {
+    if (this.#pending === 0) return Promise.resolve();
+    return new Promise((resolve) => this.#idlers.push(resolve));
+  }
+
+  /** Threads with an event queued or a turn running. */
+  busyThreads(): Set<string> {
+    return new Set([...this.#inboxes.keys(), ...this.#threadOf.values()]);
+  }
+
+  async #run(): Promise<void> {
+    for await (const event of this.#queue) {
+      // Draining: the event stays journaled, unsettled, for the next process to replay.
+      if (this.#draining) continue;
+      // A thread delivery settles when its turn ends, not when the loop moves on.
+      let deferred = false;
+      const outcome = this.#outcomes.get(event.id);
+      this.#outcomes.delete(event.id);
+      try {
+        const dispatching = this.#dispatch(event);
+        this.#dispatching = dispatching;
+        deferred = await dispatching;
+        outcome?.resolve(this.#receipts.get(event.id));
+      } catch (error) {
+        this.#log(`event ${event.id} (${event.type}) failed: ${error instanceof Error ? error.stack : String(error)}`);
+        outcome?.reject(error instanceof Error ? error : new Error(String(error)));
+      } finally {
+        this.#dispatching = undefined;
+        this.#receipts.delete(event.id);
+        if (!deferred) {
+          this.#threadOf.delete(event.id);
+          this.#settle();
+        }
+      }
+    }
+  }
+
+  /** Resolves true when the event went to a thread inbox, whose turn settles it. */
+  async #dispatch(event: Event): Promise<boolean> {
+    const replay = this.#replayed.get(event.id);
+    this.#replayed.delete(event.id);
+    this.#noteUserInterface(event);
+    // Rules come before the router. An event already routed before a restart, and the orchestrator's own batches, skip them.
+    let ruled: Route | undefined;
+    if (replay?.destination === undefined && event.source !== PIPELINE) {
+      const verdict = this.#pipeline.accept(event);
+      if (verdict === "drop") {
+        this.#events.append({ kind: "dropped", id: event.id });
+        this.#traceRoute(event, "rule", "dropped", undefined);
+        return false;
+      }
+      if (verdict === "held") {
+        this.#traceRoute(event, "rule", "held", "debounce buffer; released later as a batch");
+        return false;
+      }
+      if (typeof verdict === "object") ruled = verdict.route;
+    }
+    if (ruled !== undefined && "notice" in ruled) {
+      this.#traceRoute(event, "notice", `sink:${nullSink.name}`, undefined);
+      await this.#notice(event, ruled);
+      return false;
+    }
+    let destination: Destination | undefined;
+    let via: DispatchVia;
+    let note: string | undefined;
+    if (replay?.destination !== undefined) {
+      via = "replay";
+      destination = this.#decode(replay.destination, event);
+      if (!destination) {
+        this.#log(`recorded destination "${replay.destination}" for event ${event.id} is gone`);
+        note = `recorded destination ${replay.destination} is gone`;
+      }
+    } else if (ruled !== undefined && "newThread" in ruled) {
+      via = "rule";
+      destination = { kind: "new-thread", origin: ruled.newThread };
+    } else if (ruled !== undefined && "thread" in ruled && this.threads.has(ruled.thread)) {
+      via = "rule";
+      destination = { kind: "thread", threadId: ruled.thread };
+    } else if (event.target !== undefined && event.target.interface !== ORCHESTRATOR) {
+      via = "target";
+      destination = this.#interfaceDestination(event.target.interface, event.target.address);
+      if (!destination) {
+        this.#log(`event ${event.id} targets unknown interface "${event.target.interface}"`);
+        note = `unknown interface ${event.target.interface}`;
+      }
+    } else if (
+      event.target?.interface === ORCHESTRATOR &&
+      event.source === this.#threadHandler?.name &&
+      this.#userInterface !== undefined &&
+      (destination = this.#interfaceDestination(this.#userInterface, undefined)) !== undefined
+    ) {
+      // A thread no interface started (drive, rss, schedule) speaks to the user where they last spoke. The router used to pick
+      // the interface here: ~6s on the serial loop per send, and now and then it dropped what the worker meant to send.
+      via = "rule";
+      note = "user's last interface";
+    } else if (event.threadId !== undefined && event.source !== this.#threadHandler?.name && this.threads.has(event.threadId)) {
+      // An external source (scheduler, an answered request) that names an open thread reaches it without asking the router.
+      via = "threadId";
+      destination = { kind: "thread", threadId: event.threadId };
+    } else {
+      // A message for the Orchestrator interface is placed among the interfaces; any other event among threads and sinks.
+      via = "router";
+      if (ruled !== undefined && "thread" in ruled) note = `rule named closed thread ${ruled.thread}`;
+      else if (event.threadId !== undefined && event.source !== this.#threadHandler?.name) note = `named thread ${event.threadId} is not open`;
+      destination = await this.#choose(event, event.target !== undefined, (text) => { note = note === undefined ? text : `${note}; ${text}`; });
+      // The user's own chat message is never parked: parked, it vanished unanswered (the inbox held days-old messages). A new
+      // thread answers it and can recall the context the router could not pin down.
+      if (CHAT_MESSAGES.has(event.type) && (destination === undefined || (destination.kind === "sink" && destination.sink === this.#unspecified))) {
+        destination = { kind: "new-thread" };
+        note = note === undefined ? "user message not parked" : `${note}; user message not parked`;
+      }
+    }
+    // An event nobody can place goes to a human, never silently away.
+    destination ??= { kind: "sink", sink: this.#unspecified };
+    // A new thread is opened before the record, so the recorded destination names a concrete thread.
+    if (destination.kind === "new-thread") {
+      destination = { kind: "thread", threadId: (await this.openThread(destination.origin ?? this.#originOf(event), event)).id };
+      note = note === undefined ? "new thread" : `${note}; new thread`;
+    }
+    if (replay?.destination === undefined) {
+      this.#events.append({ kind: "routed", id: event.id, destination: this.#encode(destination) });
+    }
+    this.#traceRoute(event, via, this.#encode(destination), note);
+    return this.#deliver(destination, event, (replay?.attempts ?? 0) + 1);
+  }
+
+  /**
+   * A rule's notice: the event itself goes to the Null sink (journaled done, so a restart does not repeat it) and a new thread
+   * with the notice's origin gets the text as its own outgoing message. No agent turn runs; a reply in that thread starts one.
+   */
+  async #notice(event: Event, route: { notice: string; origin: InterfaceRef }): Promise<void> {
+    const label = `sink:${nullSink.name}`;
+    this.#events.append({ kind: "routed", id: event.id, destination: label });
+    await this.#journaled(label, event, 1, () => nullSink.receive(event));
+    const thread = await this.openThread(route.origin, undefined, event);
+    const id = `${event.id}.notice`;
+    const notice = this.#enter(this.#threadHandler?.name ?? ORCHESTRATOR, { type: "message", threadId: thread.id, target: route.origin, payload: { text: route.notice } }, id);
+    this.threads.recordEvent(thread.id, id, "out");
+    this.#transcribe(thread.id, "out", notice);
+  }
+
+  /** The archive is a convenience: a failure to write it is logged, never fails the delivery. */
+  #transcribe(threadId: string, direction: "in" | "out", event: Event): void {
+    try {
+      this.#transcript?.record(threadId, direction, event);
+    } catch (error) {
+      this.#log(`transcript ${threadId} ${event.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  #encode(destination: Destination): string {
+    switch (destination.kind) {
+      case "interface": return `interface:${destination.iface.name}`;
+      case "sink": return `sink:${destination.sink.name}`;
+      case "thread": return `thread:${destination.threadId}`;
+      case "new-thread": throw new Error("new-thread is resolved before it is recorded");
+    }
+  }
+
+  #decode(recorded: string, event: Event): Destination | undefined {
+    if (recorded.startsWith("interface:")) {
+      const name = recorded.slice("interface:".length);
+      return this.#interfaceDestination(name, event.target?.interface === name ? event.target.address : undefined);
+    }
+    if (recorded.startsWith("sink:")) {
+      const name = recorded.slice("sink:".length);
+      const sink = [this.#unspecified, nullSink].find((s) => s.name === name);
+      return sink ? { kind: "sink", sink } : undefined;
+    }
+    const threadId = recorded.slice("thread:".length);
+    return recorded.startsWith("thread:") && this.threads.has(threadId) ? { kind: "thread", threadId } : undefined;
+  }
+
+  async #deliver(destination: Destination, event: Event, attempt: number): Promise<boolean> {
+    const label = this.#encode(destination);
+    switch (destination.kind) {
+      case "interface": {
+        const { iface, address } = destination;
+        // The Orchestrator interface's pick replaces the target, so the interface sees itself as the recipient.
+        const delivered: Event = { ...event, target: { interface: iface.name, ...(address === undefined ? {} : { address }) } };
+        try {
+          await this.#journaled(label, delivered, attempt, async () => {
+            const receipt = await iface.deliver(delivered, { attempt, ...(address === undefined ? {} : { address }) });
+            if (receipt === undefined || receipt === null) return;
+            this.#receipts.set(event.id, receipt);
+            if (event.threadId !== undefined && receipt.messageIds !== undefined && receipt.messageIds.length > 0) {
+              try {
+                this.#transcript?.receipt?.(event.threadId, event.id, receipt.messageIds);
+              } catch (error) {
+                this.#log(`transcript receipt ${event.id}: ${error instanceof Error ? error.message : String(error)}`);
+              }
+            }
+          });
+        } finally {
+          // A thread's sent message (anything but a reaction) ends its composing state there: its typing and draft are returned.
+          // The main session's answer is not the worker's: the worker keeps its typing and draft.
+          if (event.threadId !== undefined && event.type !== "reaction" && event.type !== "pin" && payloadOf(event)["front"] !== true) {
+            for (const kind of COMPOSING_KINDS) this.#resourceHandle({ interface: iface.name, ...(address === undefined ? {} : { address }) }, event.threadId, kind)?.release();
+          }
+        }
+        return false;
+      }
+      case "sink":
+        await this.#journaled(label, event, attempt, () => destination.sink.receive(event));
+        return false;
+      case "thread": {
+        const { threadId } = destination;
+        this.threads.recordEvent(threadId, event.id, "in");
+        this.#threadOf.set(event.id, threadId);
+        const delivered: Event = { ...event, threadId };
+        this.#transcribe(threadId, "in", delivered);
+        if (!this.#threadHandler) {
+          this.#log(`no thread handler: event ${event.id} for thread ${threadId} parked in Unspecified`);
+          await this.#journaled(label, delivered, attempt, () => this.#unspecified.receive(delivered));
+          return false;
+        }
+        // Main/worker split: a user message for a thread whose turn runs gets the main session's immediate answer first.
+        const text = payloadOf(delivered)["text"];
+        // A thread still settling (its turn waits for the user's follow-up messages) takes the message into the same turn instead.
+        if (this.#front && this.#inboxes.has(threadId) && !this.#settling.has(threadId) && FRONT_EVENTS.includes(delivered.type) && typeof text === "string" && text.trim() !== "") {
+          const fronted = this.#fronted(threadId, label, delivered, attempt, text).finally(() => this.#drains.delete(fronted));
+          this.#drains.add(fronted);
+          return true;
+        }
+        this.#enqueueForThread(threadId, label, delivered, attempt);
+        return true;
+      }
+      case "new-thread":
+        throw new Error("new-thread is resolved before delivery");
+    }
+  }
+
+  /**
+   * holder's handle on a resource of the interface at address. An interface without resources.typing but with the legacy
+   * composing() gets a shared typing resource that calls it on the first take and the last return.
+   */
+  #resourceHandle(ref: InterfaceRef, holder: string, kind: string): ResourceHandle | undefined {
+    if (ref.interface === ORCHESTRATOR) return undefined;
+    const iface = this.#interfaceMap().get(ref.interface);
+    if (!iface) return undefined;
+    let spec: ResourceSpec | undefined = iface.resources?.[kind];
+    if (spec === undefined && kind === "typing" && iface.composing) {
+      const composing = iface.composing.bind(iface);
+      spec = { policy: "shared", render: (address, holdings) => composing(holdings.length > 0 ? "start" : "stop", address) };
+    }
+    return spec === undefined ? undefined : this.resources.handle(ResourceBroker.key(iface.name, ref.address, kind), spec, ref.address, holder);
+  }
+
+  /** Ephemeral and direct: not an event, never journaled or retried. Stop also takes down the thread's draft. */
+  #composing(origin: InterfaceRef, threadId: string, state: "start" | "stop"): void {
+    if (state === "start") {
+      this.#resourceHandle(origin, threadId, "typing")?.use();
+      return;
+    }
+    for (const kind of COMPOSING_KINDS) this.#resourceHandle(origin, threadId, kind)?.release();
+  }
+
+  /**
+   * The main session's turn on a user message that came in while the thread's worker turn runs: its reply and reaction go out
+   * at once; the message then goes to the worker's inbox (steered into the running turn, or the next) carrying payload.front,
+   * unless the answer settled it. A failing or slow front forwards the message untouched.
+   */
+  async #fronted(threadId: string, label: string, event: Event, attempt: number, text: string): Promise<void> {
+    let answer: FrontAnswer | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const front = this.#front;
+      if (front) {
+        answer = await Promise.race([
+          front({ threadId, message: text, status: this.#statusLine(threadId), recent: this.#recentLines(threadId, 10) }),
+          new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), FRONT_TIMEOUT_MS); }),
+        ]);
+        if (answer === undefined) this.#log(`front for ${event.id} timed out; forwarded`);
+      }
+    } catch (error) {
+      this.#log(`front for ${event.id} failed; forwarded: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      clearTimeout(timer);
+    }
+    const origin = this.threads.origin(threadId) ?? { interface: ORCHESTRATOR };
+    const messageId = payloadOf(event)["messageId"];
+    const say = (suffix: string, input: EventInput) => {
+      const id = `${event.id}.${suffix}`;
+      const out = this.#enter(this.#threadHandler?.name ?? ORCHESTRATOR, input, id);
+      this.threads.recordEvent(threadId, id, "out");
+      this.#transcribe(threadId, "out", out);
+    };
+    try {
+      if (answer !== undefined && answer.react !== "" && typeof messageId === "number") {
+        say("front-react", { type: "reaction", threadId, target: origin, payload: { messageId, emoji: answer.react, front: true } });
+      }
+      if (answer !== undefined && answer.reply !== "") {
+        say("front", { type: "message", threadId, target: origin, payload: { text: answer.reply, ...(typeof messageId === "number" ? { replyTo: messageId } : {}), front: true } });
+      }
+    } catch (error) {
+      this.#log(`front reply for ${event.id} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // Stop: interrupt the worker first, so the message cannot be steered into the turn being cut; it then starts the next turn.
+    const interrupt = answer?.stop === true ? this.#interrupts.get(threadId) : undefined;
+    if (interrupt) {
+      this.#interrupts.delete(threadId);
+      try {
+        interrupt();
+      } catch (error) {
+        this.#log(`interrupt of ${threadId} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    this.#traceRoute(event, "front", `thread:${threadId}`, answer === undefined ? "front skipped" : interrupt ? "front stopped the worker; forwarded" : answer.forward ? "front answered; forwarded to worker" : "front settled it");
+    if (answer === undefined || answer.forward) {
+      const said = answer !== undefined && (answer.reply !== "" || answer.react !== "" || interrupt !== undefined);
+      const forwarded: Event = said ? { ...event, payload: { ...payloadOf(event), front: { ...(answer?.reply ? { reply: answer.reply } : {}), ...(answer?.react ? { react: answer.react } : {}), ...(interrupt ? { stopped: true } : {}) } } } : event;
+      this.#enqueueForThread(threadId, label, forwarded, attempt);
+      return;
+    }
+    // Settled by the main session: done for the thread's journal, never a worker turn.
+    this.deliveries.attempt(label, event.id);
+    this.deliveries.done(label, event.id);
+    this.#threadOf.delete(event.id);
+    this.#settle();
+  }
+
+  /** The worker turn's status as the main session reads it. */
+  #statusLine(threadId: string): string {
+    const activity = this.#activity.get(threadId);
+    if (!activity) return "워커 턴이 막 끝났거나 시작 전이다.";
+    const now = Date.now();
+    const secs = (from: number) => `${Math.round((now - from) / 1000)}초`;
+    const parts = [`워커 턴 진행 ${secs(activity.startedAt)}째`, `처리 중인 요청: ${activity.request}`];
+    parts.push(activity.tool ? `지금 실행 중인 도구: ${activity.tool.name} (${secs(activity.tool.since)}째)` : "지금 모델이 생각하는 중(도구 실행 없음)");
+    if (activity.progress) parts.push(`마지막 진행 표시:\n${activity.progress}`);
+    return parts.join("\n");
+  }
+
+  #recentLines(threadId: string, n: number): string {
+    try {
+      return (this.#transcript?.search?.({ threadId, limit: n + 6 }) ?? [])
+        .filter((e) => e.text.trim() !== "" && e.type !== "pin")
+        .slice(0, n)
+        .reverse()
+        .map((e) => `${e.direction === "in" ? "←" : "→"} [${e.type}] ${clip(e.text, 300)}`)
+        .join("\n");
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * The thread's events go through its inbox: the first starts a turn at once, those arriving while the turn runs wait and
+   * the next turn takes them all as one event. Turns of different threads (and routing) run concurrently.
+   */
+  #enqueueForThread(threadId: string, label: string, event: Event, attempt: number): void {
+    const existing = this.#inboxes.get(threadId);
+    if (existing) {
+      existing.items.push({ event, attempt });
+      return;
+    }
+    const box = { items: [{ event, attempt }] };
+    this.#inboxes.set(threadId, box);
+    const drain = this.#drain(threadId, label, box).finally(() => this.#drains.delete(drain));
+    this.#drains.add(drain);
+  }
+
+  async #drain(threadId: string, label: string, box: { items: { event: Event; attempt: number }[] }): Promise<void> {
+    let ended = false;
+    try {
+      // Debounced read: a user message starting a turn waits CHAT_SETTLE_MS for the next one (people send a thought in several
+      // messages), longer while more keep coming, up to CHAT_SETTLE_MAX_MS; they all become one turn instead of a turn and a steer.
+      const head = box.items[0];
+      const CHAT_SETTLE_MS = this.#chatSettleMs;
+      if (CHAT_SETTLE_MS > 0 && head !== undefined && head.attempt === 0 && FRONT_EVENTS.includes(head.event.type)) {
+        this.#settling.add(threadId);
+        try {
+          const started = Date.now();
+          let seen = 0;
+          while (box.items.length > seen && Date.now() - started < CHAT_SETTLE_MAX_MS) {
+            seen = box.items.length;
+            await new Promise((resolve) => setTimeout(resolve, CHAT_SETTLE_MS));
+          }
+        } finally {
+          this.#settling.delete(threadId);
+        }
+      }
+      while (box.items.length > 0) {
+        const items = box.items.splice(0);
+        const first = items[0]?.event;
+        // Events steered into the running turn (taken from the inbox mid-turn): they end with it.
+        const steered: { event: Event; attempt: number }[] = [];
+        this.#activity.set(threadId, { startedAt: Date.now(), request: items.map((i) => describeEvent(i.event)).join(" / ") });
+        try {
+          if (await this.#turn(threadId, label, items, box, steered)) ended = true;
+        } catch (error) {
+          this.#log(`event ${first?.id} (${first?.type}) failed: ${error instanceof Error ? error.stack : String(error)}`);
+          try {
+            this.#onTurnFailed?.({ threadId, request: items.map((i) => describeEvent(i.event)).join(" / "), error });
+          } catch (hookError) {
+            this.#log(`onTurnFailed for ${threadId} failed: ${hookError instanceof Error ? hookError.message : String(hookError)}`);
+          }
+        } finally {
+          // Ownership ends with the turn: whatever the thread still holds (typing, a draft, ...) is returned.
+          this.resources.releaseAll(threadId);
+          this.#activity.delete(threadId);
+          this.#interrupts.delete(threadId);
+          for (const item of steered) this.deliveries.done(label, item.event.id);
+          for (const item of [...items, ...steered]) this.#threadOf.delete(item.event.id);
+          for (let i = 0; i < items.length + steered.length; i++) this.#settle();
+        }
+      }
+    } finally {
+      this.#inboxes.delete(threadId);
+    }
+    if (this.#closing.delete(threadId)) ended = true;
+    if (ended) {
+      try {
+        this.archive(label);
+      } catch (error) {
+        this.#log(`archive ${label} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  /** One turn: a single event as it is, several as one "batch" event (id of the first, payload { events }). Returns whether the agent ended the thread. */
+  async #turn(threadId: string, label: string, items: { event: Event; attempt: number }[], box: { items: { event: Event; attempt: number }[] }, steered: { event: Event; attempt: number }[]): Promise<boolean> {
+    const handler = this.#threadHandler;
+    const first = items[0]?.event;
+    if (!handler || !first) return false;
+    const event: Event = items.length === 1 ? first : { id: first.id, type: "batch", source: PIPELINE, payload: { events: items.map((i) => i.event) }, threadId, createdAt: first.createdAt };
+    const origin = this.threads.origin(threadId) ?? { interface: ORCHESTRATOR };
+    let endThread = false;
+    const thread: ThreadHandle = {
+      origin,
+      agent: () => this.threads.agent(threadId) ?? this.#agents?.default ?? FALLBACK_AGENT,
+      session: () => this.threads.session(threadId),
+      recordSession: (session) => this.threads.recordSession(threadId, session),
+      recordUi: (message, afterEventId) => this.threads.recordUi(threadId, message, afterEventId),
+      reassignAgent: (need, brief) => this.reassignAgent(threadId, need, brief),
+    };
+    await this.#journaled(label, event, Math.max(...items.map((i) => i.attempt)), (emit) => {
+      const ctx: ThreadContext = {
+        emit,
+        emitDelivered: (input) => {
+          const id = emit(input);
+          // A re-emitted child (redelivery after a crash) went out in the earlier run.
+          if (id === undefined) return Promise.resolve(undefined);
+          return new Promise<DeliveryReceipt | undefined>((resolve, reject) => this.#outcomes.set(id, { resolve, reject }));
+        },
+        attempt: Math.max(...items.map((i) => i.attempt)),
+        thread,
+        composing: (state) => this.#composing(origin, threadId, state),
+        resource: (kind) => this.#resourceHandle(origin, threadId, kind),
+        endThread: () => { endThread = true; },
+        // Steering: events waiting in the inbox that accept() takes join the running turn instead of waiting for the next one.
+        takeSteers: (accept) => {
+          const taken: Event[] = [];
+          for (let i = 0; i < box.items.length; ) {
+            const item = box.items[i];
+            if (item === undefined || !accept(item.event)) { i++; continue; }
+            box.items.splice(i, 1);
+            this.deliveries.attempt(label, item.event.id);
+            steered.push(item);
+            taken.push(item.event);
+          }
+          const activity = this.#activity.get(threadId);
+          if (activity && taken.length > 0) activity.request = `${activity.request} / ${taken.map(describeEvent).join(" / ")}`;
+          return taken;
+        },
+        activity: (update) => {
+          const activity = this.#activity.get(threadId);
+          if (!activity) return;
+          if (update.tool === null) delete activity.tool;
+          else if (update.tool !== undefined) activity.tool = { name: update.tool.replace(/^mcp__.+?__/, ""), since: Date.now() };
+          if (update.progress === "") delete activity.progress;
+          else if (update.progress !== undefined) activity.progress = update.progress.slice(0, 400);
+        },
+        interruptible: (interrupt) => {
+          if (interrupt) this.#interrupts.set(threadId, interrupt);
+          else this.#interrupts.delete(threadId);
+        },
+      };
+      return handler.receive(event, ctx);
+    }, items.map((i) => i.event.id));
+    return endThread;
+  }
+
+  /** ids: every event this delivery covers (a merged turn covers several), each getting its attempt and done record. */
+  async #journaled(destination: string, event: Event, attempt: number, body: (emit: (input: EventInput) => string | undefined) => void | Promise<void>, ids: string[] = [event.id]): Promise<void> {
+    // Deterministic child ids make a redelivered receive re-emit the same ids, which this destination's journal recognises.
+    let emitted = 0;
+    const emit = (input: EventInput): string | undefined => {
+      const id = `${event.id}.${emitted++}`;
+      if (this.deliveries.hasEmitted(destination, event.id, id)) {
+        this.#log(`dropping re-emitted event ${id} (already emitted)`);
+        return undefined;
+      }
+      // Event record first: a crash between the two writes must not lose the child (startup treats it as emitted).
+      const child = this.#enter(this.#sourceName(destination), input, id);
+      this.deliveries.recordEmitted(destination, event.id, id);
+      if (event.threadId !== undefined) {
+        this.threads.recordEvent(event.threadId, id, "out");
+        this.#transcribe(event.threadId, "out", child);
+      }
+      return id;
+    };
+    for (const id of ids) this.deliveries.attempt(destination, id);
+    try {
+      await body(emit);
+    } finally {
+      // A throwing receive is not retried: it counts as done and the error reaches the loop's log.
+      for (const id of ids) this.deliveries.done(destination, id);
+    }
+  }
+
+  /** Name an emitted event carries as its source: the thread handler's, since only it emits. */
+  #sourceName(destination: string): string {
+    return destination.startsWith("thread:") && this.#threadHandler ? this.#threadHandler.name : destination;
+  }
+
+  /**
+   * Moves a finished destination's journals (deliveries/<destination>.jsonl and, for a thread, threads/<id>.jsonl)
+   * under archive/. Only a thread's exit calls this: when an interface ends is undecided.
+   */
+  archive(destination: string): void {
+    const isThread = destination.startsWith("thread:");
+    if (!isThread && !destination.startsWith("interface:") && !destination.startsWith("sink:")) {
+      throw new Error(`cannot archive "${destination}": not an interface:, sink: or thread: destination`);
+    }
+    const open = this.#events.unfinished().filter((entry) => entry.destination === destination);
+    if (open.length > 0) {
+      throw new Error(`cannot archive ${destination}: ${open.length} event(s) not done (${open.map((entry) => entry.event.id).join(", ")})`);
+    }
+    this.deliveries.archive(destination);
+    if (isThread) {
+      const threadId = destination.slice("thread:".length);
+      this.threads.archive(threadId, join(this.#dataDir, "archive", "threads"));
+      this.#onArchive?.(threadId);
+    }
+  }
+}

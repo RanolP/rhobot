@@ -1,0 +1,303 @@
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { every, getJson, navigate, post, refresh, route } from "./api.ts";
+import { type Composer, enhanceComposer } from "./composer.ts";
+
+type Req = { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] };
+type View = { id: string; title: string; open: boolean; header: string; log: string; requests: Req[]; kind?: "dispatch" };
+
+// Kept outside the views, so a thread's unsent text, pasted images and sending bubbles wait for it while another is shown.
+const drafts = new Map<string, string>();
+const trays = new Map<string, string[]>();
+/** Optimistic sends: a bubble shows at once and stays until the journal shows the message (counted by text against how many it had when sent); a failed one keeps its text. */
+type Out = { text: string; thread: string; seen: number; state: "sending" | "sent" | "failed"; el: HTMLElement };
+const outbox: Out[] = [];
+let sendChain = Promise.resolve();
+/** The last view each thread showed, and the last one on screen: a switched-to thread paints from them at once instead of passing through an empty "New chat" until its first fetch. */
+const views = new Map<string, View>();
+let shown: View | undefined;
+
+function bubble(text: string, images: string[]): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "msg in pending";
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = "sending...";
+  const body = document.createElement("div");
+  body.className = "text";
+  body.textContent = text;
+  el.append(meta, body);
+  for (const url of images) {
+    const img = document.createElement("img");
+    img.className = "shot";
+    img.src = url;
+    el.append(img);
+  }
+  return el;
+}
+
+/** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. */
+export function ThreadView(props: { id?: string }) {
+  const id = () => props.id ?? "";
+  const [title, setTitle] = createSignal(props.id ? (views.get(props.id) ?? shown)?.title ?? "" : "New chat");
+  const [header, setHeader] = createSignal("");
+  const [reqs, setReqs] = createSignal<Req[]>([]);
+  // A dispatch (파견) page is read only: the fork takes no messages, its parent thread does.
+  const [readOnly, setReadOnly] = createSignal(false);
+  const [images, setImages] = createSignal<string[]>([]);
+  let logEl!: HTMLDivElement;
+  let box!: HTMLTextAreaElement;
+  let composer: Composer | undefined;
+  let logHtml = "";
+  let first = true;
+  let gone = false;
+
+  const sentCount = (text: string) => [...logEl.querySelectorAll(".msg.in > .text")].filter((e) => e.textContent === text).length;
+  const settleOutbox = () => {
+    for (let i = outbox.length - 1; i >= 0; i--) {
+      const o = outbox[i] as Out;
+      if (o.thread === id() && o.state === "sent" && sentCount(o.text) > o.seen) {
+        outbox.splice(i, 1);
+        o.el.remove();
+      }
+    }
+    for (const o of outbox) if (o.thread === id()) logEl.append(o.el);
+  };
+  // A surface is repainted only when its data changed, so what is typed into it survives the refresh; opened system events stay open.
+  const mountLog = (html: string) => {
+    const old = new Map<string, HTMLElement>();
+    logEl.querySelectorAll<HTMLElement>(".surface").forEach((e) => old.set(e.dataset.surface ?? "", e));
+    const opened = new Set([...logEl.querySelectorAll<HTMLDetailsElement>("details[data-ev][open]:not([data-auto])")].map((d) => d.dataset.ev));
+    logEl.innerHTML = html;
+    logEl.querySelectorAll<HTMLDetailsElement>("details[data-ev]").forEach((d) => { if (opened.has(d.dataset.ev)) d.open = true; });
+    logEl.querySelectorAll<HTMLElement>(".surface").forEach((e) => {
+      const o = old.get(e.dataset.surface ?? "");
+      if (o && o.dataset.json === e.dataset.json) e.replaceWith(o);
+      else {
+        // A surface that grew (a running turn's tool calls) keeps which tab or modal was open.
+        if (o) Object.assign(e, { _tab: (o as { _tab?: unknown })._tab, _open: (o as { _open?: unknown })._open });
+        renderSurface(e);
+      }
+    });
+    settleOutbox();
+  };
+  const paint = (v: View, own: boolean) => {
+    setTitle(v.title);
+    setHeader(v.header);
+    setReadOnly(own && v.kind === "dispatch");
+    document.title = `${v.title} · rhobot`;
+    // Another thread's view only bridges the switch: its requests are not this thread's.
+    setReqs(own ? v.requests : []);
+    const typing = (document.activeElement as Element | null)?.closest?.(".surface");
+    if (v.log !== logHtml && !typing) {
+      const stick = first || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
+      logHtml = v.log;
+      mountLog(v.log);
+      if (stick) logEl.scrollTop = logEl.scrollHeight;
+    }
+  };
+  const load = async () => {
+    if (!id()) return;
+    const v = await getJson<View>(`/api/threads/${encodeURIComponent(id())}/view`);
+    if (!v || gone) return;
+    views.set(id(), v);
+    shown = v;
+    paint(v, true);
+    first = false;
+  };
+
+  onSettled(() => {
+    if (id()) {
+      document.body.dataset.thread = id();
+      const cached = views.get(id());
+      const bridge = cached ?? shown;
+      if (bridge) paint(bridge, cached !== undefined);
+    } else {
+      shown = undefined;
+      delete document.body.dataset.thread;
+      document.title = "New chat · rhobot";
+      logEl.innerHTML = "<p>Send a message to start a thread.</p>";
+      settleOutbox();
+    }
+    box.value = drafts.get(id()) ?? "";
+    composer = enhanceComposer(box);
+    setImages(trays.get(id()) ?? []);
+    box.focus();
+    const stop = every(2000, load);
+    return () => {
+      gone = true;
+      stop();
+      composer?.dispose();
+    };
+  });
+
+  const setTray = (next: string[]) => {
+    trays.set(id(), next);
+    setImages(next);
+  };
+  const attach = (files: FileList | null | undefined) => {
+    const list = [...(files ?? [])].filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
+    for (const f of list) {
+      const r = new FileReader();
+      r.onload = () => setTray([...(trays.get(id()) ?? []), String(r.result)]);
+      r.readAsDataURL(f);
+    }
+    return list.length > 0;
+  };
+
+  const submit = () => {
+    const text = box.value.trim();
+    const pics = images();
+    if (!text && pics.length === 0) return;
+    const from = id();
+    // A new chat moves to its thread after the first send, so it takes one message at a time.
+    if (!from && outbox.some((o) => o.thread === "")) return;
+    setTray([]);
+    box.value = "";
+    composer?.sync();
+    drafts.set(from, "");
+    box.focus();
+    if (!from) logEl.querySelectorAll(":scope > p").forEach((p) => p.remove());
+    const o: Out = { text, thread: from, seen: sentCount(text), state: "sending", el: bubble(text, pics) };
+    outbox.push(o);
+    logEl.append(o.el);
+    logEl.scrollTop = logEl.scrollHeight;
+    // Sends go out one after another so the thread receives them in the order they were typed.
+    sendChain = sendChain.then(async () => {
+      const meta = o.el.querySelector(".meta") as HTMLElement;
+      const fail = (why: string) => {
+        o.state = "failed";
+        o.el.classList.add("failed");
+        meta.textContent = `failed: ${why}`;
+      };
+      let res: Response;
+      try {
+        res = await post("/api/chat/send", from ? { threadId: from, text, images: pics } : { newThread: true, text, images: pics });
+      } catch (err) {
+        return fail(String(err));
+      }
+      if (!res.ok) return fail(await res.text());
+      o.state = "sent";
+      meta.textContent = "sent";
+      const { threadId } = (await res.json()) as { threadId: string };
+      if (!from) {
+        o.thread = threadId;
+        if (route() === "/") navigate(`/threads/${encodeURIComponent(threadId)}`);
+      }
+      refresh();
+    });
+  };
+
+  return (
+    <div class="chat">
+      <header>
+        <h1>{title()}</h1>
+        <span style={{ display: "contents" }} innerHTML={header()} />
+      </header>
+      <div id="log" ref={logEl} />
+      <div id="reqs">
+        <For each={reqs()} keyed={(r: Req) => r.id}>
+          {(r) => <Request req={r()} />}
+        </For>
+      </div>
+      <form
+        id="send"
+        style={readOnly() ? { display: "none" } : undefined}
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          if (attach(e.dataTransfer?.files)) e.preventDefault();
+        }}
+      >
+        <div class="attach">
+          <For each={images()}>
+            {(url, i) => (
+              <button type="button" title="remove" onClick={() => setTray(images().filter((_, j) => j !== i()))}>
+                <img src={url} />
+              </button>
+            )}
+          </For>
+        </div>
+        <div>
+          <textarea
+            ref={box}
+            placeholder="Message rhobot…"
+            title="Enter to send, Shift+Enter for a new line"
+            onInput={() => drafts.set(id(), box.value)}
+            onPaste={(e) => {
+              if (attach(e.clipboardData?.files)) e.preventDefault();
+            }}
+            onKeyDown={(e) => {
+              if (composer?.keydown(e)) return;
+              if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <button class="send" aria-label="Send" title="Send">↑</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/** An open request: the first line of the question (the rest folds, a deploy approval carries a long diffstat), its answer controls and a close button. */
+function Request(props: { req: Req }) {
+  let input!: HTMLInputElement;
+  const lines = createMemo(() => {
+    const [head = "", ...rest] = props.req.question.split("\n");
+    return { head, more: rest.join("\n").trim() };
+  });
+  const [busy, setBusy] = createSignal(false);
+  // Optimistic: the request leaves the list on click; a failure brings it back with a toast.
+  const done = async (res: Response) => {
+    if (!res.ok) {
+      setBusy(false);
+      toast(await res.text());
+    }
+    refresh();
+  };
+  const answer = async (text: string, _choice: boolean) => {
+    if (!text.trim()) return;
+    setBusy(true);
+    await done(await post("/api/requests/answer", { id: props.req.id, text }));
+  };
+  const close = async () => {
+    setBusy(true);
+    await done(await post("/api/requests/close", { id: props.req.id }));
+  };
+  return (
+    <div class="item" hidden={busy()}>
+      <Show when={lines().more} fallback={<div class="q">{lines().head}</div>}>
+        <details>
+          <summary class="q">{lines().head}</summary>
+          <pre>{lines().more}</pre>
+        </details>
+      </Show>
+      <p>
+        <Show
+          when={props.req.kind === "decision"}
+          fallback={
+            <>
+              <input ref={input} size="40" onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) void answer(input.value, false); }} /> <button type="button" disabled={busy()} onClick={() => void answer(input.value, false)}>Send</button>
+            </>
+          }
+        >
+          <For each={props.req.options ?? []}>
+            {(o) => (
+              <button type="button" disabled={busy()} onClick={() => void answer(o, true)}>
+                {o}
+              </button>
+            )}
+          </For>
+        </Show>{" "}
+        <button type="button" disabled={busy()} onClick={() => void close()}>
+          닫기
+        </button>
+      </p>
+    </div>
+  );
+}

@@ -1,0 +1,469 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+
+/** The concept fields this memory writes: OKF v0.1 frontmatter (type is the only required field, the rest optional). */
+export type MemoryConcept = { type: string; title?: string; description?: string; tags?: string[]; basis?: MemoryBasis; source?: string };
+
+/**
+ * How a concept's claim is known (provenance label, after Ask-Forget-Repair arXiv 2611.36401: showing where a memory came
+ * from cuts acting on stale or wrong memory): observed (rhobot saw it in a tool result or file), told (the user said it),
+ * inferred (rhobot's own guess or summary).
+ */
+export const MEMORY_BASES = ["observed", "told", "inferred"] as const;
+export type MemoryBasis = (typeof MEMORY_BASES)[number];
+
+export type MemoryHit = MemoryConcept & { path: string };
+
+/**
+ * The shared memory, kept as an OKF bundle (github.com/open-knowledge-format): one markdown file per concept, with YAML
+ * frontmatter. Every thread reads and writes the same directory, so a concept written in one thread is found from another.
+ * Paths are relative to the bundle root and may not leave it.
+ */
+export class OkfMemory {
+  readonly #root: string;
+
+  constructor(root: string) {
+    this.#root = resolve(root);
+    mkdirSync(this.#root, { recursive: true });
+  }
+
+  #file(path: string): string {
+    const full = resolve(this.#root, path);
+    if (!full.startsWith(this.#root + sep) || !full.endsWith(".md")) throw new Error(`memory path must be a .md file inside the memory: ${path}`);
+    return full;
+  }
+
+  /** Every concept file path, relative to the bundle root, in a stable order. */
+  #all(dir = this.#root, out: string[] = []): string[] {
+    for (const name of readdirSync(dir).sort()) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) this.#all(full, out);
+      else if (name.endsWith(".md")) out.push(relative(this.#root, full));
+    }
+    return out;
+  }
+
+  /** Concepts whose text (frontmatter or body) contains every word of the query, case-insensitively. */
+  search(query: string, limit = 20): MemoryHit[] {
+    const words = query.toLowerCase().split(/\s+/).filter((w) => w !== "");
+    if (words.length === 0) throw new Error("memory_search needs a query");
+    const hits: MemoryHit[] = [];
+    for (const path of this.#all()) {
+      const text = readFileSync(join(this.#root, path), "utf8");
+      const lower = text.toLowerCase();
+      if (!words.every((w) => lower.includes(w))) continue;
+      hits.push({ path, ...frontmatter(text) });
+      if (hits.length >= limit) break;
+    }
+    return hits;
+  }
+
+  /** The full text of one concept file (frontmatter and body), as stored. */
+  read(path: string): string {
+    return readFileSync(this.#file(path), "utf8");
+  }
+
+  /** Writes (or replaces) one concept: the frontmatter carries the type and the optional fields, a timestamp, and the body follows. */
+  write(path: string, concept: MemoryConcept, body: string, now: Date = new Date()): void {
+    if (isBlockPath(path)) throw new Error(`${path} is a memory block: change it with memory_block_append / memory_block_replace / memory_block_rethink`);
+    if (isSkillPath(path)) throw new Error(`${path} is a skill: change it with skill_write / skill_patch`);
+    this.#put(path, concept, body, {}, now);
+  }
+
+  #put(path: string, concept: MemoryConcept, body: string, extra: Record<string, unknown>, now: Date = new Date()): void {
+    const file = this.#file(path);
+    const lines = ["---", `type: ${JSON.stringify(concept.type)}`];
+    if (concept.title !== undefined) lines.push(`title: ${JSON.stringify(concept.title)}`);
+    if (concept.description !== undefined) lines.push(`description: ${JSON.stringify(concept.description)}`);
+    if (concept.tags !== undefined) lines.push(`tags: ${JSON.stringify(concept.tags)}`);
+    if (concept.basis !== undefined) lines.push(`basis: ${JSON.stringify(concept.basis)}`);
+    if (concept.source !== undefined) lines.push(`source: ${JSON.stringify(concept.source)}`);
+    for (const [key, value] of Object.entries(extra)) lines.push(`${key}: ${JSON.stringify(value)}`);
+    lines.push(`timestamp: ${now.toISOString()}`, "---", "", body.trimEnd(), "");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, lines.join("\n"));
+  }
+
+  // Memory blocks (after Letta's core memory, docs.letta.com/guides/agents/memory-blocks): a few small labelled texts,
+  // each with a description and a character limit, rendered into every session's system prompt. Kept in the same bundle
+  // under blocks/<label>.md (type memory-block), so memory_search finds them too; only the block methods may write them.
+
+  /** Every block, the default ones created on first use; ordered defaults first, then by label. */
+  blocks(): MemoryBlock[] {
+    for (const d of DEFAULT_BLOCKS) if (!existsSync(join(this.#root, blockPath(d.label)))) this.#putBlock({ ...d, readOnly: false, value: "" });
+    const dir = join(this.#root, BLOCK_DIR);
+    const labels = readdirSync(dir).filter((n) => n.endsWith(".md")).map((n) => n.slice(0, -3)).filter((l) => LABEL.test(l));
+    const rank = (l: string) => { const i = DEFAULT_BLOCKS.findIndex((d) => d.label === l); return i === -1 ? DEFAULT_BLOCKS.length : i; };
+    return labels.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).map((l) => this.#block(l)).filter((b): b is MemoryBlock => b !== undefined);
+  }
+
+  #block(label: string): MemoryBlock | undefined {
+    const file = join(this.#root, blockPath(label));
+    if (!existsSync(file)) return undefined;
+    const text = readFileSync(file, "utf8");
+    const f = fields(text);
+    const limit = typeof f["limit"] === "number" && f["limit"] > 0 ? f["limit"] : DEFAULT_LIMIT;
+    return { label, description: typeof f["description"] === "string" ? f["description"] : "", limit, readOnly: f["read_only"] === true, value: body(text) };
+  }
+
+  #putBlock(block: MemoryBlock): void {
+    this.#put(blockPath(block.label), { type: "memory-block", title: block.label, description: block.description }, block.value, { limit: block.limit, read_only: block.readOnly });
+  }
+
+  #editable(label: string): MemoryBlock {
+    if (!LABEL.test(label)) throw new Error(`bad block label: ${label} (lowercase letters, digits, - and _)`);
+    this.blocks();
+    const block = this.#block(label);
+    if (block === undefined) throw new Error(`no memory block ${label}; memory_block_rethink with a description creates one`);
+    if (block.readOnly) throw new Error(`memory block ${label} is read-only`);
+    return block;
+  }
+
+  #save(block: MemoryBlock, value: string): string {
+    const v = value.trim();
+    if (v.length > block.limit) throw new Error(`memory block ${block.label} would hold ${v.length} chars, over its limit of ${block.limit}: condense it with memory_block_rethink, or move details to a memory concept (memory_write) and keep a pointer`);
+    this.#putBlock({ ...block, value: v });
+    return `Saved block ${block.label} (${v.length}/${block.limit} chars). It shows in the system prompt from the next turn.`;
+  }
+
+  /** Adds content on a new line at the end of the block. */
+  blockAppend(label: string, content: string): string {
+    const block = this.#editable(label);
+    return this.#save(block, block.value === "" ? content : `${block.value}\n${content}`);
+  }
+
+  /** Replaces the one exact occurrence of old with new (empty new deletes it). */
+  blockReplace(label: string, old: string, replacement: string): string {
+    const block = this.#editable(label);
+    if (old === "") throw new Error("old_content is empty");
+    const at = block.value.indexOf(old);
+    if (at === -1) throw new Error(`old_content not found in block ${label}; copy it exactly from the system prompt`);
+    if (block.value.indexOf(old, at + 1) !== -1) throw new Error(`old_content occurs more than once in block ${label}; include more context`);
+    return this.#save(block, block.value.slice(0, at) + replacement + block.value.slice(at + old.length));
+  }
+
+  /** Rewrites the whole block (to reorganize or condense it); creates the block when it does not exist yet, which needs a description. */
+  blockRethink(label: string, value: string, options: { description?: string; limit?: number } = {}): string {
+    if (!LABEL.test(label)) throw new Error(`bad block label: ${label} (lowercase letters, digits, - and _)`);
+    this.blocks();
+    const existing = this.#block(label);
+    if (existing === undefined) {
+      if (options.description === undefined || options.description.trim() === "") throw new Error(`no memory block ${label}: give a description to create it`);
+      if (this.blocks().length >= MAX_BLOCKS) throw new Error(`already ${MAX_BLOCKS} blocks; fold this into an existing one`);
+    }
+    if (existing?.readOnly === true) throw new Error(`memory block ${label} is read-only`);
+    const limit = Math.min(options.limit ?? existing?.limit ?? DEFAULT_LIMIT, MAX_LIMIT);
+    const block: MemoryBlock = { label, description: options.description ?? existing?.description ?? "", limit, readOnly: false, value: existing?.value ?? "" };
+    return this.#save(block, value);
+  }
+
+  /** The blocks as a system prompt section, read fresh so an edit in any thread shows on every thread's next turn. */
+  renderBlocks(): string {
+    const parts = this.blocks().map((b) => [`<${b.label}>`, `<description>${b.description}</description>`, `<metadata>chars_current=${b.value.length} chars_limit=${b.limit}${b.readOnly ? " read_only=true" : ""}</metadata>`, "<value>", b.value, "</value>", `</${b.label}>`].join("\n"));
+    return [
+      "# Memory blocks",
+      "",
+      "아래는 모든 스레드가 공유하는 상시 기억(memory block)이다. 매 턴 최신 값이 여기 들어온다. 고칠 때는 memory_block_append(덧붙이기), memory_block_replace(일부 바꾸기·지우기), memory_block_rethink(전체 다시 쓰기·새 블록)를 쓴다. 한도를 넘기면 줄이거나 세부는 memory_write 노트로 내리고 경로만 남긴다.",
+      "",
+      "<memory_blocks>",
+      ...parts,
+      "</memory_blocks>",
+      "",
+    ].join("\n");
+  }
+
+  // Skills (after Hermes Agent's procedural memory): reusable procedures kept under skills/<name>.md (type skill). Only
+  // the name and the description (when to use it) are in every system prompt; skill_read loads the full procedure.
+
+  /** Every skill's name and description, by name. */
+  skills(): SkillInfo[] {
+    const dir = join(this.#root, SKILL_DIR);
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir).filter((n) => n.endsWith(".md")).map((n) => n.slice(0, -3)).filter((n) => SKILL_NAME.test(n)).sort().map((name) => {
+      const f = fields(readFileSync(join(dir, `${name}.md`), "utf8"));
+      return { name, description: typeof f["description"] === "string" ? f["description"] : "" };
+    });
+  }
+
+  /** One skill's full procedure (description and body). threadId: the reading thread, so a correction is credited only to its own reads. */
+  skillRead(name: string, options: { threadId?: string; track?: boolean } = {}): string {
+    const file = join(this.#root, skillPath(checkSkillName(name)));
+    if (!existsSync(file)) throw new Error(`no skill ${name}; the list is under # Skills in the system prompt`);
+    const text = readFileSync(file, "utf8");
+    const f = fields(text);
+    // track false: a lookup that only checks the skill exists (schedule's validation) is no use of it.
+    if (options.track !== false) this.#log({ kind: "read", skill: name, ...(options.threadId === undefined ? {} : { threadId: options.threadId }) });
+    return `# skill ${name}\n${typeof f["description"] === "string" ? f["description"] : ""}\n\n${body(text)}`;
+  }
+
+  // Skill evaluation (after SkillRL's utility tracking, SkillForge's evidence-based verification, and "Do Self-Evolving Skills
+  // Generalize to Held-Out Tasks?": an edit's gain on the case that prompted it says little, so edits carry evidence and
+  // skills are scored on what they say, not on how they were learned). The ledger is append-only JSONL at the bundle root.
+
+  #log(entry: Record<string, unknown>, now: Date = new Date()): void {
+    try {
+      appendFileSync(join(this.#root, LEDGER), `${JSON.stringify({ at: now.toISOString(), ...entry })}\n`);
+    } catch {
+      // a ledger failure must never break the skill call itself
+    }
+  }
+
+  #ledger(): LedgerEntry[] {
+    const file = join(this.#root, LEDGER);
+    if (!existsSync(file)) return [];
+    const out: LedgerEntry[] = [];
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (line === "") continue;
+      try {
+        const e = JSON.parse(line) as LedgerEntry;
+        if (typeof e.at === "string" && typeof e.skill === "string" && typeof e.kind === "string") out.push(e);
+      } catch {
+        // skip a torn line
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Per-skill health from the ledger and the text. Usage: reads, reads since the last edit, last read, edits. Repair signal: a
+   * patch within 30 minutes of a read means the skill was wrong when used. Overfit lint (cheap, deterministic): literal ids,
+   * dates, absolute paths, numbers and quoted one-off names are what makes a skill carry over badly. Structure lint: a check
+   * or pitfall section, size. The judge pass (reading the skill against the rubric) is the agent's, per skill-review.
+   */
+  skillStats(now: Date = new Date()): SkillStat[] {
+    const ledger = this.#ledger();
+    return this.skills().map(({ name, description }) => {
+      const text = readFileSync(join(this.#root, skillPath(name)), "utf8");
+      const b = body(text);
+      const mine = ledger.filter((e) => e.skill === name);
+      const reads = mine.filter((e) => e.kind === "read");
+      const edits = mine.filter((e) => e.kind === "patch" || e.kind === "write");
+      const patches = mine.filter((e) => e.kind === "patch");
+      const lastEdit = edits.at(-1)?.at;
+      const repairs = patches.filter((p) => reads.some((r) => { const d = Date.parse(p.at) - Date.parse(r.at); return d >= 0 && d <= 30 * 60_000; })).length;
+      const corrected = mine.filter((e) => e.kind === "corrected");
+      const noEvidence = patches.filter((p) => typeof p.evidence !== "string" || p.evidence.trim() === "").length;
+      const specifics = (b.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){0,3}\b|\b\d{4}-\d{2}-\d{2}\b|(?:\/Users|\/home)\/\S+|\b\d{5,}\b/g) ?? []).length;
+      // Canary (after frev's: the last edit is judged by use after it against use before it; no auto-revert, a report only).
+      // The unit is repairs per read (a patch within 30 minutes of a read). Fewer than CANARY_NEED reads after the edit: pending.
+      const lastEditAt = lastEdit;
+      const repairedAt = (p: LedgerEntry, from: LedgerEntry[]) => from.some((r) => { const d = Date.parse(p.at) - Date.parse(r.at); return d >= 0 && d <= 30 * 60_000; });
+      let canary: SkillStat["canary"] = "no-edit";
+      if (lastEditAt !== undefined) {
+        const preReads = reads.filter((r) => r.at <= lastEditAt);
+        const postReads = reads.filter((r) => r.at > lastEditAt);
+        const preRepairs = patches.filter((p) => p.at < lastEditAt && repairedAt(p, preReads)).length + corrected.filter((c) => c.at <= lastEditAt).length;
+        const postRepairs = patches.filter((p) => p.at > lastEditAt && repairedAt(p, postReads)).length + corrected.filter((c) => c.at > lastEditAt).length;
+        if (postReads.length < CANARY_NEED) canary = "pending";
+        else if (preReads.length === 0) canary = "inconclusive-no-baseline";
+        else if (preRepairs === 0 && postRepairs === 0) canary = "inconclusive-zero-tie";
+        else canary = postRepairs / postReads.length <= preRepairs / preReads.length ? "validated" : "regressed";
+      }
+      const flags: string[] = [];
+      if (canary === "regressed") flags.push("canary-regressed");
+      if (reads.length === 0) flags.push("never-read");
+      else if (now.getTime() - Date.parse(reads.at(-1)?.at ?? "") > 60 * 86_400_000) flags.push("stale-60d");
+      if (repairs >= 2) flags.push("often-repaired");
+      if (corrected.filter((c) => lastEdit === undefined || c.at > lastEdit).length >= 1) flags.push("corrected-since-edit");
+      if (patches.length >= 3 && noEvidence > 0) flags.push("patched-without-evidence");
+      if (specifics >= 3) flags.push("overfit-literals");
+      if (!/(함정|pitfall|check|확인|검증)/i.test(b)) flags.push("no-checks");
+      if (b.length > 6000) flags.push("long");
+      if (description.length > 160 || description.length < 15) flags.push("description-length");
+      return { name, reads: reads.length, readsSinceEdit: reads.filter((r) => lastEdit === undefined || r.at > lastEdit).length, lastRead: reads.at(-1)?.at ?? null, edits: edits.length, repairs, corrections: corrected.length, patchesWithoutEvidence: noEvidence, literals: specifics, chars: b.length, canary, flags };
+    });
+  }
+
+  /** Creates or replaces a skill. description says when to use it; body is the procedure in markdown. */
+  skillWrite(name: string, description: string, procedure: string, now: Date = new Date(), patching = false): string {
+    checkSkillName(name);
+    if (description.trim() === "") throw new Error("a skill needs a description: when to use it, in one line");
+    if (procedure.trim() === "") throw new Error("a skill needs a body: the procedure");
+    if (procedure.length > SKILL_MAX) throw new Error(`skill body is ${procedure.length} chars, over ${SKILL_MAX}: split it or keep only the steps`);
+    const existed = existsSync(join(this.#root, skillPath(name)));
+    this.#put(skillPath(name), { type: "skill", title: name, description: description.trim() }, procedure, {}, now);
+    if (!patching) this.#log({ kind: "write", skill: name, created: !existed, chars: procedure.length }, now);
+    return `${existed ? "Updated" : "Created"} skill ${name}. It is listed under # Skills from the next session turn.`;
+  }
+
+  /** Replaces the one exact occurrence of old in a skill's body (empty new deletes it). */
+  skillPatch(name: string, old: string, replacement: string, evidence?: string): string {
+    const file = join(this.#root, skillPath(checkSkillName(name)));
+    if (!existsSync(file)) throw new Error(`no skill ${name}`);
+    if (old === "") throw new Error("old_text is empty");
+    const text = readFileSync(file, "utf8");
+    const b = body(text);
+    const at = b.indexOf(old);
+    if (at === -1) throw new Error(`old_text not found in skill ${name}; skill_read it and copy exactly`);
+    if (b.indexOf(old, at + 1) !== -1) throw new Error(`old_text occurs more than once in skill ${name}; include more context`);
+    const f = fields(text);
+    const result = this.skillWrite(name, typeof f["description"] === "string" ? f["description"] : name, b.slice(0, at) + replacement + b.slice(at + old.length), new Date(), true);
+    this.#log({ kind: "patch", skill: name, removed: old.length, added: replacement.length, ...(evidence === undefined || evidence.trim() === "" ? {} : { evidence: evidence.trim().slice(0, 500) }) });
+    return result;
+  }
+
+  // Correction ledger: every time the user corrects how rhobot works (tone, format, behavior, a wrong habit), one line goes
+  // here with a stable kind. A block line alone only patches the next turn; the ledger is what lets corrections pile up into
+  // structural fixes (config prompt, skill, code): the same kind seen twice, or seen again after a fix, escalates.
+
+  #corrections(): CorrectionEntry[] {
+    const file = join(this.#root, CORRECTIONS);
+    if (!existsSync(file)) return [];
+    const out: CorrectionEntry[] = [];
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (line === "") continue;
+      try {
+        const e = JSON.parse(line) as CorrectionEntry;
+        if (typeof e.at === "string" && typeof e.kind === "string" && (e.type === "correction" || e.type === "fix")) out.push(e);
+      } catch {
+        // skip a torn line
+      }
+    }
+    return out;
+  }
+
+  /** Records one user correction; returns the kind's history and whether it now calls for a structural fix. */
+  correctionLog(entry: { kind: string; what: string; rule: string; evidence?: string; threadId?: string }, now: Date = new Date()): CorrectionKindStat & { escalate: boolean; advice: string; skills?: string[] } {
+    const kind = checkKind(entry.kind);
+    if (entry.what.trim() === "" || entry.rule.trim() === "") throw new Error("a correction needs what (what the user corrected) and rule (the general rule it implies)");
+    appendFileSync(join(this.#root, CORRECTIONS), `${JSON.stringify({ at: now.toISOString(), type: "correction", kind, what: entry.what.trim().slice(0, 500), rule: entry.rule.trim().slice(0, 500), ...(entry.evidence === undefined || entry.evidence.trim() === "" ? {} : { evidence: entry.evidence.trim().slice(0, 300) }) })}\n`);
+    const stat = this.correctionStats().find((s) => s.kind === kind);
+    if (!stat) throw new Error("correction ledger write failed");
+    // Outcome credit (after Skill1's single task-outcome signal and SKILL-KD's teacher-student gap): the user is the teacher,
+    // a correction is the failed outcome, and a skill read in the 30 minutes before it was the procedure in use. Each such
+    // skill gets a "corrected" ledger line, which skill_stats counts as a failure next to repairs.
+    const since = now.getTime() - 30 * 60_000;
+    // Only reads of the correcting thread count when both sides know their thread (a read in another thread was not in use here).
+    const sameThread = (e: LedgerEntry) => entry.threadId === undefined || e.threadId === undefined || e.threadId === entry.threadId;
+    const skills = [...new Set(this.#ledger().filter((e) => e.kind === "read" && sameThread(e) && Date.parse(e.at) >= since && Date.parse(e.at) <= now.getTime()).map((e) => e.skill))];
+    for (const skill of skills) this.#log({ kind: "corrected", skill, correction: kind }, now);
+    const escalate = stat.openSinceFix >= 2 || stat.recurredAfterFix;
+    const skillNote = skills.length === 0 ? "" : ` Skills read just before this correction (credited as a failed use): ${skills.join(", ")}. If one of them led to what the user corrected, skill_patch it now with this correction as evidence.`;
+    const advice = (stat.recurredAfterFix
+      // EvalOpt (arXiv 2612.02431): a failed fix is evidence, not noise. Keep the correction's direction, diagnose why the
+      // implementation missed, and carry that diagnosis into the next attempt instead of starting over.
+      ? `The last fix (${stat.lastFix?.ref ?? "?"}${stat.lastFix?.note ? `: ${stat.lastFix.note}` : ""}) did not hold: this kind came back after it. Keep the same direction (the rule the user wants) and first diagnose why that fix missed this case (not loaded where the turn happened? stated too weakly? the wrong layer?). Then fix it with a different means that answers the diagnosis (a plainer prompt rule with an example, a check, or code), self_deploy, and correction_resolve with the diagnosis in note so the next attempt starts from it.`
+      : escalate
+        ? `Seen ${stat.openSinceFix} times without a structural fix. Fix it now in config/agent-thread.md, a skill or code (one rule for the whole kind, not this case), self_deploy, then correction_resolve with the sha or skill.`
+        : "First time for this kind: the block line or skill patch is enough for now.") + skillNote;
+    return { ...stat, escalate, advice, ...(skills.length === 0 ? {} : { skills }) };
+  }
+
+  /** Marks a correction kind as structurally fixed (ref: a deploy sha, skill name or config path). */
+  correctionResolve(kind: string, ref: string, note?: string, now: Date = new Date()): string {
+    checkKind(kind);
+    if (!this.#corrections().some((e) => e.type === "correction" && e.kind === kind)) throw new Error(`no correction of kind ${kind}; see correction_stats`);
+    if (ref.trim() === "") throw new Error("ref is empty: give the deploy sha, skill name or config path of the fix");
+    appendFileSync(join(this.#root, CORRECTIONS), `${JSON.stringify({ at: now.toISOString(), type: "fix", kind, ref: ref.trim().slice(0, 200), ...(note === undefined || note.trim() === "" ? {} : { note: note.trim().slice(0, 300) }) })}\n`);
+    return `Resolved ${kind} with ${ref.trim()}. A correction of this kind after now counts as the fix not holding.`;
+  }
+
+  /** Per kind: corrections, fixes, corrections since the last fix, whether it recurred after a fix, the latest rules. Most open first. */
+  correctionStats(): CorrectionKindStat[] {
+    const byKind = new Map<string, CorrectionEntry[]>();
+    for (const e of this.#corrections()) byKind.set(e.kind, [...(byKind.get(e.kind) ?? []), e]);
+    const out: CorrectionKindStat[] = [];
+    for (const [kind, list] of byKind) {
+      const corrections = list.filter((e) => e.type === "correction");
+      const fixes = list.filter((e) => e.type === "fix");
+      const lastFix = fixes.at(-1);
+      const open = corrections.filter((c) => lastFix === undefined || c.at > lastFix.at);
+      out.push({
+        kind,
+        corrections: corrections.length,
+        fixes: fixes.length,
+        openSinceFix: open.length,
+        recurredAfterFix: lastFix !== undefined && open.length > 0,
+        lastAt: list.at(-1)?.at ?? "",
+        lastFix: lastFix === undefined ? null : { at: lastFix.at, ref: lastFix.ref ?? "", ...(lastFix.note ? { note: lastFix.note } : {}) },
+        recent: corrections.slice(-3).map((c) => ({ at: c.at, what: c.what ?? "", rule: c.rule ?? "", ...(c.evidence === undefined ? {} : { evidence: c.evidence }) })),
+      });
+    }
+    return out.sort((a, b) => b.openSinceFix - a.openSinceFix || b.lastAt.localeCompare(a.lastAt));
+  }
+
+  /** The skill index as a system prompt section; empty when there are no skills. */
+  renderSkills(): string {
+    const list = this.skills();
+    const lines = [
+      "# Skills",
+      "",
+      "스킬은 공유 메모리의 절차 기억이다(skills/<name>.md). 아래 목록에 맞는 일이 오면 먼저 skill_read(name)로 절차를 읽고 따른다. 여러 단계를 거쳐 겨우 풀었거나, 사용자가 방식을 정정했거나, 다시 올 만한 일을 해냈으면 skill_write로 절차를 남긴다(이미 있으면 skill_read 뒤 skill_patch로 고친다). 절차가 틀렸거나 낡았으면 그 자리에서 고친다. 스킬을 쓰거나 고칠 때는 세 가지를 담는다: 이 일이 실제로 어디서 어떻게 실패했는지(실패 메커니즘), 바로 실행할 구체적 단계, 하면 안 되는 고위험 행동. 문장이 매끄럽고 그럴듯한지는 스킬이 먹히는지를 예측하지 못한다(SkillLens).",
+      "",
+    ];
+    if (list.length === 0) lines.push("(아직 스킬 없음)");
+    else for (const s of list) lines.push(`- ${s.name}: ${s.description}`);
+    lines.push("");
+    return lines.join("\n");
+  }
+}
+
+export type SkillInfo = { name: string; description: string };
+
+const LEDGER = ".skill-ledger.jsonl";
+type LedgerEntry = { at: string; kind: string; skill: string; evidence?: string; threadId?: string };
+export type SkillStat = { name: string; reads: number; readsSinceEdit: number; lastRead: string | null; edits: number; repairs: number; corrections: number; patchesWithoutEvidence: number; literals: number; chars: number; canary: "no-edit" | "pending" | "validated" | "regressed" | "inconclusive-no-baseline" | "inconclusive-zero-tie"; flags: string[] };
+const CANARY_NEED = 5;
+
+const CORRECTIONS = ".corrections.jsonl";
+type CorrectionEntry = { at: string; type: "correction" | "fix"; kind: string; what?: string; rule?: string; evidence?: string; ref?: string; note?: string };
+export type CorrectionKindStat = { kind: string; corrections: number; fixes: number; openSinceFix: number; recurredAfterFix: boolean; lastAt: string; lastFix: { at: string; ref: string; note?: string } | null; recent: { at: string; what: string; rule: string; evidence?: string }[] };
+const KIND = /^[a-z][a-z0-9-]{0,39}$/;
+const checkKind = (kind: string) => {
+  if (!KIND.test(kind)) throw new Error(`bad correction kind: ${kind} (a short stable lowercase-with-dashes name, e.g. message-tone, message-length, asks-instead-of-doing)`);
+  return kind;
+};
+
+const SKILL_DIR = "skills";
+const SKILL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
+const SKILL_MAX = 8000;
+const skillPath = (name: string) => `${SKILL_DIR}/${name}.md`;
+const isSkillPath = (path: string) => path.replace(/^\.?\//, "").startsWith(`${SKILL_DIR}/`);
+const checkSkillName = (name: string) => {
+  if (!SKILL_NAME.test(name)) throw new Error(`bad skill name: ${name} (lowercase letters, digits and -, e.g. jira-release-notes)`);
+  return name;
+};
+
+export type MemoryBlock = { label: string; description: string; limit: number; readOnly: boolean; value: string };
+
+const BLOCK_DIR = "blocks";
+const LABEL = /^[a-z][a-z0-9_-]{0,39}$/;
+const DEFAULT_LIMIT = 2000;
+const MAX_LIMIT = 5000;
+const MAX_BLOCKS = 8;
+const blockPath = (label: string) => `${BLOCK_DIR}/${label}.md`;
+const isBlockPath = (path: string) => path.replace(/^\.?\//, "").startsWith(`${BLOCK_DIR}/`);
+
+/** The blocks every bundle starts with. */
+const DEFAULT_BLOCKS: { label: string; description: string; limit: number }[] = [
+  { label: "human", description: "사용자에 대해 매번 알아야 할 것: 이름·역할·일하는 맥락, 말투와 형식 취향, 싫어하는 것, 반복해서 정정받은 것. 한 번뿐인 일이나 세부 사항은 넣지 않는다.", limit: 2000 },
+  { label: "rhobot", description: "rhobot 자신이 매번 알아야 할 것: 환경과 도구의 사실, 정한 규칙, 하다가 배운 함정과 그 해결. 긴 절차는 memory 노트로 두고 여기엔 경로만 남긴다.", limit: 2000 },
+];
+
+/** Every frontmatter field, JSON-parsed where it parses. */
+function fields(text: string): Record<string, unknown> {
+  const match = /^---\n([\s\S]*?)\n---/.exec(text);
+  const out: Record<string, unknown> = {};
+  for (const line of (match?.[1] ?? "").split("\n")) {
+    const m = /^(\w+):\s*(.*)$/.exec(line);
+    if (m?.[1] === undefined) continue;
+    try {
+      out[m[1]] = JSON.parse(m[2] ?? "");
+    } catch {
+      out[m[1]] = m[2];
+    }
+  }
+  return out;
+}
+
+/** The text after the frontmatter, trimmed. */
+function body(text: string): string {
+  const match = /^---\n[\s\S]*?\n---\n?/.exec(text);
+  return (match ? text.slice(match[0].length) : text).trim();
+}
+
+/** The frontmatter fields memory_search reports. Values are JSON strings (JSON is valid YAML), so a plain parse suffices. */
+function frontmatter(text: string): MemoryConcept {
+  const out = fields(text);
+  return { type: typeof out["type"] === "string" ? out["type"] : "", ...(typeof out["title"] === "string" ? { title: out["title"] } : {}), ...(typeof out["description"] === "string" ? { description: out["description"] } : {}), ...(Array.isArray(out["tags"]) ? { tags: out["tags"] as string[] } : {}), ...(typeof out["basis"] === "string" && (MEMORY_BASES as readonly string[]).includes(out["basis"]) ? { basis: out["basis"] as MemoryBasis } : {}), ...(typeof out["source"] === "string" ? { source: out["source"] } : {}) };
+}

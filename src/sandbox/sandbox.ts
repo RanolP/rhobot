@@ -1,0 +1,84 @@
+// JS-only sandbox v0 (design/sandbox-v0): code runs in QuickJS inside a worker_thread, with no fs/net/shell,
+// and may only call the host functions in `tools` (JSON in, JSON out). Limits: cpu deadline, memory, stack, calls, bytes, log size.
+import { Worker } from "node:worker_threads";
+import type { WorkerIn, WorkerOut } from "./worker.ts";
+
+export type SandboxLimits = {
+  cpuMs: number; // deadline enforced inside the VM (interrupt handler); tool waits count against it
+  memoryBytes: number; // QuickJS heap
+  stackBytes: number;
+  maxCalls: number; // host bridge calls
+  maxIoBytes: number; // total JSON bytes crossing the bridge in both directions
+  logBytes: number;
+};
+
+export const DEFAULT_LIMITS: SandboxLimits = {
+  cpuMs: 5000,
+  memoryBytes: 64 * 1024 * 1024,
+  stackBytes: 512 * 1024,
+  maxCalls: 50,
+  maxIoBytes: 1024 * 1024,
+  logBytes: 64 * 1024,
+};
+
+export type SandboxTool = (args: unknown) => unknown | Promise<unknown>;
+
+export type SandboxResult =
+  | { ok: true; value: unknown; logs: string[]; usage: SandboxUsage }
+  | { ok: false; kind: "cpu" | "memory" | "calls" | "io" | "error"; error: string; logs: string[]; usage: SandboxUsage };
+export type SandboxUsage = { cpuMs: number; calls: number; ioBytes: number };
+
+export function runSandbox(code: string, opts: { tools?: Record<string, SandboxTool>; limits?: Partial<SandboxLimits> } = {}): Promise<SandboxResult> {
+  const limits = { ...DEFAULT_LIMITS, ...opts.limits };
+  const tools = opts.tools ?? {};
+  const started = Date.now();
+  const worker = new Worker(new URL("./worker.ts", import.meta.url), { resourceLimits: { maxOldGenerationSizeMb: limits.memoryBytes / 1024 / 1024 + 64 } });
+  let calls = 0;
+  let ioBytes = code.length;
+  let finished = false;
+
+  return new Promise<SandboxResult>((resolve) => {
+    const usage = (cpuMs = Date.now() - started): SandboxUsage => ({ cpuMs, calls, ioBytes });
+    const finish = (r: SandboxResult) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(kill);
+      void worker.terminate();
+      resolve(r);
+    };
+    const fail = (kind: Extract<SandboxResult, { ok: false }>["kind"], error: string, logs: string[] = []) => finish({ ok: false, kind, error, logs, usage: usage() });
+    // The in-VM interrupt handler is the normal stop; this hard kill covers a worker that never gets back to it.
+    const kill = setTimeout(() => fail("cpu", "wall-clock limit exceeded (worker terminated)"), limits.cpuMs + 2000);
+
+    worker.on("error", (e) => fail(/memory/i.test(String(e)) ? "memory" : "error", String(e instanceof Error ? e.message : e)));
+    worker.on("exit", (c) => fail("error", `worker exited (${c})`));
+    worker.on("message", (m: WorkerOut) => {
+      if (m.type === "done") {
+        if (m.ok) finish({ ok: true, value: JSON.parse(m.json), logs: m.logs, usage: usage(m.cpuMs) });
+        else finish({ ok: false, kind: m.kind, error: m.error, logs: m.logs, usage: usage(m.cpuMs) });
+        return;
+      }
+      calls += 1;
+      ioBytes += m.json.length;
+      const reply = (ok: boolean, json: string) => {
+        if (finished) return;
+        ioBytes += json.length;
+        if (ioBytes > limits.maxIoBytes) return fail("io", `io limit exceeded (${limits.maxIoBytes} bytes)`);
+        worker.postMessage({ type: "result", id: m.id, ok, json } satisfies WorkerIn);
+      };
+      if (calls > limits.maxCalls) return fail("calls", `call limit exceeded (${limits.maxCalls})`);
+      if (ioBytes > limits.maxIoBytes) return fail("io", `io limit exceeded (${limits.maxIoBytes} bytes)`);
+      const tool = Object.hasOwn(tools, m.name) ? tools[m.name] : undefined;
+      if (!tool) return reply(false, JSON.stringify(`unknown tool ${m.name}`));
+      void (async () => {
+        try {
+          const out = await tool(JSON.parse(m.json));
+          reply(true, JSON.stringify(out === undefined ? null : out));
+        } catch (e) {
+          reply(false, JSON.stringify(e instanceof Error ? e.message : String(e)));
+        }
+      })();
+    });
+    worker.postMessage({ type: "run", code, toolNames: Object.keys(tools), cpuMs: limits.cpuMs, memoryBytes: limits.memoryBytes, stackBytes: limits.stackBytes, logBytes: limits.logBytes } satisfies WorkerIn);
+  });
+}

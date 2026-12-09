@@ -1,0 +1,749 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import { query, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
+import type { Runner } from "../supervisor/releases.ts";
+import { insideDir } from "../supervisor/self.ts";
+
+/**
+ * Code tasks: a coding agent on one of the user's GitHub repositories, on this machine, in the background (Amp's orb, local).
+ * - The repo is cloned once under <dir>/repos (gh, the host's login) and fetched before each task.
+ * - Each task gets its own git worktree on a new branch rhobot/code/<id> from origin/<base>, so tasks never touch each other
+ *   or the user's own checkouts.
+ * - The agent edits files only inside its worktree and runs shell commands only in the OS sandbox (writes: the worktree,
+ *   the repo's git dir, a cache dir; network: the allowed domains). Nothing is pushed: the branch stays local until shipped.
+ * - The result returns to the thread that started it as a code.done event (summary, commits, diffstat). A finished or
+ *   interrupted task can be continued with more instructions (its session resumes in the same worktree).
+ */
+export const CODE_DONE_EVENT = "code.done";
+
+/** blocked: the run ended asking for a human (a decision, access, a missing fact); code_send with the answer resumes it. */
+export type CodeTaskState = "running" | "done" | "blocked" | "failed" | "interrupted";
+/** A goal judge's verdict; blocked: the report says it cannot go on without a human (then met is false and the loop stops). */
+export type GoalVerdict = { met: boolean; reason: string; blocked?: boolean };
+/** Read-only kinds (no file edits, shell writes only to the cache): review (a change against its base), investigate (questions about the code), verify (reproduce a review's findings at its snapshot). */
+export type CodeTaskKind = "review" | "investigate" | "verify";
+export type CodeTask = {
+  id: string;
+  threadId: string;
+  repo: string;
+  title: string;
+  base: string;
+  branch: string;
+  dir: string;
+  state: CodeTaskState;
+  startedAt: string;
+  finishedAt?: string;
+  sessionId?: string;
+  /** The last tool calls, newest last. */
+  activity: string[];
+  costUsd?: number;
+  /** The pull request, once shipped. */
+  pr?: string;
+  /** review: a read-only reviewer (no file edits, shell writes only to the cache), on a task's worktree or a PR's head. */
+  kind?: CodeTaskKind;
+  /** For a review of another task: that task (its worktree is reviewed in place). */
+  of?: string;
+  /** A checkable done-condition: the task goes on by itself until a judge finds it met (or rounds run out). */
+  goal?: string;
+  rounds?: number;
+  /** The judge's last reason. */
+  goalCheck?: string;
+  /** review / verify: the commit the review looked at (a verify reproduces there). */
+  sha?: string;
+  /** review: its last report, for a verify of it. */
+  report?: string;
+};
+type ShipInput = { id: string; title: string; body: string; draft: boolean };
+export const CODE_SHIPPED_EVENT = "code.shipped";
+export type CodeShipped = { id: string; repo: string; branch: string; ok: boolean; url?: string; error?: string };
+/** The ship question's options; the first approves. */
+export const SHIP_CHOICES = ["올려", "말아"] as const;
+/** The cleanup question's options; the first approves. */
+export const CLEANUP_CHOICES = ["지워", "둬"] as const;
+export type CodeDone = { id: string; title: string; repo: string; ok: boolean; text: string; branch: string; base: string; commits: string; diffstat: string; dirty: boolean; costUsd?: number; kind?: CodeTaskKind; review?: ReviewRecord; verify?: VerifyRecord; goal?: { met: boolean; reason: string; rounds: number; blocked?: boolean } };
+
+/** One run of the coding agent: a new session, or resume continues sessionId; steer hands it messages that arrived meanwhile. */
+export type Coder = (input: {
+  dir: string;
+  gitDir: string;
+  cacheDir: string;
+  prompt: string;
+  /** No file edits; shell writes only to the cache dir. */
+  readOnly?: boolean;
+  /** Domains the shell may reach besides CODE_NETWORK (the repo's own list). */
+  network?: string[];
+  resume?: string;
+  signal: AbortSignal;
+  steer: () => string | undefined;
+  onActivity: (line: string) => void;
+  onSession: (sessionId: string) => void;
+}) => Promise<{ text: string; ok: boolean; costUsd?: number }>;
+
+export type CodeTasksOptions = {
+  /** Root of clones, worktrees, caches and the task list. */
+  dir: string;
+  run: Runner;
+  coder: Coder;
+  onDone: (threadId: string, done: CodeDone) => void;
+  /** Makes the first clone of owner/name at path (default: gh repo clone). */
+  clone?: (repo: string, path: string) => Promise<void>;
+  /** Tasks running at once on this machine. */
+  max?: number;
+  /** A task is cut off after this long (default 2 hours). */
+  timeoutMs?: number;
+  /** Reads a run's report against the task's goal; without it goals are not checked. */
+  judge?: (goal: string, report: string) => Promise<GoalVerdict>;
+  /** Extra rounds a goal may take (default 3). */
+  maxRounds?: number;
+  /** The repo's extra sandbox domains (src/code/network.ts), read at each run so a newly allowed domain applies on the next code_send. */
+  network?: (repo: string) => string[];
+};
+
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const ACTIVITY = 8;
+
+export class CodeTasks {
+  readonly #o: CodeTasksOptions;
+  readonly #tasks = new Map<string, CodeTask>();
+  readonly #live = new Map<string, { abort: AbortController; steer: string[] }>();
+  /** One clone/fetch per repo at a time. */
+  readonly #repoLocks = new Map<string, Promise<unknown>>();
+
+  constructor(options: CodeTasksOptions) {
+    this.#o = options;
+    try {
+      const file = this.#file();
+      if (existsSync(file)) for (const t of JSON.parse(readFileSync(file, "utf8")) as CodeTask[]) this.#tasks.set(t.id, t);
+    } catch {
+      // a broken list only loses the bookkeeping; worktrees stay on disk
+    }
+  }
+
+  #file(): string {
+    return join(this.#o.dir, "tasks.json");
+  }
+
+  #save(): void {
+    try {
+      mkdirSync(this.#o.dir, { recursive: true });
+      writeFileSync(`${this.#file()}.tmp`, JSON.stringify([...this.#tasks.values()], null, 2));
+      renameSync(`${this.#file()}.tmp`, this.#file());
+    } catch {
+      // in memory still
+    }
+  }
+
+  /** After a restart: tasks that were running were cut off; each thread hears so once (its worktree and session remain, so code_send continues it). */
+  recover(): void {
+    for (const t of this.#tasks.values()) {
+      if (t.state !== "running" || this.#live.has(t.id)) continue;
+      t.state = "interrupted";
+      t.finishedAt = new Date().toISOString();
+      this.#save();
+      void this.#report(t, false, "rhobot restarted while this task ran, so it stopped. Its worktree, commits and session remain: code_send continues it.");
+    }
+  }
+
+  list(threadId?: string): Omit<CodeTask, "dir">[] {
+    return [...this.#tasks.values()].filter((t) => threadId === undefined || t.threadId === threadId).map(({ dir: _dir, ...t }) => t);
+  }
+
+  get(id: string): CodeTask | undefined {
+    return this.#tasks.get(id);
+  }
+
+  /** The local clone of repo, made on first use and fetched every time; returns its path and the base branch (the remote default when absent). */
+  async #prepare(repo: string, base: string | undefined): Promise<{ clone: string; base: string }> {
+    const clone = join(this.#o.dir, "repos", repo.replace("/", "__"));
+    const before = this.#repoLocks.get(repo) ?? Promise.resolve();
+    const work = before.catch(() => undefined).then(async () => {
+      if (!existsSync(join(clone, ".git"))) {
+        mkdirSync(dirname(clone), { recursive: true });
+        await (this.#o.clone ?? ghClone(this.#o.run))(repo, clone);
+      }
+      await this.#git(["fetch", "--prune", "origin"], clone);
+      await this.#o.run("git", ["-C", clone, "worktree", "prune"], clone);
+      const head = base ?? (await this.#git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], clone).catch(() => "origin/main")).replace(/^origin\//, "");
+      await this.#git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${head}`], clone).catch(() => {
+        throw new Error(`${repo} has no branch ${head} on origin`);
+      });
+      return { clone, base: head };
+    });
+    this.#repoLocks.set(repo, work);
+    return work;
+  }
+
+  async #git(args: string[], cwd: string): Promise<string> {
+    const r = await this.#o.run("git", args, cwd);
+    if (r.code !== 0) throw new Error(`git ${args.join(" ")} exited ${r.code}: ${r.output.slice(-1500)}`);
+    return r.output.trim();
+  }
+
+  /** Starts a task: clone or fetch, a fresh worktree on its own branch, then the agent in the background. */
+  async start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; investigate?: boolean }): Promise<{ id: string; branch: string; base: string }> {
+    if (!REPO.test(input.repo)) throw new Error(`repo must be owner/name, got ${JSON.stringify(input.repo)}`);
+    const running = [...this.#tasks.values()].filter((t) => t.state === "running").length;
+    const max = this.#o.max ?? 2;
+    if (running >= max) throw new Error(`${max} code tasks already run on this machine; wait for one (code_status) or continue one with code_send`);
+    const { clone, base } = await this.#prepare(input.repo, input.base);
+    const id = `ct_${randomBytes(4).toString("hex")}`;
+    const branch = `rhobot/code/${id}`;
+    const dir = join(this.#o.dir, "work", id);
+    mkdirSync(dirname(dir), { recursive: true });
+    await this.#git(["-C", clone, "worktree", "add", "-b", branch, dir, `origin/${base}`], clone);
+    const goal = input.goal?.trim();
+    const task: CodeTask = { id, threadId, repo: input.repo, title: input.title, base, branch, dir, state: "running", startedAt: new Date().toISOString(), activity: [], ...(goal ? { goal } : {}), ...(input.investigate === true ? { kind: "investigate" as const } : {}) };
+    this.#tasks.set(id, task);
+    this.#save();
+    if (task.kind === "investigate") {
+      this.#launch(task, investigatePrompt(task, input.instructions));
+      return { id, branch, base };
+    }
+    this.#launch(task, codePrompt(task, goal ?`${input.instructions}\n\nDone when: ${goal}\nIn your report, show the evidence (commands you ran and what they printed) that this holds.` : input.instructions));
+    return { id, branch, base };
+  }
+
+  /**
+   * A read-only review (Amp's oracle): of a finished code task (id: its worktree, in place) or of a pull request (repo and pr:
+   * a fresh detached worktree at the PR's head). The reviewer reads, runs tests in the sandbox, and reports findings; code.done
+   * with kind review follows.
+   */
+  async review(threadId: string, input: { id?: string; repo?: string; pr?: number; focus?: string }): Promise<{ id: string; base: string }> {
+    const running = [...this.#tasks.values()].filter((t) => t.state === "running").length;
+    const max = this.#o.max ?? 2;
+    if (running >= max) throw new Error(`${max} code tasks already run on this machine; wait for one`);
+    const id = `cr_${randomBytes(4).toString("hex")}`;
+    let task: CodeTask;
+    if (input.id !== undefined) {
+      const of = this.#tasks.get(input.id);
+      if (of === undefined) throw new Error(`no code task ${input.id}`);
+      if (this.#live.has(of.id)) throw new Error(`${of.id} is still running; review it after its code.done`);
+      if (!existsSync(of.dir)) throw new Error(`the worktree of ${of.id} is gone`);
+      task = { id, threadId, repo: of.repo, title: `review of ${of.title}`, base: of.base, branch: of.branch, dir: of.dir, state: "running", startedAt: new Date().toISOString(), activity: [], kind: "review", of: of.id };
+    } else {
+      if (input.repo === undefined || input.pr === undefined || !REPO.test(input.repo) || !Number.isInteger(input.pr) || input.pr <= 0) throw new Error("give id (a code task) or repo (owner/name) and pr (its number)");
+      const { clone } = await this.#prepare(input.repo, undefined);
+      const ref = `refs/remotes/origin/pr/${input.pr}`;
+      await this.#git(["fetch", "origin", `+refs/pull/${input.pr}/head:${ref}`], clone);
+      const view = await this.#o.run("gh", ["pr", "view", String(input.pr), "--repo", input.repo, "--json", "baseRefName,title", "-q", ".baseRefName + \"\\t\" + .title"], clone);
+      const [baseRef, prTitle] = view.code === 0 ? view.output.trim().split("\t") : [];
+      const base = baseRef !== undefined && baseRef !== "" ? baseRef : (await this.#prepare(input.repo, undefined)).base;
+      await this.#git(["fetch", "origin", base], clone);
+      const dir = join(this.#o.dir, "work", id);
+      mkdirSync(dirname(dir), { recursive: true });
+      await this.#git(["-C", clone, "worktree", "add", "--detach", dir, ref], clone);
+      task = { id, threadId, repo: input.repo, title: `review of #${input.pr}${prTitle ? ` ${prTitle}` : ""}`, base, branch: `pr/${input.pr}`, dir, state: "running", startedAt: new Date().toISOString(), activity: [], kind: "review" };
+    }
+    task.sha = await this.#git(["rev-parse", "HEAD"], task.dir);
+    this.#tasks.set(id, task);
+    this.#save();
+    this.#launch(task, reviewPrompt(task, input.focus));
+    return { id, base: task.base };
+  }
+
+  /**
+   * A verifier (choco-pi's): tries only to reproduce a finished review's findings, in a fresh detached worktree at the exact
+   * commit the review read, and fixes nothing. code.done with kind verify follows; not reproduced never refutes a finding.
+   */
+  async verify(threadId: string, input: { id: string; focus?: string }): Promise<{ id: string; sha: string }> {
+    const of = this.#tasks.get(input.id);
+    if (of === undefined) throw new Error(`no code task ${input.id}`);
+    if (of.kind !== "review") throw new Error(`${of.id} is not a review; verify takes a code_review id`);
+    if (this.#live.has(of.id)) throw new Error(`${of.id} is still running; verify it after its code.done`);
+    if (of.sha === undefined || of.report === undefined) throw new Error(`${of.id} has no recorded snapshot or report (reviewed before verify existed, or it failed); run code_review again`);
+    const running = [...this.#tasks.values()].filter((t) => t.state === "running").length;
+    const max = this.#o.max ?? 2;
+    if (running >= max) throw new Error(`${max} code tasks already run on this machine; wait for one`);
+    const id = `cv_${randomBytes(4).toString("hex")}`;
+    const clone = join(this.#o.dir, "repos", of.repo.replace("/", "__"));
+    const dir = join(this.#o.dir, "work", id);
+    mkdirSync(dirname(dir), { recursive: true });
+    await this.#git(["-C", clone, "worktree", "add", "--detach", dir, of.sha], clone);
+    const task: CodeTask = { id, threadId, repo: of.repo, title: `verify ${of.title}`, base: of.base, branch: of.branch, dir, state: "running", startedAt: new Date().toISOString(), activity: [], kind: "verify", sha: of.sha };
+    this.#tasks.set(id, task);
+    this.#save();
+    this.#launch(task, verifyPrompt(task, of.report, join(this.#o.dir, "cache"), input.focus));
+    return { id, sha: of.sha };
+  }
+
+  /** More instructions: a running task gets them between tool calls; a finished one resumes its session with them in the same worktree. */
+  send(id: string, text: string): { id: string; delivered: "steer" | "resumed" } {
+    const task = this.#tasks.get(id);
+    if (task === undefined) throw new Error(`no code task ${id}`);
+    const live = this.#live.get(id);
+    if (live !== undefined) {
+      live.steer.push(text);
+      return { id, delivered: "steer" };
+    }
+    if (!existsSync(task.dir)) throw new Error(`the worktree of ${id} is gone; start a new code_task`);
+    if ([...this.#live.keys()].some((k) => this.#tasks.get(k)?.dir === task.dir)) throw new Error(`a review of ${id} is running in its worktree; wait for its code.done`);
+    const running = [...this.#tasks.values()].filter((t) => t.state === "running").length;
+    const max = this.#o.max ?? 2;
+    if (running >= max) throw new Error(`${max} code tasks already run on this machine; wait for one`);
+    task.state = "running";
+    delete task.finishedAt;
+    this.#save();
+    this.#launch(task, `[follow-up from rhobot]\n${text}\n\nWhen done, commit as before and end with the same kind of report.`);
+    return { id, delivered: "resumed" };
+  }
+
+  /**
+   * Ship, step 1: checks the task can ship (finished, committed, ahead of its base) and stages the PR under the approval
+   * request the caller made. Nothing leaves the machine until the user approves (resolveShip).
+   */
+  async stageShip(input: ShipInput, ask: (question: string) => string): Promise<{ requestId: string }> {
+    const task = this.#tasks.get(input.id);
+    if (task === undefined) throw new Error(`no code task ${input.id}`);
+    if ([...this.#live.keys()].some((k) => this.#tasks.get(k)?.dir === task.dir)) throw new Error(`${task.id} (or a review of it) is still running; wait for its code.done`);
+    if (task.kind !== undefined) throw new Error(`${task.id} is a read-only ${task.kind}; it has nothing to ship`);
+    if (task.pr !== undefined) throw new Error(`${task.id} already has a pull request: ${task.pr}`);
+    if (!existsSync(task.dir)) throw new Error(`the worktree of ${task.id} is gone`);
+    if ((await this.#git(["status", "--porcelain"], task.dir)) !== "") throw new Error(`${task.id} has uncommitted changes; code_send it to commit them first`);
+    const count = await this.#git(["rev-list", "--count", `origin/${task.base}..HEAD`], task.dir);
+    if (count === "0") throw new Error(`${task.id} has no commits over origin/${task.base}`);
+    const requestId = ask(`PR 올릴까?${input.draft ? " (draft)" : ""}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}`);
+    this.#ships()[requestId] = input;
+    this.#saveShips();
+    return { requestId };
+  }
+
+  /** Ship, step 2 (the user's answer): on approval pushes the branch and opens the PR; the outcome returns as a code.shipped event. Returns the thread, or undefined when requestId was no ship. */
+  resolveShip(requestId: string, approved: boolean, onShipped: (threadId: string, shipped: CodeShipped) => void): string | undefined {
+    const ships = this.#ships();
+    const input = ships[requestId];
+    if (input === undefined) return undefined;
+    delete ships[requestId];
+    this.#saveShips();
+    const task = this.#tasks.get(input.id);
+    if (task === undefined) return undefined;
+    if (!approved) return task.threadId;
+    void this.#ship(task, input).then(
+      (url) => onShipped(task.threadId, { id: task.id, repo: task.repo, branch: task.branch, ok: true, url }),
+      (error: unknown) => onShipped(task.threadId, { id: task.id, repo: task.repo, branch: task.branch, ok: false, error: error instanceof Error ? error.message.slice(0, 2000) : String(error) }),
+    );
+    return task.threadId;
+  }
+
+  async #ship(task: CodeTask, input: { title: string; body: string; draft: boolean }): Promise<string> {
+    await this.#git(["push", "-u", "origin", `HEAD:refs/heads/${task.branch}`], task.dir);
+    const body = `${input.body.trim()}\n\n---\n_rhobot code task ${task.id}_`;
+    const r = await this.#o.run("gh", ["pr", "create", "--repo", task.repo, "--head", task.branch, "--base", task.base, "--title", input.title, "--body", body, ...(input.draft ? ["--draft"] : [])], task.dir);
+    if (r.code !== 0) throw new Error(`gh pr create failed (the branch is pushed): ${r.output.slice(-1500)}`);
+    const url = /https:\/\/github\.com\/\S+\/pull\/\d+/.exec(r.output)?.[0] ?? r.output.trim().split("\n").pop() ?? "";
+    task.pr = url;
+    this.#save();
+    return url;
+  }
+
+  #shipCache: Record<string, ShipInput> | undefined;
+  #ships(): Record<string, ShipInput> {
+    if (this.#shipCache === undefined) {
+      try {
+        const file = join(this.#o.dir, "ships.json");
+        this.#shipCache = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, ShipInput>) : {};
+      } catch {
+        this.#shipCache = {};
+      }
+    }
+    return this.#shipCache;
+  }
+
+  #saveShips(): void {
+    try {
+      mkdirSync(this.#o.dir, { recursive: true });
+      const file = join(this.#o.dir, "ships.json");
+      writeFileSync(`${file}.tmp`, JSON.stringify(this.#ships()));
+      renameSync(`${file}.tmp`, file);
+    } catch {
+      // in memory still
+    }
+  }
+
+  /**
+   * Cleanup, step 1: the finished tasks whose worktrees can go (given ids, or by default every finished task that shipped or
+   * ended more than olderThanDays ago), staged under the approval question ask makes. Nothing is removed until the user approves.
+   */
+  stageCleanup(input: { ids?: string[]; olderThanDays?: number }, ask: (question: string) => string): { requestId: string; tasks: string[] } {
+    const cutoff = Date.now() - (input.olderThanDays ?? 7) * 86_400_000;
+    const finished = [...this.#tasks.values()].filter((t) => t.state !== "running" && !this.#live.has(t.id));
+    const picked = input.ids !== undefined ? finished.filter((t) => input.ids?.includes(t.id)) : finished.filter((t) => t.pr !== undefined || Date.parse(t.finishedAt ?? t.startedAt) < cutoff);
+    if (picked.length === 0) throw new Error("no finished code task to clean up (running tasks are never removed)");
+    const unshipped = picked.filter((t) => t.kind === undefined && t.pr === undefined).length;
+    const requestId = ask(`끝난 코드 작업 ${picked.length}개의 작업 폴더를 지울까?${unshipped > 0 ? ` (PR 안 올린 ${unshipped}개는 로컬 브랜치의 커밋도 같이 사라져)` : ""}\n${picked.slice(0, 8).map((t) => `• ${t.title} (${t.repo})`).join("\n")}${picked.length > 8 ? `\n외 ${picked.length - 8}개` : ""}`);
+    this.#cleanups.set(requestId, picked.map((t) => t.id));
+    return { requestId, tasks: picked.map((t) => t.id) };
+  }
+
+  /** Cleanup, step 2 (the user's answer): on approval removes the worktrees and local branches. Returns the thread, or undefined when requestId was no cleanup. */
+  async resolveCleanup(requestId: string, approved: boolean): Promise<{ threadId: string; removed: string[] } | undefined> {
+    const ids = this.#cleanups.get(requestId);
+    if (ids === undefined) return undefined;
+    this.#cleanups.delete(requestId);
+    const threadId = this.#tasks.get(ids[0] ?? "")?.threadId ?? "";
+    if (!approved) return { threadId, removed: [] };
+    const removed: string[] = [];
+    for (const id of ids) {
+      const task = this.#tasks.get(id);
+      if (task === undefined || this.#live.has(id)) continue;
+      // A review of a task shares that task's worktree: only the owner (no of) removes it.
+      if (task.of === undefined && existsSync(task.dir)) {
+        const clone = join(this.#o.dir, "repos", task.repo.replace("/", "__"));
+        await this.#o.run("git", ["-C", clone, "worktree", "remove", "--force", task.dir], clone);
+        if (task.kind === undefined) await this.#o.run("git", ["-C", clone, "branch", "-D", task.branch], clone);
+      }
+      this.#tasks.delete(id);
+      removed.push(id);
+    }
+    this.#save();
+    return { threadId, removed };
+  }
+
+  /** Cleanups waiting for the user's answer (request id → task ids); a restart drops them (asking again is cheap). */
+  readonly #cleanups = new Map<string, string[]>();
+
+  /** Stops a running task; its worktree and commits stay. */
+  stop(id: string): boolean {
+    const live = this.#live.get(id);
+    if (live === undefined) return false;
+    live.abort.abort();
+    return true;
+  }
+
+  #launch(task: CodeTask, prompt: string): void {
+    const abort = new AbortController();
+    const live = { abort, steer: [] as string[] };
+    this.#live.set(task.id, live);
+    const timer = setTimeout(() => abort.abort(), this.#o.timeoutMs ?? 2 * 3_600_000);
+    const cacheDir = join(this.#o.dir, "cache");
+    mkdirSync(cacheDir, { recursive: true });
+    const network = this.#o.network?.(task.repo) ?? [];
+    void this.#gitDir(task.dir)
+      .then((gitDir) =>
+        this.#o.coder({
+          dir: task.dir,
+          gitDir,
+          cacheDir,
+          prompt,
+          ...(task.kind !== undefined ? { readOnly: true } : {}),
+          ...(network.length > 0 ? { network } : {}),
+          ...(task.sessionId === undefined ? {} : { resume: task.sessionId }),
+          signal: abort.signal,
+          steer: () => {
+            if (live.steer.length === 0) return undefined;
+            const text = live.steer.splice(0).join("\n\n");
+            return `[steering] rhobot sent more instructions while you worked; apply them now:\n\n${text}`;
+          },
+          onActivity: (line) => {
+            task.activity = [...task.activity, `${new Date().toISOString().slice(11, 19)} ${line}`].slice(-ACTIVITY);
+          },
+          onSession: (sessionId) => {
+            if (task.sessionId !== sessionId) {
+              task.sessionId = sessionId;
+              this.#save();
+            }
+          },
+        }),
+      )
+      .then(
+        (r) => ({ ok: r.ok && !abort.signal.aborted, text: abort.signal.aborted ? `stopped (timeout or code_stop). ${r.text}` : r.text, ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }) }),
+        (error: unknown) => ({ ok: false, text: abort.signal.aborted ? "stopped (timeout or code_stop)" : error instanceof Error ? error.message : String(error) }),
+      )
+      .then(async (r: { ok: boolean; text: string; costUsd?: number }) => {
+        clearTimeout(timer);
+        if (r.costUsd !== undefined) task.costUsd = (task.costUsd ?? 0) + r.costUsd;
+        // Steering that arrived after the agent's last tool call never reached it (Cursor's "queued"): resume with it before reporting.
+        if (!abort.signal.aborted && live.steer.length > 0) {
+          const text = live.steer.splice(0).join("\n\n");
+          this.#live.delete(task.id);
+          this.#launch(task, `[follow-up from rhobot, sent while you were finishing]\n${text}\n\nWhen done, commit as before and end with the same kind of report.`);
+          return;
+        }
+        // Goal loop (Amp's /goal): a judge reads the report against the goal; not met, the session goes on by itself, a few rounds at most.
+        const check = r.ok && task.goal !== undefined && this.#o.judge !== undefined ? await this.#judge(task.goal, r.text) : undefined;
+        if (check !== undefined) task.goalCheck = check.reason;
+        if (check !== undefined && !check.met && check.blocked !== true && (task.rounds ?? 0) < (this.#o.maxRounds ?? 3)) {
+          task.rounds = (task.rounds ?? 0) + 1;
+          this.#save();
+          this.#live.delete(task.id);
+          this.#launch(task, `[goal check ${task.rounds}] The goal is not met yet: ${check.reason}\n\nKeep working until it is: ${task.goal}\nIf it cannot be met (blocked, needs a human decision), say exactly why in your report.`);
+          return;
+        }
+        this.#live.delete(task.id);
+        task.state = r.ok ? (check?.blocked === true ? "blocked" : "done") : abort.signal.aborted ? "interrupted" : "failed";
+        task.finishedAt = new Date().toISOString();
+        if (task.kind === "review" && r.ok) task.report = r.text.slice(0, 20_000);
+        this.#save();
+        await this.#report(task, r.ok, r.text, check);
+      });
+  }
+
+  async #judge(goal: string, report: string): Promise<GoalVerdict | undefined> {
+    try {
+      return await this.#o.judge?.(goal, report);
+    } catch {
+      return undefined; // a judge failure ends the loop: the report goes out as it is
+    }
+  }
+
+  /** The common git dir of a worktree (commits write objects and refs there). */
+  async #gitDir(dir: string): Promise<string> {
+    return resolve(dir, await this.#git(["rev-parse", "--git-common-dir"], dir));
+  }
+
+  async #report(task: CodeTask, ok: boolean, text: string, check?: GoalVerdict): Promise<void> {
+    const range = `origin/${task.base}..HEAD`;
+    const safe = (args: string[]) => this.#git(args, task.dir).catch((e: unknown) => `(${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
+    const [commits, diffstat, status] = existsSync(task.dir) ? await Promise.all([safe(["log", "--oneline", "--no-decorate", range]), safe(["diff", "--stat", `origin/${task.base}...HEAD`]), safe(["status", "--porcelain"])]) : ["", "", ""];
+    this.#o.onDone(task.threadId, {
+      id: task.id,
+      title: task.title,
+      repo: task.repo,
+      ok,
+      text: text.slice(0, 20_000),
+      branch: task.branch,
+      base: task.base,
+      commits: commits.slice(0, 4_000),
+      diffstat: diffstat.slice(-4_000),
+      dirty: status !== "",
+      ...(task.costUsd === undefined ? {} : { costUsd: Math.round(task.costUsd * 100) / 100 }),
+      ...(task.kind === undefined ? {} : { kind: task.kind }),
+      ...(task.kind === "review" && ok ? { review: parseReviewBlock(text) } : {}),
+      ...(task.kind === "verify" && ok ? { verify: parseVerifyBlock(text) } : {}),
+      ...(check === undefined ? {} : { goal: { met: check.met, reason: check.reason, rounds: task.rounds ?? 0, ...(check.blocked === true ? { blocked: true } : {}) } }),
+    });
+  }
+}
+
+/** The coding agent's first prompt: the task, where it works and how to finish. */
+export function codePrompt(task: Pick<CodeTask, "id" | "repo" | "branch" | "base" | "threadId">, instructions: string): string {
+  return [
+    `You are a coding agent rhobot (the user's assistant) started on ${task.repo}. You work in a git worktree on branch ${task.branch}, made from origin/${task.base}.`,
+    "First read the repository's own guidance if present (CLAUDE.md, AGENTS.md, CONTRIBUTING.md, README) and follow its conventions, test and lint commands.",
+    "Shell commands run in a sandbox: you can write only inside this worktree (and the package cache), and reach only package registries and GitHub. If a command fails because of the sandbox, say so in the report instead of working around it.",
+    `Commit your changes on this branch in small, clear commits (add the trailer "Rhobot-Task: ${task.id}"). Never push, never change remotes or other branches.`,
+    "Verify what you change (tests, typecheck, build) as far as the sandbox allows.",
+    "End with a short report as your final text: what you changed and why, how you verified it, and anything left open or needing a human decision. Put the result first.",
+    "",
+    "Task:",
+    instructions,
+  ].join("\n");
+}
+
+/** The investigator's prompt (Amp's librarian and finder): read-only answers about the code, with file:line evidence. */
+export function investigatePrompt(task: Pick<CodeTask, "repo" | "base">, question: string): string {
+  return [
+    `You are a code investigator rhobot (the user's assistant) started on ${task.repo} at origin/${task.base}. Answer the question below from the code itself.`,
+    "You cannot edit files. Shell commands run in a sandbox that cannot write the worktree: use read-only commands (git log, git blame, grep, running existing read-only scripts).",
+    "Read the repository's guidance first (CLAUDE.md, AGENTS.md, README). Follow the code paths end to end; check git history (git log -S, blame) when the question is why something is the way it is.",
+    "End with the answer as your final text: the conclusion first, then the evidence as file:line references (and commits where relevant), then what you could not determine.",
+    "",
+    "Question:",
+    question,
+  ].join("\n");
+}
+
+/** The reviewer's prompt: read-only, the change against its base, findings ranked. */
+export function reviewPrompt(task: Pick<CodeTask, "repo" | "branch" | "base">, focus: string | undefined): string {
+  return [
+    `You are a code reviewer rhobot (the user's assistant) started on ${task.repo}: review the change on ${task.branch} against origin/${task.base} (git diff origin/${task.base}...HEAD, git log origin/${task.base}..HEAD).`,
+    "You cannot edit files. Shell commands run in a sandbox that cannot write the worktree, so run only read-only checks (tests or typecheck that need no build output in the tree may fail: then say so).",
+    "Read the repository's guidance first (CLAUDE.md, AGENTS.md, CONTRIBUTING.md) and judge the change by it. Read the surrounding code, not only the diff.",
+    "Try to falsify the change, not confirm its happy path: failure handling, state transitions, concurrency, authorization, data integrity, compatibility. Skip style nits, optional hardening and scope-expanding ideas.",
+    "Cover three angles every time: (1) behaviour the diff removed or changed that callers, tests or docs still rely on; (2) callers and dependents of every changed contract, including those outside the diff; (3) a final pass asking only what the first two missed.",
+    "A finding needs the invariant it violates (quote where it is stated) and a complete path from a reachable entry to the violating state, with nothing assumed. A concern with an invariant and a path but one missing or assumed link (reachability, an unchecked precondition, a dependency you could not read) is a candidate: report it separately and name that link. A concern without both is speculation: leave it out.",
+    "End with the review as your final text: a one-line verdict (ship / ship after fixes / rethink / incomplete), then findings, most severe first, each with file:line, the invariant, the path, why it matters and the smallest fix; then candidates the same way under 'Candidates'. If evidence you needed was unavailable (diff missing, code you could not read), the verdict is incomplete: name what is missing and never call the change clean.",
+    'Close with exactly one fenced block tagged rhobot-review that agrees with the text: {"verdict": "ship" | "ship_after_fixes" | "rethink" | "incomplete", "findings": [{"class": "finding" | "candidate", "severity": "critical" | "high" | "medium" | "low", "path": "file", "line": 12, "invariant": "..."}], "missing": "only for incomplete"}. A review without a valid block is not recorded and never counts as clean.',
+    ...(focus === undefined || focus.trim() === "" ? [] : ["", `Focus: ${focus}`]),
+  ].join("\n");
+}
+
+/** The verifier's prompt (choco-pi's verifier): reproduce each finding at the exact snapshot, fix nothing. */
+export function verifyPrompt(task: Pick<CodeTask, "repo" | "sha" | "base">, report: string, scratch: string, focus: string | undefined): string {
+  return [
+    `You are a verifier rhobot (the user's assistant) started on ${task.repo}, in a detached worktree at commit ${task.sha ?? "HEAD"}: exactly the snapshot a reviewer read. Its review is below.`,
+    "Your only job is to try to reproduce each finding and candidate, one by one: a failing test or command, a script that drives the code down the stated path, or a trace through the code that reaches the violating state. Do not fix anything, do not review anew, do not add new findings.",
+    `You cannot edit the worktree. Write any scratch scripts or test files under ${scratch} (the only writable place) and run them against this worktree; say so if the sandbox stops a run.`,
+    "Outcomes: reproduced (you observed the violation: give the command and the decisive output, or the exact trace), not_reproduced (you tried and did not observe it: say what you ran; this never refutes the finding, it may need conditions you could not set up), not_attempted (say why, e.g. needs a service or credentials).",
+    "End with a short report: per item its file:line, the outcome and the evidence, reproduced items first.",
+    'Close with exactly one fenced block tagged rhobot-verify: {"results": [{"path": "file", "line": 12, "outcome": "reproduced" | "not_reproduced" | "not_attempted", "evidence": "one line"}]}, one entry per finding and candidate of the review. A report without a valid block is not recorded.',
+    ...(focus === undefined || focus.trim() === "" ? [] : ["", `Focus: ${focus}`]),
+    "",
+    "Review:",
+    report,
+  ].join("\n");
+}
+
+export type VerifyRecord = { reproduced: number; notReproduced: number; notAttempted: number } | { verdict: "unrecorded"; reason: string };
+const OUTCOMES = ["reproduced", "not_reproduced", "not_attempted"];
+
+/** The verifier's rhobot-verify block (the last one), counted; malformed is unrecorded. */
+export function parseVerifyBlock(text: string): VerifyRecord {
+  const body = [...text.matchAll(/```rhobot-verify\s*\n([\s\S]*?)```/g)].at(-1)?.[1];
+  if (body === undefined) return { verdict: "unrecorded", reason: "no rhobot-verify block" };
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch (error) {
+    return { verdict: "unrecorded", reason: `block is not JSON: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const results = typeof data === "object" && data !== null ? (data as { results?: unknown }).results : undefined;
+  if (!Array.isArray(results)) return { verdict: "unrecorded", reason: "results is not a list" };
+  const outcomes = results.map((r: unknown) => (typeof r === "object" && r !== null ? (r as { outcome?: unknown }).outcome : undefined));
+  const bad = outcomes.findIndex((o) => typeof o !== "string" || !OUTCOMES.includes(o));
+  if (bad >= 0) return { verdict: "unrecorded", reason: `bad outcome ${JSON.stringify(outcomes[bad]) ?? "missing"}` };
+  const count = (o: string) => outcomes.filter((x) => x === o).length;
+  return { reproduced: count("reproduced"), notReproduced: count("not_reproduced"), notAttempted: count("not_attempted") };
+}
+
+export type ReviewRecord =
+  | { verdict: "ship" | "ship_after_fixes" | "rethink" | "incomplete"; findings: number; candidates: number; worst?: string; missing?: string }
+  | { verdict: "unrecorded"; reason: string };
+
+const VERDICTS = ["ship", "ship_after_fixes", "rethink", "incomplete"] as const;
+const SEVERITY = ["critical", "high", "medium", "low"];
+
+/** The reviewer's rhobot-review block (the last one), checked; anything missing or malformed is unrecorded, never clean. */
+export function parseReviewBlock(text: string): ReviewRecord {
+  const blocks = [...text.matchAll(/```rhobot-review\s*\n([\s\S]*?)```/g)];
+  const body = blocks.at(-1)?.[1];
+  if (body === undefined) return { verdict: "unrecorded", reason: "no rhobot-review block" };
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch (error) {
+    return { verdict: "unrecorded", reason: `block is not JSON: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (typeof data !== "object" || data === null) return { verdict: "unrecorded", reason: "block is not an object" };
+  const verdict = (data as { verdict?: unknown }).verdict;
+  const findings = (data as { findings?: unknown }).findings;
+  if (typeof verdict !== "string" || !(VERDICTS as readonly string[]).includes(verdict)) return { verdict: "unrecorded", reason: `bad verdict ${JSON.stringify(verdict)}` };
+  if (!Array.isArray(findings)) return { verdict: "unrecorded", reason: "findings is not a list" };
+  const items = findings.filter((f): f is { class?: unknown; severity?: unknown } => typeof f === "object" && f !== null);
+  if (items.length !== findings.length) return { verdict: "unrecorded", reason: "a finding is not an object" };
+  const real = items.filter((f) => f.class !== "candidate");
+  if (verdict === "ship" && real.length > 0) return { verdict: "unrecorded", reason: "verdict ship with findings" };
+  const missing = (data as { missing?: unknown }).missing;
+  if (verdict === "incomplete" && (typeof missing !== "string" || missing.trim() === "")) return { verdict: "unrecorded", reason: "incomplete without missing" };
+  const worst = SEVERITY.find((s) => real.some((f) => f.severity === s));
+  return { verdict: verdict as (typeof VERDICTS)[number], findings: real.length, candidates: items.length - real.length, ...(worst === undefined ? {} : { worst }), ...(verdict === "incomplete" ? { missing: missing as string } : {}) };
+}
+
+const ghClone =
+  (run: Runner) =>
+  async (repo: string, path: string): Promise<void> => {
+    const r = await run("gh", ["repo", "clone", repo, path, "--", "--quiet"], dirname(path));
+    if (r.code !== 0) throw new Error(`gh repo clone ${repo} failed: ${r.output.slice(-1000)}`);
+  };
+
+/** Domains sandboxed shell commands may reach: package registries and GitHub. */
+export const CODE_NETWORK = ["github.com", "*.github.com", "*.githubusercontent.com", "registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "sum.golang.org", "crates.io", "static.crates.io", "index.crates.io", "repo.maven.apache.org", "plugins.gradle.org", "services.gradle.org"];
+
+const CODE_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
+
+/** Edit and Write only inside the worktree (outside its .git); Read, Glob and Grep inside it pass on their own (the SDK's working directory). */
+export function codeToolPermission(dir: string, name: string, input: Record<string, unknown>, blockedPath?: string): { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string } {
+  const path = input["file_path"] ?? input["path"];
+  const write = (name === "Edit" || name === "Write") && blockedPath === undefined && typeof path === "string" && insideDir(dir, path) && !insideDir(join(dir, ".git"), path);
+  if (write) return { behavior: "allow", updatedInput: input };
+  if (name === "Bash") return { behavior: "deny", message: "this command cannot run in the sandbox; unsandboxed commands are off. Report what you needed instead." };
+  return { behavior: "deny", message: `${name} is allowed only inside ${dir}` };
+}
+
+/** The real coder over the Claude Agent SDK: file tools and sandboxed Bash in the worktree, the repo's own settings not loaded. */
+/** env: the SDK child's environment with the token (agent-thread.ts sdkEnv). */
+export function claudeCoder(options: { env: Record<string, string | undefined>; model?: string }): Coder {
+  return async ({ dir, gitDir, cacheDir, prompt, readOnly, network, resume, signal, steer, onActivity, onSession }) => {
+    const abort = new AbortController();
+    signal.addEventListener("abort", () => abort.abort(), { once: true });
+    const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
+      PreToolUse: [{ hooks: [async (input) => {
+        if (input.hook_event_name === "PreToolUse") onActivity(`${input.tool_name} ${activityOf(input.tool_input)}`);
+        return {};
+      }] }],
+      PostToolUse: [{ hooks: [async (input) => {
+        const text = steer();
+        return input.hook_event_name === "PostToolUse" && text !== undefined ? { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext: text } } : {};
+      }] }],
+    };
+    const stream = query({
+      prompt,
+      options: {
+        abortController: abort,
+        cwd: dir,
+        ...(resume === undefined ? {} : { resume }),
+        ...(options.model === undefined ? {} : { model: options.model }),
+        tools: [...CODE_FILE_TOOLS.filter((t) => readOnly !== true || (t !== "Edit" && t !== "Write")), "WebSearch", "WebFetch"],
+        allowedTools: ["WebSearch", "WebFetch"],
+        permissionMode: "default",
+        canUseTool: async (name: string, input: Record<string, unknown>, { blockedPath }: { blockedPath?: string }) => codeToolPermission(dir, name, input, blockedPath),
+        settingSources: [],
+        hooks,
+        sandbox: {
+          enabled: true,
+          failIfUnavailable: true,
+          autoAllowBashIfSandboxed: true,
+          allowUnsandboxedCommands: false,
+          network: { allowedDomains: [...new Set([...CODE_NETWORK, ...(network ?? [])])] },
+          filesystem: { allowWrite: readOnly === true ? [cacheDir] : [dir, gitDir, cacheDir] },
+        },
+        env: {
+          ...options.env,
+          // Caches inside the sandbox's writable cache dir; commits unsigned (no signing agent in the sandbox).
+          XDG_CACHE_HOME: cacheDir,
+          npm_config_cache: join(cacheDir, "npm"),
+          npm_config_store_dir: join(cacheDir, "pnpm-store"),
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "commit.gpgsign",
+          GIT_CONFIG_VALUE_0: "false",
+        },
+      },
+    });
+    let text = "";
+    let ok = false;
+    let costUsd: number | undefined;
+    for await (const message of stream) {
+      if ("session_id" in message && typeof message.session_id === "string") onSession(message.session_id);
+      if (message.type === "result") {
+        ok = message.subtype === "success" && !message.is_error;
+        text = "result" in message && typeof message.result === "string" ? message.result : `ended: ${message.subtype}`;
+        costUsd = message.total_cost_usd;
+      }
+    }
+    return { text, ok, ...(costUsd === undefined ? {} : { costUsd }) };
+  };
+}
+
+/** The goal judge's answer from model text: the JSON object in it; anything unreadable counts as not met with the text as reason. */
+export function parseVerdict(text: string): GoalVerdict {
+  const json = /\{[\s\S]*\}/.exec(text)?.[0];
+  try {
+    const v = JSON.parse(json ?? "") as { met?: unknown; reason?: unknown; blocked?: unknown };
+    const reason = typeof v.reason === "string" ? v.reason : "";
+    if (v.blocked === true) return { met: false, reason, blocked: true };
+    if (typeof v.met === "boolean") return { met: v.met, reason };
+  } catch {
+    // fall through
+  }
+  throw new Error(`goal judge gave no verdict: ${text.slice(0, 200)}`);
+}
+
+/** A small model, no tools, one turn: does the report show the goal met? Strict: claims without evidence do not count. */
+export function claudeJudge(options: { env: Record<string, string | undefined>; model?: string }) {
+  return async (goal: string, report: string): Promise<GoalVerdict> => {
+    const prompt = `A coding agent was given this goal:\n<goal>\n${goal}\n</goal>\nIts report:\n<report>\n${report.slice(0, 30_000)}\n</report>\nIs the goal met, judged by the evidence in the report (commands run and their output), not by claims alone? If the report says it cannot go on without a human (a decision, access, credentials, a missing fact), answer blocked true: nothing more to do alone. Answer only JSON: {"met": true|false, "blocked": true|false, "reason": "<one sentence: what is missing, what the human must answer, or why it is met>"}`;
+    let text = "";
+    for await (const message of query({ prompt, options: { model: options.model ?? "haiku", tools: [], maxTurns: 1, settingSources: [], env: options.env } })) {
+      if (message.type === "result" && "result" in message && typeof message.result === "string") text = message.result;
+    }
+    return parseVerdict(text);
+  };
+}
+
+/** One short line of what a tool call is about: its command, path or pattern. */
+function activityOf(input: unknown): string {
+  if (typeof input !== "object" || input === null) return "";
+  const i = input as Record<string, unknown>;
+  const v = i["command"] ?? i["file_path"] ?? i["pattern"] ?? i["path"] ?? i["query"] ?? i["url"] ?? "";
+  return String(v).replace(/\s+/g, " ").slice(0, 120);
+}

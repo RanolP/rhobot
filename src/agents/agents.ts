@@ -1,0 +1,222 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** Tool groups an agent definition may limit itself to; the core tools (messages, schedules, requests, handoff, exit) are always on. */
+export const TOOL_GROUPS = ["jira", "github", "web", "self", "hub"] as const;
+export type ToolGroup = (typeof TOOL_GROUPS)[number];
+
+/**
+ * One agent definition. Built-ins are one per model with no prompt of their own; a folder <agentsDir>/<id>/AGENT.md
+ * (YAML frontmatter description / model / tools, body = prompt added after the base prompt) adds one or overrides a built-in.
+ */
+export type AgentDefinition = {
+  readonly id: string;
+  readonly description: string;
+  readonly model: string;
+  /** Appended to the base system prompt; "" for none. */
+  readonly prompt: string;
+  /** Absent: every group. */
+  readonly tools?: readonly ToolGroup[];
+  readonly builtin: boolean;
+};
+
+export const DEFAULT_AGENT = "opus";
+
+/** A built-in's description says only what the definition adds; what the model is good at comes from its model note. */
+const GENERAL = "범용 정의(추가 프롬프트, 도구 제한 없음). 어떤 일에 맞는지는 모델 설명을 따른다";
+
+export const BUILTIN_AGENTS: readonly AgentDefinition[] = [
+  { id: "opus", model: "opus", description: GENERAL, prompt: "", builtin: true },
+  { id: "sonnet", model: "sonnet", description: GENERAL, prompt: "", builtin: true },
+  { id: "haiku", model: "haiku", description: GENERAL, prompt: "", builtin: true },
+  // OpenAI models run on Codex (src/threads/codex-backend.ts): a model name starting with gpt routes there.
+  { id: "sol", model: "gpt-6.2-sol", description: GENERAL, prompt: "", builtin: true },
+  { id: "luna", model: "gpt-6-luna", description: GENERAL, prompt: "", builtin: true },
+  // The Gemini app's native protocol (src/threads/gemini-app-backend.ts): model gemini-app* routes there.
+  { id: "gemini-app", model: "gemini-app", description: GENERAL, prompt: "", builtin: true },
+];
+
+/**
+ * What each model is good at, shown to whoever picks an agent (the router's agent.choose criteria), so a definition's
+ * description only has to say what the definition itself adds. settings.json "models" adds or overrides entries.
+ */
+export const BUILTIN_MODEL_NOTES: Readonly<Record<string, string>> = {
+  opus: "Claude 계열에서 가장 강하고, 가장 느리고 비싸다. 맡길 일: 여러 단계를 거치는 작업, 코드 수정, 조사, 까다로운 판단. 피할 일: 알림 전달처럼 짧고 가벼운 일",
+  sonnet: "Claude 계열의 중간. 속도와 능력이 균형을 이룬다. 맡길 일: 일상 대화, 보통 난이도의 작업, 간단한 코드 수정. 피할 일: 긴 조사나 큰 코드 수정",
+  haiku: "Claude 계열에서 가장 빠르고 싸지만 판단이 얕다. 맡길 일: 알림 전달, 짧은 요약, 간단한 확인. 피할 일: 여러 단계 작업, 코드 수정, 판단이 필요한 대화",
+  "gpt-6.2-sol": "OpenAI(Codex) 계열의 일상 모델. 맡길 일: 일상적인 코딩, 글쓰기, 여러 자료를 다루는 작업. 피할 일: 여러 서비스에 걸친 아주 복잡한 작업(그 일은 Astra급)",
+  "gpt-6-luna": "OpenAI(Codex) 계열에서 가장 가볍고 빠르다. 맡길 일: 요약, 추출, 간단한 코드 수정, 대량의 반복 작업. 피할 일: 여러 단계의 긴 작업, 까다로운 판단",
+  "gemini-app": "Gemini 앱의 네이티브 프로토콜(Gemini 4 Neon)로 직접 붙는다. rhobot 도구를 함수로 직접 선언해 바로 쓰고(웹 검색 포함), Google AI 구독이라 Claude 쿼터를 아낀다. 사용자가 Gemini를 지정하면 이걸 고른다. 맡길 일: 사용자가 Gemini를 지정한 대화, 잡담·질문 답·설명·글쓰기·번역·요약·브레인스토밍, 최신 정보 검색, 메모리·예약·agenda·Jira 읽기를 곁들이는 일. 피할 일: rhobot 자신의 코드 수정·배포, 파일·브라우저 조작",
+};
+
+/**
+ * The note for a model name: an exact entry first, then the Claude family the name contains (claude-sonnet-5 → sonnet),
+ * so a pinned version or variant still gets its family's note unless notes name it.
+ */
+export function modelNote(model: string, notes: Readonly<Record<string, string>> = BUILTIN_MODEL_NOTES): string | undefined {
+  const exact = notes[model];
+  if (exact !== undefined) return exact;
+  const family = ["opus", "sonnet", "haiku"].find((f) => model.toLowerCase().includes(f));
+  return family === undefined ? undefined : notes[family];
+}
+
+const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/** The small YAML subset agent frontmatter uses: `key: value`, `key: [a, b]`, and `key:` followed by `- item` lines. */
+export function parseFrontmatter(text: string): { data: Record<string, string | string[]>; body: string } {
+  const normalized = text.replace(/^﻿/, "").replace(/\r\n/g, "\n");
+  const match = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(normalized);
+  if (!match) return { data: {}, body: normalized.trim() };
+  const unquote = (s: string) => {
+    const t = s.trim();
+    return /^(["']).*\1$/.test(t) ? t.slice(1, -1) : t;
+  };
+  const data: Record<string, string | string[]> = {};
+  let listKey: string | undefined;
+  for (const raw of (match[1] ?? "").split("\n")) {
+    const line = raw.replace(/\s+#.*$/, "");
+    if (line.trim() === "") continue;
+    const item = /^\s*-\s+(.*)$/.exec(line);
+    if (item && listKey !== undefined) {
+      const list = data[listKey];
+      data[listKey] = [...(Array.isArray(list) ? list : []), unquote(item[1] ?? "")];
+      continue;
+    }
+    const kv = /^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$/.exec(line);
+    if (!kv) throw new Error(`frontmatter line not understood: ${raw}`);
+    const key = kv[1] as string;
+    const value = (kv[2] ?? "").trim();
+    listKey = undefined;
+    if (value === "") {
+      data[key] = [];
+      listKey = key;
+    } else if (value.startsWith("[") && value.endsWith("]")) {
+      data[key] = value.slice(1, -1).split(",").map(unquote).filter((v) => v !== "");
+    } else data[key] = unquote(value);
+  }
+  return { data, body: normalized.slice(match[0].length).trim() };
+}
+
+/** Reads one AGENT.md; throws with the reason when it is not a valid definition. */
+export function parseAgent(id: string, text: string, fallbackModel: string = DEFAULT_AGENT): AgentDefinition {
+  const { data, body } = parseFrontmatter(text);
+  const str = (key: string): string | undefined => {
+    const v = data[key];
+    if (v === undefined) return undefined;
+    if (typeof v !== "string") throw new Error(`"${key}" must be a single value`);
+    return v;
+  };
+  // Without a model a folder overriding a built-in keeps that built-in's model.
+  const model = str("model") ?? fallbackModel;
+  if (model === "" || model === "inherit") throw new Error(`"model" must name a model`);
+  // Claude Code writes tools as "A, B"; a YAML list works too.
+  const rawTools = data["tools"];
+  const tools = rawTools === undefined ? undefined : (typeof rawTools === "string" ? rawTools.split(",") : rawTools).map((t) => t.trim()).filter((t) => t !== "");
+  for (const t of tools ?? []) if (!(TOOL_GROUPS as readonly string[]).includes(t)) throw new Error(`unknown tool group "${t}" (groups: ${TOOL_GROUPS.join(", ")})`);
+  return { id, model, description: str("description") ?? "", prompt: body, ...(tools === undefined ? {} : { tools: tools as ToolGroup[] }), builtin: false };
+}
+
+/** What a session runs with: the model, the tool groups and the full system prompt (base prompt + the definition's prompt). */
+export type ResolvedAgent = { readonly id: string; readonly model: string; readonly tools?: readonly ToolGroup[]; readonly systemPrompt: string };
+
+/** The settings a session started with, kept in its record; prompt is the sha256 of the system prompt, whose text is in the prompt store. */
+export type AgentSnapshot = { readonly id: string; readonly model: string; readonly tools?: readonly ToolGroup[]; readonly prompt: string };
+
+export const sameSnapshot = (a: AgentSnapshot, b: AgentSnapshot): boolean =>
+  a.id === b.id && a.model === b.model && a.prompt === b.prompt && JSON.stringify(a.tools ?? null) === JSON.stringify(b.tools ?? null);
+
+/**
+ * Agent definitions: the built-ins plus <dir>/<id>/AGENT.md, read again on every call so edits apply without a restart.
+ * A broken folder is skipped and reported once per distinct problem.
+ */
+export class AgentCatalog {
+  readonly #dir: string;
+  readonly #defaultAgent: string;
+  readonly #log: (message: string) => void;
+  readonly #reported = new Set<string>();
+  readonly #notes: Readonly<Record<string, string>>;
+  #cache: { key: string; list: AgentDefinition[] } | undefined;
+
+  /** models: settings.json "models", laid over the built-in model notes. */
+  constructor(options: { dir: string; defaultAgent?: string; models?: Readonly<Record<string, string>>; log?: (message: string) => void }) {
+    this.#dir = options.dir;
+    this.#defaultAgent = options.defaultAgent ?? DEFAULT_AGENT;
+    this.#notes = { ...BUILTIN_MODEL_NOTES, ...options.models };
+    this.#log = options.log ?? ((m) => console.error(m));
+  }
+
+  /** What a model is good at, for choosing an agent; undefined when nothing is known about it. */
+  modelNote(model: string): string | undefined {
+    return modelNote(model, this.#notes);
+  }
+
+  get dir(): string {
+    return this.#dir;
+  }
+
+  /** The configured default when it exists, otherwise the built-in default; always an id of list(). */
+  get default(): string {
+    return this.get(this.#defaultAgent) ? this.#defaultAgent : DEFAULT_AGENT;
+  }
+
+  list(): AgentDefinition[] {
+    const folders = existsSync(this.#dir) ? readdirSync(this.#dir, { withFileTypes: true }).filter((d) => d.isDirectory() && ID.test(d.name)).map((d) => d.name).sort() : [];
+    const files = folders.map((id) => join(this.#dir, id, "AGENT.md")).filter((f) => existsSync(f));
+    // Re-parse only when a file was added, removed or touched.
+    const key = files.map((f) => `${f}:${statSync(f).mtimeMs}`).join("|");
+    if (this.#cache?.key === key) return this.#cache.list;
+    const byId = new Map(BUILTIN_AGENTS.map((a) => [a.id, a]));
+    for (const file of files) {
+      const id = file.slice(this.#dir.length + 1, -"/AGENT.md".length);
+      try {
+        byId.set(id, parseAgent(id, readFileSync(file, "utf8"), byId.get(id)?.model));
+      } catch (error) {
+        const message = `agent ${id} skipped (${file}): ${error instanceof Error ? error.message : String(error)}`;
+        if (!this.#reported.has(message)) this.#log(message);
+        this.#reported.add(message);
+      }
+    }
+    const list = [...byId.values()];
+    this.#cache = { key, list };
+    return list;
+  }
+
+  get(id: string): AgentDefinition | undefined {
+    return this.list().find((a) => a.id === id);
+  }
+
+  /** The definition of id (the default when id is gone) with the base prompt read now. */
+  resolve(id: string, basePromptFile: string): ResolvedAgent {
+    const def = this.get(id) ?? (this.get(this.default) as AgentDefinition);
+    const base = readFileSync(basePromptFile, "utf8");
+    const systemPrompt = def.prompt === "" ? base : `${base.trimEnd()}\n\n# Agent: ${def.id}\n\n${def.prompt}\n`;
+    return { id: def.id, model: def.model, ...(def.tools === undefined ? {} : { tools: def.tools }), systemPrompt };
+  }
+}
+
+/** Content-addressed system prompts, so a session's snapshot names its exact prompt and a forced handoff can run with it. */
+export class PromptStore {
+  readonly #dir: string;
+
+  constructor(dir: string) {
+    this.#dir = dir;
+  }
+
+  snapshot(agent: ResolvedAgent): AgentSnapshot {
+    const prompt = createHash("sha256").update(agent.systemPrompt).digest("hex");
+    const file = join(this.#dir, `${prompt}.md`);
+    if (!existsSync(file)) {
+      mkdirSync(this.#dir, { recursive: true });
+      writeFileSync(file, agent.systemPrompt);
+    }
+    return { id: agent.id, model: agent.model, ...(agent.tools === undefined ? {} : { tools: agent.tools }), prompt };
+  }
+
+  /** The settings a snapshot names, or undefined when its prompt text is gone. */
+  restore(snapshot: AgentSnapshot): ResolvedAgent | undefined {
+    const file = join(this.#dir, `${snapshot.prompt}.md`);
+    if (!/^[0-9a-f]{64}$/.test(snapshot.prompt) || !existsSync(file)) return undefined;
+    return { id: snapshot.id, model: snapshot.model, ...(snapshot.tools === undefined ? {} : { tools: snapshot.tools }), systemPrompt: readFileSync(file, "utf8") };
+  }
+}

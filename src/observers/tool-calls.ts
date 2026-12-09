@@ -1,0 +1,63 @@
+import { JsonlFile } from "../durable/journal.ts";
+
+/** One tool call of an agent run: which tool, how long, whether it threw (and the head of the error), and code_run's sandbox usage. */
+export type ToolCallRow = { at: string; threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown };
+
+const pct = (sorted: number[], p: number) => (sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))]!);
+
+/** Per tool since a time: calls, errors, p50/p95/max ms and the latest error heads; code_run's sandbox usage summed; the slowest calls. */
+export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
+  const recent = rows.filter((r) => Date.parse(r.at) >= sinceMs);
+  const by = new Map<string, ToolCallRow[]>();
+  for (const r of recent) by.set(r.tool, [...(by.get(r.tool) ?? []), r]);
+  const tools = [...by.entries()]
+    .map(([tool, list]) => {
+      const ms = list.map((r) => r.ms).sort((a, b) => a - b);
+      const errors = list.filter((r) => !r.ok);
+      return { tool, calls: list.length, errors: errors.length, p50Ms: pct(ms, 0.5), p95Ms: pct(ms, 0.95), maxMs: ms[ms.length - 1] ?? 0, ...(errors.length === 0 ? {} : { lastErrors: errors.slice(-3).map((r) => ({ at: r.at, threadId: r.threadId, error: r.error })) }) };
+    })
+    .sort((a, b) => b.calls - a.calls);
+  // code_run's sandbox (src/sandbox): usage is {cpuMs, calls, ioBytes}; a limit hit is a failure of that kind (cpu, memory, calls, io, error).
+  const sandbox = { runs: 0, failed: 0, failedByKind: {} as Record<string, number>, toolCalls: 0, cpuMsTotal: 0, maxCpuMs: 0, maxIoBytes: 0 };
+  for (const r of recent) {
+    if (r.tool !== "code_run") continue;
+    sandbox.runs++;
+    const u = typeof r.sandbox === "object" && r.sandbox !== null ? (r.sandbox as Record<string, unknown>) : {};
+    const n = (k: string) => (typeof u[k] === "number" ? (u[k] as number) : 0);
+    if (!r.ok) {
+      sandbox.failed++;
+      const kind = typeof u["kind"] === "string" ? u["kind"] : "thrown";
+      sandbox.failedByKind[kind] = (sandbox.failedByKind[kind] ?? 0) + 1;
+    }
+    sandbox.toolCalls += n("calls");
+    sandbox.cpuMsTotal += n("cpuMs");
+    sandbox.maxCpuMs = Math.max(sandbox.maxCpuMs, n("cpuMs"));
+    sandbox.maxIoBytes = Math.max(sandbox.maxIoBytes, n("ioBytes"));
+  }
+  return {
+    since: new Date(sinceMs).toISOString(),
+    calls: recent.length,
+    errors: recent.filter((r) => !r.ok).length,
+    tools,
+    sandbox,
+    slowest: [...recent].sort((a, b) => b.ms - a.ms).slice(0, 10).map((r) => ({ at: r.at, tool: r.tool, threadId: r.threadId, ms: r.ms, ok: r.ok })),
+  };
+}
+
+/** Append-only tool-calls.jsonl in the data dir: one row per tool call an agent made. */
+export class ToolCallLedger {
+  readonly #file: JsonlFile;
+
+  constructor(file: string) {
+    this.#file = new JsonlFile(file);
+  }
+
+  record(row: Omit<ToolCallRow, "at">): void {
+    this.#file.append({ ...row, at: new Date().toISOString() });
+  }
+
+  summary(days: number, now = Date.now()): ReturnType<typeof summarizeToolCalls> {
+    const rows = (this.#file.read(() => {}) as ToolCallRow[]).filter((r) => typeof r.at === "string" && typeof r.tool === "string" && typeof r.ms === "number");
+    return summarizeToolCalls(rows, now - days * 86_400_000);
+  }
+}

@@ -1,0 +1,15 @@
+# The rhobot relay (docs/spec.md): a Worker plus one Durable Object the host keeps a WebSocket to.
+# Deploy with `node scripts/relay-deploy.ts` from the repo root: it deploys, sets HOST_KEY and stores the URL in the keychain.
+name = "rhobot-relay"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "Relay"
+
+# SQLite-backed Durable Objects run on the free plan.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Relay"]
