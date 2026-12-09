@@ -35,13 +35,13 @@ export type GeminiAppBackendOptions = {
 };
 
 /** The reset of the exhausted pool, or undefined when the report is unavailable or names none (logged, never thrown). */
-async function limitReset(usage: GeminiAppBackendOptions["usage"]): Promise<number | undefined> {
+async function limitReset(usage: GeminiAppBackendOptions["usage"], insufficient: boolean): Promise<number | undefined> {
   if (usage === undefined) return undefined;
   try {
     const rows = await usage();
     if (rows === undefined) return undefined;
     console.error(`gemini-app: usage at limit: ${rows.map((r) => `${r.label} ${r.percent ?? "?"}% → ${r.refreshAt ?? "?"}`).join("; ")}`);
-    return usageResetAt(rows, Date.now());
+    return usageResetAt(rows, Date.now(), insufficient);
   } catch (error) {
     console.error(`gemini-app: usage report failed: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
@@ -174,7 +174,7 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
           if (!res.ok) {
             const reason = [body.error?.code, body.error?.message].filter((s) => s !== undefined && s !== "").join(" ") || "request failed";
             // A limit names no reset; the app's usage report does. "|<epoch ms>" is what limitResumeAt reads (src/observers/limit-resume.ts).
-            const reset = res.status === 429 ? await limitReset(options.usage) : undefined;
+            const reset = res.status === 429 ? await limitReset(options.usage, /INSUFFICIENT/i.test(reason)) : undefined;
             throw new Error(`Gemini app ${res.status}: ${reason}${reset === undefined ? "" : ` (resets ${new Date(reset).toISOString()})|${reset}`}`);
           }
           usage = body.usage;

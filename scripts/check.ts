@@ -913,6 +913,10 @@ try {
     const rows = [{ label: "Pro", percent: 100, refreshAt: new Date(reset).toISOString() }, { label: "Weekly", percent: 40, refreshAt: "2026-12-10T00:00:00Z" }, { label: "Old", percent: 100, refreshAt: "2026-12-07T09:00:00Z" }];
     assert.equal(usageResetAt(rows, now), reset);
     assert.equal(usageResetAt([{ label: "Weekly", percent: 40, refreshAt: "2026-12-10T00:00:00Z" }], now), undefined);
+    // "Insufficient" refuses below 100%: the most-used pool binds, not the roomy weekly one.
+    const short = [{ label: "Current", percent: 91, refreshAt: new Date(reset).toISOString() }, { label: "Weekly", percent: 13, refreshAt: "2026-12-10T00:00:00Z" }];
+    assert.equal(usageResetAt(short, now, true), reset);
+    assert.equal(usageResetAt(short, now), undefined);
   }
   assert.equal(bandOf(49.9), 0);
   assert.equal(bandOf(75), 75);
