@@ -9,10 +9,10 @@ const KST_OFFSET_MS = 9 * 3_600_000;
 export type ScheduleSpec = { at?: string; in?: string; cron?: string; text: string; skill?: string };
 
 /** at: absolute due time (ms) of a one-shot; cron: recurring; cursor: the time up to which a cron has been evaluated (created, or last fired); skill: a skill the run follows. */
-export type Schedule = { id: string; threadId: string; text: string; createdAt: number; at?: number; cron?: string; cursor: number; skill?: string };
+export type Schedule = { id: string; threadId: string; text: string; createdAt: number; at?: number; cron?: string; cursor: number; skill?: string; paused?: boolean };
 
-/** ran: a run started by hand (run now); it is history only and leaves the cron cursor where it was. */
-type Record = { kind: "added"; schedule: Schedule } | { kind: "fired"; id: string; at: number } | { kind: "ran"; id: string; at: number } | { kind: "cancelled"; id: string };
+/** ran: a run started by hand (run now); it is history only and leaves the cron cursor where it was. paused: paused or resumed at `at` (a resumed cron skips the runs it missed). */
+type Record = { kind: "added"; schedule: Schedule } | { kind: "fired"; id: string; at: number } | { kind: "ran"; id: string; at: number } | { kind: "cancelled"; id: string } | { kind: "paused"; id: string; paused: boolean; at: number };
 /** How many past runs list() shows per schedule. */
 const HISTORY = 5;
 
@@ -77,6 +77,7 @@ export class Scheduler {
       if (record.kind === "added" && record.schedule) this.#active.set(record.schedule.id, record.schedule);
       else if (record.kind === "cancelled" && record.id !== undefined) this.#active.delete(record.id);
       else if (record.kind === "ran" && record.id !== undefined && record.at !== undefined) this.#ran(record.id, record.at, "manual");
+      else if (record.kind === "paused" && record.id !== undefined && record.paused !== undefined && record.at !== undefined) this.#setPaused(record.id, record.paused, record.at);
       else if (record.kind === "fired" && record.id !== undefined) {
         if (record.at !== undefined) this.#ran(record.id, record.at, "due");
         const schedule = this.#active.get(record.id);
@@ -115,15 +116,36 @@ export class Scheduler {
     this.#runs.set(id, [...(this.#runs.get(id) ?? []), { at, by }].slice(-HISTORY));
   }
 
-  /** The thread's own schedules with their next due time and latest runs (Asia/Seoul). */
-  list(threadId: string): { id: string; text: string; next: string | null; cron?: string; skill?: string; runs?: { at: string; by: "due" | "manual" }[] }[] {
+  /** The thread's own schedules with their next due time and latest runs (Asia/Seoul). A paused one shows next: null and paused: true. */
+  list(threadId: string): { id: string; text: string; next: string | null; cron?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual" }[] }[] {
     return [...this.#active.values()]
       .filter((s) => s.threadId === threadId)
       .map((s) => {
         const next = this.#due(s);
         const runs = this.#runs.get(s.id);
-        return { id: s.id, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.skill === undefined ? {} : { skill: s.skill }), ...(runs === undefined ? {} : { runs: runs.map((r) => ({ at: kst(r.at), by: r.by })) }) };
+        return { id: s.id, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.skill === undefined ? {} : { skill: s.skill }), ...(s.paused ? { paused: true as const } : {}), ...(runs === undefined ? {} : { runs: runs.map((r) => ({ at: kst(r.at), by: r.by })) }) };
       });
+  }
+
+  #setPaused(id: string, paused: boolean, at: number): void {
+    const schedule = this.#active.get(id);
+    if (!schedule) return;
+    if (paused) schedule.paused = true;
+    else {
+      delete schedule.paused;
+      if (schedule.cron !== undefined) schedule.cursor = Math.max(schedule.cursor, at);
+    }
+  }
+
+  /** Pauses (or resumes) the thread's schedule: a paused one never falls due; a resumed cron skips what it missed, a resumed past one-shot fires at once. false when the thread has no such schedule. */
+  pause(threadId: string, id: string, paused: boolean): boolean {
+    const schedule = this.#active.get(id);
+    if (!schedule || schedule.threadId !== threadId) return false;
+    const now = this.#now();
+    this.#file.append({ kind: "paused", id, paused, at: now } satisfies Record);
+    this.#setPaused(id, paused, now);
+    this.#arm();
+    return true;
   }
 
   /** Fires the thread's schedule now, as if due, without moving its next due time. false when the thread has no such schedule. */
@@ -156,6 +178,7 @@ export class Scheduler {
   }
 
   #due(schedule: Schedule): number | undefined {
+    if (schedule.paused) return undefined;
     return schedule.cron === undefined ? schedule.at : nextCron(schedule.cron, schedule.cursor);
   }
 

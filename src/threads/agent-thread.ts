@@ -73,6 +73,8 @@ export type AgentTools = {
   cancelSchedule(id: string): boolean;
   /** Fires one of this thread's schedules now without moving its next due time. */
   runSchedule?(id: string): boolean;
+  /** Pauses (paused true) or resumes one of this thread's schedules. */
+  pauseSchedule?(id: string, paused: boolean): boolean;
   /** Every thread the host knows (id, origin, agent, lastActivity), so the agent can address another thread. */
   listThreads(): ThreadListing[];
   /** What still keeps a thread open: a running turn or queued events, its schedules, its unanswered user requests (empty: nothing here holds it). */
@@ -256,7 +258,7 @@ const DOMAINS: readonly [string, RegExp][] = [
   ["research", /^(paper_|watch_)/],
   ["routing", /^(route_|inbox_)/],
   ["drive", /^(initiative_|drive_|correction_)/],
-  ["threads", /^(close_thread|delegate_task|remote_|list_schedules|cancel_schedule|run_schedule)/],
+  ["threads", /^(close_thread|delegate_task|remote_|list_schedules|cancel_schedule|run_schedule|pause_schedule)/],
   ["self", /^(skill_|self_review_data$|lsp$|code_run$|memory_block_rethink$)/],
 ];
 export const domainServer = (name: string): string => `rhobot-${DOMAINS.find(([, re]) => re.test(name))?.[0] ?? "etc"}`;
@@ -814,7 +816,7 @@ export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: Promp
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   let taskSeq = 0;
   const runningTasks = new Map<string, number>();
@@ -1056,6 +1058,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             listSchedules: () => scheduler().list(threadId),
             cancelSchedule: (id) => scheduler().cancel(threadId, id),
             runSchedule: (id) => scheduler().run?.(threadId, id) ?? false,
+            pauseSchedule: (id, paused) => scheduler().pause?.(threadId, id, paused) ?? false,
             listThreads: () => {
               const registry = options.threads;
               if (!registry) throw new Error("thread listing is not available");

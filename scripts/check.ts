@@ -1004,6 +1004,25 @@ try {
   assert.equal(firedAt.find((s) => s.text === "morning")?.skill, "morning-digest");
   schedSk2.stop();
 
+  // av3. Regression caught: a paused schedule still falls due, the pause is lost on restart, or a resumed cron fires the runs it missed.
+  firedAt.length = 0;
+  schedClock = Date.parse("2026-12-01T00:00:00+09:00");
+  const schedPz = new Scheduler({ file: join(tmp, "sched", "pause.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  const pz = schedPz.add("thr", { cron: "0 9 * * *", text: "daily" });
+  assert.equal(schedPz.pause("other", pz.id, true), false);
+  assert.equal(schedPz.pause("thr", pz.id, true), true);
+  assert.deepEqual([schedPz.list("thr")[0]?.next, schedPz.list("thr")[0]?.paused], [null, true]);
+  schedPz.stop();
+  schedClock = Date.parse("2026-12-03T12:00:00+09:00");
+  const schedPz2 = new Scheduler({ file: join(tmp, "sched", "pause.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  schedPz2.start();
+  assert.equal(firedAt.length, 0);
+  schedPz2.pause("thr", pz.id, false);
+  schedPz2.tick();
+  assert.equal(firedAt.length, 0);
+  assert.deepEqual([schedPz2.list("thr")[0]?.next, schedPz2.list("thr")[0]?.paused], ["2026-12-04T09:00:00.000+09:00", undefined]);
+  schedPz2.stop();
+
   // aw. Regression caught: a request_decision answer does not come back to the requesting thread (or asks the router), or schedule.fired misses its thread.
   const awPrompts: { prompt: string; sessionId?: string }[] = [];
   const awRequests = new Requests(join(tmp, "aw-requests.jsonl"), (m) => logs.push(m));
