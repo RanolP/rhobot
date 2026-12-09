@@ -12,7 +12,8 @@ import { parseAnnotate, type AnnotateConfig } from "../annotator/annotator.ts";
 
 export type Settings = {
   /** claude: the Claude subscription (default); jev: the TypeSafe jev API (needs baseUrl and an API key). */
-  router: { backend: "claude" | "jev"; model: string; baseUrl: string };
+  /** agentModel: the Claude model that picks a new thread's agent (agent.choose), always over the Claude subscription. */
+  router: { backend: "claude" | "jev"; model: string; baseUrl: string; agentModel: string };
   /** Absolute paths, resolved against the config directory. */
   prompts: { routing: string; agentThread: string };
   /** TelegramDM interface; the bot token is a secret (telegram-bot-token), not a setting. */
@@ -237,6 +238,8 @@ export async function loadSettings(input: { configDir: string; defaultsDir: stri
   // A file without "backend" predates backends: its model name belongs to jev, so claude falls back to its default.
   const model = backend === undefined ? "haiku" : str("router.model", router["model"]);
   const baseUrl = router["baseUrl"] === undefined ? "https://api.typesafe.ai" : str("router.baseUrl", router["baseUrl"]);
+  // A new thread's agent is a weightier call than placing an event: a stronger Claude model weighs the work against the quota.
+  const agentModel = router["agentModel"] === undefined ? "opus" : str("router.agentModel", router["agentModel"]);
   const telegram = root["telegram"] === undefined ? {} : obj("telegram", root["telegram"]);
   const enabled = telegram["enabled"] ?? false;
   if (typeof enabled !== "boolean") throw new Error(`${file}: "telegram.enabled" must be true or false`);
@@ -266,7 +269,7 @@ export async function loadSettings(input: { configDir: string; defaultsDir: stri
     observer: { usageThreshold },
     mcpServers: parseMcpServers(file, root["mcpServers"]),
     sources: parseSources(file, root["sources"]),
-    router: { backend: backend ?? "claude", model, baseUrl },
+    router: { backend: backend ?? "claude", model, baseUrl, agentModel },
     prompts: { routing: promptPath("routing", prompts["routing"]), agentThread: promptPath("agentThread", prompts["agentThread"]) },
   };
 }

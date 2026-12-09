@@ -62,6 +62,10 @@ export type OrchestratorOptions = {
    * without a given agent; without them every thread gets the fallback agent and the router is not asked.
    */
   agents?: { list(): readonly { id: string; model: string; description: string }[]; readonly default: string; modelNote?(model: string): string | undefined };
+  /** Picks the agent (agent.choose) instead of router, e.g. a stronger model for this weightier call. router when absent. */
+  agentRouter?: Router;
+  /** The subscription's usage windows as last reported, put in agent.choose's payload (limits) so the pick weighs the quota. */
+  limits?: () => readonly { type: string; percent: number; resetsAt?: string }[];
   /** The conversation archive (src/memory/transcript.ts): every event delivered to or raised by a thread, with its body. */
   transcript?: {
     record(threadId: string, direction: "in" | "out", event: Event): void;
@@ -136,6 +140,8 @@ export class Orchestrator {
   readonly #receipts = new Map<string, DeliveryReceipt>();
   readonly #queue = new AsyncQueue<Event>();
   readonly #router: Router;
+  readonly #agentRouter: Router;
+  readonly #limits: OrchestratorOptions["limits"];
   readonly #interfaces: () => readonly Interface[];
   readonly #builtinInterfaces: readonly Interface[];
   readonly #threadHandler: ThreadHandler | undefined;
@@ -170,6 +176,8 @@ export class Orchestrator {
   constructor(options: OrchestratorOptions) {
     this.#chatSettleMs = options.chatSettleMs ?? 0;
     this.#router = options.router;
+    this.#agentRouter = options.agentRouter ?? options.router;
+    this.#limits = options.limits;
     this.#interfaces = options.interfaces;
     this.#builtinInterfaces = options.builtinInterfaces ?? [];
     this.#threadHandler = options.threadHandler;
@@ -350,9 +358,15 @@ export class Orchestrator {
         return [a.id, `${a.description || "(설명 없음)"} [모델 ${a.model}${note === undefined ? "" : `: ${note}`}]`];
       }),
     );
-    const state: Event = { id: stateId, type: AGENT_CHOOSE, source: ORCHESTRATOR, payload, createdAt: new Date().toISOString() };
+    let limits: ReturnType<NonNullable<OrchestratorOptions["limits"]>> = [];
     try {
-      const { choice } = await this.#router.choose({ state, criteria });
+      limits = this.#limits?.() ?? [];
+    } catch (error) {
+      this.#log(`agent choice: limits unreadable (${error instanceof Error ? error.message : String(error)})`);
+    }
+    const state: Event = { id: stateId, type: AGENT_CHOOSE, source: ORCHESTRATOR, payload: limits.length === 0 ? payload : { ...payload, limits }, createdAt: new Date().toISOString() };
+    try {
+      const { choice } = await this.#agentRouter.choose({ state, criteria });
       if (list.some((a) => a.id === choice)) return choice;
       this.#log(`router chose unknown agent "${choice}" (${stateId}); using ${fallback}`);
     } catch (error) {

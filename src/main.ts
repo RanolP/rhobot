@@ -102,10 +102,14 @@ const makeRouter = async (instructions: string) =>
   settings.router.backend === "jev"
     ? new JevRouter({ baseUrl: settings.router.baseUrl, apiKey: await secrets.require(SECRET_NAMES.routerApiKey), model: settings.router.model, instructions })
     : new ClaudeRouter({ model: settings.router.model, instructions, oauthToken });
+/** The agent picker (agent.choose): router.agentModel over the Claude subscription, whatever the placement backend. */
+const makeAgentRouter = (instructions: string) => new ClaudeRouter({ model: settings.router.agentModel, instructions, oauthToken });
 const liveRouter = await makeRouter(await readFile(settings.prompts.routing, "utf8"));
 // Route record and replay (src/router/recording.ts): every choice and dispatch to <data>/routes/<day>.jsonl, for route_log / route_replay.
 const routeLog = new RouteLog(`${dataDir}/routes`);
 const router = new RecordingRouter(liveRouter, routeLog);
+// Reads the routing prompt per choice, so the picker follows prompt edits like the live router's replays do.
+const agentRouter = new RecordingRouter({ choose: async (request) => makeAgentRouter(await readFile(settings.prompts.routing, "utf8")).choose(request) }, routeLog);
 const routing = {
   records: () => routeLog.read(),
   promptFile: settings.prompts.routing,
@@ -114,7 +118,8 @@ const routing = {
     if (!record) throw new Error(`no route record ${id}`);
     if (record.kind !== "choose") throw new Error(`${id} is a dispatch record; replay a choose record (route_log kind=choose)`);
     // The live prompt is re-read, so an edited routing prompt is what a plain replay tests.
-    const target = await makeRouter(options.instructions ?? (await readFile(settings.prompts.routing, "utf8")));
+    const instructions = options.instructions ?? (await readFile(settings.prompts.routing, "utf8"));
+    const target = record.stateType === "agent.choose" ? makeAgentRouter(instructions) : await makeRouter(instructions);
     return replay(record, target, options.times, options.instructions === undefined ? "live" : "override");
   },
   /** A teacher (worker thread) labels a router choice wrong; ref is the routed event's id or the choose record's id. */
@@ -415,6 +420,8 @@ const activate = async () => {
   statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), now: Date.now() });
   const orchestrator = new Orchestrator({
     router,
+    agentRouter,
+    limits: () => budget.snapshot(),
     resources,
     // A turn cut by the usage limit comes back as a schedule after the reset, instead of being dropped.
     onTurnFailed: ({ threadId, request, error }) => {
