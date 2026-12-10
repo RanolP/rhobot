@@ -3,9 +3,10 @@ import { JsonlFile } from "../durable/journal.ts";
 import type { EventInput } from "../orchestrator/event.ts";
 
 /** A question an agent asked the user and has not seen answered. */
-export type UserRequest = { id: string; threadId: string; kind: "input" | "decision"; question: string; options?: string[] };
+/** held: someone else answers it first (the AI deploy review); the user is not waited on until release(). */
+export type UserRequest = { id: string; threadId: string; kind: "input" | "decision"; question: string; options?: string[]; held?: true };
 
-type Record = { kind: "opened"; request: UserRequest } | { kind: "answered"; id: string } | { kind: "closed"; id: string };
+type Record = { kind: "opened"; request: UserRequest } | { kind: "answered"; id: string } | { kind: "closed"; id: string } | { kind: "released"; id: string };
 
 export const ANSWER_TYPES = { input: "user.input", decision: "user.decision" } as const;
 
@@ -24,20 +25,41 @@ export class Requests {
     for (const record of this.#file.read(log) as Partial<Record>[]) {
       if (record.kind === "opened" && record.request) this.#open.set(record.request.id, record.request);
       else if ((record.kind === "answered" || record.kind === "closed") && record.id !== undefined) this.#open.delete(record.id);
+      else if (record.kind === "released" && record.id !== undefined) this.#unhold(record.id);
     }
   }
 
-  open(threadId: string, kind: UserRequest["kind"], question: string, options?: string[]): UserRequest {
+  open(threadId: string, kind: UserRequest["kind"], question: string, options?: string[], held?: boolean): UserRequest {
     if (kind === "decision" && (options === undefined || options.length === 0)) throw new Error("a decision needs at least one option");
-    const request: UserRequest = { id: randomUUID().slice(0, 8), threadId, kind, question, ...(options === undefined ? {} : { options }) };
+    const request: UserRequest = { id: randomUUID().slice(0, 8), threadId, kind, question, ...(options === undefined ? {} : { options }), ...(held === true ? { held: true as const } : {}) };
     this.#file.append({ kind: "opened", request } satisfies Record);
     this.#open.set(request.id, request);
     return request;
   }
 
-  /** Every request still waiting for an answer. */
+  /** Every request still waiting for an answer, held ones included. */
   all(): UserRequest[] {
     return [...this.#open.values()];
+  }
+
+  /** The open requests the user is actually waited on: held ones (still with the AI reviewer) left out. */
+  awaitingUser(): UserRequest[] {
+    return this.all().filter((request) => request.held !== true);
+  }
+
+  /** A held request now goes to the user. False when it is not open or not held. */
+  release(id: string): boolean {
+    if (this.#open.get(id)?.held !== true) return false;
+    this.#file.append({ kind: "released", id } satisfies Record);
+    this.#unhold(id);
+    return true;
+  }
+
+  #unhold(id: string): void {
+    const request = this.#open.get(id);
+    if (request === undefined) return;
+    const { held: _held, ...rest } = request;
+    this.#open.set(id, rest);
   }
 
   get(id: string): UserRequest | undefined {

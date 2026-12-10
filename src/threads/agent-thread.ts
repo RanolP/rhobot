@@ -4,7 +4,7 @@ import { defaultPaths } from "../config/paths.ts";
 import { createHash } from "node:crypto";
 import { HUB_SERVER } from "../mcp/hub-server.ts";
 import { serveRunRoutes, type RunRoutes } from "../mcp/run-routes.ts";
-import { createSdkMcpServer, getSessionMessages, query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, tool, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, tool, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tools.ts";
 import { validateA2ui } from "./a2ui.ts";
@@ -749,6 +749,23 @@ function contextWindowOf(modelUsage: Record<string, { contextWindow: number; inp
  * and every assistant tool_use until the next prompt belongs to that event. For the panel's conversation page.
  */
 export async function sessionToolCalls(sessionId: string, cwd: string): Promise<Map<string, ToolCallRecord[]>> {
+  // The panel polls a thread every few seconds; an unchanged transcript (same mtime and size) is not parsed again.
+  const info = await getSessionInfo(sessionId, { dir: cwd }).catch(() => undefined);
+  const stamp = info === undefined ? undefined : `${info.lastModified}:${info.fileSize ?? ""}`;
+  const key = `${cwd}\0${sessionId}`;
+  const hit = toolCallCache.get(key);
+  if (stamp !== undefined && hit?.stamp === stamp) return hit.calls;
+  const calls = await parseSessionToolCalls(sessionId, cwd);
+  if (stamp !== undefined) {
+    toolCallCache.delete(key);
+    toolCallCache.set(key, { stamp, calls });
+    if (toolCallCache.size > 64) toolCallCache.delete(toolCallCache.keys().next().value as string);
+  }
+  return calls;
+}
+const toolCallCache = new Map<string, { stamp: string; calls: Map<string, ToolCallRecord[]> }>();
+
+async function parseSessionToolCalls(sessionId: string, cwd: string): Promise<Map<string, ToolCallRecord[]>> {
   const byEvent = new Map<string, ToolCallRecord[]>();
   const byUseId = new Map<string, ToolCallRecord>();
   let current: ToolCallRecord[] | undefined;
@@ -857,13 +874,14 @@ export function idleHoldsLine(threadId: string, scheduler: Pick<Scheduler, "list
 /** What will still come back to a thread (schedules, deploy approvals, open questions): shown to the agent where it judges whether the thread is over. */
 export function threadHolds(threadId: string, scheduler: Pick<Scheduler, "list"> | undefined, requests: Partial<Pick<Requests, "all">> | undefined): string[] {
   const schedules = scheduler?.list(threadId).length ?? 0;
-  return [...(schedules > 0 ? [`${schedules} schedule(s)`] : []), ...threadAsks(threadId, requests)];
+  const reviewing = requests?.all?.().filter((r) => r.threadId === threadId && r.held === true).length ?? 0;
+  return [...(schedules > 0 ? [`${schedules} schedule(s)`] : []), ...(reviewing > 0 ? [`${reviewing} self_deploy layer(s) in AI review (deploy.reviewed or deploy.succeeded/failed will come back here)`] : []), ...threadAsks(threadId, requests)];
 }
 
-/** The open requests this thread made of the user (self_deploy approvals, request_input/request_decision). */
+/** The open requests this thread made of the user (self_deploy approvals, request_input/request_decision); held ones still with the AI reviewer are not the user's to answer yet. */
 export function threadAsks(threadId: string, requests: Partial<Pick<Requests, "all">> | undefined): string[] {
   const holds: string[] = [];
-  const asked = requests?.all?.().filter((r) => r.threadId === threadId) ?? [];
+  const asked = requests?.all?.().filter((r) => r.threadId === threadId && r.held !== true) ?? [];
   const deploys = asked.filter((r) => r.question.startsWith("rhobot self-deploy")).length;
   if (deploys > 0) holds.push(`${deploys} self_deploy layer(s) waiting for approval (deploy.succeeded/failed will come back here)`);
   if (asked.length > deploys) holds.push(`${asked.length - deploys} unanswered request_input/request_decision`);
@@ -1059,7 +1077,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       // held: the buttons wait until something else hands the decision to the user (the interface's release).
       const ask = (kind: "input" | "decision", question: string, choices?: string[], held?: boolean) => {
         if (!options.requests) throw new Error("user requests are not available");
-        const request = options.requests.open(threadId, kind, question, choices);
+        const request = options.requests.open(threadId, kind, question, choices, held);
         ctx.emit({ type: "message", threadId, target: thread.origin, payload: { text: question, request: { id: request.id, kind, ...(choices === undefined ? {} : { options: choices }), ...(held === true ? { held: true } : {}) } } });
         return { id: request.id };
       };

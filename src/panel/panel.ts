@@ -1149,16 +1149,15 @@ export const BROWSER_SCRIPT = [
   "}",
   // A thread's tabs show only while that thread is on screen; tabs no thread owns show everywhere.
   "function here(){var p=location.pathname.split('/threads/');return p.length>1?p[1].split('/')[0]:null;}",
-  // One poll at a time, none while the tab is hidden: a slow server or a background tab adds no requests.
-  "var inflight=false,want=false;function poll(){if(document.hidden)return;if(inflight){want=true;return;}inflight=true;var th=here();fetch('/api/browser/tabs').then(function(r){return r.json();}).finally(function(){inflight=false;if(want){want=false;setTimeout(poll,0);}}).then(function(all){",
-  "if(th!==here())return;var tabs=all.filter(function(x){return !x.owner||x.owner===th;});",
+  // The tab list arrives from the app's live stream (a rhobot:tabs event); poll() redraws from the last list it gave.
+  "var all=[];window.addEventListener('rhobot:tabs',function(e){all=e.detail||[];poll();});",
+  "function poll(){var th=here();var tabs=all.filter(function(x){return !x.owner||x.owner===th;});",
   "var t=tabs.filter(function(x){return !closed[x.id];}).pop();",
   "if(!t||(narrow&&!opened)){hide();cur=null;pill(tabs.length>0);return;}pill(false);",
   "if(win)win._title.textContent=t.url;show(t);",
-  "}).catch(function(){});}",
+  "}",
   // The SPA moves with pushState, which fires no event: wrap it so switching threads hides or shows the window at once.
   "var ps=history.pushState;history.pushState=function(){var r=ps.apply(this,arguments);setTimeout(poll,0);return r;};window.addEventListener('popstate',function(){setTimeout(poll,0);});",
-  "poll();setInterval(function(){if(!inflight)poll();},2500);document.addEventListener('visibilitychange',poll);",
   "})();",
 ].join("\n");
 
@@ -1325,6 +1324,35 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     return match?.[1] !== undefined && same(match[1], token);
   };
   const send = (res: ServerResponse, status: number, type: string, body: string, headers: Record<string, string> = {}) => res.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store", ...headers }).end(body);
+  const sidebarJson = () => {
+    const waiting = new Map<string, number>();
+    for (const r of options.deps.requests()) waiting.set(r.threadId ?? "", (waiting.get(r.threadId ?? "") ?? 0) + 1);
+    const dispatches = options.deps.dispatches?.() ?? [];
+    const forest = threadForest(options.deps.threads().map((t) => withTitle(options.deps, t)), options.deps.endedThreads().map((t) => withTitle(options.deps, t)), waiting, dispatches);
+    const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
+    return JSON.stringify({ ...forest, waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] });
+  };
+  // What a thread's view is drawn from, cheaply: it moves whenever /api/threads/<id>/view would answer differently.
+  // Tool calls are read only while a turn runs (they change without the log changing only then).
+  const threadStamp = async (id: string): Promise<string> => {
+    const thread = options.deps.conversation(id);
+    if (!thread) {
+      const d = options.deps.dispatches?.().find((x) => x.id === id);
+      if (!d) return "none";
+      // A running dispatch's calls are only in its fork session; until it ends its view is checked every two seconds.
+      return d.finishedAt === undefined ? `run:${Math.floor(Date.now() / 2000)}` : `done:${d.finishedAt}`;
+    }
+    const busy = options.deps.busy().has(id);
+    let calls = "";
+    if (busy) {
+      const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
+      let n = 0;
+      for (const list of tools.values()) for (const c of list) n += c.result === undefined ? 1 : 2;
+      calls = String(n);
+    }
+    const lastEvent = thread.log[thread.log.length - 1]?.event.id ?? "";
+    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui)).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId === id).map((r) => r.id), composerInfo(options.deps, thread)]);
+  };
   // Polled JSON: an unchanged body answers 304 with no body, and the browser hands fetch its cached copy.
   const sendPolled = (req: IncomingMessage, res: ServerResponse, body: string) => {
     const tag = `"${createHash("sha1").update(body).digest("base64url")}"`;
@@ -1381,13 +1409,39 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         });
         return void (js === undefined ? send(res, 500, "text/plain", "the panel app did not build; see the log") : send(res, 200, "text/javascript", js));
       }
-      if (req.method === "GET" && url.pathname === "/api/sidebar") {
-        const waiting = new Map<string, number>();
-        for (const r of options.deps.requests()) waiting.set(r.threadId ?? "", (waiting.get(r.threadId ?? "") ?? 0) + 1);
-        const dispatches = options.deps.dispatches?.() ?? [];
-        const forest = threadForest(options.deps.threads().map((t) => withTitle(options.deps, t)), options.deps.endedThreads().map((t) => withTitle(options.deps, t)), waiting, dispatches);
-        const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
-        return void sendPolled(req, res, JSON.stringify({ ...forest, waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] }));
+      if (req.method === "GET" && url.pathname === "/api/sidebar") return void sendPolled(req, res, sidebarJson());
+      // The live summary: the sidebar and the browser tabs in full (both small), and for the thread on screen only a
+      // stamp that moves when its view would; the page fetches the view itself when the stamp moves. Nothing is sent
+      // while nothing changes, so an idle panel makes no requests at all.
+      if (req.method === "GET" && url.pathname === "/api/stream") {
+        const thread = url.searchParams.get("thread") ?? undefined;
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+        const last = new Map<string, string>();
+        const push = (kind: string, body: string) => {
+          if (last.get(kind) === body) return;
+          last.set(kind, body);
+          res.write(`event: ${kind}\ndata: ${body}\n\n`);
+        };
+        let running = false;
+        let beats = 0;
+        const tick = async () => {
+          if (running) return;
+          running = true;
+          try {
+            push("sidebar", sidebarJson());
+            push("tabs", JSON.stringify(browserHub.list()));
+            if (thread !== undefined) push("thread", JSON.stringify({ id: thread, stamp: await threadStamp(thread) }));
+            if (++beats % 25 === 0) res.write(": keepalive\n\n");
+          } catch (error) {
+            log(`panel: stream tick failed: ${error instanceof Error ? error.message : String(error)}`);
+          } finally {
+            running = false;
+          }
+        };
+        void tick();
+        const timer = setInterval(() => void tick(), 1000);
+        req.on("close", () => clearInterval(timer));
+        return;
       }
       const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
       if (req.method === "GET" && viewPath) {
