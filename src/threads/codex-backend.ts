@@ -126,6 +126,7 @@ export function routedBackend(claude: AgentBackend, codex: AgentBackend, geminiA
       const side = backend === undefined || backend === BACKEND ? claude : backend === GEMINI_APP_BACKEND ? geminiApp : undefined;
       return (await side?.toolCalls?.(sessionId, backend)) ?? new Map();
     },
+    liveSession: (threadId) => claude.liveSession?.(threadId) ?? geminiApp?.liveSession?.(threadId),
     async finishedTurn(sessionId, marker) {
       // Only Claude sessions have a stored transcript to check; a Codex session id finds nothing there.
       try {
