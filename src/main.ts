@@ -78,13 +78,13 @@ import { Requests } from "./requests/requests.ts";
 import { SECRET_NAMES, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
 import { randomBytes } from "node:crypto";
 import { coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
-import { changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, type ReviewRound } from "./supervisor/tier.ts";
+import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, type ReviewRound } from "./supervisor/tier.ts";
 import { claudeDeployReviewer } from "./supervisor/reviewer.ts";
 import { DeployReviewLog } from "./supervisor/review-log.ts";
 
 /** The middle review tier's verdict when it leaves the approval to the user (payload: id, sha, safe, confidence, summary, findings). */
 const DEPLOY_REVIEWED_EVENT = "deploy.reviewed";
-import { deliverOutcomes, pendingLayers, pendingStacks, readDeployHistory, readDeployQueue, readState, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, type DeployQueueItem } from "./supervisor/state.ts";
+import { deliverOutcomes, pendingLayers, pendingStacks, readDeployHistory, readDeployQueue, recordDeploy, readState, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, type DeployQueueItem } from "./supervisor/state.ts";
 import { runCommand } from "./supervisor/releases.ts";
 import { gitPush, gitShow, gitStatus } from "./panel/git.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "./supervisor/deploy-route.ts";
@@ -506,12 +506,14 @@ const activate = async () => {
       // Risk-tiered review (src/supervisor/tier.ts): the whole stack's diff from the running version decides the tier.
       const good = readState(dataDir).good;
       const files = await changedFiles(runCommand, worktree, good, sha);
-      const tier = files === undefined ? undefined : classifyTier(files, await changedLines(runCommand, worktree, good, sha));
+      // Adaptive widening: areas with a run of incident-free deploys may move a small core change down to AI review.
+      const tier = files === undefined ? undefined : classifyTier(files, await changedLines(runCommand, worktree, good, sha), areaStreaks(readDeployHistory(dataDir, 500)));
       // The review tier holds the buttons back: the AI reviewer answers first, and only a verdict it will not approve hands it to the user.
       const aiReview = tier?.tier === "review";
       const tierText = `${tier === undefined ? "리뷰 등급: 사람(diff 확인 실패)" : tierLine(tier)}${aiReview ? "\n🤖 AI 리뷰 중…" : ""}`;
       const approvalRequest = approve(top === undefined ? `rhobot self-deploy\n${log.join("\n")}\n${tierText}` : `rhobot self-deploy 스택 ${layers.length + 1}층 (●를 승인하면 아래 층도 함께 배포돼)\n${log.join("\n")}\n${tierText}`, aiReview);
       stagePendingDeploy(dataDir, approvalRequest, { sha, reason: message, threadId, ...(top === undefined ? {} : { base: top.sha }), ...(stat === "" ? {} : { stat }) });
+      if (tier !== undefined) recordDeploy(dataDir, approvalRequest, { step: "tiered", tier: tier.tier, areas: [...new Set(tier.files.map(areaOf))], ...(tier.adaptive ? { adaptive: true as const } : {}) });
       // An auto-tier stack approves itself the way a user's press does; the request stays on record with its buttons retired.
       if (tier?.tier === "auto") {
         void telegram?.retire(approvalRequest, "자동 승인됨(문서만 바뀜)");

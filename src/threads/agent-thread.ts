@@ -1048,6 +1048,11 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       let composing = false;
       // A progress draft is showing; the end of the turn takes it down with the composing state.
       let progressing = false;
+      // A user's message this turn answers: until something reaches them (a reaction is only an acknowledgement), a handoff
+      // would leave them with 👌 and silence while the next session starts, so the first handoff of such a turn is sent back.
+      const owesReply = !idleWake && (USER_TURN_EVENTS as readonly string[]).includes(event.type);
+      let answered = false;
+      let handoffRefused = false;
       // The type is part of the prompt: the agent acts on some kinds (usage.threshold) by what they are, not by their payload.
       // A compaction runs the CLI's own /compact in the same session with the same tools and system prompt, so it reads the
       // context from the still-warm cache and the next wake reads only the summary.
@@ -1084,6 +1089,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       const ask = (kind: "input" | "decision", question: string, choices?: string[], held?: boolean) => {
         if (!options.requests) throw new Error("user requests are not available");
         const request = options.requests.open(threadId, kind, question, choices, held);
+        answered = true;
         ctx.emit({ type: "message", threadId, target: thread.origin, payload: { text: question, request: { id: request.id, kind, ...(choices === undefined ? {} : { options: choices }), ...(held === true ? { held: true } : {}) } } });
         return { id: request.id };
       };
@@ -1092,6 +1098,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       // A delivery not settled in SEND_WAIT_MS (the loop draining, a slow upload) counts as sent: the tool must not hang the turn.
       // Resolves to the delivery's receipt (the message ids the origin gave it), undefined when it has none or the wait ran out.
       const send = async (input: Parameters<ThreadContext["emit"]>[0]): Promise<DeliveryReceipt | undefined> => {
+        if (input.type !== "reaction") answered = true;
         if (ctx.emitDelivered === undefined) {
           ctx.emit(input);
           return undefined;
@@ -1109,7 +1116,14 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       let run: AgentRun;
       try {
         const tools: AgentTools = {
-            handoff: (document, wanted) => { handoff = document; need = wanted; },
+            handoff: (document, wanted) => {
+              if (owesReply && !answered && !handoffRefused) {
+                handoffRefused = true;
+                throw Object.assign(new Error("The user's message this turn has had no reply yet (a reaction is not one), so they would see silence while the next session starts. Send them what you have so far (the answer, or where the work stands and that it goes on), then call handoff again."), { name: "HandoffRefused" });
+              }
+              handoff = document;
+              need = wanted;
+            },
             exit: () => { exit = true; },
             holds: () => threadHolds(threadId, options.scheduler, options.requests),
             asks: () => threadAsks(threadId, options.requests),

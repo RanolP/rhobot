@@ -69,7 +69,8 @@ export type DeployStep =
   | { step: "batched"; into: string; sha: string } // carried by batch request `into` (one gate and one restart for the batch)
   | { step: "succeeded"; sha: string }
   | { step: "failed"; sha: string; stage?: string; reason?: string; threadId?: string }
-  | { step: "delivered"; to: string; eventId?: string }; // the deploy.* event went to `to` (thread:<id>, or router for a closed or no thread)
+  | { step: "delivered"; to: string; eventId?: string } // the deploy.* event went to `to` (thread:<id>, or router for a closed or no thread)
+  | { step: "tiered"; tier: string; areas: string[]; adaptive?: true }; // the review tier and the areas (tier.ts areaOf) the stack touched
 export type DeployHistoryEntry = DeployStep & { id: string; at: string };
 
 const dir = (dataDir: string, ...parts: string[]) => join(dataDir, "supervisor", ...parts);
@@ -98,6 +99,8 @@ export type DeployRecord = {
   failure?: string;
   deliveredTo?: string;
   eventId?: string;
+  tier?: string;
+  areas?: string[];
 };
 
 /** The last `limit` deploys, newest first, folded from history.jsonl; unreadable lines are skipped. */
@@ -155,6 +158,10 @@ export function readDeployHistory(dataDir: string, limit = 30): DeployRecord[] {
       case "delivered":
         r.deliveredTo = e.to;
         if (e.eventId !== undefined) r.eventId = e.eventId;
+        break;
+      case "tiered":
+        r.tier = e.tier;
+        if (Array.isArray(e.areas)) r.areas = e.areas;
         break;
     }
     records.set(e.id, r);

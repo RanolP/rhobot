@@ -10,7 +10,7 @@ import type { Runner } from "./releases.ts";
  * change cannot pass by being split into small layers. This file lives under src/supervisor/, which is core: widening the
  * allowlist always needs the user's approval.
  */
-export type ReviewTier = { tier: "auto" | "review" | "human"; files: string[]; blocking: string[] };
+export type ReviewTier = { tier: "auto" | "review" | "human"; files: string[]; blocking: string[]; adaptive?: { areas: string[]; streak: number } };
 
 /** Paths a change may touch and still deploy without the user: documentation only. */
 const AUTO_PATHS: RegExp[] = [/^docs\/[^/]+(\/[^/]+)*\.md$/];
@@ -33,23 +33,72 @@ const CORE_PATHS: { re: RegExp; why: string }[] = [
   { re: /^relay\//, why: "relay" },
 ];
 
-/** lines: changed lines (added + deleted) of the whole diff; without it the middle tier is never offered. */
-export function classifyTier(files: string[], lines?: number): ReviewTier {
+/**
+ * Adaptive widening: core paths that may move down to the AI review tier once their area has a run of incident-free deploys.
+ * The policy itself (src/supervisor/), approval and permission code, the build and the check script are not here and never
+ * widen. Widening is earned per area from the deploy history and lost at once: one failed deploy (check, probe, crash loop)
+ * or one discard of a change touching the area resets its streak to zero, so the next change there goes to the user again.
+ */
+const WIDENABLE_PATHS: RegExp[] = [/^src\/main\.ts$/, /^relay\/[\w./-]+\.(ts|json|toml)$/];
+export const ADAPTIVE_MIN_STREAK = 5;
+export const ADAPTIVE_MAX_LINES = 200;
+
+/** The area a file counts toward: src/<dir>, a top-level src file, or the top-level directory. */
+export function areaOf(file: string): string {
+  const parts = file.split("/");
+  if (parts[0] === "src") return parts.length > 2 ? `src/${parts[1]}` : file;
+  return parts.length > 1 ? (parts[0] ?? file) : file;
+}
+
+/** A finished deploy as the streak sees it: the areas its stack touched and how it ended. */
+export type AreaOutcome = { areas?: string[]; status: string; stage?: string };
+
+/** Failures that say nothing about the change (the base moved, the supervisor restarted mid-deploy). */
+const NEUTRAL_STAGES = new Set(["stale-base", "interrupted"]);
+
+/**
+ * Incident-free deploys in a row per area, from deploys newest first: succeeded counts up until the newest failed or
+ * discarded deploy touching the area; superseded, closed, pending and neutral failures neither count nor reset.
+ */
+export function areaStreaks(newestFirst: AreaOutcome[]): Map<string, number> {
+  const streaks = new Map<string, number>();
+  const ended = new Set<string>();
+  for (const d of newestFirst) {
+    const incident = d.status === "discarded" || (d.status === "failed" && !NEUTRAL_STAGES.has(d.stage ?? ""));
+    if (!incident && d.status !== "succeeded") continue;
+    for (const area of new Set(d.areas ?? [])) {
+      if (ended.has(area)) continue;
+      if (incident) ended.add(area);
+      else streaks.set(area, (streaks.get(area) ?? 0) + 1);
+    }
+  }
+  return streaks;
+}
+
+/**
+ * lines: changed lines (added + deleted) of the whole diff; without it the middle tier is never offered.
+ * streaks: incident-free deploys per area (areaStreaks); without it nothing widens.
+ */
+export function classifyTier(files: string[], lines?: number, streaks?: Map<string, number>): ReviewTier {
   const blocking = files.filter((file) => !AUTO_PATHS.some((re) => re.test(file)));
   if (files.length > 0 && blocking.length === 0) return { tier: "auto", files, blocking };
-  const reviewable =
-    files.length > 0 &&
-    files.length <= REVIEW_MAX_FILES &&
-    lines !== undefined &&
-    lines <= REVIEW_MAX_LINES &&
-    !files.some((file) => file.includes("..") || CORE_PATHS.some((c) => c.re.test(file))) &&
-    blocking.every((file) => REVIEW_PATHS.some((re) => re.test(file)));
-  return { tier: reviewable ? "review" : "human", files, blocking };
+  const fits = files.length > 0 && files.length <= REVIEW_MAX_FILES && lines !== undefined && lines <= REVIEW_MAX_LINES && !files.some((file) => file.includes(".."));
+  const onReviewPaths = blocking.every((file) => REVIEW_PATHS.some((re) => re.test(file)) || WIDENABLE_PATHS.some((re) => re.test(file)));
+  const core = files.filter((file) => CORE_PATHS.some((c) => c.re.test(file)));
+  if (fits && onReviewPaths && core.length === 0) return { tier: "review", files, blocking };
+  // Widened: every core file is widenable and its area has earned the streak, and the diff is small.
+  if (fits && onReviewPaths && streaks !== undefined && lines !== undefined && lines <= ADAPTIVE_MAX_LINES && core.every((file) => WIDENABLE_PATHS.some((re) => re.test(file)))) {
+    const areas = [...new Set(core.map(areaOf))];
+    const streak = Math.min(...areas.map((area) => streaks.get(area) ?? 0));
+    if (streak >= ADAPTIVE_MIN_STREAK) return { tier: "review", files, blocking, adaptive: { areas, streak } };
+  }
+  return { tier: "human", files, blocking };
 }
 
 /** One line for the approval message: which tier, and the core areas it touches. */
 export function tierLine(t: ReviewTier): string {
   if (t.tier === "auto") return "리뷰 등급: 자동(문서만)";
+  if (t.tier === "review" && t.adaptive !== undefined) return `리뷰 등급: AI 리뷰(적응형: ${t.adaptive.areas.join(", ")} 연속 ${t.adaptive.streak}회 무사고), 안전 판정이면 자동 승인`;
   if (t.tier === "review") return "리뷰 등급: AI 리뷰(코어 아닌 코드·프롬프트), 안전 판정이면 자동 승인";
   const areas = [...new Set(t.blocking.flatMap((file) => CORE_PATHS.filter((c) => c.re.test(file)).map((c) => c.why)))];
   return areas.length === 0 ? "리뷰 등급: 사람(일반 코드)" : `리뷰 등급: 사람(코어: ${areas.join(", ")})`;

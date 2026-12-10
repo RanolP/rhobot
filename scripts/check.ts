@@ -44,7 +44,7 @@ import { createServer } from "node:http";
 import { FileWatcher, fileDebounce } from "../src/sources/files.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "../src/supervisor/deploy-route.ts";
 import { coalesceQueue } from "../src/supervisor/batch.ts";
-import { changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine } from "../src/supervisor/tier.ts";
+import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine } from "../src/supervisor/tier.ts";
 import { createWebChat } from "../src/interfaces/web-chat.ts";
 import { Watch, htmlToText, parseFeed, type WatchSource } from "../src/sources/watch.ts";
 import type { EventInput } from "../src/orchestrator/event.ts";
@@ -3309,6 +3309,26 @@ try {
     assert.equal(classifyTier(["src/code/code-tasks.ts"], 10).tier, "human");
     assert.equal(classifyTier(["src/drive/../supervisor/x.ts"], 10).tier, "human");
     assert.equal(classifyTier(["src/drive/drive.json"], 10).tier, "human");
+    // Adaptive widening: a small main.ts change moves to AI review once its area has a run of incident-free deploys.
+    const ok = (areas: string[]) => ({ areas, status: "succeeded" });
+    const fiveOk = areaStreaks([ok(["src/main.ts"]), ok(["src/main.ts", "src/drive"]), ok(["src/main.ts"]), ok(["src/main.ts"]), ok(["src/main.ts"])]);
+    assert.equal(fiveOk.get("src/main.ts"), 5);
+    const widened = classifyTier(["src/main.ts", "src/drive/drive.ts"], 40, fiveOk);
+    assert.equal(widened.tier, "review");
+    assert.match(tierLine(widened), /적응형: src\/main\.ts 연속 5회 무사고/);
+    assert.equal(classifyTier(["src/main.ts"], 40, areaStreaks([ok(["src/main.ts"])])).tier, "human");
+    assert.equal(classifyTier(["src/main.ts"], 201, fiveOk).tier, "human");
+    // One failure or discard, newest first, resets the streak; neutral failures and superseded neither count nor reset.
+    const broken = areaStreaks([ok(["src/main.ts"]), { areas: ["src/main.ts"], status: "failed", stage: "probe" }, ...Array.from({ length: 6 }, () => ok(["src/main.ts"]))]);
+    assert.equal(broken.get("src/main.ts"), 1);
+    assert.equal(classifyTier(["src/main.ts"], 40, broken).tier, "human");
+    assert.equal(areaStreaks([{ areas: ["src/main.ts"], status: "discarded" }, ok(["src/main.ts"])]).get("src/main.ts"), undefined);
+    assert.equal(areaStreaks([{ areas: ["src/main.ts"], status: "failed", stage: "stale-base" }, { areas: ["src/main.ts"], status: "superseded" }, ok(["src/main.ts"])]).get("src/main.ts"), 1);
+    // The policy, approval code and the check script never widen, whatever the streak.
+    const all = new Map(["src/supervisor", "src/requests", "src/guard", "scripts", "src/main.ts"].map((a) => [a, 99]));
+    for (const file of ["src/supervisor/tier.ts", "src/requests/x.ts", "src/guard/x.ts", "scripts/check.ts", "package.json"]) assert.equal(classifyTier([file, "src/main.ts"], 10, all).tier, "human", file);
+    assert.equal(areaOf("src/drive/drive.ts"), "src/drive");
+    assert.equal(areaOf("relay/src/index.ts"), "relay");
     assert.equal(await changedLines(runCommand, wt, next.sha, docsLayer.sha), 1);
     assert.equal(reviewApproves(parseReview('ok {"safe": true, "confidence": 9, "summary": "s", "findings": []}')), true);
     assert.equal(reviewApproves(parseReview('{"safe": true, "confidence": 7, "summary": "s", "findings": []}')), false);
@@ -3717,11 +3737,22 @@ try {
   {
     const runs: { prompt: string; sessionId?: string; model?: string; tools?: readonly string[]; system?: string }[] = [];
     let next = 0;
+    const handoffRefusals: string[] = [];
     const agBackend: AgentBackend = {
       async run({ prompt, sessionId, tools, agent }) {
         runs.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }), ...(agent === undefined ? {} : { model: agent.model, system: agent.systemPrompt, ...(agent.tools === undefined ? {} : { tools: agent.tools }) }) });
         if (prompt.startsWith("[agent change]")) tools.handoff(`DOC of ${sessionId}`);
-        if (prompt.includes("go-light")) tools.handoff("LIGHT DOC", "가벼운 일");
+        // A user's message with no reply yet (only a reaction) sends the first handoff back; after a reply it goes through.
+        if (prompt.includes("go-light")) {
+          await tools.react(1, "👌");
+          try {
+            tools.handoff("LIGHT DOC", "가벼운 일");
+          } catch (error) {
+            handoffRefusals.push((error as Error).name);
+            await tools.sendMessage("진행 상황");
+            tools.handoff("LIGHT DOC", "가벼운 일");
+          }
+        }
         return { sessionId: sessionId ?? `ag-s${++next}`, text: "", usage: {} };
       },
     };
@@ -3759,6 +3790,7 @@ try {
     // Regression caught: a handoff with agent_description does not let the router pick the next agent, or the next session
     // resumes the old one (or carries its context) instead of starting fresh from the document alone.
     await say("go-light");
+    assert.deepEqual(handoffRefusals, ["HandoffRefused"]);
     assert.deepEqual([agc.threads.agent(t.id), agc.threads.list().find((x) => x.id === t.id)?.auto, { ...agc.threads.session(t.id), at: "" }], ["haiku", true, { backend: BACKEND, handoff: "LIGHT DOC", reason: "agent", from: "legacy-s", at: "" }]);
     await say("seven");
     assert.deepEqual([runs.length, runs.at(-1)?.sessionId, runs.at(-1)?.model, runs.at(-1)?.prompt.includes("LIGHT DOC\n\n")], [10, undefined, "haiku", true]);
