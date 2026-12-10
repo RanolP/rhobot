@@ -847,7 +847,10 @@ const activate = async () => {
           toolCalls: async (id) => {
             // Every session the thread ran on, so turns from before a rollover keep their calls; a later session wins an event both hold.
             const merged = new Map<string, ToolCallRecord[]>();
-            for (const s of orchestrator.threadLog(id)?.sessions ?? []) {
+            // A running turn's session (a new thread's first, or one after a handoff) is recorded only when the turn ends: read it live too.
+            const live = agentBackend?.liveSession?.(id);
+            const sessions = orchestrator.threadLog(id)?.sessions ?? [];
+            for (const s of live === undefined || sessions.some((x) => x.sessionId === live.sessionId) ? sessions : [...sessions, live]) {
               if (s.sessionId === undefined) continue;
               const calls = await agentBackend?.toolCalls?.(s.sessionId, s.backend).catch(() => undefined);
               for (const [eventId, list] of calls ?? []) if (list.length > 0 || !merged.has(eventId)) merged.set(eventId, list);

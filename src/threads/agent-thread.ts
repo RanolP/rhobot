@@ -159,6 +159,11 @@ export interface AgentBackend {
    * so a backend that routes to others picks the one holding the session. Absent or empty: that backend keeps no readable record.
    */
   toolCalls?(sessionId: string, backend?: string): Promise<Map<string, ToolCallRecord[]>>;
+  /**
+   * The session a thread's running turn writes to, as soon as the stream names it: a new session is recorded only when
+   * the run returns, so without this the panel cannot show a first turn's tool calls while it runs. Undefined: no turn running.
+   */
+  liveSession?(threadId: string): { sessionId: string; backend?: string } | undefined;
 }
 
 export type ClaudeAgentSdkOptions = {
@@ -439,7 +444,13 @@ export async function checkClaudeToken(oauthToken: string): Promise<boolean> {
 export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBackend {
   // Started at the first run; when it cannot start, every tool stays in the in-process server as before.
   let more: Promise<RunRoutes | undefined> | undefined;
+  // threadId → the session its running (non-fork) turn writes, for liveSession.
+  const running = new Map<string, string>();
   return {
+    liveSession: (threadId) => {
+      const sessionId = running.get(threadId);
+      return sessionId === undefined ? undefined : { sessionId, backend: BACKEND };
+    },
     async run({ prompt, sessionId, tools, agent, threadId, fork, textIsReport, effort }) {
       more ??= serveRunRoutes("rhobot").catch((error: unknown) => {
         console.warn(`deferred tool server failed to start: ${error instanceof Error ? error.message : String(error)}`);
@@ -635,7 +646,11 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       tools.interruptible?.(() => abort.abort());
       try {
       for await (const message of stream) {
-        if ("session_id" in message && typeof message.session_id === "string") seenSession = message.session_id;
+        if ("session_id" in message && typeof message.session_id === "string") {
+          seenSession = message.session_id;
+          // A fork (dispatch) shares the thread id but is not the thread's own session.
+          if (fork !== true) running.set(threadId, seenSession);
+        }
         if (message.type === "assistant" && message.parent_tool_use_id === null) { lastCall = message.message.usage; compacted = undefined; firstCall ??= message.message.usage; }
         if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; }
         if (message.type === "rate_limit_event") options.onRateLimit?.(message.rate_limit_info);
@@ -682,6 +697,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       } finally {
         tools.interruptible?.(undefined);
         closeRoutes();
+        if (fork !== true && seenSession !== undefined && running.get(threadId) === seenSession) running.delete(threadId);
       }
       const cut = interrupted();
       if (cut) return cut;
