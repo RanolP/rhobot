@@ -293,7 +293,10 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
         try {
           given.startMessage();
           await given.sendMessage(escapeHtml(text.trim()));
-        } catch { /* sending is unavailable in this run: the text stays the run's result */ }
+        } catch (error) {
+          // Only a run that may not send (SendUnavailable) keeps the text as its result; a failed delivery still fails the turn.
+          if (!(error instanceof Error && error.name === "SendUnavailable")) throw error;
+        }
       }
       return {
         sessionId: id, text, usage, backend: GEMINI_APP_BACKEND,

@@ -937,8 +937,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
   };
   const idle = options.idle;
   const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const unavailable = () => { throw new Error("not available during a forced handoff: call handoff only"); };
-  const quiet = () => { throw new Error("not available during idle housekeeping (idle handoff or compaction): the user is not messaged; save to memory if needed, then call exit if the thread is over, else go on with the idle prompt"); };
+  // Named SendUnavailable so a backend that sends its final text itself can tell "this run may not send" from a failed send.
+  const unavailable = () => { throw Object.assign(new Error("not available during a forced handoff: call handoff only"), { name: "SendUnavailable" }); };
+  const quiet = () => { throw Object.assign(new Error("not available during idle housekeeping (idle handoff or compaction): the user is not messaged; save to memory if needed, then call exit if the thread is over, else go on with the idle prompt"), { name: "SendUnavailable" }); };
   /**
    * The old session writes its handoff under the settings it started with (old; the backend defaults when its prompt text is gone).
    * Nothing reaches the user from this run. A session that does not call handoff leaves its final text as the document.
