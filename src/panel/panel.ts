@@ -92,7 +92,8 @@ export type PanelDeps = {
   /** Threads with an event queued or a turn running. */
   busy: () => Set<string>;
   /** Sends text typed on the chat page to an open thread, or to a new chat thread (also when the named one ended); returns the thread id. */
-  chatSend: (to: { threadId: string } | { newThread: true }, text: string) => string | Promise<string>;
+  /** agent: reopen an ended thread on this agent (another one continues from a compacted handoff); ignored otherwise. */
+  chatSend: (to: { threadId: string } | { newThread: true }, text: string, agent?: string) => string | Promise<string>;
   /** owner/repo names offered when @-mentioning a repo on the chat page; absent means no candidates. */
   githubRepos?: () => Promise<string[]>;
   /** The supervisor's deploy state; absent when rhobot runs without one. */
@@ -197,13 +198,16 @@ type AgentRow = State["agents"][number];
  * The composer footer's data: the model the thread's next turn runs on (the running session's when it has one, else its
  * agent's; a new chat: the default agent's) and the plan's rate-limit windows.
  */
-export function composerInfo(deps: Pick<PanelDeps, "agents" | "defaultAgent" | "limits" | "modelId">, thread?: { agent?: string; session?: { sessionId?: string; agent?: { id: string; model: string } } }): { agent?: string; model?: string; limits: NonNullable<ReturnType<NonNullable<PanelDeps["limits"]>>> } {
+export function composerInfo(deps: Pick<PanelDeps, "agents" | "defaultAgent" | "limits" | "modelId">, thread?: { open?: boolean; agent?: string; session?: { sessionId?: string; agent?: { id: string; model: string } } }): { agent?: string; model?: string; limits: NonNullable<ReturnType<NonNullable<PanelDeps["limits"]>>>; agents?: { id: string; model: string }[] } {
   const agentId = thread === undefined ? deps.defaultAgent?.() : thread.agent;
-  const def = deps.agents?.().find((a) => a.id === agentId);
+  const list = deps.agents?.() ?? [];
+  const def = list.find((a) => a.id === agentId);
   const started = thread?.session?.sessionId !== undefined ? thread.session.agent : undefined;
   const configured = started?.model ?? def?.model;
   const model = configured === undefined ? undefined : (deps.modelId?.(configured) ?? configured);
-  return { ...(agentId === undefined ? {} : { agent: agentId }), ...(model === undefined ? {} : { model }), limits: deps.limits?.() ?? [] };
+  // An ended thread may reopen on another agent: the same one resumes its session, another continues from a compacted handoff.
+  const agents = thread?.open === false && list.length > 1 ? list.map((a) => ({ id: a.id, model: deps.modelId?.(a.model) ?? a.model })) : undefined;
+  return { ...(agentId === undefined ? {} : { agent: agentId }), ...(model === undefined ? {} : { model }), limits: deps.limits?.() ?? [], ...(agents === undefined ? {} : { agents }) };
 }
 
 /**
@@ -1456,7 +1460,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         }
         if (!thread) return void send(res, 404, "text/plain", `no thread ${id}`);
         const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
-        const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui) + (thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off.</p>`);
+        const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui) + (thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off; pick another model below to continue it from a compacted handoff instead.</p>`);
         return void sendPolled(req, res, JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId === id), composer: composerInfo(options.deps, thread) }));
       }
       if (req.method === "GET" && url.pathname === "/api/composer") {
@@ -1538,7 +1542,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             if (!text) return void send(res, 400, "text/plain", "text is required");
             const to = body["newThread"] === true ? { newThread: true as const } : typeof body["threadId"] === "string" ? { threadId: body["threadId"] } : undefined;
             if (!to) return void send(res, 400, "text/plain", "threadId or newThread is required");
-            return void ok({ threadId: await options.deps.chatSend(to, text) });
+            const agent = typeof body["agent"] === "string" && body["agent"] !== "" ? body["agent"] : undefined;
+            return void ok({ threadId: await options.deps.chatSend(to, text, agent) });
           }
           if (url.pathname === "/api/ui/action") {
             const threadId = body["threadId"];
