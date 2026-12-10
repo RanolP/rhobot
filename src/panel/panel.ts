@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1052,7 +1052,8 @@ export const BROWSER_SCRIPT = [
   "}",
   // A thread's tabs show only while that thread is on screen; tabs no thread owns show everywhere.
   "function here(){var p=location.pathname.split('/threads/');return p.length>1?p[1].split('/')[0]:null;}",
-  "function poll(){var th=here();fetch('/api/browser/tabs').then(function(r){return r.json();}).then(function(all){",
+  // One poll at a time, none while the tab is hidden: a slow server or a background tab adds no requests.
+  "var inflight=false,want=false;function poll(){if(document.hidden)return;if(inflight){want=true;return;}inflight=true;var th=here();fetch('/api/browser/tabs').then(function(r){return r.json();}).finally(function(){inflight=false;if(want){want=false;setTimeout(poll,0);}}).then(function(all){",
   "if(th!==here())return;var tabs=all.filter(function(x){return !x.owner||x.owner===th;});",
   "var t=tabs.filter(function(x){return !closed[x.id];}).pop();",
   "if(!t||(narrow&&!opened)){hide();cur=null;pill(tabs.length>0);return;}pill(false);",
@@ -1060,7 +1061,7 @@ export const BROWSER_SCRIPT = [
   "}).catch(function(){});}",
   // The SPA moves with pushState, which fires no event: wrap it so switching threads hides or shows the window at once.
   "var ps=history.pushState;history.pushState=function(){var r=ps.apply(this,arguments);setTimeout(poll,0);return r;};window.addEventListener('popstate',function(){setTimeout(poll,0);});",
-  "poll();setInterval(poll,2500);",
+  "poll();setInterval(function(){if(!inflight)poll();},2500);document.addEventListener('visibilitychange',poll);",
   "})();",
 ].join("\n");
 
@@ -1212,6 +1213,12 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     return match?.[1] !== undefined && same(match[1], token);
   };
   const send = (res: ServerResponse, status: number, type: string, body: string, headers: Record<string, string> = {}) => res.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store", ...headers }).end(body);
+  // Polled JSON: an unchanged body answers 304 with no body, and the browser hands fetch its cached copy.
+  const sendPolled = (req: IncomingMessage, res: ServerResponse, body: string) => {
+    const tag = `"${createHash("sha1").update(body).digest("base64url")}"`;
+    if (req.headers["if-none-match"] === tag) return void res.writeHead(304, { ETag: tag, "Cache-Control": "no-cache" }).end();
+    send(res, 200, "application/json", body, { ETag: tag, "Cache-Control": "no-cache" });
+  };
   const readJson = (req: IncomingMessage, max = MAX_BODY) =>
     new Promise<Record<string, unknown>>((resolve, reject) => {
       let size = 0;
@@ -1268,7 +1275,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const dispatches = options.deps.dispatches?.() ?? [];
         const forest = threadForest(options.deps.threads().map((t) => withTitle(options.deps, t)), options.deps.endedThreads().map((t) => withTitle(options.deps, t)), waiting, dispatches);
         const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
-        return void send(res, 200, "application/json", JSON.stringify({ ...forest, waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] }));
+        return void sendPolled(req, res, JSON.stringify({ ...forest, waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] }));
       }
       const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
       if (req.method === "GET" && viewPath) {
@@ -1279,15 +1286,15 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           const calls = await (options.deps.dispatchCalls?.(id) ?? Promise.resolve([])).catch(() => []);
           const parentTitle = options.deps.threadTitle?.(dispatch.threadId) ?? dispatch.threadId;
           const header = `<span class="agent">↳ <a href="/threads/${encodeURIComponent(dispatch.threadId)}">${esc(parentTitle)}</a>에서 파견</span>`;
-          return void send(res, 200, "application/json", JSON.stringify({ id, title: `파견 · ${dispatch.title}`, open: dispatch.finishedAt === undefined, kind: "dispatch", header, log: renderDispatch(dispatch, calls), requests: [] }));
+          return void sendPolled(req, res, JSON.stringify({ id, title: `파견 · ${dispatch.title}`, open: dispatch.finishedAt === undefined, kind: "dispatch", header, log: renderDispatch(dispatch, calls), requests: [] }));
         }
         if (!thread) return void send(res, 404, "text/plain", `no thread ${id}`);
         const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
         const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui) + (thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off.</p>`);
-        return void send(res, 200, "application/json", JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId === id), composer: composerInfo(options.deps, thread) }));
+        return void sendPolled(req, res, JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId === id), composer: composerInfo(options.deps, thread) }));
       }
       if (req.method === "GET" && url.pathname === "/api/composer") {
-        return void send(res, 200, "application/json", JSON.stringify(composerInfo(options.deps)));
+        return void sendPolled(req, res, JSON.stringify(composerInfo(options.deps)));
       }
       if (req.method === "GET" && url.pathname === "/api/page/news") {
         return void send(res, 200, "application/json", JSON.stringify({ title: "What's New", html: renderWhatsNew(options.deps.whatsNew?.() ?? []) }));
@@ -1299,7 +1306,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         if (!page) return void send(res, 404, "text/plain", "no such page");
         return void send(res, 200, "application/json", JSON.stringify({ title: page[0], html: page[1](await snapshot(options.deps)) }));
       }
-      if (req.method === "GET" && url.pathname === "/api/browser/tabs") return void send(res, 200, "application/json", JSON.stringify(browserHub.list()));
+      if (req.method === "GET" && url.pathname === "/api/browser/tabs") return void sendPolled(req, res, JSON.stringify(browserHub.list()));
       if (req.method === "GET" && url.pathname === "/api/browser/stream") {
         const tab = url.searchParams.get("tab") ?? "";
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });

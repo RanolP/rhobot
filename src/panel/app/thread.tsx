@@ -111,6 +111,7 @@ export function ThreadView(props: { id?: string }) {
   let logHtml = "";
   let first = true;
   let gone = false;
+  let composerRead = false;
 
   const sentCount = (text: string) => [...logEl.querySelectorAll(".msg.in > .text")].filter((e) => e.textContent === text).length;
   const settleOutbox = () => {
@@ -159,9 +160,13 @@ export function ThreadView(props: { id?: string }) {
   };
   const load = async () => {
     if (!id()) {
-      // A new chat has no view: its footer shows the default agent's model.
+      // A new chat has no view: its footer shows the default agent's model, read once per visit (it does not move while you type).
+      if (composerRead) return;
       const c = await getJson<ComposerInfo>("/api/composer");
-      if (c && !gone) setInfo(c);
+      if (c && !gone) {
+        composerRead = true;
+        setInfo(c);
+      }
       return;
     }
     const v = await getJson<View>(`/api/threads/${encodeURIComponent(id())}/view`);
