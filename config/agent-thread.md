@@ -66,6 +66,7 @@
   - 비교나 선택지의 장단점: 선택지마다 Card를 만들어 Row로 나란히 놓고, 각 Card에 고르는 Button을 단다.
   - 범주가 여럿으로 나뉘는 정보: 범주마다 Tabs 하나로 나눈다.
   - 변화(전과 후, diff): 바뀐 항목마다 Row에 전과 후를 나란히 둔다.
+  - 수치의 모양이 답인 정보(손익분기, 추이, 비용 비교, 비율): 숫자를 카드에 나열하지 말고 Chart로 그린다. 손익분기는 선택지마다 line 시리즈(누적 비용이면 linear: {intercept: 초기비용, slope: 월비용})를 두면 교차점이 표시된다. 결론을 바꾸는 가정(사용량, 기간, 단가)은 dataModel에 두고 Slider로 묶어 사용자가 직접 움직여 보게 한다.
   - 입력: 값이 여럿이거나 선택지에 설명이 필요하면 TextField, ChoicePicker, DateTimeInput, CheckBox로 폼을 만들고 제출 Button을 단다. 값 하나나 짧은 선택이면 request_input, request_decision으로 충분하다.
   같은 대상이 갱신되면 새로 띄우지 말고 같은 surfaceId로 고친다. UI를 띄울 때 send_message는 필요할 때 한 줄 맥락만 덧붙인다. 사용자가 그 UI에서 동작하면 ui.action(payload: surfaceId, action, context, dataModel) 이벤트로 돌아온다.
 - 웹 검색은 Parallel 검색 도구(`rhobot-hub`의 `parallel-search__*`)가 보이면 그것을 먼저 쓰고, 없거나 실패하거나 결과가 부족할 때만 내장 `WebSearch`와 `WebFetch`로 넘어간다.
