@@ -56,7 +56,7 @@ import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
-import { relayAutoDeploy } from "./relay/deploy.ts";
+import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
 import { NETWORK_CHOICES, RepoNetwork } from "./code/network.ts";
 
 /** The source name of events the relay raises (mcp.login, secret.stored). */
@@ -72,7 +72,6 @@ import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
 import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
 import { geminiAppBackend } from "./threads/gemini-app-backend.ts";
 import { existsSync, readdirSync, readFileSync, watch } from "node:fs";
-import { homedir } from "node:os";
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
 import { Requests } from "./requests/requests.ts";
@@ -655,8 +654,14 @@ const activate = async () => {
     logFile: `${dataDir}/feedback-classified.jsonl`,
   });
   const classifyTimer = setInterval(() => void feedbackClassifier.run(), 60 * 60_000);
-  // A daily snapshot of the data directory off this machine (iCloud Drive or RHOBOT_BACKUP_DIR), so a dead disk is recoverable.
-  const stopBackups = startBackups({ dataDir, dest: backupDestination(process.env, homedir()), log: (message) => console.error(message) });
+  // A daily snapshot of the data directory off this machine (the relay's R2 account, or RHOBOT_BACKUP_DIR), so a dead disk is recoverable.
+  const relayDir = fileURLToPath(new URL("../relay", import.meta.url));
+  const stopBackups = startBackups({
+    dataDir,
+    dest: async () => backupDestination(process.env, (await keyringStore().get(RELAY_SECRETS.url)) !== undefined),
+    wrangler: (args, timeoutMs) => runWrangler(args, relayDir, timeoutMs),
+    log: (message) => console.error(message),
+  });
   fileWatcher.configure(settings.sources.files);
   watcher.configure(settings.sources.watch);
   jiraWatch.configure(settings.sources.jira);
