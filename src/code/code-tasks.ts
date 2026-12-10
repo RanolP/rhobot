@@ -654,6 +654,9 @@ const ghClone =
 /** Domains sandboxed shell commands may reach: package registries and GitHub. */
 export const CODE_NETWORK = ["github.com", "*.github.com", "*.githubusercontent.com", "registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "sum.golang.org", "crates.io", "static.crates.io", "index.crates.io", "repo.maven.apache.org", "plugins.gradle.org", "services.gradle.org"];
 
+/** Shell commands that publish (git push, gh pr/repo create or fork, gh pr merge, gh release): denied to the code agent. */
+export const PUBLISH_COMMAND = /\bgit\b[^\n;&|]*\bpush\b|\bgh\s+(?:pr\s+(?:create|merge)|repo\s+(?:create|fork)|release\s+create)\b|\bgh\s+api\b[^\n;&|]*-X\s*(?:POST|PUT|PATCH|DELETE)/i;
+
 const CODE_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
 
 /** Edit and Write only inside the worktree (outside its .git); Read, Glob and Grep inside it pass on their own (the SDK's working directory). */
@@ -673,7 +676,13 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
     signal.addEventListener("abort", () => abort.abort(), { once: true });
     const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
       PreToolUse: [{ hooks: [async (input) => {
-        if (input.hook_event_name === "PreToolUse") onActivity(`${input.tool_name} ${activityOf(input.tool_input)}`);
+        if (input.hook_event_name !== "PreToolUse") return {};
+        onActivity(`${input.tool_name} ${activityOf(input.tool_input)}`);
+        // Publishing is the user's call (code_ship asks them): the agent never pushes or opens PRs/repos itself.
+        const command = input.tool_name === "Bash" && typeof (input.tool_input as Record<string, unknown>)["command"] === "string" ? String((input.tool_input as Record<string, unknown>)["command"]) : "";
+        if (PUBLISH_COMMAND.test(command)) {
+          return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: "pushing and opening PRs or repos need the user's approval through rhobot; commit locally and report instead." } };
+        }
         return {};
       }] }],
       PostToolUse: [{ hooks: [async (input) => {
@@ -708,9 +717,16 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
           XDG_CACHE_HOME: cacheDir,
           npm_config_cache: join(cacheDir, "npm"),
           npm_config_store_dir: join(cacheDir, "pnpm-store"),
-          GIT_CONFIG_COUNT: "1",
+          // Pushes to GitHub are rewritten to a dead URL: a push slipping past the hook still goes nowhere.
+          GIT_CONFIG_COUNT: "4",
           GIT_CONFIG_KEY_0: "commit.gpgsign",
           GIT_CONFIG_VALUE_0: "false",
+          GIT_CONFIG_KEY_1: "url.rhobot-no-push://blocked/.pushInsteadOf",
+          GIT_CONFIG_VALUE_1: "https://github.com/",
+          GIT_CONFIG_KEY_2: "url.rhobot-no-push://blocked-ssh/.pushInsteadOf",
+          GIT_CONFIG_VALUE_2: "git@github.com:",
+          GIT_CONFIG_KEY_3: "url.rhobot-no-push://blocked-ssh-url/.pushInsteadOf",
+          GIT_CONFIG_VALUE_3: "ssh://git@github.com/",
         },
       },
     });
