@@ -425,11 +425,21 @@ const activate = async () => {
     router,
     resources,
     // A turn cut by the usage limit comes back as a schedule after the reset, instead of being dropped.
-    onTurnFailed: ({ threadId, request, error }) => {
+    // Only a turn carrying the user's message says so in the chat: the user is waiting on it. An event turn (rss, a resume
+    // schedule) failing again and again stays in the log, or every retry would post the same notice.
+    onTurnFailed: ({ threadId, request, error, userMessage }) => {
+      if (!orchestrator.threads.has(threadId)) return;
       const at = limitResumeAt(error, budget.snapshot(), Date.now());
-      if (at === undefined || !orchestrator.threads.has(threadId)) return;
-      const { id } = scheduler.add(threadId, { at: kst(at), text: `사용 한도에 걸려 끊긴 턴을 리셋 뒤 다시 깨웠다. 끊긴 요청: ${request.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
+      if (at === undefined) {
+        if (!userMessage) return;
+        const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]?.slice(0, 80) ?? "";
+        return `이번 답이 모델 오류로 끊겼어${reason === "" ? "" : ` (${reason})`}. 다시 보내 주면 이어서 할게.`;
+      }
+      // A resume that failed again carries the original request, not a resume of a resume nested in its text.
+      const original = request.replace(/^(?:schedule\.fired: 사용 한도에 걸려 끊긴 턴을 리셋 뒤 다시 깨웠다\. 끊긴 요청: )+/, "");
+      const { id } = scheduler.add(threadId, { at: kst(at), text: `사용 한도에 걸려 끊긴 턴을 리셋 뒤 다시 깨웠다. 끊긴 요청: ${original.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
       console.error(`turn of ${threadId} hit the usage limit; resume scheduled ${kst(at)} (${id})`);
+      if (!userMessage) return;
       const hhmm = new Date(at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
       return `이 스레드의 모델이 사용 한도에 걸려서 멈췄어. ${hhmm}쯤 리셋되면 이어서 할게.`;
     },

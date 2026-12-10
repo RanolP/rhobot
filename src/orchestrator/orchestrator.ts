@@ -81,7 +81,8 @@ export type OrchestratorOptions = {
   chatSettleMs?: number;
   /** A thread turn that threw (its events are settled and not retried): the host may bring the work back later, e.g. after a usage limit resets. request: the turn's events as one line. A returned
    * text is told to the user where the thread lives, so a failed turn never looks like a thread that silently stopped. */
-  onTurnFailed?: (failure: { threadId: string; request: string; error: unknown }) => string | void;
+  /** userMessage: the failed turn carried a user's chat message, so the user is waiting on a reply. */
+  onTurnFailed?: (failure: { threadId: string; request: string; error: unknown; userMessage: boolean }) => string | void;
   log?: (message: string) => void;
 };
 
@@ -996,7 +997,7 @@ export class Orchestrator {
         } catch (error) {
           this.#log(`event ${first?.id} (${first?.type}) failed: ${error instanceof Error ? error.stack : String(error)}`);
           try {
-            const notice = this.#onTurnFailed?.({ threadId, request: items.map((i) => describeEvent(i.event)).join(" / "), error });
+            const notice = this.#onTurnFailed?.({ threadId, request: items.map((i) => describeEvent(i.event)).join(" / "), error, userMessage: [...items, ...steered].some((i) => FRONT_EVENTS.includes(i.event.type)) });
             if (typeof notice === "string" && notice !== "" && first !== undefined) {
               const id = `${first.id}.failed`;
               const out = this.#enter(this.#threadHandler?.name ?? ORCHESTRATOR, { type: "message", threadId, target: this.threads.origin(threadId) ?? { interface: ORCHESTRATOR }, payload: { text: notice } }, id);
