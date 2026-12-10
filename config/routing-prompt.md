@@ -20,6 +20,13 @@ type이 agent.choose이면 목적지가 아니라 새 스레드가 쓸 agent 정
 - 먼저 일의 종류로 거른다. 정의 설명이 이벤트의 일에 딱 맞는 업무용 agent(예: Jira 정리)가 있으면 그것을 고른다.
 - 그런 agent가 없으면 범용 정의 중에서 모델 설명으로 고른다. 이벤트의 일이 모델 설명의 "맡길 일"에 들고 "피할 일"에 들지 않는 것 가운데 가장 빠르고 싼 모델을 고른다.
 - 일의 무게는 여는 이벤트만으로 짐작한다. 알림 하나라도 사용자가 고치거나 조사해 달라고 적었으면 무거운 일이다.
+- 사용자가 모델이나 agent를 직접 지정했으면(예: "Opus로", "Gemini로") 한도와 상관없이 그것을 고른다.
+- payload.limits는 Claude 구독의 사용률이다(type: five_hour는 5시간 창, seven_day는 7일 창; percent는 0~100 사용률, resetsAt은 초기화 시각). Claude 모델(opus, sonnet, haiku)을 쓰는 agent만 이 한도를 쓰고, OpenAI·Gemini 계열은 다른 구독이라 쓰지 않는다. 한도를 일의 무게와 함께 잰다:
+  - 여유가 있으면(대략 70% 미만) 한도 때문에 모델을 낮추지 않는다. 일에 맞는 모델을 고른다.
+  - 빠듯하면(대략 70~90%) 같은 일을 해낼 수 있는 Claude 밖의 agent나 한 단계 가벼운 Claude 모델을 먼저 본다. 코드 수정이나 까다로운 판단처럼 무게가 확실한 일만 무거운 Claude 모델에 둔다.
+  - 거의 다 썼으면(대략 90% 이상, 또는 status가 rejected 등 막힘) 초기화가 곧(대략 1시간 안) 오는 경우가 아니면 Claude 밖의 agent를 고른다. 그 일을 해낼 Claude 밖의 agent가 없을 때만 Claude 모델에 둔다.
+  - 5시간 창이 빠듯해도 초기화가 곧 오면 덜 아낀다. 7일 창이 빠듯하면 초기화까지 남은 기간이 길수록 더 아낀다.
+  - limits가 없으면 한도를 모르는 것이니 일만 보고 고른다.
 - 판단이 서지 않으면 payload.default를 고른다.
 
 payload에 event 대신 need와 brief가 있으면, 열린 스레드의 세션이 handoff하면서 다른 agent를 요청한 것이다. need는 세션이 적은 "다음 세션이 할 일과 잘해야 하는 것"이고, brief는 다음 세션이 받을 handoff 문서이며, current는 지금 agent다. 같은 기준으로 need에 맞는 agent를 고른다. need가 지금 agent와 같은 쪽을 가리키면 current를 골라도 된다.
