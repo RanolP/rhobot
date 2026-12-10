@@ -56,6 +56,185 @@ function childIds(surface, children, scope) {
   }
   return [];
 }
+// Chart (rhobot extension): line or bar chart drawn as SVG, with crossing markers, a hover readout and live redraw when a Slider or number field changes the data model.
+const SVGNS = "http://www.w3.org/2000/svg";
+const PALETTE = ["#2563eb", "#dc2626", "#16a34a", "#d97706", "#7c3aed", "#0891b2"];
+function svgEl(tag, attrs, parent) {
+  const n = document.createElementNS(SVGNS, tag);
+  Object.keys(attrs || {}).forEach((k) => n.setAttribute(k, String(attrs[k])));
+  if (parent) parent.appendChild(n);
+  return n;
+}
+const num = (v) => { if (v === null || v === "" || typeof v === "boolean") return undefined; const n = Number(v); return Number.isFinite(n) ? n : undefined; };
+function niceTicks(lo, hi, count) {
+  if (!(hi > lo)) hi = lo + 1;
+  const raw = (hi - lo) / count;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) || raw;
+  const out = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step * 0.999; v += step) out.push(Math.round(v / step) * step);
+  return out;
+}
+function fmtNum(v) {
+  const a = Math.abs(v);
+  const cut = (x, s) => (Math.round(x * 10) / 10) + s;
+  if (a >= 1e9) return cut(v / 1e9, "B");
+  if (a >= 1e6) return cut(v / 1e6, "M");
+  if (a >= 1e4) return cut(v / 1e3, "k");
+  return String(Math.round(v * 100) / 100);
+}
+const fmtFull = (v, unit) => (v === undefined ? "–" : v.toLocaleString(undefined, { maximumFractionDigits: 2 }) + (unit || ""));
+function interp(pts, x) {
+  if (pts.length === 0 || x < pts[0][0] || x > pts[pts.length - 1][0]) return undefined;
+  for (let i = 1; i < pts.length; i++) {
+    if (x <= pts[i][0]) {
+      const xa = pts[i - 1][0], ya = pts[i - 1][1], xb = pts[i][0], yb = pts[i][1];
+      return xb === xa ? yb : ya + ((yb - ya) * (x - xa)) / (xb - xa);
+    }
+  }
+  return pts[pts.length - 1][1];
+}
+function chartSeries(surface, c, scope) {
+  const r = (v) => resolve(surface, v, scope);
+  const xMin = num(r(c.xMin)), xMax = num(r(c.xMax));
+  const list = r(c.series);
+  return (Array.isArray(list) ? list : []).map((s, i) => {
+    s = s && typeof s === "object" ? s : {};
+    let points = [];
+    if (s.linear && typeof s.linear === "object") {
+      // y = intercept + slope * x over [xMin, xMax]; both may be bound to the data model so a Slider moves the line.
+      const a = num(r(s.linear.intercept)) || 0, b = num(r(s.linear.slope)) || 0;
+      const lo = xMin === undefined ? 0 : xMin, hi = xMax === undefined ? lo + 10 : xMax;
+      points = [[lo, a + b * lo], [hi, a + b * hi]];
+    } else {
+      const raw = r(s.points);
+      if (Array.isArray(raw)) {
+        points = raw.map((p) => (Array.isArray(p) ? [r(p[0]), num(r(p[1]))] : p && typeof p === "object" ? [r(p.x), num(r(p.y))] : [undefined, undefined]))
+          .filter((p) => p[0] !== undefined && p[0] !== null && p[1] !== undefined);
+      }
+    }
+    return { name: show(r(s.name)) || "series " + (i + 1), color: typeof s.color === "string" ? s.color : PALETTE[i % PALETTE.length], dashed: s.dashed === true, points };
+  });
+}
+function drawChart(surface, c, scope, host) {
+  host.textContent = "";
+  const r = (v) => resolve(surface, v, scope);
+  const unit = show(r(c.unit)), xUnit = show(r(c.xUnit));
+  const bar = c.type === "bar";
+  const series = chartSeries(surface, c, scope);
+  const all = [].concat.apply([], series.map((s) => s.points));
+  if (all.length === 0) { host.appendChild(el("p", "ui-caption", "(no data)")); return; }
+  const W = 640, H = 300, L = 52, R = 14, T = 14, B = 34;
+  const numericX = !bar && all.every((p) => num(p[0]) !== undefined);
+  const cats = [];
+  if (!numericX) all.forEach((p) => { const k = show(p[0]); if (!cats.includes(k)) cats.push(k); });
+  if (numericX) series.forEach((s) => { s.points = s.points.map((p) => [num(p[0]), p[1]]).sort((a, b) => a[0] - b[0]); });
+  const xs = numericX ? all.map((p) => num(p[0])) : [];
+  let x0 = numericX ? Math.min.apply(null, xs) : 0, x1 = numericX ? Math.max.apply(null, xs) : Math.max(cats.length - 1, 1);
+  if (x1 === x0) x1 = x0 + 1;
+  const ysv = all.map((p) => p[1]);
+  let y0 = Math.min.apply(null, ysv), y1 = Math.max.apply(null, ysv);
+  if (bar || c.yFromZero === true) { y0 = Math.min(0, y0); y1 = Math.max(0, y1); }
+  const yt = niceTicks(y0, y1, 5);
+  y0 = Math.min(y0, yt[0]); y1 = Math.max(y1, yt[yt.length - 1]);
+  if (y1 === y0) y1 = y0 + 1;
+  const pw = W - L - R, ph = H - T - B;
+  const band = pw / Math.max(cats.length, 1);
+  const sx = (x) => (numericX ? L + ((x - x0) / (x1 - x0)) * pw : bar ? L + band * (x + 0.5) : L + (cats.length > 1 ? (x / (cats.length - 1)) * pw : pw / 2));
+  const sy = (y) => T + ((y1 - y) / (y1 - y0)) * ph;
+  const svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img" });
+  const label = show(r(c.title));
+  if (label) svg.setAttribute("aria-label", label);
+  yt.filter((v) => v >= y0 && v <= y1).forEach((v) => {
+    svgEl("line", { x1: L, x2: W - R, y1: sy(v), y2: sy(v), class: v === 0 ? "ui-chart-zero" : "ui-chart-grid" }, svg);
+    svgEl("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", class: "ui-chart-tick" }, svg).textContent = fmtNum(v);
+  });
+  if (numericX) {
+    niceTicks(x0, x1, 6).filter((v) => v >= x0 && v <= x1).forEach((v) => {
+      svgEl("text", { x: sx(v), y: H - B + 16, "text-anchor": "middle", class: "ui-chart-tick" }, svg).textContent = fmtNum(v);
+    });
+  } else {
+    const every = Math.max(1, Math.ceil(cats.length / 10));
+    cats.forEach((k, i) => { if (i % every === 0) svgEl("text", { x: sx(i), y: H - B + 16, "text-anchor": "middle", class: "ui-chart-tick" }, svg).textContent = k.length > 12 ? k.slice(0, 11) + "…" : k; });
+  }
+  const xl = show(r(c.xLabel)), yl = show(r(c.yLabel));
+  if (xl) svgEl("text", { x: W - R, y: H - 2, "text-anchor": "end", class: "ui-chart-tick" }, svg).textContent = xl;
+  if (yl) svgEl("text", { x: L, y: T - 3, class: "ui-chart-tick" }, svg).textContent = yl;
+  const valueAt = (s, x) => (numericX ? interp(s.points, x) : (s.points.find((p) => show(p[0]) === cats[x]) || [])[1]);
+  if (bar) {
+    const gw = (band * 0.8) / Math.max(series.length, 1);
+    series.forEach((s, si) => cats.forEach((k, ci) => {
+      const v = valueAt(s, ci);
+      if (v === undefined) return;
+      const top = Math.min(sy(v), sy(0)), h = Math.max(1, Math.abs(sy(v) - sy(0)));
+      svgEl("rect", { x: L + band * ci + band * 0.1 + gw * si, y: top, width: Math.max(1, gw - 2), height: h, fill: s.color, rx: 2 }, svg);
+    }));
+  } else {
+    series.forEach((s) => {
+      const pts = s.points.map((p) => (numericX ? [sx(p[0]), sy(p[1])] : [sx(cats.indexOf(show(p[0]))), sy(p[1])]));
+      svgEl("polyline", { points: pts.map((p) => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" "), fill: "none", stroke: s.color, "stroke-width": 2.2, "stroke-linejoin": "round", "stroke-dasharray": s.dashed ? "6 4" : "none" }, svg);
+      if (pts.length <= 40) pts.forEach((p) => svgEl("circle", { cx: p[0], cy: p[1], r: 2.5, fill: s.color }, svg));
+    });
+    // Crossings: where two numeric series meet (break-even points), marked and labelled with their x.
+    if (numericX && c.crossings !== false) {
+      for (let i = 0; i < series.length; i++) for (let j = i + 1; j < series.length; j++) {
+        const a = series[i], b = series[j];
+        const grid = a.points.concat(b.points).map((p) => p[0]).filter((x, k, arr) => arr.indexOf(x) === k).sort((p, q) => p - q);
+        for (let k = 1; k < grid.length; k++) {
+          const xa = grid[k - 1], xb = grid[k];
+          const da = (interp(a.points, xa) ?? NaN) - (interp(b.points, xa) ?? NaN), db = (interp(a.points, xb) ?? NaN) - (interp(b.points, xb) ?? NaN);
+          if (!Number.isFinite(da) || !Number.isFinite(db) || (da === 0 && db === 0)) continue;
+          let xc;
+          if (da === 0 && k === 1) xc = xa;
+          else if (db === 0) xc = xb;
+          else if (da !== 0 && (da > 0) !== (db > 0)) xc = xa + ((xb - xa) * da) / (da - db);
+          else continue;
+          const yc = interp(a.points, xc);
+          if (yc === undefined) continue;
+          svgEl("circle", { cx: sx(xc), cy: sy(yc), r: 5, class: "ui-chart-cross" }, svg);
+          svgEl("text", { x: sx(xc), y: sy(yc) - 9, "text-anchor": "middle", class: "ui-chart-crosslabel" }, svg).textContent = fmtFull(Math.round(xc * 100) / 100, xUnit);
+        }
+      }
+    }
+  }
+  const guide = svgEl("line", { y1: T, y2: H - B, class: "ui-chart-guide", visibility: "hidden" }, svg);
+  const tip = el("div", "ui-chart-tip");
+  tip.hidden = true;
+  const hit = svgEl("rect", { x: L, y: T, width: pw, height: ph, fill: "transparent" }, svg);
+  const move = (clientX) => {
+    const box = svg.getBoundingClientRect();
+    if (box.width === 0) return;
+    const px = ((clientX - box.left) / box.width) * W;
+    let x, gx, head;
+    if (numericX) { x = x0 + ((px - L) / pw) * (x1 - x0); x = Math.min(x1, Math.max(x0, x)); gx = sx(x); head = fmtFull(Math.round(x * 100) / 100, xUnit); }
+    else { x = bar ? Math.floor((px - L) / band) : Math.round(((px - L) / pw) * Math.max(cats.length - 1, 1)); x = Math.min(cats.length - 1, Math.max(0, x)); gx = sx(x); head = cats[x]; }
+    guide.setAttribute("x1", gx); guide.setAttribute("x2", gx); guide.setAttribute("visibility", "visible");
+    tip.textContent = "";
+    tip.appendChild(el("div", "ui-chart-tiphead", head));
+    series.forEach((s) => {
+      const line = el("div");
+      const sw = el("span", "ui-chart-sw"); sw.style.background = s.color;
+      line.appendChild(sw); line.appendChild(document.createTextNode(s.name + ": " + fmtFull(valueAt(s, x), unit)));
+      tip.appendChild(line);
+    });
+    tip.hidden = false;
+    tip.style.left = Math.min(80, Math.max(20, (gx / W) * 100)) + "%";
+  };
+  const leave = () => { guide.setAttribute("visibility", "hidden"); tip.hidden = true; };
+  hit.addEventListener("mousemove", (e) => move(e.clientX));
+  hit.addEventListener("mouseleave", leave);
+  hit.addEventListener("touchstart", (e) => { if (e.touches[0]) move(e.touches[0].clientX); }, { passive: true });
+  hit.addEventListener("touchmove", (e) => { if (e.touches[0]) move(e.touches[0].clientX); }, { passive: true });
+  if (label) host.appendChild(el("p", "ui-chart-title", label));
+  host.appendChild(svg);
+  host.appendChild(tip);
+  if (series.length > 1 || c.legend === true) {
+    const legend = el("div", "ui-chart-legend");
+    series.forEach((s) => { const item = el("span"); const sw = el("span", "ui-chart-sw"); sw.style.background = s.color; item.appendChild(sw); item.appendChild(document.createTextNode(s.name)); legend.appendChild(item); });
+    host.appendChild(legend);
+  }
+}
+const redrawCharts = (surface) => (surface._charts || []).forEach((f) => f());
 function build(surface, id, scope, depth) {
   const c = surface._comps[id];
   if (!c) return el("div", "ui-unknown", "(missing component " + id + ")");
@@ -120,7 +299,7 @@ function build(surface, id, scope, depth) {
       if (variant !== "longText") input.type = variant === "number" ? "number" : variant === "obscured" ? "password" : "text";
       input.value = show(r(c.value));
       if (c.placeholder) input.placeholder = show(r(c.placeholder));
-      input.addEventListener("input", () => write(variant === "number" && input.value !== "" ? Number(input.value) : input.value));
+      input.addEventListener("input", () => { write(variant === "number" && input.value !== "" ? Number(input.value) : input.value); redrawCharts(surface); });
       node = label(r(c.label), input);
       break;
     }
@@ -155,7 +334,7 @@ function build(surface, id, scope, depth) {
       if (c.steps) input.step = (Number(input.max) - Number(input.min)) / c.steps;
       input.value = r(c.value) === undefined ? input.min : r(c.value);
       const readout = el("span", "ui-readout", input.value);
-      input.addEventListener("input", () => { readout.textContent = input.value; write(Number(input.value)); });
+      input.addEventListener("input", () => { readout.textContent = input.value; write(Number(input.value)); redrawCharts(surface); });
       const row = el("span", "ui-sliderrow"); row.appendChild(input); row.appendChild(readout);
       node = label(r(c.label), row);
       break;
@@ -204,12 +383,21 @@ function build(surface, id, scope, depth) {
       }
       break;
     }
+    case "Chart": {
+      node = el("div", "ui-chart");
+      const host = node;
+      const draw = () => { try { drawChart(surface, c, scope, host); } catch (e) { host.textContent = "(chart could not be drawn: " + e + ")"; } };
+      (surface._charts = surface._charts || []).push(draw);
+      draw();
+      break;
+    }
     default: node = el("div", "ui-unknown", "(unsupported component " + show(c.component) + ")");
   }
   return node;
 }
 function paint(surface) {
   surface.textContent = "";
+  surface._charts = [];
   surface.appendChild(build(surface, "root", "", 0));
 }
 function renderSurface(surface) {
