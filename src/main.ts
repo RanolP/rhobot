@@ -72,6 +72,8 @@ import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
 import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
 import { geminiAppBackend } from "./threads/gemini-app-backend.ts";
 import { existsSync, readdirSync, readFileSync, watch } from "node:fs";
+import { homedir } from "node:os";
+import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
 import { Requests } from "./requests/requests.ts";
 import { SECRET_NAMES, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
@@ -653,6 +655,8 @@ const activate = async () => {
     logFile: `${dataDir}/feedback-classified.jsonl`,
   });
   const classifyTimer = setInterval(() => void feedbackClassifier.run(), 60 * 60_000);
+  // A daily snapshot of the data directory off this machine (iCloud Drive or RHOBOT_BACKUP_DIR), so a dead disk is recoverable.
+  const stopBackups = startBackups({ dataDir, dest: backupDestination(process.env, homedir()), log: (message) => console.error(message) });
   fileWatcher.configure(settings.sources.files);
   watcher.configure(settings.sources.watch);
   jiraWatch.configure(settings.sources.jira);
@@ -952,6 +956,7 @@ const activate = async () => {
     clearInterval(outbox);
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
+    stopBackups();
     lines.close();
     telegram?.stop();
     relay.stop();
@@ -979,6 +984,7 @@ const activate = async () => {
     clearInterval(outbox);
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
+    stopBackups();
     lines.close();
     telegram?.stop();
     // The next process connects its own; the relay lets the newer connection replace this one anyway.
