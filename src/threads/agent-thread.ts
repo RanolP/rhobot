@@ -265,7 +265,7 @@ const DOMAINS: readonly [string, RegExp][] = [
   ["github", /^github_/],
   ["chat", /^(send_file|send_sticker|send_widget|show_ui|pin_message|topic_manage|telegram_)/],
   ["research", /^(paper_|watch_)/],
-  ["re", /^revng$/],
+  ["re", /^revng(_file)?$/],
   ["routing", /^(route_|inbox_)/],
   ["drive", /^(initiative_|drive_|correction_)/],
   ["threads", /^(close_thread|delegate_task|remote_|list_schedules|cancel_schedule|run_schedule|pause_schedule|report_schedule)/],

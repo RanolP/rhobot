@@ -1,8 +1,11 @@
 import { execFile } from "node:child_process";
-import { lookup } from "node:dns/promises";
-import { closeSync, existsSync, mkdirSync, openSync, readSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { isIP } from "node:net";
-import { basename, join, resolve, sep } from "node:path";
+import { lookup as dnsLookup, type LookupAddress } from "node:dns";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { get as httpsGet } from "node:https";
+import type { IncomingMessage } from "node:http";
+import { isIP, type LookupFunction } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { defaultPaths } from "../config/paths.ts";
 
 /**
@@ -11,8 +14,9 @@ import { defaultPaths } from "../config/paths.ts";
  *   emulates it). Only the project directory is mounted, so revng's args cannot reach any other host file.
  * - One project directory per name under <dataDir>/re/<project>: the input binary, revng.yml (the model, which the agent
  *   edits to rename functions, fix prototypes and leave comments) and the artifact cache (XDG_CACHE_HOME inside it).
- * - An input enters the project only if it is an executable format (ELF, PE, Mach-O): a local file outside hidden
- *   directories, or a public https URL (no private or loopback addresses, size capped).
+ * - An input enters the project only if it is an executable format (ELF, PE, Mach-O): a local file under Downloads or
+ *   the temp dir (not hidden), or a public https URL (the connected address is checked, size capped).
+ * - The container runs as the host user with no capabilities, so what it writes in the project dir is the user's.
  * - Static analysis only: rev.ng lifts the code, it does not run the binary.
  */
 export const RE_ROOT = (): string => join(defaultPaths().dataDir, "re");
@@ -37,43 +41,75 @@ export function isExecutableFormat(head: Uint8Array): boolean {
   return hex === "7f454c46" || hex.startsWith("4d5a") || ["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca"].includes(hex);
 }
 
-/** Loopback, private, link-local, CGNAT, unspecified and unique-local addresses: not reachable through this tool. */
-export function isPrivateAddress(ip: string): boolean {
-  const v4 = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+/**
+ * Only plainly public unicast addresses pass: IPv4 outside loopback, private, link-local, CGNAT, multicast and reserved
+ * ranges; IPv6 only in global unicast 2000::/3 minus NAT64 (64:ff9b::/96 is outside it anyway), 6to4 and Teredo, which
+ * embed IPv4. Mapped IPv4 (::ffff:a.b.c.d) is judged as IPv4; every other form (compatible, unspecified) is refused.
+ */
+export function isPublicAddress(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  const v4 = lower.startsWith("::ffff:") && isIP(lower.slice(7)) === 4 ? lower.slice(7) : lower;
   if (isIP(v4) === 4) {
     const [a = 0, b = 0] = v4.split(".").map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+    return !(a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)) || a >= 224);
   }
-  const v6 = ip.toLowerCase();
-  return v6 === "::" || v6 === "::1" || v6.startsWith("fc") || v6.startsWith("fd") || v6.startsWith("fe8") || v6.startsWith("fe9") || v6.startsWith("fea") || v6.startsWith("feb");
+  if (isIP(lower) !== 6) return false;
+  const first = parseInt(lower.split(":")[0] || "0", 16);
+  return first >= 0x2000 && first <= 0x3fff && first !== 0x2002 && !lower.startsWith("2001:0:") && !lower.startsWith("2001::");
 }
 
-async function publicUrl(raw: string): Promise<URL> {
-  const url = new URL(raw);
-  if (url.protocol !== "https:") throw new Error("input URL must be https");
+/** The address the socket connects to is checked here, at connect time, so DNS answering differently later (rebinding) cannot slip past. */
+const checkedLookup: LookupFunction = (hostname, options, callback) => {
+  dnsLookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) return callback(error, "", 0);
+    const list = addresses as LookupAddress[];
+    const bad = list.find((a) => !isPublicAddress(a.address));
+    if (bad !== undefined || list.length === 0) return callback(new Error(`input URL host ${hostname} resolves to a non-public address`), "", 0);
+    if (options.all === true) return (callback as unknown as (e: null, a: LookupAddress[]) => void)(null, list);
+    const [one] = list;
+    return callback(null, one!.address, one!.family);
+  });
+};
+
+function get(url: URL): Promise<IncomingMessage> {
   const host = url.hostname.replace(/^\[|\]$/g, "");
-  const addresses = isIP(host) ? [host] : (await lookup(host, { all: true })).map((a) => a.address);
-  if (addresses.length === 0 || addresses.some(isPrivateAddress)) throw new Error(`input URL host ${host} resolves to a private or loopback address`);
-  return url;
+  if (isIP(host) !== 0 && !isPublicAddress(host)) return Promise.reject(new Error(`input URL host ${host} is not a public address`));
+  return new Promise((done, fail) => {
+    const req = httpsGet(url, { lookup: checkedLookup, timeout: 60_000 }, done);
+    req.on("timeout", () => req.destroy(new Error("download timed out")));
+    req.on("error", fail);
+  });
 }
 
 async function download(raw: string): Promise<{ name: string; data: Buffer }> {
-  let url = await publicUrl(raw);
+  let url = new URL(raw);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await fetch(url, { redirect: "manual" });
-    if (res.status >= 300 && res.status < 400) {
-      const next = res.headers.get("location");
-      if (next === null) throw new Error(`redirect without location (HTTP ${res.status})`);
-      url = await publicUrl(new URL(next, url).toString());
+    if (url.protocol !== "https:") throw new Error("input URL must be https");
+    const res = await get(url);
+    const status = res.statusCode ?? 0;
+    if (status >= 300 && status < 400) {
+      res.resume();
+      const next = res.headers.location;
+      if (next === undefined) throw new Error(`redirect without location (HTTP ${status})`);
+      url = new URL(next, url);
       continue;
     }
-    if (!res.ok || res.body === null) throw new Error(`download failed: HTTP ${res.status}`);
-    if (Number(res.headers.get("content-length") ?? 0) > MAX_INPUT) throw new Error(`input larger than ${MAX_INPUT} bytes`);
-    const chunks: Uint8Array[] = [];
+    if (status < 200 || status >= 300) {
+      res.resume();
+      throw new Error(`download failed: HTTP ${status}`);
+    }
+    if (Number(res.headers["content-length"] ?? 0) > MAX_INPUT) {
+      res.destroy();
+      throw new Error(`input larger than ${MAX_INPUT} bytes`);
+    }
+    const chunks: Buffer[] = [];
     let size = 0;
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    for await (const chunk of res as AsyncIterable<Buffer>) {
       size += chunk.length;
-      if (size > MAX_INPUT) throw new Error(`input larger than ${MAX_INPUT} bytes`);
+      if (size > MAX_INPUT) {
+        res.destroy();
+        throw new Error(`input larger than ${MAX_INPUT} bytes`);
+      }
       chunks.push(chunk);
     }
     return { name: basename(url.pathname) || "input.bin", data: Buffer.concat(chunks) };
@@ -81,10 +117,14 @@ async function download(raw: string): Promise<{ name: string; data: Buffer }> {
   throw new Error("too many redirects");
 }
 
+/** Where a local input may come from: the user's Downloads and the temp dir (where received files land), nothing else on the host. */
+const INPUT_ROOTS = (): string[] => [join(homedir(), "Downloads"), tmpdir(), "/tmp", "/private/tmp"].flatMap((p) => (existsSync(p) ? [realpathSync(p)] : []));
+
 function readLocal(input: string): { name: string; data: Buffer } {
   const path = resolve(input);
   if (!existsSync(path)) throw new Error(`input not found: ${path}`);
   const real = realpathSync(path);
+  if (!INPUT_ROOTS().some((root) => real.startsWith(root + sep))) throw new Error(`a local input must be under ${INPUT_ROOTS().join(" or ")}; pass an https URL otherwise`);
   if (real.split(sep).some((part) => part.startsWith("."))) throw new Error("input inside a hidden directory (or a hidden file) is not taken");
   const stat = statSync(real);
   if (!stat.isFile()) throw new Error("input is not a regular file");
@@ -127,7 +167,8 @@ export async function runRevng(input: { project: string; args: string[]; plain?:
   if (input.input !== undefined) notes.push(`input copied as ${await importInput(dir, input.input)}`);
   if (input.args.length === 0) return `${notes.join("\n")}\nNo args: nothing run. Try ["quick","artifact","--help"] or ["project","init","<binary>"].`;
   const command = `${["revng", ...input.args].map(quote).join(" ")}${input.plain === true ? " | revng ptml" : ""}`;
-  const run = await exec("docker", ["run", "--rm", "--platform", "linux/amd64", "--network", "none", "-v", `${dir}:/work`, "-w", "/work", "-e", "XDG_CACHE_HOME=/work/.cache", IMAGE(), "bash", "-c", `set -o pipefail; export PATH="$PATH:/revng"; ${command}`], dir);
+  const user = typeof process.getuid === "function" && typeof process.getgid === "function" ? ["--user", `${process.getuid()}:${process.getgid()}`] : [];
+  const run = await exec("docker", ["run", "--rm", "--platform", "linux/amd64", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", ...user, "-v", `${dir}:/work`, "-w", "/work", "-e", "HOME=/work", "-e", "XDG_CACHE_HOME=/work/.cache", IMAGE(), "bash", "-c", `set -o pipefail; export PATH="$PATH:/revng"; ${command}`], dir);
   if (run.error !== undefined && /ENOENT/.test(run.error)) throw new Error("docker is not installed on this host. On macOS: brew install colima docker && colima start (Apple Silicon: colima start --arch x86_64, or with Rosetta), then retry; the first run pulls the revng/revng image.");
   if (/Cannot connect to the Docker daemon|docker daemon is not running/i.test(run.stderr)) throw new Error("Docker is installed but its daemon is not running: start it (colima start) and retry.");
   notes.push(`ran in docker ${IMAGE()}: exit ${run.code}${run.error === undefined ? "" : ` (${run.error})`}`);
@@ -136,8 +177,50 @@ export async function runRevng(input: { project: string; args: string[]; plain?:
     mkdirSync(join(dir, "out"), { recursive: true });
     const file = join(dir, "out", `${new Date().toISOString().replace(/[:.]/g, "-")}.txt`);
     writeFileSync(file, out);
-    out = `${out.slice(0, OUTPUT_CHARS)}\n… (${run.stdout.length} chars; full output saved to ${file}, Read or Grep it)`;
+    out = `${out.slice(0, OUTPUT_CHARS)}\n… (${run.stdout.length} chars; full output saved as ${relative(dir, file)}: revng_file read it with offset or grep)`;
   }
   const err = run.stderr.trim();
   return [...notes, out, err === "" ? "" : `stderr:\n${err.slice(-4000)}`].filter((s) => s !== "").join("\n");
+}
+
+/** A path inside the project dir (relative, no escape through .. or symlinks), for revng_file. */
+function projectFile(dir: string, path: string): string {
+  const full = resolve(dir, path);
+  const real = existsSync(full) ? realpathSync(full) : full;
+  const root = realpathSync(dir);
+  if (real !== root && !real.startsWith(root + sep)) throw new Error("path must stay inside the project dir");
+  return real;
+}
+
+/**
+ * Reads or edits a text file of a revng project (revng.yml, saved outputs under out/): the agent's built-in file tools do
+ * not reach the data dir. read: offset/limit in characters, or grep (a regex) for matching lines with their numbers.
+ * replace: the one exact occurrence of old_text becomes new_text (revng.yml edits: names, prototypes, comments).
+ */
+export function projectFileOp(input: { project: string; path: string; action: "read" | "replace" | "list"; offset?: number; limit?: number; grep?: string; old_text?: string; new_text?: string }): string {
+  const dir = projectDir(input.project);
+  if (input.action === "list") {
+    const walk = (d: string, depth: number): string[] => (depth > 2 ? [] : readdirSync(d, { withFileTypes: true }).filter((e) => e.name !== ".cache").flatMap((e) => (e.isDirectory() ? walk(join(d, e.name), depth + 1) : [`${relative(dir, join(d, e.name))} (${statSync(join(d, e.name)).size} B)`])));
+    return walk(projectFile(dir, input.path || "."), 0).join("\n") || "(empty)";
+  }
+  const file = projectFile(dir, input.path);
+  if (!existsSync(file)) throw new Error(`no such file in the project: ${input.path}`);
+  const text = readFileSync(file, "utf8");
+  if (input.action === "read") {
+    if (input.grep !== undefined) {
+      const re = new RegExp(input.grep);
+      const hits = text.split("\n").flatMap((line, i) => (re.test(line) ? [`${i + 1}: ${line.slice(0, 400)}`] : []));
+      return hits.slice(0, 300).join("\n") + (hits.length > 300 ? `\n… ${hits.length - 300} more` : "") || "no match";
+    }
+    const offset = input.offset ?? 0;
+    const limit = Math.min(input.limit ?? OUTPUT_CHARS, 60_000);
+    const part = text.slice(offset, offset + limit);
+    return offset + limit < text.length ? `${part}\n… (${text.length} chars; next offset ${offset + limit})` : part;
+  }
+  if (input.old_text === undefined || input.new_text === undefined) throw new Error("replace needs old_text and new_text");
+  const at = text.indexOf(input.old_text);
+  if (at < 0) throw new Error("old_text not found");
+  if (text.indexOf(input.old_text, at + 1) >= 0) throw new Error("old_text occurs more than once; give more context");
+  writeFileSync(file, text.slice(0, at) + input.new_text + text.slice(at + input.old_text.length));
+  return `Replaced in ${input.path}.`;
 }
