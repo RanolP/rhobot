@@ -264,7 +264,7 @@ const DOMAINS: readonly [string, RegExp][] = [
   ["code", /^code_(?!run$)/],
   ["github", /^github_/],
   ["chat", /^(send_file|send_sticker|send_widget|show_ui|pin_message|topic_manage|telegram_)/],
-  ["research", /^(paper_|watch_)/],
+  ["research", /^(paper_|pdf_|watch_)/],
   ["re", /^revng(_file)?$/],
   ["routing", /^(route_|inbox_)/],
   ["drive", /^(initiative_|drive_|correction_)/],

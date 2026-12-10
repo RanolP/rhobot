@@ -187,7 +187,7 @@ export const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
 const refuse = (t: NeutralTool, reason: string): NeutralTool => ({ ...t, run: () => { throw new Error(`${t.name} refused: ${reason}`); } });
 
 /** Tools code_run may call: reads only (no messages, no writes, no self-deploy), so a script cannot act on the world. */
-export const CODE_RUN_TOOLS: ReadonlySet<string> = new Set(["recall", "jira_search", "jira_info", "jira_show", "jira_comments", "paper_read", "github_read", "github_search", "github_tree", "git", "lsp"]);
+export const CODE_RUN_TOOLS: ReadonlySet<string> = new Set(["recall", "jira_search", "jira_info", "jira_show", "jira_comments", "paper_read", "pdf_read", "github_read", "github_search", "github_tree", "git", "lsp"]);
 
 /** Code mode v0: the model writes JS that calls read-only tools as `await tools.name(args)`; it runs in the sandbox (src/sandbox) with its default limits. */
 function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
@@ -223,7 +223,16 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
     ...(tools.threadHolds && tools.closeThread ? [closeThreadTool(tools, deps)] : []),
     ...(tools.inbox ? inboxTools(tools.inbox) : []),
     def("paper_read", "Read an arXiv or Hugging Face paper: pass an arXiv id (2401.12345) or an arxiv.org / huggingface.co/papers URL. Returns title, authors, abstract and the full text (truncated at max_chars, default 60000).", { id_or_url: STR, max_chars: z.number().int().optional() }, ({ id_or_url, max_chars }) => readPaper(id_or_url, max_chars)),
-    def("paper_figure", "Look at a figure of an arXiv paper as an image. Without figure: lists the figures {index, caption} from the arXiv HTML version. With figure (index from the list): returns that figure's image. With page (and no figure): renders that PDF page as an image (needs poppler), for papers without HTML or for figures embedded in PDF pages.", { id_or_url: STR, figure: z.number().int().optional(), page: z.number().int().optional() }, async ({ id_or_url, figure, page }) => {
+    def("pdf_read", "Read any PDF on the web (slides, papers, reports; not only arXiv): pass its http(s) url. Returns the text per page under \"--- page N ---\" markers; pages narrows it (\"3\", \"2-5\", \"1,4,7-9\"), max_chars cuts it (default 60000). With page_image: returns that page rendered as an image instead (for slides, diagrams, scans without a text layer). Use it whenever a link is a PDF instead of saying you cannot read it.", { url: STR, pages: STR.optional(), max_chars: z.number().int().optional(), page_image: z.number().int().optional() }, async ({ url, pages, max_chars, page_image }) => {
+      const { fetchPdf, pdfText, pdfPageImage } = await import("../papers/pdf.ts");
+      const bytes = await fetchPdf(url);
+      if (page_image !== undefined) {
+        const image = await pdfPageImage(bytes, page_image);
+        return new ToolImage(image.data, image.mimeType);
+      }
+      return pdfText(bytes, pages, max_chars);
+    }),
+    def("paper_figure","Look at a figure of an arXiv paper as an image. Without figure: lists the figures {index, caption} from the arXiv HTML version. With figure (index from the list): returns that figure's image. With page (and no figure): renders that PDF page as an image (needs poppler), for papers without HTML or for figures embedded in PDF pages.", { id_or_url: STR, figure: z.number().int().optional(), page: z.number().int().optional() }, async ({ id_or_url, figure, page }) => {
       if (figure === undefined && page !== undefined) {
         const image = await renderPdfPage(id_or_url, page);
         return new ToolImage(image.data, image.mimeType);
@@ -677,7 +686,7 @@ function telegramTools(telegram: NonNullable<ToolDeps["telegram"]>): NeutralTool
       const image = await telegram.image(file_id);
       return new ToolImage(image.data, image.mimeType);
     }),
-    def("telegram_file_read", "Read a file the user sent on Telegram (payload.file.fileId of a telegram.message): an image (photo, png, jpg, webp, gif) comes back as an image, UTF-8 text as text, a voice message, audio or video note as its transcript (speech-to-text needs the OpenAI key the error names, asked once with secret_request); other files (pdf, archives) cannot be read here. Bot API limit: 20 MB.", { file_id: STR }, async ({ file_id }) => {
+    def("telegram_file_read", "Read a file the user sent on Telegram (payload.file.fileId of a telegram.message): an image (photo, png, jpg, webp, gif) comes back as an image, UTF-8 text as text, a voice message, audio or video note as its transcript (speech-to-text needs the OpenAI key the error names, asked once with secret_request), a PDF as its text per page; other files (archives) cannot be read here. Bot API limit: 20 MB.", { file_id: STR }, async ({ file_id }) => {
       const file = await telegram.file(file_id);
       return file.kind === "image" ? new ToolImage(file.data, file.mimeType) : file.text;
     }),

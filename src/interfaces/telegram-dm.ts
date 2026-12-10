@@ -185,6 +185,8 @@ export function telegramStickers(options: Pick<TelegramDmOptions, "token" | "fet
       const mimeType = IMAGE_TYPES[ext];
       if (mimeType !== undefined) return { kind: "image", data: Buffer.from(bytes).toString("base64"), mimeType };
       if (AUDIO_TYPES[ext] !== undefined) return { kind: "text", text: await transcribe(bytes, ext, await secret(TRANSCRIBE_SECRET), options.fetch ?? fetch) };
+      const { isPdf, pdfText } = await import("../papers/pdf.ts");
+      if (ext === "pdf" || isPdf(bytes)) return { kind: "text", text: await pdfText(bytes) };
       let text: string;
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
