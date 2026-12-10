@@ -72,7 +72,12 @@ const CONTEXT_WINDOW = 512_000;
  * usage window is what runs out, so the budget is kept well under the context window (about 100k tokens).
  */
 const TRANSCRIPT_CHARS = 400_000;
-const TOOL_RESULT_CHARS = 60_000;
+/**
+ * One tool result's cap. Every later call in the turn re-bills it (the app's short window is compute-weighted, and
+ * NATIVE_QUOTA_INSUFFICIENT refuses a call whose context no longer fits), so a few fetched pages at 40-50k chars each
+ * grew one search turn to ~330k chars resent ~35 times. Cut results say so, so the model can ask for a narrower read.
+ */
+const TOOL_RESULT_CHARS = 16_000;
 /** Tool results from earlier turns are resent cut to this; the current turn's stay whole. */
 const OLD_TOOL_RESULT_CHARS = 1_500;
 
@@ -271,7 +276,10 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
               return joined;
             });
             else out = { isError: true, content: [{ type: "text", text: `unknown tool ${name}` }] };
-            const content = out.content.map((c) => (c.type === "text" ? c.text : `[image ${c.mimeType}]`)).join("\n").slice(0, TOOL_RESULT_CHARS);
+            const full = out.content.map((c) => (c.type === "text" ? c.text : `[image ${c.mimeType}]`)).join("\n");
+            const content = full.length > TOOL_RESULT_CHARS
+              ? `${full.slice(0, TOOL_RESULT_CHARS)}… [${full.length - TOOL_RESULT_CHARS} chars cut; ask for a narrower part if needed]`
+              : full;
             messages.push({ role: "tool", tool_call_id: call.id, content: out.isError === true ? `ERROR: ${content}` : content });
           }
           // Saved each step, so the panel shows the calls while the turn still runs.
