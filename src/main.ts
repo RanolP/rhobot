@@ -537,6 +537,7 @@ const activate = async () => {
             logRound("to-user");
             reviewRounds.delete(threadId);
             const dispute = round > 1 ? `rhobot과 ${round}라운드 핑퐁했는데 합의 못 했어. ` : "";
+            requests.release(approvalRequest);
             void telegram?.release(approvalRequest, `⚠️ ${dispute}AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}\n${verdict.findings.map((f) => `• ${f}`).join("\n")}`);
             toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: true, ...verdict });
             return;
@@ -547,7 +548,10 @@ const activate = async () => {
         }, (error: unknown) => {
           console.error(`deploy review ${approvalRequest} failed: ${error instanceof Error ? error.message : String(error)}`);
           reviewRounds.delete(threadId);
-          if (waiting()) void telegram?.release(approvalRequest, "⚠️ AI 리뷰가 실패해서 직접 승인이 필요해");
+          if (waiting()) {
+            requests.release(approvalRequest);
+            void telegram?.release(approvalRequest, "⚠️ AI 리뷰가 실패해서 직접 승인이 필요해");
+          }
         });
       }
       return { sha, committed, approvalRequest, ...(tier?.tier === "review" ? { llmReview: true, reviewRound: round } : {}), ...(layers.length === 0 ? {} : { stackedOn: layers.map((layer) => layer.reason) }) };
@@ -784,7 +788,7 @@ const activate = async () => {
           modelId: (name) => usageLedger.modelId(name),
           threads:() => { const parents = orchestrator.threadParents(); return orchestrator.threads.list().map((t) => ({ id: t.id, origin: t.origin, agent: t.agent, createdAt: t.createdAt, ...(parents.has(t.id) ? { parent: parents.get(t.id) as string } : {}),...(t.cause === undefined ? {} : { causeType: t.cause.type }),...(t.auto ? { auto: true } : {}), ...(orchestrator.threads.lastActivity(t.id) === undefined ? {} : { lastActivity: orchestrator.threads.lastActivity(t.id) as string }), ...(usageObserver.usage(t.id) === undefined ? {} : { usageRatio: (usageObserver.usage(t.id) as { ratio: number }).ratio }), ...(() => { const r = orchestrator.threads.rollovers(t.id); return r && r.count > 0 ? { rollovers: r } : {}; })() })); },
           schedules: () => scheduler.listAll(),
-          requests: () => requests.all(),
+          requests: () => requests.awaitingUser(),
           answer: (id, text) => {
             const request = requests.get(id);
             const input = requests.answerInput(id, text);
