@@ -46,6 +46,9 @@ export function enhanceComposer(box: Box): Composer {
   }
   const cleanups: (() => void)[] = [];
   let back: HTMLDivElement | null = null;
+  // The overflow scrollbar can appear or vanish on typing without the box resizing, which changes the textarea's
+  // wrap width; the backdrop must be re-measured after every value change or its wraps drift from the caret.
+  let refit = () => {};
   if (!canHighlight) {
     const wrap = document.createElement("div");
     wrap.className = "hl-wrap";
@@ -56,7 +59,7 @@ export function enhanceComposer(box: Box): Composer {
     wrap.append(b, box);
     box.classList.add("hl-front");
     back = b;
-    const COPY = ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight", "letterSpacing", "wordSpacing", "tabSize", "textIndent", "textTransform", "boxSizing",
+    const COPY = ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight", "letterSpacing", "wordSpacing", "tabSize", "textIndent", "textTransform", "boxSizing", "wordBreak", "overflowWrap", "fontKerning", "textRendering",
       "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth"] as const;
     const fit = () => {
       const cs = getComputedStyle(box);
@@ -68,6 +71,7 @@ export function enhanceComposer(box: Box): Composer {
       b.scrollTop = box.scrollTop;
     };
     fit();
+    refit = () => { fit(); requestAnimationFrame(fit); };
     const ro = new ResizeObserver(fit);
     ro.observe(box);
     const onScroll = () => { b.scrollTop = box.scrollTop; };
@@ -104,6 +108,7 @@ export function enhanceComposer(box: Box): Composer {
     }
     // The trailing space keeps a final newline as tall as it is in the textarea.
     back.innerHTML = `${html}${escHl(v.slice(at))} `;
+    refit();
     back.scrollTop = box.scrollTop;
   };
   // Where a character of the box is on screen, read off the backdrop (no OpaqueRange there).
