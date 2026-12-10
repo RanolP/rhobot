@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { JsonlFile, moveInto } from "../durable/journal.ts";
+import { JsonlFile, moveInto, type EventLocator } from "../durable/journal.ts";
 import type { InterfaceRef } from "./event.ts";
 import { DEFAULT_AGENT, type AgentSnapshot } from "../agents/agents.ts";
 
@@ -49,7 +49,7 @@ export type AgentChoice = { agent: string; auto?: boolean };
 type ThreadRecord =
   | { kind: "opened"; createdAt: string; origin: InterfaceRef; agent?: string; auto?: true; cause?: ThreadCause }
   | { kind: "agent"; agent: string; auto?: true }
-  | { kind: "event"; eventId: string; direction: "in" | "out" }
+  | { kind: "event"; eventId: string; direction: "in" | "out"; at?: EventLocator }
   | { kind: "session"; backend: string; sessionId?: string; handoff?: string; agent?: AgentSnapshot; reason?: HandoffReason; at?: string; from?: string }
   | { kind: "ui"; message: unknown; afterEventId?: string };
 
@@ -208,11 +208,14 @@ export class ThreadRegistry {
     return [...this.#threads.values()].map((entry) => entry.thread);
   }
 
-  /** Event delivered to ("in") or emitted from ("out") the thread; recording the same one twice is a no-op. */
-  recordEvent(threadId: string, eventId: string, direction: "in" | "out"): void {
+  /**
+   * Event delivered to ("in") or emitted from ("out") the thread; recording the same one twice is a no-op. at: where its body
+   * sits in the event journal, so the thread's history reads it directly instead of scanning every week file.
+   */
+  recordEvent(threadId: string, eventId: string, direction: "in" | "out", at?: EventLocator): void {
     const entry = this.#threads.get(threadId);
     if (!entry || entry.seen.has(`${direction}:${eventId}`)) return;
-    entry.file.append({ kind: "event", eventId, direction } satisfies ThreadRecord);
+    entry.file.append({ kind: "event", eventId, direction, ...(at === undefined ? {} : { at }) } satisfies ThreadRecord);
     entry.seen.add(`${direction}:${eventId}`);
     if (direction === "in") entry.firstIn ??= eventId;
   }

@@ -6,7 +6,7 @@ import type { Router } from "../router/router.ts";
 import type { Front, FrontAnswer } from "../front/front.ts";
 import type { DispatchVia } from "../router/recording.ts";
 import type { ThreadContext, ThreadHandle, ThreadHandler } from "../threads/thread-handler.ts";
-import { DeliveryJournals, EventJournal, JsonlFile, type EventRecord } from "../durable/journal.ts";
+import { DeliveryJournals, EventJournal, JsonlFile, type EventLocator, type EventRecord } from "../durable/journal.ts";
 import { buildDestinations, type Destination } from "./destinations.ts";
 import type { Event, EventInput, InterfaceRef } from "./event.ts";
 import { Pipeline, type Route, type Rule } from "./pipeline.ts";
@@ -415,30 +415,31 @@ export class Orchestrator {
     // Every session the thread ran on, oldest first: a handoff or compaction rollover starts a new one, and the older turns' records stay in the old.
     const sessions: ThreadSession[] = [];
     let cause: ThreadCause | undefined;
-    const refs: { eventId: string; direction: "in" | "out" }[] = [];
+    const refs: { eventId: string; direction: "in" | "out"; at?: EventLocator }[] = [];
     const ui: { afterEventId?: string; message: unknown }[] = [];
     for (const r of new JsonlFile(file).read(() => {}) as Record<string, unknown>[]) {
       if ((r["kind"] === "opened" || r["kind"] === "agent") && typeof r["agent"] === "string" && r["agent"] !== "") agent = { agent: r["agent"], ...(r["auto"] === true ? { auto: true as const } : {}) };
       if (r["kind"] === "opened" && typeof r["cause"] === "object" && r["cause"] !== null) cause = r["cause"] as ThreadCause;
       if (r["kind"] === "opened" && typeof r["origin"] === "object" && r["origin"] !== null) origin = r["origin"] as InterfaceRef;
-      else if (r["kind"] === "event" && typeof r["eventId"] === "string" && (r["direction"] === "in" || r["direction"] === "out")) refs.push({ eventId: r["eventId"], direction: r["direction"] });
+      else if (r["kind"] === "event" && typeof r["eventId"] === "string" && (r["direction"] === "in" || r["direction"] === "out")) {
+        const at = r["at"] as Partial<EventLocator> | undefined;
+        const located = typeof at?.week === "string" && typeof at.offset === "number" && typeof at.length === "number" ? { at: { week: at.week, offset: at.offset, length: at.length } } : {};
+        refs.push({ eventId: r["eventId"], direction: r["direction"], ...located });
+      }
       else if (r["kind"] === "ui" && r["message"] !== undefined) ui.push({ ...(typeof r["afterEventId"] === "string" ? { afterEventId: r["afterEventId"] } : {}), message: r["message"] });
       else if (r["kind"] === "session" && typeof r["backend"] === "string") {
         session = r as unknown as ThreadSession;
         if (session.sessionId !== undefined && !sessions.some((s) => s.sessionId === session!.sessionId)) sessions.push(session);
       }
     }
-    const wanted = new Set(refs.map((r) => r.eventId));
+    // Refs recorded with a locator read their body directly; older refs, and locators whose bytes moved, scan the week files.
     const bodies = new Map<string, Event>();
-    for (const dir of [join(this.#dataDir, "archive", "events"), join(this.#dataDir, "events")]) {
-      if (!existsSync(dir)) continue;
-      for (const name of readdirSync(dir).filter((n) => n.endsWith(".jsonl")).sort()) {
-        for (const r of new JsonlFile(join(dir, name)).read(() => {}) as Partial<EventRecord>[]) {
-          const event = r.kind === "event" || r.kind === "released" ? r.event : undefined;
-          if (event !== undefined && wanted.has(event.id)) bodies.set(event.id, event);
-        }
-      }
+    for (const r of refs) {
+      const event = r.at === undefined || bodies.has(r.eventId) ? undefined : this.#events.read(r.at, r.eventId);
+      if (event !== undefined) bodies.set(r.eventId, event);
     }
+    const missing = new Set(refs.map((r) => r.eventId).filter((id) => !bodies.has(id)));
+    for (const [id, event] of this.#events.find(missing)) bodies.set(id, event);
     const log = refs.flatMap((r) => {
       const event = bodies.get(r.eventId);
       return event ? [{ direction: r.direction, event }] : [];
@@ -755,7 +756,7 @@ export class Orchestrator {
     const thread = await this.openThread(route.origin, undefined, event);
     const id = `${event.id}.notice`;
     const notice = this.#enter(this.#threadHandler?.name ?? ORCHESTRATOR, { type: "message", threadId: thread.id, target: route.origin, payload: { text: route.notice } }, id);
-    this.threads.recordEvent(thread.id, id, "out");
+    this.threads.recordEvent(thread.id, id, "out", this.#events.locate(id));
     this.#transcribe(thread.id, "out", notice);
   }
 
@@ -825,7 +826,7 @@ export class Orchestrator {
         return false;
       case "thread": {
         const { threadId } = destination;
-        this.threads.recordEvent(threadId, event.id, "in");
+        this.threads.recordEvent(threadId, event.id, "in", this.#events.locate(event.id));
         this.#threadOf.set(event.id, threadId);
         const delivered: Event = { ...event, threadId };
         this.#transcribe(threadId, "in", delivered);
@@ -902,7 +903,7 @@ export class Orchestrator {
     const say = (suffix: string, input: EventInput) => {
       const id = `${event.id}.${suffix}`;
       const out = this.#enter(this.#threadHandler?.name ?? ORCHESTRATOR, input, id);
-      this.threads.recordEvent(threadId, id, "out");
+      this.threads.recordEvent(threadId, id, "out", this.#events.locate(id));
       this.#transcribe(threadId, "out", out);
     };
     try {
@@ -1015,7 +1016,7 @@ export class Orchestrator {
             if (typeof notice === "string" && notice !== "" && first !== undefined) {
               const id = `${first.id}.failed`;
               const out = this.#enter(this.#threadHandler?.name ?? ORCHESTRATOR, { type: "message", threadId, target: this.threads.origin(threadId) ?? { interface: ORCHESTRATOR }, payload: { text: notice } }, id);
-              this.threads.recordEvent(threadId, id, "out");
+              this.threads.recordEvent(threadId, id, "out", this.#events.locate(id));
               this.#transcribe(threadId, "out", out);
             }
           } catch (hookError) {
@@ -1121,7 +1122,7 @@ export class Orchestrator {
       const child = this.#enter(this.#sourceName(destination), input, id);
       this.deliveries.recordEmitted(destination, event.id, id);
       if (event.threadId !== undefined) {
-        this.threads.recordEvent(event.threadId, id, "out");
+        this.threads.recordEvent(event.threadId, id, "out", this.#events.locate(id));
         this.#transcribe(event.threadId, "out", child);
       }
       return id;
