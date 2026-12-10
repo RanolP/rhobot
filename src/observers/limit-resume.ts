@@ -33,6 +33,18 @@ export function unknownResetWait(attempt: number): number {
   return UNKNOWN_RESET_MS * 2 ** attempt;
 }
 
+/**
+ * A Gemini app turn cut by a transient upstream failure (502/503/504: a stalled stream, an unavailable upstream) comes back
+ * shortly, at most MAX_TRANSIENT_RETRIES times (1 min, then 4 min); any other failure, or one past that, is undefined.
+ */
+const TRANSIENT = /^Gemini app 50[234]\b/;
+export const MAX_TRANSIENT_RETRIES = 2;
+export function transientRetryAt(error: unknown, now: number, attempt = 0): number | undefined {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!TRANSIENT.test(message) || attempt >= MAX_TRANSIENT_RETRIES) return undefined;
+  return now + 60_000 * 4 ** attempt;
+}
+
 export function limitResumeAt(error: unknown, windows: readonly { percent: number; resetsAt?: string; status?: string }[], now: number, attempt = 0): number | undefined {
   const message = error instanceof Error ? error.message : String(error);
   if (!LIMIT.test(message)) return undefined;

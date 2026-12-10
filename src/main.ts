@@ -11,7 +11,7 @@ import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
 import { checkTelegramToken, createTelegramDm, telegramNewThreadRule, type FeedbackOutcome } from "./interfaces/telegram-dm.ts";
 import { createTokenUsageObserver } from "./observers/token-usage.ts";
 import { createBudget } from "./observers/budget.ts";
-import { limitResumeAt, MAX_RESUMES, RESUME_LEAD, resumeChain } from "./observers/limit-resume.ts";
+import { limitResumeAt, MAX_RESUMES, MAX_TRANSIENT_RETRIES, RESUME_LEAD, resumeChain, transientRetryAt } from "./observers/limit-resume.ts";
 import { summarizeCapture } from "./observers/capture.ts";
 import { parseAnswer, createConsole } from "./interfaces/console.ts";
 import { readFile } from "node:fs/promises";
@@ -439,9 +439,17 @@ const activate = async () => {
       // A failed resume carries the chain so far: the original request is kept once (not nested) and the chain is capped.
       const { attempt, original } = resumeChain(request);
       const at = limitResumeAt(error, budget.snapshot(), Date.now(), attempt);
+      const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]?.slice(0, 80) ?? "";
       if (at === undefined) {
+        // A transient upstream failure (a stalled Gemini stream) is retried shortly instead of asking the user to resend.
+        const retry = transientRetryAt(error, Date.now(), attempt);
+        if (retry !== undefined) {
+          const { id } = scheduler.add(threadId, { at: kst(retry), text: `[실제 원인: 사용 한도가 아니라 모델 일시 오류 ${reason}] ${RESUME_LEAD}(재시도 ${attempt + 1}/${MAX_TRANSIENT_RETRIES}). 끊긴 요청: ${original.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
+          console.error(`turn of ${threadId} failed transiently (${reason}); retry scheduled ${kst(retry)} (${id})`);
+          if (!userMessage) return;
+          return "모델 응답이 중간에 멈춰서 끊겼어. 잠시 뒤 알아서 다시 이어서 할게.";
+        }
         if (!userMessage) return;
-        const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]?.slice(0, 80) ?? "";
         return `이번 답이 모델 오류로 끊겼어${reason === "" ? "" : ` (${reason})`}. 다시 보내 주면 이어서 할게.`;
       }
       if (attempt >= MAX_RESUMES) {
