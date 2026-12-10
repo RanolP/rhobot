@@ -55,8 +55,13 @@ export async function geminiAppUsage(accessToken: string, timeoutMs = 10_000): P
 /**
  * When the limit that stopped a turn lifts: the latest refresh among exhausted pools (≥ 99.5% used). undefined when no
  * reported pool is exhausted with a future refresh, so the caller falls back rather than trusting an unrelated window.
+ * insufficient: the app refused because a turn would not fit in what is left (NATIVE_QUOTA_INSUFFICIENT, seen at 91%), so
+ * with no pool exhausted the most-used pool is the binding one and its refresh is when the turn fits again.
  */
-export function usageResetAt(rows: readonly GeminiAppUsageRow[], now: number): number | undefined {
-  const full = rows.flatMap((r) => { const t = r.refreshAt === null ? NaN : Date.parse(r.refreshAt); return Number.isFinite(t) && t > now && (r.percent ?? 0) >= 99.5 ? [t] : []; });
-  return full.length === 0 ? undefined : Math.max(...full);
+export function usageResetAt(rows: readonly GeminiAppUsageRow[], now: number, insufficient = false): number | undefined {
+  const live = rows.flatMap((r) => { const t = r.refreshAt === null ? NaN : Date.parse(r.refreshAt); return Number.isFinite(t) && t > now ? [{ t, percent: r.percent ?? 0 }] : []; });
+  const full = live.filter((r) => r.percent >= 99.5).map((r) => r.t);
+  if (full.length > 0) return Math.max(...full);
+  if (!insufficient || live.length === 0) return undefined;
+  return live.reduce((a, b) => (b.percent > a.percent ? b : a)).t;
 }

@@ -18,7 +18,10 @@ export const MAX_RESUMES = 3;
  * previous request inside its own text) and the original request under them, so the next notice does not nest again.
  */
 export function resumeChain(request: string): { attempt: number; original: string } {
-  const attempt = request.split(RESUME_LEAD).length - 1;
+  // A resume names its number ("(재시도 n/3)"); an older notice without it counts by how deep it nested.
+  const nested = request.split(RESUME_LEAD).length - 1;
+  const numbered = Number(new RegExp(`${RESUME_LEAD}\\(재시도 (\\d+)/\\d+\\)`).exec(request)?.[1] ?? 0);
+  const attempt = Math.max(nested, numbered);
   if (attempt === 0) return { attempt, original: request };
   const tail = request.slice(request.lastIndexOf(RESUME_LEAD));
   const original = /끊긴 요청: ([\s\S]*?)\. recall로 그 요청과/.exec(tail)?.[1] ?? tail;

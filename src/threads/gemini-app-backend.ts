@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { GEMINI_APP_BACKEND, withBlocks, type AgentBackend, type AgentRun, type AgentTools, type ToolCallRecord } from "./agent-thread.ts";
 import { toolCatalog, toolResult, type ToolDeps } from "./tools.ts";
@@ -7,10 +7,10 @@ import type { ResolvedAgent } from "../agents/agents.ts";
 import type { OkfMemory } from "../memory/okf.ts";
 import { SEPARATOR, type McpHub } from "../mcp/hub.ts";
 import { usageResetAt, type GeminiAppUsageRow } from "./gemini-app-usage.ts";
-
+import type { GeminiAppAuth, GeminiAppDelta, GeminiAppTurnResult } from "./gemini-app-auth.ts";
 /** OpenAI chat-completions messages, the shape opencode-gemini-app's fetch takes and returns. */
 type Call = { id: string; type: "function"; function: { name: string; arguments: string } };
-type Message =
+export type Message =
   | { role: "user"; content: string }
   | { role: "assistant"; content: string | null; tool_calls?: Call[] }
   | { role: "tool"; tool_call_id: string; content: string };
@@ -32,16 +32,34 @@ export type GeminiAppBackendOptions = {
   maxSteps?: number;
   /** The app's usage report (src/threads/gemini-app-usage.ts), read when a call hits the limit to learn when it lifts. */
   usage?: () => Promise<GeminiAppUsageRow[] | undefined>;
+  /** A model call on the package's provider with continuation (src/threads/gemini-app-auth.ts); the fetch is the fallback. */
+  turn?: GeminiAppAuth["turn"];
 };
 
+/** A session's app-side conversation: the handle, how many transcript messages it holds, and the prompt and tools it began with. */
+type ContState = { conversationId: string; bytes: string; upto: number; key: string };
+
+/**
+ * The messages to send onto a continued conversation, or undefined when it cannot continue: the prompt or tools changed
+ * (the app-side conversation still carries the old ones), or what follows the handle is not only tool results and user messages.
+ */
+export function continuationDelta(messages: readonly Message[], state: Pick<ContState, "upto" | "key"> | undefined, key: string): GeminiAppDelta | undefined {
+  if (state === undefined || state.key !== key || state.upto >= messages.length) return undefined;
+  const rest = messages.slice(state.upto);
+  if (rest.some((m) => m.role === "assistant")) return undefined;
+  return rest as GeminiAppDelta;
+}
+
+const isQuota = (code: unknown, status: unknown) => status === 429 || /QUOTA/i.test(String(code ?? ""));
+
 /** The reset of the exhausted pool, or undefined when the report is unavailable or names none (logged, never thrown). */
-async function limitReset(usage: GeminiAppBackendOptions["usage"]): Promise<number | undefined> {
+async function limitReset(usage: GeminiAppBackendOptions["usage"], insufficient: boolean): Promise<number | undefined> {
   if (usage === undefined) return undefined;
   try {
     const rows = await usage();
     if (rows === undefined) return undefined;
     console.error(`gemini-app: usage at limit: ${rows.map((r) => `${r.label} ${r.percent ?? "?"}% → ${r.refreshAt ?? "?"}`).join("; ")}`);
-    return usageResetAt(rows, Date.now());
+    return usageResetAt(rows, Date.now(), insufficient);
   } catch (error) {
     console.error(`gemini-app: usage report failed: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
@@ -49,9 +67,24 @@ async function limitReset(usage: GeminiAppBackendOptions["usage"]): Promise<numb
 }
 
 const CONTEXT_WINDOW = 512_000;
-/** Transcript budget in characters (about 4 per token, leaving room for the system prompt and the tools). */
-const TRANSCRIPT_CHARS = 1_200_000;
+/**
+ * Transcript budget in characters (about 4 per token). Every model call resends the whole transcript and the app's short
+ * usage window is what runs out, so the budget is kept well under the context window (about 100k tokens).
+ */
+const TRANSCRIPT_CHARS = 400_000;
 const TOOL_RESULT_CHARS = 60_000;
+/** Tool results from earlier turns are resent cut to this; the current turn's stay whole. */
+const OLD_TOOL_RESULT_CHARS = 1_500;
+
+/** The transcript as sent: tool results before the last user message cut short (the saved transcript keeps them whole). */
+export function shrinkOld(messages: Message[]): Message[] {
+  let last = -1;
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === "user") { last = i; break; }
+  return messages.map((m, i) =>
+    i < last && m.role === "tool" && m.content.length > OLD_TOOL_RESULT_CHARS
+      ? { ...m, content: `${m.content.slice(0, OLD_TOOL_RESULT_CHARS)}… [${m.content.length - OLD_TOOL_RESULT_CHARS} chars cut from an earlier turn]` }
+      : m);
+}
 
 /** gemini-app → gemini-neon; gemini-app-hydrogen or gemini-app/gemini-hydrogen → gemini-hydrogen. */
 export function geminiAppModel(model: string | undefined): string {
@@ -124,13 +157,24 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
     writeFileSync(`${file(id)}.tmp`, JSON.stringify(messages));
     renameSync(`${file(id)}.tmp`, file(id));
   };
+  // The app-side conversation of a session, next to its transcript; gone means the next call replays in full.
+  const contFile = (id: string) => `${file(id)}.cont`;
+  const loadCont = (id: string): ContState | undefined => {
+    try { return existsSync(contFile(id)) ? (JSON.parse(readFileSync(contFile(id), "utf8")) as ContState) : undefined; } catch { return undefined; }
+  };
+  const saveCont = (id: string, state: ContState | undefined) => {
+    if (state === undefined) { if (existsSync(contFile(id))) rmSync(contFile(id)); return; }
+    writeFileSync(`${contFile(id)}.tmp`, JSON.stringify(state));
+    renameSync(`${contFile(id)}.tmp`, contFile(id));
+  };
 
   return {
     toolCalls: async (sessionId) => geminiAppToolCalls(options.sessionsDir, sessionId),
     async run({ prompt, sessionId, tools: given, agent, threadId, fork }: { threadId: string; prompt: string; sessionId?: string; tools: AgentTools; agent?: ResolvedAgent; fork?: boolean }): Promise<AgentRun> {
-      if (prompt === "/compact") {
+      if (prompt === "/compact" || prompt.startsWith("/compact ")) {
         if (sessionId === undefined) throw new Error("nothing to compact: no Gemini app session");
         save(sessionId, trim(load(sessionId)));
+        saveCont(sessionId, undefined);
         return { sessionId, text: "", usage: undefined, backend: GEMINI_APP_BACKEND };
       }
       const f = await options.fetch();
@@ -160,27 +204,54 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
       const model = geminiAppModel(agent?.model);
       let text = "";
       let usage: Completion["usage"];
+      // The app-side conversation continues only while the prompt and tools it began with are the same (a fork starts its own).
+      const key = createHash("sha256").update(JSON.stringify([model, system, declared])).digest("hex");
+      let cont = fork === true || sessionId === undefined ? undefined : loadCont(sessionId);
+      // A limit names no reset; the app's usage report does. "|<epoch ms>" is what limitResumeAt reads (src/observers/limit-resume.ts).
+      const limitError = async (status: number, reason: string) => {
+        const reset = status === 429 ? await limitReset(options.usage, /INSUFFICIENT/i.test(reason)) : undefined;
+        return new Error(`Gemini app ${status}: ${reason}${reset === undefined ? "" : ` (resets ${new Date(reset).toISOString()})|${reset}`}`);
+      };
+      const body = () => ({ model, stream: false, messages: [{ role: "system" as const, content: system }, ...trim(shrinkOld(messages))], tools: declared });
+      const viaFetch = async (): Promise<GeminiAppTurnResult & { usage?: Completion["usage"] }> => {
+        const res = await f("https://gemini-app.local/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body()), signal: abort.signal });
+        const out = (await res.json()) as Completion;
+        if (!res.ok) throw await limitError(res.status, [out.error?.code, out.error?.message].filter((s) => s !== undefined && s !== "").join(" ") || "request failed");
+        const reply = out.choices?.[0]?.message;
+        return { content: reply?.content ?? "", calls: reply?.tool_calls ?? [], continued: false, ...(out.usage === undefined ? {} : { usage: out.usage }) };
+      };
+      // The provider path: the delta alone onto the app-side conversation when there is one, else a full replay that opens one.
+      // Any failure but a limit falls back (full replay, then the fetch shim with its own recovery retries), dropping the conversation.
+      const call = async (): Promise<GeminiAppTurnResult & { usage?: Completion["usage"] }> => {
+        if (options.turn === undefined) return viaFetch();
+        const delta = continuationDelta(messages, cont, key);
+        for (const continuing of delta === undefined ? [false] : [true, false]) {
+          try {
+            const r = await options.turn(body(), { signal: abort.signal, ...(continuing && cont !== undefined && delta !== undefined ? { continuation: { conversationId: cont.conversationId, bytes: Buffer.from(cont.bytes, "base64"), delta } } : {}) });
+            if (r === undefined) break;
+            console.error(`gemini-app: ${r.continued ? "continued" : "full"} call, ${continuing ? JSON.stringify(delta).length : JSON.stringify(body()).length} chars sent, handle ${r.continuationHandle === undefined ? "none" : "kept"}`);
+            return r;
+          } catch (error) {
+            const e = error as { code?: unknown; status?: unknown; message?: unknown };
+            if (abort.signal.aborted) throw error;
+            if (isQuota(e.code, e.status)) throw await limitError(429, [e.code, e.message].filter((s) => typeof s === "string" && s !== "").join(" "));
+            console.error(`gemini-app: ${continuing ? "continued" : "provider"} call failed, falling back: ${String(e.code ?? "")} ${String(e.message ?? error)}`);
+            cont = undefined;
+          }
+        }
+        cont = undefined;
+        return viaFetch();
+      };
       try {
         for (let step = 0; ; step++) {
           if (step >= (options.maxSteps ?? 40)) throw new Error(`Gemini app turn stopped after ${step} model calls`);
           tools.activity?.({ tool: "gemini-app" });
-          const res = await f("https://gemini-app.local/v1/chat/completions", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ model, stream: false, messages: [{ role: "system", content: system }, ...trim(messages)], tools: declared }),
-            signal: abort.signal,
-          });
-          const body = (await res.json()) as Completion;
-          if (!res.ok) {
-            const reason = [body.error?.code, body.error?.message].filter((s) => s !== undefined && s !== "").join(" ") || "request failed";
-            // A limit names no reset; the app's usage report does. "|<epoch ms>" is what limitResumeAt reads (src/observers/limit-resume.ts).
-            const reset = res.status === 429 ? await limitReset(options.usage) : undefined;
-            throw new Error(`Gemini app ${res.status}: ${reason}${reset === undefined ? "" : ` (resets ${new Date(reset).toISOString()})|${reset}`}`);
-          }
-          usage = body.usage;
-          const reply = body.choices?.[0]?.message;
-          const calls = reply?.tool_calls ?? [];
+          const reply = await call();
+          usage = reply.usage;
+          const calls = reply.calls;
           messages.push({ role: "assistant", content: reply?.content ?? null, ...(calls.length > 0 ? { tool_calls: calls } : {}) });
+          cont = reply.continuationHandle === undefined ? undefined
+            : { conversationId: reply.continuationHandle.conversationId, bytes: reply.continuationHandle.bytes.toString("base64"), upto: messages.length, key };
           if (calls.length === 0) {
             text = reply?.content ?? "";
             break;
@@ -210,12 +281,22 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
       } finally {
         tools.interruptible?.(undefined);
         tools.activity?.({ tool: null });
-        save(id, trim(messages));
+        const kept = trim(messages);
+        save(id, kept);
+        // The saved transcript may have lost its oldest messages; the handle's position counts from the saved start.
+        const dropped = messages.length - kept.length;
+        saveCont(id, cont === undefined || cont.upto - dropped <= 0 ? undefined : { ...cont, upto: cont.upto - dropped });
       }
-      // A reply that did not go out through a send tool is sent to the user as text.
+      // A reply that did not go out through a send tool is sent to the user as text. A run where sending is unavailable
+      // (a forced handoff, idle housekeeping) keeps the text only as its result: the caller reads it, so the turn must not fail.
       if (!answered && text.trim() !== "") {
-        given.startMessage();
-        await given.sendMessage(escapeHtml(text.trim()));
+        try {
+          given.startMessage();
+          await given.sendMessage(escapeHtml(text.trim()));
+        } catch (error) {
+          // Only a run that may not send (SendUnavailable) keeps the text as its result; a failed delivery still fails the turn.
+          if (!(error instanceof Error && error.name === "SendUnavailable")) throw error;
+        }
       }
       return {
         sessionId: id, text, usage, backend: GEMINI_APP_BACKEND,

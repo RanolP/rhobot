@@ -147,9 +147,28 @@ function fileOf(message: Record<string, unknown>): FileInfo | undefined {
 const IMAGE_TYPES: Record<string, string> = { webp: "image/webp", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif" };
 /** The most text telegram_file_read returns; a longer file is cut with a note. */
 const MAX_FILE_TEXT = 200_000;
+/** Audio and video the speech-to-text API takes (a voice message is .oga, Ogg Opus; a video note is .mp4). */
+const AUDIO_TYPES: Record<string, string> = { oga: "audio/ogg", ogg: "audio/ogg", opus: "audio/ogg", mp3: "audio/mpeg", mpga: "audio/mpeg", mpeg: "audio/mpeg", m4a: "audio/mp4", mp4: "video/mp4", wav: "audio/wav", webm: "audio/webm", flac: "audio/flac" };
+/** Keychain name (service rhobot) of the OpenAI API key used to transcribe voice; secret_request stores it. */
+export const TRANSCRIBE_SECRET = "openai-api-key";
+
+/** Speech to text over OpenAI's transcription API. Nothing leaves the host until the user has stored a key. */
+async function transcribe(bytes: Uint8Array, ext: string, key: string | undefined, doFetch: typeof globalThis.fetch): Promise<string> {
+  if (!key) throw new Error(`a .${ext} file is audio and needs speech-to-text: ask the user for an OpenAI API key with secret_request "${TRANSCRIBE_SECRET}", then read it again (nothing was sent anywhere)`);
+  const form = new FormData();
+  const name = `audio.${ext === "oga" || ext === "opus" ? "ogg" : ext}`;
+  form.append("file", new Blob([Buffer.from(bytes)], { type: AUDIO_TYPES[ext] ?? "application/octet-stream" }), name);
+  form.append("model", "gpt-4o-transcribe");
+  const response = await doFetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: form });
+  if (!response.ok) throw new Error(`transcription -> ${response.status} ${(await response.text()).slice(0, 300)}`);
+  const body: unknown = await response.json();
+  const text = isRecord(body) && typeof body["text"] === "string" ? body["text"] : "";
+  return `[transcript of a .${ext} file]\n${text}`;
+}
 
 /** Sticker and file reads over the Bot API: a whole set, and one file as a still image (base64) or text. Errors never carry the token. */
-export function telegramStickers(options: Pick<TelegramDmOptions, "token" | "fetch">) {
+export function telegramStickers(options: Pick<TelegramDmOptions, "token" | "fetch"> & { secret?: (name: string) => Promise<string | undefined> }) {
+  const secret = options.secret ?? (async (name: string) => (await import("../config/secrets.ts")).keyringStore().get(name));
   const download = async (fileId: string): Promise<{ path: string; bytes: Uint8Array }> => {
     const file = await call(options, "getFile", { file_id: fileId });
     const path = isRecord(file) && typeof file["file_path"] === "string" ? file["file_path"] : undefined;
@@ -165,6 +184,7 @@ export function telegramStickers(options: Pick<TelegramDmOptions, "token" | "fet
       const ext = path.split(".").pop()?.toLowerCase() ?? "";
       const mimeType = IMAGE_TYPES[ext];
       if (mimeType !== undefined) return { kind: "image", data: Buffer.from(bytes).toString("base64"), mimeType };
+      if (AUDIO_TYPES[ext] !== undefined) return { kind: "text", text: await transcribe(bytes, ext, await secret(TRANSCRIBE_SECRET), options.fetch ?? fetch) };
       let text: string;
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);

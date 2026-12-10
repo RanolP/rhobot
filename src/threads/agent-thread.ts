@@ -71,6 +71,12 @@ export type AgentTools = {
   schedule(spec: ScheduleSpec): { id: string };
   listSchedules(): ReturnType<Scheduler["list"]>;
   cancelSchedule(id: string): boolean;
+  /** Fires one of this thread's schedules now without moving its next due time. */
+  runSchedule?(id: string): boolean;
+  /** Pauses (paused true) or resumes one of this thread's schedules. */
+  pauseSchedule?(id: string, paused: boolean): boolean;
+  /** Records whether the latest run of one of this thread's schedules did its job. */
+  reportSchedule?(id: string, ok: boolean, note?: string): boolean;
   /** Every thread the host knows (id, origin, agent, lastActivity), so the agent can address another thread. */
   listThreads(): ThreadListing[];
   /** What still keeps a thread open: a running turn or queued events, its schedules, its unanswered user requests (empty: nothing here holds it). */
@@ -99,7 +105,7 @@ export type AgentTools = {
   /** The backend registers how to interrupt the running turn (undefined once it ends). */
   interruptible?(interrupt: (() => void) | undefined): void;
   /** Present when self-editing is on: commits the self worktree and asks the supervisor to deploy it; the result returns later as a deploy.* event. */
-  selfDeploy?(message: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean }>;
+  selfDeploy?(message: string, reviewReply?: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>;
 };
 
 /** The orchestrator's Unspecified inbox as the agent sees it (orchestrator.inbox/sendParked/dropParked). */
@@ -140,6 +146,8 @@ export interface AgentBackend {
     fork?: boolean;
     /** The final text is the run's output (a dispatch report), not lost to the user: the Stop hook does not push it to send_message. */
     textIsReport?: boolean;
+    /** Reasoning effort for this turn (effortFor); absent: the model's default. Backends without it ignore it. */
+    effort?: "low" | "medium" | "high";
   }): Promise<AgentRun>;
   /**
    * Redelivery aid: true when the session already holds a finished turn for the user message containing marker
@@ -254,12 +262,51 @@ const DOMAINS: readonly [string, RegExp][] = [
   ["research", /^(paper_|watch_)/],
   ["routing", /^(route_|inbox_)/],
   ["drive", /^(initiative_|drive_|correction_)/],
-  ["threads", /^(close_thread|delegate_task|remote_|list_schedules|cancel_schedule)/],
+  ["threads", /^(close_thread|delegate_task|remote_|list_schedules|cancel_schedule|run_schedule|pause_schedule|report_schedule)/],
   ["self", /^(skill_|self_review_data$|lsp$|code_run$|memory_block_rethink$)/],
 ];
 export const domainServer = (name: string): string => `rhobot-${DOMAINS.find(([, re]) => re.test(name))?.[0] ?? "etc"}`;
 /** How long a send tool waits for the origin's delivery before it reports the message as sent. */
 const SEND_WAIT_MS = 30_000;
+
+/**
+ * Reasoning effort by what woke the turn ("Spending your effort", claude.dev): low for reports that need a line and little
+ * judgement, the model's default for everything else. A batch is low only when every member is. Housekeeping turns were
+ * most of the cost in the first harness-metrics baseline; the weekly review compares these event types before and after.
+ */
+const LOW_EFFORT_EVENTS = new Set(["deploy.succeeded", "rss.item", "watch.changed"]);
+export function effortFor(event: { type: string; payload?: unknown }): "low" | undefined {
+  if (LOW_EFFORT_EVENTS.has(event.type)) return "low";
+  if (event.type !== "batch") return undefined;
+  const members = (event.payload as { events?: { type?: unknown }[] } | undefined)?.events;
+  return Array.isArray(members) && members.length > 0 && members.every((m) => typeof m.type === "string" && LOW_EFFORT_EVENTS.has(m.type)) ? "low" : undefined;
+}
+
+/**
+ * Per session: the system prompt it started with (base: the config prompt it was built on) and the blocks-and-skills prompt
+ * the session has last been shown. In memory only: after a restart a session's first turn takes the fresh prompt once.
+ */
+const PINNED_PROMPTS = new Map<string, { base: string; prompt: string; shown: string }>();
+const MAX_PINNED = 100; // the prompts run to tens of KB each; an evicted session takes the fresh prompt once
+
+function pinPrompt(sessionId: string, entry: { base: string; prompt: string; shown: string }): void {
+  PINNED_PROMPTS.delete(sessionId);
+  PINNED_PROMPTS.set(sessionId, entry);
+  while (PINNED_PROMPTS.size > MAX_PINNED) {
+    const oldest = PINNED_PROMPTS.keys().next().value;
+    if (oldest === undefined) break;
+    PINNED_PROMPTS.delete(oldest);
+  }
+}
+
+/**
+ * The current memory blocks and skill index, as a note on a turn whose pinned system prompt holds an older copy. Lookup is by
+ * the session resumed (a fork reads its parent's pin) and the pin is stored under the session the run ended in.
+ */
+export function memoryUpdate(basePrompt: string, fresh: string): string {
+  const tail = fresh.startsWith(basePrompt.trimEnd()) ? fresh.slice(basePrompt.trimEnd().length).trim() : fresh;
+  return `[memory update] 이 세션이 시작된 뒤 상시 기억(memory blocks)이나 스킬 목록이 바뀌었다. 아래가 현재 전문이고, 시스템 프롬프트 끝의 같은 절보다 이것이 최신이다.\n\n${tail}\n\n[/memory update]`;
+}
 
 /** The system prompt with the memory blocks and the skill index (src/memory/okf.ts) appended; a failure to read either leaves it out. */
 export function withBlocks(prompt: string, memory: Pick<OkfMemory, "renderBlocks"> & Partial<Pick<OkfMemory, "renderSkills">> | undefined): string {
@@ -393,7 +440,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
   // Started at the first run; when it cannot start, every tool stays in the in-process server as before.
   let more: Promise<RunRoutes | undefined> | undefined;
   return {
-    async run({ prompt, sessionId, tools, agent, threadId, fork, textIsReport }) {
+    async run({ prompt, sessionId, tools, agent, threadId, fork, textIsReport, effort }) {
       more ??= serveRunRoutes("rhobot").catch((error: unknown) => {
         console.warn(`deferred tool server failed to start: ${error instanceof Error ? error.message : String(error)}`);
         return undefined;
@@ -482,9 +529,19 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       };
       // Interrupt: the main session can cut the turn short; the session up to that point stays resumable.
       const abort = new AbortController();
-      // Memory blocks are read fresh every turn, so an edit in any thread shows on the next turn of every thread.
+      // Memory blocks and skills are read fresh every turn, but a resumed session keeps the system prompt it started with
+      // (pinned): a block edit in any thread would otherwise rewrite every session's cached prefix. What changed since
+      // reaches the session as an update ahead of the turn's prompt instead, so it still shows on the next turn everywhere.
       const basePrompt = agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8");
-      const systemPrompt = withBlocks(basePrompt, options.memory);
+      const fresh = withBlocks(basePrompt, options.memory);
+      const pin = sessionId === undefined ? undefined : PINNED_PROMPTS.get(sessionId);
+      const pinned = pin !== undefined && pin.base === basePrompt ? pin : undefined;
+      const systemPrompt = pinned?.prompt ?? fresh;
+      // After the prompt, not before: a turn's prompt must start with its "[event <id>]" marker (finishedTurn, sessionToolCalls),
+      // and a slash command (/compact) must stay the whole prompt, so it gets no update and the pin keeps the old shown.
+      const slash = prompt.startsWith("/");
+      if (pinned !== undefined && pinned.shown !== fresh && !slash) prompt = `${prompt}\n\n${memoryUpdate(basePrompt, fresh)}`;
+      const shown = slash && pinned !== undefined ? pinned.shown : fresh;
       // Its hash goes with the first call's cache usage into the usage ledger, so a cache miss can be blamed on a prompt change.
       const promptHash = createHash("sha1").update(systemPrompt).digest("hex").slice(0, 12);
       // Opened last, right before the query; a throw before the run's own try/finally closes them here.
@@ -500,6 +557,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           // from the cache instead of writing it again; memory blocks and skills, which edits change, follow the boundary.
           systemPrompt: { type: "custom", prompt: splitPrompt(basePrompt, systemPrompt) },
           ...(agent === undefined ? {} : { model: agent.model }),
+          ...(effort === undefined ? {} : { effort }),
           ...(sessionId === undefined ? {} : { resume: sessionId, ...(fork === true ? { forkSession: true } : {}) }),
           mcpServers: { [SERVER]: server, ...Object.fromEntries(domainRoutes.map(({ name, route }) => [name, route.config])), ...(hub ? { [HUB_SERVER]: hub } : {}) },
           // Built-in tools only for self-editing, and only on paths inside the self worktree (canUseTool below); otherwise the harness is MCP only.
@@ -613,6 +671,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         if (window !== undefined) CONTEXT_WINDOWS.set(message.session_id, window);
         const run = statsOf(message);
         const cache = firstCallOf(firstCall, promptHash, toolsHash);
+        pinPrompt(message.session_id, { base: basePrompt, prompt: systemPrompt, shown });
         const stats = run === undefined ? undefined : { ...run, ...(cache === undefined ? {} : { cache }) };
         return { sessionId: message.session_id, text: message.result, usage: message.usage, ...(used === undefined ? {} : { usedTokens: used }), ...(window === undefined ? {} : { contextWindow: window }), ...(stats === undefined ? {} : { stats }) };
       }
@@ -748,11 +807,22 @@ const IDLE_OVER = `The thread is over when its topic concluded (the user got the
 
 const IDLE_SAVE = `If this session learned lasting facts, decisions or preferences (about the user, projects, how they like things done) that the shared memory lacks, save them: what every session should know goes into the memory blocks (memory_block_append / memory_block_replace), the rest with memory_search / memory_write. Skip this when there is nothing new.`;
 
+/**
+ * The idle compaction: /compact with what the summary must keep, in the session's own words. Compaction alone drops details
+ * the next turn acts on ("Effective harnesses for long-running agents"), but a fixed keep-list from the harness is the
+ * policy that model-managed context beats (Context Language Models, arXiv 2609.37725): the session that knows the thread
+ * says what matters. Its judge answer ("compact: ...") becomes the instruction; a bare "compact" leaves /compact plain.
+ */
+export function compactPrompt(judgeAnswer: string): string {
+  const keep = judgeAnswer.trim().replace(/^compact\b[:\s-]*/i, "").trim().slice(0, 2000);
+  return keep === "" ? "/compact" : `/compact ${keep.replace(/\s*\n\s*/g, " ")}`;
+}
+
 /** The prompt that judges a quiet thread before compacting it: exit when over (no compaction then), else answer and compact. */
 export const IDLE_JUDGE_PROMPT = `[idle] The conversation has gone quiet and this session's context is large, so it is about to be compacted. Decide first whether to compact it or end the thread. The user is not waiting and must not be messaged.
 ${IDLE_OVER}
 - Over: ${IDLE_SAVE} Then call exit (the conversation stays searchable with recall; a later reply from the user opens a new thread).
-- Not over: call no tool and answer with one word, compact.
+- Not over: call no tool and answer "compact:" followed by what the compacted summary must keep for this thread to go on, in your own judgement (whatever later turns will act on or the user will refer back to); everything else may go.
 Call no user-facing tool.`;
 
 /** The prompt of an idle handoff: the session ends the thread when it is over; otherwise saves what lasts and writes its handoff; nothing reaches the user. */
@@ -812,7 +882,7 @@ export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: Promp
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel">; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   let taskSeq = 0;
   const runningTasks = new Map<string, number>();
@@ -867,8 +937,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
   };
   const idle = options.idle;
   const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const unavailable = () => { throw new Error("not available during a forced handoff: call handoff only"); };
-  const quiet = () => { throw new Error("not available during idle housekeeping (idle handoff or compaction): the user is not messaged; save to memory if needed, then call exit if the thread is over, else go on with the idle prompt"); };
+  // Named SendUnavailable so a backend that sends its final text itself can tell "this run may not send" from a failed send.
+  const unavailable = () => { throw Object.assign(new Error("not available during a forced handoff: call handoff only"), { name: "SendUnavailable" }); };
+  const quiet = () => { throw Object.assign(new Error("not available during idle housekeeping (idle handoff or compaction): the user is not messaged; save to memory if needed, then call exit if the thread is over, else go on with the idle prompt"), { name: "SendUnavailable" }); };
   /**
    * The old session writes its handoff under the settings it started with (old; the backend defaults when its prompt text is gone).
    * Nothing reaches the user from this run. A session that does not call handoff leaves its final text as the document.
@@ -1053,6 +1124,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             schedule: (spec) => scheduler().add(threadId, spec),
             listSchedules: () => scheduler().list(threadId),
             cancelSchedule: (id) => scheduler().cancel(threadId, id),
+            runSchedule: (id) => scheduler().run?.(threadId, id) ?? false,
+            pauseSchedule: (id, paused) => scheduler().pause?.(threadId, id, paused) ?? false,
+            reportSchedule: (id, ok, note) => scheduler().report?.(threadId, id, ok, note) ?? false,
             listThreads: () => {
               const registry = options.threads;
               if (!registry) throw new Error("thread listing is not available");
@@ -1095,22 +1169,24 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string) => delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions) } : {}),
             requestInput: (question) => ask("input", question),
             requestDecision: (question, choices) => ask("decision", question, choices),
-            ...(selfDeploy && !retiring ? { selfDeploy: (message: string) => selfDeploy(threadId, message, (question, held) => ask("decision", question, [...DEPLOY_CHOICES], held).id) } : {}),
+            ...(selfDeploy && !retiring ? { selfDeploy: (message: string, reviewReply?: string) => selfDeploy(threadId, message, (question, held) => ask("decision", question, [...DEPLOY_CHOICES], held).id, reviewReply) } : {}),
             // Idle work is housekeeping: the user is not part of it. exit stays: the idle prompts let the agent end a thread that is over.
             ...(idleWake ? { startMessage: () => {}, sendMessage: quiet, progress: quiet, sendFile: quiet, react: quiet, pin: quiet, topic: quiet, sendSticker: quiet, requestInput: quiet, requestDecision: quiet, showUi: quiet } : {}),
             // Judging whether to compact is not a turn for a handoff: only the idle handoff writes one.
             ...(compacting ? { handoff: () => { throw new Error("not available while judging an idle compaction: call exit if the thread is over, else answer compact"); } } : {}),
         };
+        const effort = effortFor(event);
         run = await backend.run({
           threadId,
           prompt,
+          ...(effort === undefined ? {} : { effort }),
           ...(live?.sessionId === undefined ? {} : { sessionId: live.sessionId }),
           ...(settings === undefined ? {} : { agent: settings }),
           tools,
         });
         // The judgement said the thread goes on: compact the same session, still warm in the cache.
         if (compacting && !exit) {
-          run = await backend.run({ threadId, prompt: "/compact", sessionId: run.sessionId, ...(settings === undefined ? {} : { agent: settings }), tools });
+          run = await backend.run({ threadId, prompt: compactPrompt(run.text), sessionId: run.sessionId, ...(settings === undefined ? {} : { agent: settings }), tools });
         }
       } finally {
         // A turn that ends (or fails) without send_message ends the composing state.
