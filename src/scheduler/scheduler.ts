@@ -184,11 +184,12 @@ export class Scheduler {
     return true;
   }
 
-  /** Every thread's schedules with their next due time (Asia/Seoul). */
-  listAll(): { id: string; threadId: string; text: string; next: string | null; cron?: string }[] {
+  /** Every thread's schedules with their next due time and latest runs (Asia/Seoul), like list. */
+  listAll(): { id: string; threadId: string; text: string; next: string | null; cron?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] }[] {
     return [...this.#active.values()].map((s) => {
       const next = this.#due(s);
-      return { id: s.id, threadId: s.threadId, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }) };
+      const runs = this.history(s.id);
+      return { id: s.id, threadId: s.threadId, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.skill === undefined ? {} : { skill: s.skill }), ...(s.paused ? { paused: true as const } : {}), ...(runs.length === 0 ? {} : { runs }) };
     });
   }
 

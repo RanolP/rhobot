@@ -38,6 +38,9 @@ export function saveUpload(dir: string, dataUrl: string): string | undefined {
   return path;
 }
 
+/** A schedule as the Status page lists it: next due (null when paused or spent) and its latest runs, oldest first. */
+export type ScheduleRow = { id: string; threadId: string; text: string; next: string | null; cron?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] };
+
 /** Everything the panel reads or does; main.ts fills it from the live modules, so the panel holds no state of its own. */
 export type PanelDeps = {
   inbox: () => Parked[];
@@ -53,7 +56,7 @@ export type PanelDeps = {
   limits?: () => { type: string; percent: number; resetsAt?: string; status?: string; at?: string }[];
   /** The full model id a configured name runs as ("opus" → "claude-opus-5-5"), for the composer's footer. */
   modelId?: (name: string) => string;
-  schedules: () => { id: string; threadId: string; text: string; next: string | null; cron?: string }[];
+  schedules: () => ScheduleRow[];
   requests: () => { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] }[];
   /** Answers an open request: an input's text, or a decision's option text; false when no open request takes that answer (answered 409). */
   answer: (id: string, text: string) => boolean;
@@ -310,6 +313,68 @@ export function renderDeploy(deploy: DeployState | undefined, d: { queue: Deploy
   return `${versions}<h3>Queue</h3>${queue}`;
 }
 
+const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
+
+/** A cron's cadence in words for the common "m h * * dow" shapes ("평일 15:40", "매주 월 10:00", "매일 10·14시"); any other shape stays the raw expression. */
+export function cadence(cron: string | undefined): string {
+  if (cron === undefined) return "한 번";
+  const [m, h, dom, mon, dow, extra] = cron.trim().split(/\s+/);
+  if (extra !== undefined || dom !== "*" || mon !== "*" || !/^\d+$/.test(m ?? "") || !/^\d+(,\d+)*$/.test(h ?? "") || !/^(\*|1-5|\d(,\d)*)$/.test(dow ?? "")) return cron;
+  const hours = (h as string).split(",");
+  const time = hours.length > 1 ? `${hours.join("·")}시${m === "0" ? "" : ` ${m}분`}` : `${(h as string).padStart(2, "0")}:${(m as string).padStart(2, "0")}`;
+  const days = dow === "*" ? "매일" : dow === "1-5" ? "평일" : `매주 ${(dow as string).split(",").map((d) => WEEKDAYS[Number(d) % 7]).join("·")}`;
+  return `${days} ${time}`;
+}
+
+/** A schedule's text cut to a headline: the part before its first ":" or "(" when that is short, else the first 60 characters. */
+export function scheduleHeadline(text: string): string {
+  const line = text.trim().replace(/\s+/g, " ");
+  const cut = line.search(/[:：(]/);
+  const head = cut > 0 && cut <= 40 ? line.slice(0, cut).trim() : line;
+  return head.length > 60 ? `${head.slice(0, 60)}…` : head;
+}
+
+/** How far off a time is, in the coarsest unit that fits ("3분 뒤", "2시간 뒤", "4일 뒤"). */
+function until(iso: string, now: number): string {
+  const minutes = Math.round((new Date(iso).getTime() - now) / 60_000);
+  if (minutes < 1) return "곧";
+  if (minutes < 60) return `${minutes}분 뒤`;
+  if (minutes < 24 * 60) return `${Math.round(minutes / 60)}시간 뒤`;
+  return `${Math.round(minutes / (24 * 60))}일 뒤`;
+}
+
+/** A time as a short KST label: "오늘 15:40", "내일 11:00", else "12/14 (월) 10:00". */
+function dayTime(iso: string, now: number): string {
+  const shift = (ms: number) => new Date(ms + 9 * 3_600_000);
+  const at = shift(new Date(iso).getTime());
+  const today = shift(now);
+  const days = Math.round((Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()) - Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())) / 86_400_000);
+  const time = at.toISOString().slice(11, 16);
+  return days === 0 ? `오늘 ${time}` : days === 1 ? `내일 ${time}` : `${at.getUTCMonth() + 1}/${at.getUTCDate()} (${WEEKDAYS[at.getUTCDay()]}) ${time}`;
+}
+
+/**
+ * The Schedules section as a list, soonest first: each row a headline, its cadence in words and its thread, the latest runs
+ * as marks (green ok, red failed, grey unreported), and the next run as a relative time over its date. The id, cron and full
+ * text sit in the tooltip.
+ */
+export function renderSchedules(schedules: readonly ScheduleRow[], titleOf: (threadId: string) => string | undefined, now = Date.now()): string {
+  if (schedules.length === 0) return '<p class="empty">None.</p>';
+  // Paused or spent ones (next null) go last; the rest by when they next run.
+  const when = (x: ScheduleRow) => (x.next === null ? Infinity : new Date(x.next).getTime());
+  const sorted = [...schedules].sort((a, b) => when(a) - when(b));
+  const rows = sorted.map((x) => {
+    const thread = titleOf(x.threadId);
+    const threadLabel = thread === undefined ? x.threadId : thread.length > 28 ? `${thread.slice(0, 28)}…` : thread;
+    const runs = (x.runs ?? []).map((r) => `<i class="${r.ok === true ? "ok" : r.ok === false ? "bad" : ""}${r.by === "manual" ? " manual" : ""}" title="${esc(`${kst(r.at)}${r.by === "manual" ? " (수동)" : ""} · ${r.ok === true ? "성공" : r.ok === false ? "실패" : "결과 미보고"}${r.note ? ` · ${r.note}` : ""}`)}"></i>`).join("");
+    const next = x.paused ? '<b>일시정지</b>' : x.next === null ? '<b class="meta">—</b>' : `<b>${esc(until(x.next, now))}</b><span>${esc(dayTime(x.next, now))}</span>`;
+    const soon = !x.paused && x.next !== null && new Date(x.next).getTime() - now < 3 * 3_600_000;
+    const tip = `${x.id}${x.cron ? ` · ${x.cron}` : ""}${x.skill ? ` · skill ${x.skill}` : ""}\n\n${x.text}`;
+    return `<div class="sched-row${soon ? " soon" : ""}${x.paused ? " paused" : ""}" title="${esc(tip)}"><div class="sched-main"><div class="sched-title">${esc(scheduleHeadline(x.text))}</div><div class="sched-sub">${esc(cadence(x.cron))} · <a href="/threads/${encodeURIComponent(x.threadId)}">${esc(threadLabel)}</a></div></div>${runs === "" ? "" : `<span class="sched-runs">${runs}</span>`}<div class="sched-next">${next}</div></div>`;
+  });
+  return `<div class="sched">${rows.join("")}</div>`;
+}
+
 function renderStatus(s: State): string {
   const threadOptions = s.threads.map((t) => `<option value="${esc(t.id)}">${esc(t.title ?? t.id)} (${esc(t.origin.interface)})</option>`).join("");
   const inbox = s.inbox.length === 0 ? '<p class="empty">Nothing is waiting.</p>' : `<p><button data-act="drop-all">모두 버리기</button></p>` + s.inbox
@@ -318,7 +383,7 @@ function renderStatus(s: State): string {
     .join("");
   return `<section class="panel-card"><h2>Unspecified inbox</h2><div id="inbox">${inbox}</div></section>
 <section class="panel-card"><h2>Deploy</h2>${renderDeploy(s.deploy, s.deployHistory)}</section>
-${s.git ? '<section class="panel-card"><h2>Git</h2><div id="git-slot"></div></section>\n' : ""}<section class="panel-card"><h2>Schedules</h2>${table(["Schedule", "Thread", "Text", "Next (KST)", "Cron"], s.schedules.map((x) => row([x.id, x.threadId, x.text.length > 160 ? `${x.text.slice(0, 160)}…` : x.text, kst(x.next ?? undefined), x.cron])))}</section>`;
+${s.git ? '<section class="panel-card"><h2>Git</h2><div id="git-slot"></div></section>\n' : ""}<section class="panel-card"><h2>Schedules</h2>${renderSchedules(s.schedules, (id) => [...s.threads, ...s.ended].find((t) => t.id === id)?.title)}</section>`;
 }
 
 function renderSettings(s: State): string {
@@ -1014,6 +1079,7 @@ body,form{background:var(--bg);color:var(--text)}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.6rem}
 .tile{padding:.1rem 0}.tile-label{font-size:12.5px;color:var(--muted);margin-bottom:.15rem}
 .pill{display:inline-block;font-size:12px;padding:.05rem .5rem;border-radius:999px;background:var(--sunken);border:1px solid var(--border)}
+.sched{display:flex;flex-direction:column}.sched-row{display:flex;align-items:center;gap:.75rem;padding:.6rem .25rem;border-top:1px solid var(--border)}.sched-row:first-child{border-top:0}.sched-main{flex:1;min-width:0}.sched-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-sub{color:var(--muted);font-size:13px;margin-top:.1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-runs{display:flex;gap:3px;flex:none}.sched-runs i{width:8px;height:16px;border-radius:2px;background:var(--border)}.sched-runs i.ok{background:var(--ok)}.sched-runs i.bad{background:var(--danger)}.sched-runs i.manual{opacity:.55}.sched-next{flex:none;min-width:6.5rem;text-align:right;font-variant-numeric:tabular-nums}.sched-next b{display:block;font-weight:600}.sched-next span{color:var(--muted);font-size:12px}.sched-row.soon .sched-next b{color:var(--accent)}.sched-row.paused{opacity:.6}@media (max-width:600px){.sched-runs{display:none}}
 .pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);border-color:transparent;color:var(--ok)}.pill.bad{background:color-mix(in srgb,var(--danger) 14%,transparent);border-color:transparent;color:var(--danger)}.pill.wait{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
 main h2:first-child,.panel-card>h2{margin-top:0}
 #side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}

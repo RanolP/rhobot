@@ -24,7 +24,7 @@ import { limitResumeAt, RESUME_LEAD, resumeChain } from "../src/observers/limit-
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
 import { continuationDelta, shrinkOld, type Message } from "../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
-import { renderDeploy, renderLog, startPanel } from "../src/panel/panel.ts";
+import { cadence, renderDeploy, renderLog, renderSchedules, scheduleHeadline, startPanel } from "../src/panel/panel.ts";
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
 import { validateA2ui } from "../src/threads/a2ui.ts";
 import { stopDecision } from "../src/threads/agent-thread.ts";
@@ -2428,6 +2428,17 @@ try {
     const pageHtml = async (name: string) => ((await (await get(panel2, `/api/page/${name}`)).json()) as { html: string }).html;
     const statusHtml = await pageHtml("status");
     assert.ok(statusHtml.includes("Unspecified inbox") && statusHtml.includes("Deploy") && statusHtml.includes("Schedules") && statusHtml.includes("panel schedule") && statusHtml.includes('data-act="drop-all"') || statusHtml.includes("Nothing is waiting"), statusHtml);
+    // Schedules read as words: cadence for common crons (others stay raw), a short headline, soonest first, runs as marks.
+    assert.deepEqual([cadence("40 15 * * 1-5"), cadence("0 10 * * 1"), cadence("0 10,14 * * *"), cadence("*/5 * * * *"), cadence(undefined)], ["평일 15:40", "매주 월 10:00", "매일 10·14시", "*/5 * * * *", "한 번"]);
+    assert.equal(scheduleHeadline("주간 셀프리뷰: (1) 길게 이어지는 절차"), "주간 셀프리뷰");
+    const schedNow = Date.parse("2026-12-10T12:00:00+09:00");
+    const schedHtml = renderSchedules([
+      { id: "s2", threadId: "T2", text: "later", next: "2026-12-14T10:00:00+09:00", cron: "0 10 * * 1" },
+      { id: "s1", threadId: "T1", text: "sooner", next: "2026-12-10T13:00:00+09:00", cron: "0 13 * * *", runs: [{ at: "2026-12-09T13:00:00+09:00", by: "due", ok: false, note: "login expired" }] },
+      { id: "s3", threadId: "T3", text: "held", next: null, cron: "0 9 * * *", paused: true },
+    ], (id) => (id === "T1" ? "a thread" : undefined), schedNow);
+    assert.ok(schedHtml.indexOf("sooner") < schedHtml.indexOf("later") && schedHtml.indexOf("later") < schedHtml.indexOf(">held<"), schedHtml);
+    assert.ok(schedHtml.includes("1시간 뒤") && schedHtml.includes("오늘 13:00") && schedHtml.includes("4일 뒤") && schedHtml.includes("일시정지") && schedHtml.includes('class="bad"') && schedHtml.includes("login expired") && schedHtml.includes("a thread"), schedHtml);
     const settingsHtml = await pageHtml("settings");
     assert.ok(settingsHtml.includes("MCP servers") && settingsHtml.includes("Sources") && settingsHtml.includes("Jira login") && settingsHtml.includes("boom") && settingsHtml.includes('data-act="jira-login"'), settingsHtml);
     const journalHtml = await pageHtml("journal");
