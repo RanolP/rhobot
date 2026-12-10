@@ -22,6 +22,7 @@ import { createTokenUsageObserver } from "../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../src/observers/budget.ts";
 import { limitResumeAt } from "../src/observers/limit-resume.ts";
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
+import { continuationDelta, shrinkOld, type Message } from "../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
 import { renderDeploy, renderLog, startPanel } from "../src/panel/panel.ts";
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
@@ -913,6 +914,25 @@ try {
     const rows = [{ label: "Pro", percent: 100, refreshAt: new Date(reset).toISOString() }, { label: "Weekly", percent: 40, refreshAt: "2026-12-10T00:00:00Z" }, { label: "Old", percent: 100, refreshAt: "2026-12-07T09:00:00Z" }];
     assert.equal(usageResetAt(rows, now), reset);
     assert.equal(usageResetAt([{ label: "Weekly", percent: 40, refreshAt: "2026-12-10T00:00:00Z" }], now), undefined);
+    // "Insufficient" refuses below 100%: the most-used pool binds, not the roomy weekly one.
+    const short = [{ label: "Current", percent: 91, refreshAt: new Date(reset).toISOString() }, { label: "Weekly", percent: 13, refreshAt: "2026-12-10T00:00:00Z" }];
+    assert.equal(usageResetAt(short, now, true), reset);
+    assert.equal(usageResetAt(short, now), undefined);
+    // Earlier turns' tool results go out cut short; the current turn's stay whole.
+    const big = "x".repeat(5000);
+    const sent = shrinkOld([
+      { role: "user", content: "a" }, { role: "tool", tool_call_id: "1", content: big },
+      { role: "user", content: "b" }, { role: "tool", tool_call_id: "2", content: big },
+    ]);
+    assert.ok(sent[1]!.content!.length < 2000);
+    assert.equal(sent[3]!.content, big);
+    // A continued conversation gets only what followed its handle, and only while the prompt and tools are the same.
+    const conv: Message[] = [{ role: "user", content: "a" }, { role: "assistant", content: null, tool_calls: [] }, { role: "tool", tool_call_id: "1", content: "r" }];
+    assert.deepEqual(continuationDelta(conv, { upto: 2, key: "k" }, "k"), [conv[2]]);
+    assert.equal(continuationDelta(conv, { upto: 2, key: "k" }, "other"), undefined);
+    assert.equal(continuationDelta(conv, { upto: 1, key: "k" }, "k"), undefined);
+    assert.equal(continuationDelta(conv, { upto: 3, key: "k" }, "k"), undefined);
+    assert.equal(continuationDelta(conv, undefined, "k"), undefined);
   }
   assert.equal(bandOf(49.9), 0);
   assert.equal(bandOf(75), 75);
@@ -999,6 +1019,39 @@ try {
   schedSk2.start();
   assert.equal(firedAt.find((s) => s.text === "morning")?.skill, "morning-digest");
   schedSk2.stop();
+
+  // av3. Regression caught: a paused schedule still falls due, the pause is lost on restart, or a resumed cron fires the runs it missed.
+  firedAt.length = 0;
+  schedClock = Date.parse("2026-12-01T00:00:00+09:00");
+  const schedPz = new Scheduler({ file: join(tmp, "sched", "pause.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  const pz = schedPz.add("thr", { cron: "0 9 * * *", text: "daily" });
+  assert.equal(schedPz.pause("other", pz.id, true), false);
+  assert.equal(schedPz.pause("thr", pz.id, true), true);
+  assert.deepEqual([schedPz.list("thr")[0]?.next, schedPz.list("thr")[0]?.paused], [null, true]);
+  schedPz.stop();
+  schedClock = Date.parse("2026-12-03T12:00:00+09:00");
+  const schedPz2 = new Scheduler({ file: join(tmp, "sched", "pause.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  schedPz2.start();
+  assert.equal(firedAt.length, 0);
+  schedPz2.pause("thr", pz.id, false);
+  schedPz2.tick();
+  assert.equal(firedAt.length, 0);
+  assert.deepEqual([schedPz2.list("thr")[0]?.next, schedPz2.list("thr")[0]?.paused], ["2026-12-04T09:00:00.000+09:00", undefined]);
+  schedPz2.stop();
+
+  // av4. Regression caught: a run's reported outcome is lost on restart, lands on another thread's schedule, or is reported before any run.
+  schedClock = Date.parse("2026-12-01T00:00:00+09:00");
+  const schedOc = new Scheduler({ file: join(tmp, "sched", "outcome.jsonl"), now: () => schedClock, fire: () => {}, log: (m) => logs.push(m) });
+  const oc = schedOc.add("thr", { cron: "0 9 * * *", text: "daily" });
+  assert.equal(schedOc.report("thr", oc.id, false, "login expired"), false);
+  schedOc.run("thr", oc.id);
+  assert.equal(schedOc.report("other", oc.id, false), false);
+  assert.equal(schedOc.report("thr", oc.id, false, "login expired"), true);
+  schedOc.stop();
+  const schedOc2 = new Scheduler({ file: join(tmp, "sched", "outcome.jsonl"), now: () => schedClock, fire: () => {}, log: (m) => logs.push(m) });
+  assert.deepEqual(schedOc2.history(oc.id).map((r) => [r.by, r.ok, r.note]), [["manual", false, "login expired"]]);
+  assert.equal(schedOc2.list("thr")[0]?.runs?.[0]?.note, "login expired");
+  schedOc2.stop();
 
   // aw. Regression caught: a request_decision answer does not come back to the requesting thread (or asks the router), or schedule.fired misses its thread.
   const awPrompts: { prompt: string; sessionId?: string }[] = [];
@@ -3188,7 +3241,10 @@ try {
     assert.equal(classifyTier((await changedFiles(runCommand, wt, next.sha, docsLayer.sha))!).tier, "auto");
     assert.equal(classifyTier([]).tier, "human");
     assert.equal(classifyTier(["docs/a.md", "docs/../src/main.ts"]).tier, "human");
-    assert.match(tierLine(classifyTier(["docs/a.md", "src/supervisor/tier.ts", "config/agent-thread.md"])), /코어: 배포·승인, 프롬프트/);
+    assert.match(tierLine(classifyTier(["docs/a.md", "src/supervisor/tier.ts", "scripts/check.ts"])), /코어: 배포·승인, 빌드·검사/);
+    // Prompts (config/) go to the AI reviewer, not straight to the user; supervisor code never does.
+    assert.equal(classifyTier(["config/agent-thread.md", "src/drive/drive.ts"], 40).tier, "review");
+    assert.equal(classifyTier(["config/agent-thread.md", "src/supervisor/tier.ts"], 40).tier, "human");
     // The middle tier: small ordinary src only; core, size, a missing line count or a cut-off path send it to the user.
     assert.equal(classifyTier(["src/drive/drive.ts", "docs/a.md"], 40).tier, "review");
     assert.equal(classifyTier(["src/drive/drive.ts"]).tier, "human");
@@ -3376,7 +3432,7 @@ try {
       async run({ prompt, sessionId }) {
         icPrompts.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }) });
         // 40k after compacting is still above minTokens: only the no-re-arm rule stops a compaction loop.
-        return { sessionId: "ic-s", text: "", usage: {}, usedTokens: prompt === "/compact" ? 40_000 : icUsed };
+        return { sessionId: "ic-s", text: "", usage: {}, usedTokens: prompt.startsWith("/compact") ? 40_000 : icUsed };
       },
     };
     const icDir = join(tmp, "idle-ic");
@@ -3390,7 +3446,7 @@ try {
     assert.ok(icThread);
     await settle();
     // The wake first judges (same session) whether the thread is over; it goes on, so it compacts.
-    const icKind = (p: { prompt: string }) => (p.prompt === "/compact" ? "compact" : p.prompt.startsWith(IDLE_JUDGE_PROMPT) ? "judge" : "turn");
+    const icKind = (p: { prompt: string }) => (p.prompt.startsWith("/compact") ? "compact" : p.prompt.startsWith(IDLE_JUDGE_PROMPT) ? "judge" : "turn");
     assert.deepEqual(icPrompts.map((p) => [icKind(p), p.sessionId]), [["turn", undefined], ["judge", "ic-s"], ["compact", "ic-s"]]);
     await settle(); // the compaction armed nothing
     assert.equal(icPrompts.length, 3);
@@ -3478,7 +3534,7 @@ try {
     assert.ok(ihThread);
     await settle();
     // The wake ran the handoff prompt in the old session, not /compact, and nothing reached the user from it.
-    assert.deepEqual(ihPrompts.map((p) => [p.prompt.startsWith(IDLE_HANDOFF_PROMPT) ? "handoff" : p.prompt === "/compact" ? "compact" : "turn", p.sessionId]), [["turn", undefined], ["handoff", "ih-1"]]);
+    assert.deepEqual(ihPrompts.map((p) => [p.prompt.startsWith(IDLE_HANDOFF_PROMPT) ? "handoff" : p.prompt.startsWith("/compact") ? "compact" : "turn", p.sessionId]), [["turn", undefined], ["handoff", "ih-1"]]);
     assert.match(String(ihSent), /idle handoff/);
     assert.deepEqual(ihShown.filter((s) => s.includes("몰래")), []);
     const session = ihOrch.threads.session(ihThread.id);

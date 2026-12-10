@@ -165,6 +165,58 @@ export class Transcript {
     hits.sort((a, b) => b.e.at.localeCompare(a.e.at) || b.n - a.n);
     return hits.slice(0, limit).map(({ e }) => ({ ...e, text: snippet(e.text, words[0]) }));
   }
+
+  /**
+   * Response latency as the user felt it, from user chat messages since `since`: ack (first anything back in the thread: a
+   * reaction or a message) and reply (first message back), p50/p95 in seconds, and how many got no message before the user
+   * spoke again (or by now). A burst of messages before any answer counts from its first one.
+   */
+  latency(since: string): unknown {
+    const ack: number[] = [];
+    const reply: number[] = [];
+    let messages = 0;
+    let unanswered = 0;
+    const slowest: { threadId: string; at: string; replySec: number }[] = [];
+    for (const id of this.#threads()) {
+      const all = this.#read(id).filter((e) => e.at >= since).sort((a, b) => a.at.localeCompare(b.at));
+      let open: { at: number; iso: string; acked: boolean } | undefined;
+      const close = () => {
+        if (open !== undefined) unanswered++;
+        open = undefined;
+      };
+      for (const e of all) {
+        const t = Date.parse(e.at);
+        if (e.direction === "in" && USER_MESSAGE_TYPES.has(e.type)) {
+          messages++;
+          if (open === undefined) open = { at: t, iso: e.at, acked: false };
+          continue;
+        }
+        if (e.direction !== "out" || open === undefined) continue;
+        if (!open.acked) {
+          ack.push((t - open.at) / 1000);
+          open.acked = true;
+        }
+        if (e.type === "message") {
+          const sec = (t - open.at) / 1000;
+          reply.push(sec);
+          slowest.push({ threadId: id, at: open.iso, replySec: Math.round(sec) });
+          open = undefined;
+        }
+      }
+      close();
+    }
+    slowest.sort((a, b) => b.replySec - a.replySec);
+    return { userMessages: messages, conversations: reply.length + unanswered, unanswered, ackSec: percentiles(ack), replySec: percentiles(reply), slowest: slowest.slice(0, 5) };
+  }
+}
+
+const USER_MESSAGE_TYPES = new Set(["telegram.message", "webchat.message"]);
+
+function percentiles(xs: number[]): { n: number; p50?: number; p90?: number; max?: number } {
+  if (xs.length === 0) return { n: 0 };
+  const s = [...xs].sort((a, b) => a - b);
+  const at = (q: number) => Math.round(s[Math.min(s.length - 1, Math.floor(q * s.length))]! * 10) / 10;
+  return { n: s.length, p50: at(0.5), p90: at(0.9), max: at(1) };
 }
 
 /** About 600 characters of text, centred on the first occurrence of word. */
