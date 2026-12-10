@@ -287,10 +287,13 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
         const dropped = messages.length - kept.length;
         saveCont(id, cont === undefined || cont.upto - dropped <= 0 ? undefined : { ...cont, upto: cont.upto - dropped });
       }
-      // A reply that did not go out through a send tool is sent to the user as text.
+      // A reply that did not go out through a send tool is sent to the user as text. A run where sending is unavailable
+      // (a forced handoff, idle housekeeping) keeps the text only as its result: the caller reads it, so the turn must not fail.
       if (!answered && text.trim() !== "") {
-        given.startMessage();
-        await given.sendMessage(escapeHtml(text.trim()));
+        try {
+          given.startMessage();
+          await given.sendMessage(escapeHtml(text.trim()));
+        } catch { /* sending is unavailable in this run: the text stays the run's result */ }
       }
       return {
         sessionId: id, text, usage, backend: GEMINI_APP_BACKEND,
