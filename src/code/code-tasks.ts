@@ -302,7 +302,7 @@ export class CodeTasks {
     if ((await this.#git(["status", "--porcelain"], task.dir)) !== "") throw new Error(`${task.id} has uncommitted changes; code_send it to commit them first`);
     const count = await this.#git(["rev-list", "--count", `origin/${task.base}..HEAD`], task.dir);
     if (count === "0") throw new Error(`${task.id} has no commits over origin/${task.base}`);
-    const requestId = ask(`PR 올릴까?${input.draft ? " (draft)" : ""}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}`);
+    const requestId = ask(`PR 올릴까?${input.draft ? " (draft)" : ""}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}\n(push 권한이 없는 레포면 네 계정에 fork를 만들어 거기서 올려)`);
     this.#ships()[requestId] = input;
     this.#saveShips();
     return { requestId };
