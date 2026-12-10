@@ -24,7 +24,7 @@ import { limitResumeAt, RESUME_LEAD, resumeChain } from "../src/observers/limit-
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
 import { continuationDelta, shrinkOld, type Message } from "../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
-import { cadence, renderDeploy, renderLog, renderSchedules, scheduleHeadline, startPanel } from "../src/panel/panel.ts";
+import { cadence, occurrences, renderDeploy, renderLog, renderMonth, renderSchedules, renderWeek, scheduleHeadline, startPanel } from "../src/panel/panel.ts";
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
 import { validateA2ui } from "../src/threads/a2ui.ts";
 import { stopDecision } from "../src/threads/agent-thread.ts";
@@ -2439,6 +2439,14 @@ try {
     ], (id) => (id === "T1" ? "a thread" : undefined), schedNow);
     assert.ok(schedHtml.indexOf("sooner") < schedHtml.indexOf("later") && schedHtml.indexOf("later") < schedHtml.indexOf(">held<"), schedHtml);
     assert.ok(schedHtml.includes("1시간 뒤") && schedHtml.includes("오늘 13:00") && schedHtml.includes("4일 뒤") && schedHtml.includes("일시정지") && schedHtml.includes('class="bad"') && schedHtml.includes("login expired") && schedHtml.includes("a thread"), schedHtml);
+    // Calendars: a weekday cron lands on Mon–Fri of this week; a 4-times-a-day cron folds into one "×4" chip per month cell.
+    const weekRows = [{ id: "w", threadId: "T", text: "환율 체크: 길게", next: null, cron: "40 15 * * 1-5" }, { id: "q", threadId: "T", text: "쿼터", next: null, cron: "0 10,14,18,22 * * *" }, { id: "p", threadId: "T", text: "멈춤", next: null, cron: "0 9 * * *", paused: true as const }];
+    assert.equal(occurrences(weekRows.slice(0, 1), Date.parse("2026-12-07T00:00:00+09:00"), Date.parse("2026-12-14T00:00:00+09:00")).length, 5);
+    const weekHtml = renderWeek(weekRows, schedNow);
+    assert.ok(weekHtml.includes("12/7 – 12/13") && weekHtml.includes("15:00") && weekHtml.includes("환율 체크") && !weekHtml.includes("멈춤"), weekHtml);
+    const monthHtml = renderMonth(weekRows, schedNow);
+    assert.ok(monthHtml.includes("2026년 12월") && monthHtml.includes("10:00 ×4") && monthHtml.includes('class="cal-day today"'), monthHtml);
+    assert.ok(statusHtml.includes('data-act="sched-view"'), statusHtml);
     const settingsHtml = await pageHtml("settings");
     assert.ok(settingsHtml.includes("MCP servers") && settingsHtml.includes("Sources") && settingsHtml.includes("Jira login") && settingsHtml.includes("boom") && settingsHtml.includes('data-act="jira-login"'), settingsHtml);
     const journalHtml = await pageHtml("journal");

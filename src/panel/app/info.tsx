@@ -27,6 +27,7 @@ export function InfoView(props: { page: string }) {
   };
   onSettled(() => {
     delete document.body.dataset.thread;
+    main.dataset.schedView = localStorage.getItem("rhobot.schedView") ?? "list";
     const stop = every(5000, load);
     return () => {
       gone = true;
@@ -72,6 +73,13 @@ export function InfoView(props: { page: string }) {
         : await post("/api/gemini-app/complete", { url: main.querySelector<HTMLInputElement>("[data-gemini-app-redirect]")?.value ?? "" });
       if (!res.ok) toast(await res.text());
       return again();
+    }
+    if (a === "sched-view") {
+      // Pure view switch: CSS shows the matching Schedules view; remembered across visits.
+      const view = button.dataset.view ?? "list";
+      main.dataset.schedView = view;
+      localStorage.setItem("rhobot.schedView", view);
+      return;
     }
     if (a === "drop-all") {
       const items = [...main.querySelectorAll<HTMLElement>("#inbox .item")];

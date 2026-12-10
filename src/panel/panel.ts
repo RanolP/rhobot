@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { Cron } from "croner";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { renderStorybook, type ToolEntry } from "./storybook.ts";
@@ -375,6 +376,102 @@ export function renderSchedules(schedules: readonly ScheduleRow[], titleOf: (thr
   return `<div class="sched">${rows.join("")}</div>`;
 }
 
+const KST_MS = 9 * 3_600_000;
+const DAY_MS = 86_400_000;
+/** KST midnight (epoch ms) of the day holding ms. */
+const kstDay = (ms: number) => Math.floor((ms + KST_MS) / DAY_MS) * DAY_MS - KST_MS;
+/** A KST wall-clock view of ms, read with the getUTC* methods. */
+const kstDate = (ms: number) => new Date(ms + KST_MS);
+const hhmm = (ms: number) => kstDate(ms).toISOString().slice(11, 16);
+/** A stable hue per schedule, so the same schedule keeps its color across the week and month views. */
+const hue = (id: string) => [...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+
+/** Every run of the (unpaused) schedules in [from, to): a cron's runs in Asia/Seoul, a one-shot's due time; soonest first. */
+export function occurrences(schedules: readonly ScheduleRow[], from: number, to: number): { at: number; row: ScheduleRow }[] {
+  const out: { at: number; row: ScheduleRow }[] = [];
+  for (const row of schedules) {
+    if (row.paused) continue;
+    if (row.cron === undefined) {
+      const at = row.next === null ? NaN : Date.parse(row.next);
+      if (at >= from && at < to) out.push({ at, row });
+      continue;
+    }
+    let cron: Cron;
+    try {
+      cron = new Cron(row.cron, { timezone: "Asia/Seoul", paused: true });
+    } catch {
+      continue;
+    }
+    let after = new Date(from - 1);
+    for (let i = 0; i < 500; i++) {
+      const next = cron.nextRun(after);
+      if (next === null || next.getTime() >= to) break;
+      out.push({ at: next.getTime(), row });
+      after = next;
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** One schedule's run(s) on a calendar: its color, the time (×n when it runs several times in the cell) and its headline; runs already past are faded. */
+function calChip(row: ScheduleRow, times: number[], now: number): string {
+  const first = times[0] as number;
+  const label = times.length > 1 ? `${hhmm(first)} ×${times.length}` : hhmm(first);
+  const past = times.every((t) => t < now);
+  return `<span class="cal-ev${past ? " past" : ""}" style="--h:${hue(row.id)}" title="${esc(`${times.map(hhmm).join(", ")} · ${cadence(row.cron)}\n\n${row.text}`)}"><b>${esc(label)}</b> <span>${esc(scheduleHeadline(row.text))}</span></span>`;
+}
+
+/** Groups occurrences by schedule, keeping first-run order, for one calendar cell. */
+function cellChips(occ: readonly { at: number; row: ScheduleRow }[], now: number, max = Infinity): string {
+  const groups = new Map<string, { row: ScheduleRow; times: number[] }>();
+  for (const o of occ) {
+    const g = groups.get(o.row.id) ?? { row: o.row, times: [] };
+    g.times.push(o.at);
+    groups.set(o.row.id, g);
+  }
+  const all = [...groups.values()];
+  const shown = all.slice(0, max).map((g) => calChip(g.row, g.times, now)).join("");
+  return all.length > max ? `${shown}<span class="cal-more">+${all.length - max}</span>` : shown;
+}
+
+/** This week (Mon–Sun, KST) as a calendar: a column per day, a row per hour that has a run, each run a colored chip. */
+export function renderWeek(schedules: readonly ScheduleRow[], now = Date.now()): string {
+  const today = kstDay(now);
+  const start = today - ((kstDate(now).getUTCDay() + 6) % 7) * DAY_MS;
+  const occ = occurrences(schedules, start, start + 7 * DAY_MS);
+  const days = Array.from({ length: 7 }, (_, i) => start + i * DAY_MS);
+  const range = `${kstDate(start).getUTCMonth() + 1}/${kstDate(start).getUTCDate()} – ${kstDate(start + 6 * DAY_MS).getUTCMonth() + 1}/${kstDate(start + 6 * DAY_MS).getUTCDate()}`;
+  const head = `<div class="cal-corner"></div>${days.map((d) => `<div class="cal-dh${d === today ? " today" : ""}">${WEEKDAYS[kstDate(d).getUTCDay()]}<b>${kstDate(d).getUTCDate()}</b></div>`).join("")}`;
+  const hours = [...new Set(occ.map((o) => kstDate(o.at).getUTCHours()))].sort((a, b) => a - b);
+  if (hours.length === 0) return `<div class="cal-range">${range}</div><p class="empty">이번 주에 도는 예약이 없어.</p>`;
+  const rows = hours.map((h) => `<div class="cal-hr">${String(h).padStart(2, "0")}:00</div>${days.map((d) => `<div class="cal-cell${d === today ? " today" : ""}">${cellChips(occ.filter((o) => kstDay(o.at) === d && kstDate(o.at).getUTCHours() === h), now)}</div>`).join("")}`).join("");
+  return `<div class="cal-range">${range}</div><div class="cal-week">${head}${rows}</div>`;
+}
+
+/** This month (KST) as a calendar: whole weeks Mon–Sun, a cell per day with up to three chips (a schedule running several times a day folds into one). */
+export function renderMonth(schedules: readonly ScheduleRow[], now = Date.now()): string {
+  const today = kstDay(now);
+  const n = kstDate(now);
+  const first = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1) - KST_MS;
+  const nextMonth = Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1) - KST_MS;
+  const start = first - ((kstDate(first).getUTCDay() + 6) % 7) * DAY_MS;
+  const weeks = Math.ceil((nextMonth - start) / DAY_MS / 7);
+  const occ = occurrences(schedules, start, start + weeks * 7 * DAY_MS);
+  const head = ["월", "화", "수", "목", "금", "토", "일"].map((d) => `<div class="cal-wd">${d}</div>`).join("");
+  const cells = Array.from({ length: weeks * 7 }, (_, i) => {
+    const d = start + i * DAY_MS;
+    const out = d < first || d >= nextMonth;
+    return `<div class="cal-day${out ? " out" : ""}${d === today ? " today" : ""}"><span class="cal-dn">${kstDate(d).getUTCDate()}</span>${cellChips(occ.filter((o) => kstDay(o.at) === d), now, 3)}</div>`;
+  }).join("");
+  return `<div class="cal-range">${n.getUTCFullYear()}년 ${n.getUTCMonth() + 1}월</div><div class="cal-month">${head}${cells}</div>`;
+}
+
+/** The Schedules card: the list by default, a week or month calendar by the toggle (the choice lives on #content, so it survives repaints). */
+function renderScheduleViews(schedules: readonly ScheduleRow[], titleOf: (threadId: string) => string | undefined, now = Date.now()): string {
+  const tabs = [["list", "목록"], ["week", "주"], ["month", "월"]].map(([v, label]) => `<button data-act="sched-view" data-view="${v}">${label}</button>`).join("");
+  return `<div class="sv-head"><h2>Schedules</h2><div class="sv-tabs">${tabs}</div></div><div class="sv-list">${renderSchedules(schedules, titleOf, now)}</div><div class="sv-week">${renderWeek(schedules, now)}</div><div class="sv-month">${renderMonth(schedules, now)}</div>`;
+}
+
 function renderStatus(s: State): string {
   const threadOptions = s.threads.map((t) => `<option value="${esc(t.id)}">${esc(t.title ?? t.id)} (${esc(t.origin.interface)})</option>`).join("");
   const inbox = s.inbox.length === 0 ? '<p class="empty">Nothing is waiting.</p>' : `<p><button data-act="drop-all">모두 버리기</button></p>` + s.inbox
@@ -383,7 +480,7 @@ function renderStatus(s: State): string {
     .join("");
   return `<section class="panel-card"><h2>Unspecified inbox</h2><div id="inbox">${inbox}</div></section>
 <section class="panel-card"><h2>Deploy</h2>${renderDeploy(s.deploy, s.deployHistory)}</section>
-${s.git ? '<section class="panel-card"><h2>Git</h2><div id="git-slot"></div></section>\n' : ""}<section class="panel-card"><h2>Schedules</h2>${renderSchedules(s.schedules, (id) => [...s.threads, ...s.ended].find((t) => t.id === id)?.title)}</section>`;
+${s.git ? '<section class="panel-card"><h2>Git</h2><div id="git-slot"></div></section>\n' : ""}<section class="panel-card">${renderScheduleViews(s.schedules, (id) => [...s.threads, ...s.ended].find((t) => t.id === id)?.title)}</section>`;
 }
 
 function renderSettings(s: State): string {
@@ -1081,6 +1178,21 @@ body,form{background:var(--bg);color:var(--text)}
 .tile{padding:.1rem 0}.tile-label{font-size:12.5px;color:var(--muted);margin-bottom:.15rem}
 .pill{display:inline-block;font-size:12px;padding:.05rem .5rem;border-radius:999px;background:var(--sunken);border:1px solid var(--border)}
 .sched{display:flex;flex-direction:column}.sched-row{display:flex;align-items:center;gap:.75rem;padding:.6rem .25rem;border-top:1px solid var(--border)}.sched-row:first-child{border-top:0}.sched-main{flex:1;min-width:0}.sched-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-sub{color:var(--muted);font-size:13px;margin-top:.1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-runs{display:flex;gap:3px;flex:none}.sched-runs i{width:8px;height:16px;border-radius:2px;background:var(--border)}.sched-runs i.ok{background:var(--ok)}.sched-runs i.bad{background:var(--danger)}.sched-runs i.manual{opacity:.55}.sched-next{flex:none;min-width:6.5rem;text-align:right;font-variant-numeric:tabular-nums}.sched-next b{display:block;font-weight:600}.sched-next span{color:var(--muted);font-size:12px}.sched-row.soon .sched-next b{color:var(--accent)}.sched-row.paused{opacity:.6}@media (max-width:600px){.sched-runs{display:none}}
+.sv-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.6rem}.sv-head h2{margin:0}
+.sv-tabs{display:inline-flex;gap:2px;padding:2px;background:var(--sunken);border:1px solid var(--border);border-radius:8px}.sv-tabs button{border:0;background:none;box-shadow:none;padding:.2rem .75rem;border-radius:6px;font-size:13px;color:var(--muted);cursor:pointer}.sv-tabs button:hover{color:var(--text)}
+.sv-week,.sv-month,#content[data-sched-view=week] .sv-list,#content[data-sched-view=month] .sv-list{display:none}#content[data-sched-view=week] .sv-week,#content[data-sched-view=month] .sv-month{display:block}
+#content:not([data-sched-view=week]):not([data-sched-view=month]) .sv-tabs [data-view=list],#content[data-sched-view=week] .sv-tabs [data-view=week],#content[data-sched-view=month] .sv-tabs [data-view=month]{background:var(--bg);color:var(--text);box-shadow:0 1px 2px rgb(0 0 0/.15)}
+.cal-range{font-size:13px;color:var(--muted);margin-bottom:.4rem}
+.cal-week,.cal-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:1px solid var(--border);border-radius:10px;overflow:hidden}.cal-week{grid-template-columns:3rem repeat(7,minmax(0,1fr))}
+.cal-week>div,.cal-month>div{min-width:0;padding:.3rem;border-left:1px solid var(--border);border-top:1px solid var(--border)}
+.cal-corner,.cal-dh,.cal-wd{border-top:0!important}.cal-corner,.cal-hr,.cal-month>div:nth-child(7n+1){border-left:0!important}
+.cal-dh{text-align:center;font-size:12px;color:var(--muted)}.cal-dh b{display:block;font-size:16px;font-weight:600;color:var(--text)}.cal-dh.today b{color:var(--accent)}
+.cal-hr{font-size:11px;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+.cal-cell,.cal-day{display:flex;flex-direction:column;gap:2px}.cal-cell.today,.cal-day.today{background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.cal-wd{text-align:center;font-size:12px;color:var(--muted)}.cal-day{min-height:5.5rem}.cal-day.out{background:var(--sunken)}.cal-day.out .cal-dn{opacity:.45}
+.cal-dn{align-self:flex-start;font-size:12px;font-weight:600;min-width:1.5em;line-height:1.5em;text-align:center;border-radius:999px}.cal-day.today .cal-dn{background:var(--accent);color:#fff}
+.cal-ev{display:block;font-size:12px;line-height:1.35;padding:1px 5px;border-radius:4px;background:hsl(var(--h) 70% 50%/.15);border-left:3px solid hsl(var(--h) 65% 50%);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cal-ev b{font-weight:600;font-variant-numeric:tabular-nums}.cal-ev.past{opacity:.45}.cal-more{font-size:11px;color:var(--muted);padding-left:5px}
+@media (max-width:600px){.cal-ev{font-size:10.5px;padding:1px 3px}.cal-month .cal-ev span{display:none}.cal-week{grid-template-columns:2.2rem repeat(7,minmax(0,1fr))}.cal-week>div,.cal-month>div{padding:.15rem}}
 .pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);border-color:transparent;color:var(--ok)}.pill.bad{background:color-mix(in srgb,var(--danger) 14%,transparent);border-color:transparent;color:var(--danger)}.pill.wait{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
 main h2:first-child,.panel-card>h2{margin-top:0}
 #side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
