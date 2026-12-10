@@ -4443,7 +4443,8 @@ try {
     assert.ok(ok.ok && JSON.stringify(ok.value) === '{"r":3,"t":"undefinedundefinedundefined"}' && ok.logs[0] === "hi" && ok.usage.calls === 1, JSON.stringify(ok));
     const loop = await runSandbox("while(true){}", { limits: { cpuMs: 200 } });
     assert.ok(!loop.ok && loop.kind === "cpu", JSON.stringify(loop));
-    const mem = await runSandbox("const a=[]; while(true) a.push(new Array(10000).fill(1));", { limits: { memoryBytes: 8 * 1024 * 1024 } });
+    // Few large allocations reach the cap at once; many small ones made QuickJS GC near the cap and, on a loaded machine, ran into the time limit.
+    const mem = await runSandbox("const a=[]; while(true) a.push(new Uint8Array(1<<20));", { limits: { memoryBytes: 8 * 1024 * 1024, cpuMs: 20_000 } });
     assert.ok(!mem.ok && mem.kind !== "cpu", JSON.stringify(mem));
     const many = await runSandbox("for (let i=0;i<10;i++) await tools.n(i); return 1;", { tools: { n: () => 1 }, limits: { maxCalls: 3 } });
     assert.ok(!many.ok && many.kind === "calls", JSON.stringify(many));

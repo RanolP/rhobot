@@ -19,7 +19,7 @@ import { ClaudeRouter } from "./router/claude.ts";
 import { claudeFront } from "./front/front.ts";
 import { JevRouter } from "./router/jev.ts";
 import { evaluate as evaluateRouting, RecordingRouter, RouteLog, replay, type ChooseRecord } from "./router/recording.ts";
-import { defaultPaths } from "./config/paths.ts";
+import { backupEnv, defaultPaths } from "./config/paths.ts";
 import { loadSettings, readAnnotate, readDrive, readMcpServers, readSources } from "./config/settings.ts";
 import { claudeAnnotatorRun, createAnnotator, summarizeAnnotations } from "./annotator/annotator.ts";
 import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
@@ -658,7 +658,7 @@ const activate = async () => {
   const relayDir = fileURLToPath(new URL("../relay", import.meta.url));
   const stopBackups = startBackups({
     dataDir,
-    dest: async () => backupDestination(process.env, (await keyringStore().get(RELAY_SECRETS.url)) !== undefined),
+    dest: async () => backupDestination(backupEnv(),(await keyringStore().get(RELAY_SECRETS.url)) !== undefined),
     wrangler: (args, timeoutMs) => runWrangler(args, relayDir, timeoutMs),
     log: (message) => console.error(message),
   });

@@ -21,11 +21,10 @@ export const R2_KEEP_DAYS = 14;
 export type BackupDest = { kind: "dir"; path: string } | { kind: "r2"; bucket: string };
 
 /** Where snapshots go: RHOBOT_BACKUP_DIR, else the relay's R2 account when the relay is set up, else nowhere. */
-export const backupDestination = (env: NodeJS.ProcessEnv, relayConfigured: boolean): BackupDest | undefined => {
-  const dir = env["RHOBOT_BACKUP_DIR"];
+export const backupDestination = (env: { dir: string | undefined; bucket: string | undefined }, relayConfigured: boolean): BackupDest | undefined => {
+  const { dir, bucket } = env;
   if (dir !== undefined && dir !== "") return { kind: "dir", path: dir };
   if (!relayConfigured) return undefined;
-  const bucket = env["RHOBOT_BACKUP_BUCKET"];
   return { kind: "r2", bucket: bucket !== undefined && bucket !== "" ? bucket : DEFAULT_BUCKET };
 };
 
