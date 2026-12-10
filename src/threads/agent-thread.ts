@@ -4,7 +4,7 @@ import { defaultPaths } from "../config/paths.ts";
 import { createHash } from "node:crypto";
 import { HUB_SERVER } from "../mcp/hub-server.ts";
 import { serveRunRoutes, type RunRoutes } from "../mcp/run-routes.ts";
-import { createSdkMcpServer, getSessionMessages, query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, tool, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, tool, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tools.ts";
 import { validateA2ui } from "./a2ui.ts";
@@ -749,6 +749,23 @@ function contextWindowOf(modelUsage: Record<string, { contextWindow: number; inp
  * and every assistant tool_use until the next prompt belongs to that event. For the panel's conversation page.
  */
 export async function sessionToolCalls(sessionId: string, cwd: string): Promise<Map<string, ToolCallRecord[]>> {
+  // The panel polls a thread every few seconds; an unchanged transcript (same mtime and size) is not parsed again.
+  const info = await getSessionInfo(sessionId, { dir: cwd }).catch(() => undefined);
+  const stamp = info === undefined ? undefined : `${info.lastModified}:${info.fileSize ?? ""}`;
+  const key = `${cwd}\0${sessionId}`;
+  const hit = toolCallCache.get(key);
+  if (stamp !== undefined && hit?.stamp === stamp) return hit.calls;
+  const calls = await parseSessionToolCalls(sessionId, cwd);
+  if (stamp !== undefined) {
+    toolCallCache.delete(key);
+    toolCallCache.set(key, { stamp, calls });
+    if (toolCallCache.size > 64) toolCallCache.delete(toolCallCache.keys().next().value as string);
+  }
+  return calls;
+}
+const toolCallCache = new Map<string, { stamp: string; calls: Map<string, ToolCallRecord[]> }>();
+
+async function parseSessionToolCalls(sessionId: string, cwd: string): Promise<Map<string, ToolCallRecord[]>> {
   const byEvent = new Map<string, ToolCallRecord[]>();
   const byUseId = new Map<string, ToolCallRecord>();
   let current: ToolCallRecord[] | undefined;
