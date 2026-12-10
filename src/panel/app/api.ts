@@ -54,7 +54,74 @@ export function every(ms: number, load: () => unknown): () => void {
   };
 }
 
-const strip = (p: string) => (p === BASE ? "/" : BASE !== "" && p.startsWith(`${BASE}/`) ? p.slice(BASE.length) : p);
+/**
+ * The live stream (/api/stream): the server pushes the sidebar and the browser tabs when they change, and a stamp of
+ * the thread on screen when its view changes. One connection for the whole app; it follows the route (a thread switch
+ * reconnects for the new thread) and closes while the page is hidden.
+ */
+type Kind = "sidebar" | "tabs" | "thread";
+const listeners: Record<Kind, Set<(data: unknown) => void>> = { sidebar: new Set(), tabs: new Set(), thread: new Set() };
+const latest: Partial<Record<Kind, unknown>> = {};
+let stream: EventSource | null = null;
+let streamFor: string | null | undefined;
+const threadOf = (view: string) => /^\/threads\/([^/]+)$/.exec(view)?.[1] ?? null;
+function syncStream() {
+  const want = document.hidden ? undefined : threadOf(strip(location.pathname));
+  if (want === streamFor && (stream !== null) === (want !== undefined)) return;
+  stream?.close();
+  stream = null;
+  streamFor = want;
+  delete latest.thread;
+  if (want === undefined) return;
+  const es = new EventSource(`/api/stream${want === null ? "" : `?thread=${encodeURIComponent(want)}`}`);
+  for (const kind of Object.keys(listeners) as Kind[]) {
+    es.addEventListener(kind, (m) => {
+      const data = JSON.parse((m as MessageEvent<string>).data) as unknown;
+      latest[kind] = data;
+      if (kind === "tabs") dispatchEvent(new CustomEvent("rhobot:tabs", { detail: data }));
+      for (const f of listeners[kind]) f(data);
+    });
+  }
+  stream = es;
+}
+/** Calls f with each pushed value of kind (and the last one at once, if any), until the returned stop. */
+export function on(kind: Kind, f: (data: unknown) => void): () => void {
+  listeners[kind].add(f);
+  if (latest[kind] !== undefined) f(latest[kind]);
+  return () => void listeners[kind].delete(f);
+}
+
+/**
+ * Runs load now, on every signal subscribe gives it, and on refresh(), until the returned stop.
+ * One load at a time: a signal during a load runs it once more right after.
+ */
+export function live(load: () => unknown, subscribe: (run: () => void) => () => void): () => void {
+  let busy = false;
+  let again = false;
+  const run = async () => {
+    if (busy) return void (again = true);
+    busy = true;
+    try {
+      await load();
+    } finally {
+      busy = false;
+      if (again) {
+        again = false;
+        void run();
+      }
+    }
+  };
+  const go = () => void run();
+  void run();
+  const unsub = subscribe(go);
+  addEventListener("rhobot:refresh", go);
+  return () => {
+    unsub();
+    removeEventListener("rhobot:refresh", go);
+  };
+}
+
+const strip =(p: string) => (p === BASE ? "/" : BASE !== "" && p.startsWith(`${BASE}/`) ? p.slice(BASE.length) : p);
 /** View paths the app draws itself; any other link is left to the browser. */
 export const VIEW = /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news)?$/;
 export const href = (view: string) => (view === "/" ? BASE || "/" : BASE + view);
@@ -67,5 +134,11 @@ export function navigate(view: string) {
   if (view === strip(location.pathname)) return;
   history.pushState(null, "", href(view));
   setRoute(view);
+  syncStream();
 }
-addEventListener("popstate", () => setRoute(strip(location.pathname)));
+addEventListener("popstate", () => {
+  setRoute(strip(location.pathname));
+  syncStream();
+});
+document.addEventListener("visibilitychange", syncStream);
+syncStream();
