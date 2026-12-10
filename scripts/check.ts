@@ -595,7 +595,7 @@ try {
   await writeFile(join(defaultsDir, "routing-prompt.md"), "R0");
   await writeFile(join(defaultsDir, "agent-thread.md"), "A0");
   const first = await loadSettings({ configDir: cfgDir, defaultsDir });
-  assert.deepEqual(first.router, { backend: "claude", baseUrl: "https://api.typesafe.ai", model: "haiku" });
+  assert.deepEqual(first.router, { backend: "claude", baseUrl: "https://api.typesafe.ai", model: "haiku", agentModel: "opus" });
   assert.equal(first.prompts.routing, join(defaultsDir, "routing-prompt.md"));
   assert.equal(first.prompts.agentThread, join(defaultsDir, "agent-thread.md"));
   const settingsFile = join(cfgDir, "settings.json");
@@ -691,7 +691,7 @@ try {
 
   // ad. Regression caught: a legacy settings file (no "backend", jev model name) makes claude request a jev model.
   await writeFile(settingsFile, JSON.stringify({ router: { baseUrl: "https://x", model: "jev-latest" }, prompts: { routing: "prompts/routing-prompt.md", agentThread: "prompts/agent-thread.md" } }));
-  assert.deepEqual((await loadSettings({ configDir: cfgDir, defaultsDir })).router, { backend: "claude", baseUrl: "https://x", model: "haiku" });
+  assert.deepEqual((await loadSettings({ configDir: cfgDir, defaultsDir })).router, { backend: "claude", baseUrl: "https://x", model: "haiku", agentModel: "opus" });
 
   // ae. Regression caught: a stranger's DM becomes an event, is told its id more than once, or an allowed DM is lost.
   const sent: { chat_id: number; text: string }[] = [];
