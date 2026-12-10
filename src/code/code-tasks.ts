@@ -326,9 +326,24 @@ export class CodeTasks {
   }
 
   async #ship(task: CodeTask, input: { title: string; body: string; draft: boolean }): Promise<string> {
-    await this.#git(["push", "-u", "origin", `HEAD:refs/heads/${task.branch}`], task.dir);
+    // A repo the user cannot push to (an outside project) goes through their fork: the PR then comes from <login>:<branch>.
+    let head = task.branch;
+    try {
+      await this.#git(["push", "-u", "origin", `HEAD:refs/heads/${task.branch}`], task.dir);
+    } catch (pushError) {
+      // Only a refused push means "not yours"; a network or other failure surfaces as it was.
+      if (!(pushError instanceof Error) || !/permission|denied|403|not allowed/i.test(pushError.message)) throw pushError;
+      const login = await this.#o.run("gh", ["api", "user", "--jq", ".login"], task.dir);
+      const user = login.output.trim().split("\n").pop() ?? "";
+      if (login.code !== 0 || !/^[A-Za-z0-9-]+$/.test(user)) throw pushError;
+      const fork = await this.#o.run("gh", ["repo", "fork", task.repo, "--clone=false"], task.dir);
+      if (fork.code !== 0) throw new Error(`push to origin failed and gh repo fork failed: ${fork.output.slice(-1000)}`);
+      const name = task.repo.split("/")[1] ?? "";
+      await this.#git(["push", `https://github.com/${user}/${name}.git`, `HEAD:refs/heads/${task.branch}`], task.dir);
+      head = `${user}:${task.branch}`;
+    }
     const body = `${input.body.trim()}\n\n---\n_rhobot code task ${task.id}_`;
-    const r = await this.#o.run("gh", ["pr", "create", "--repo", task.repo, "--head", task.branch, "--base", task.base, "--title", input.title, "--body", body, ...(input.draft ? ["--draft"] : [])], task.dir);
+    const r = await this.#o.run("gh", ["pr", "create", "--repo", task.repo, "--head", head, "--base", task.base, "--title", input.title, "--body", body, ...(input.draft ? ["--draft"] : [])], task.dir);
     if (r.code !== 0) throw new Error(`gh pr create failed (the branch is pushed): ${r.output.slice(-1500)}`);
     const url = /https:\/\/github\.com\/\S+\/pull\/\d+/.exec(r.output)?.[0] ?? r.output.trim().split("\n").pop() ?? "";
     task.pr = url;
