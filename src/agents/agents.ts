@@ -35,6 +35,7 @@ export const BUILTIN_AGENTS: readonly AgentDefinition[] = [
   { id: "luna", model: "gpt-6-luna", description: GENERAL, prompt: "", builtin: true },
   // The Gemini app's native protocol (src/threads/gemini-app-backend.ts): model gemini-app* routes there.
   { id: "gemini-app", model: "gemini-app", description: GENERAL, prompt: "", builtin: true },
+  { id: "gemini-hydrogen", model: "gemini-app-hydrogen", description: GENERAL, prompt: "", builtin: true },
 ];
 
 /**
@@ -47,7 +48,8 @@ export const BUILTIN_MODEL_NOTES: Readonly<Record<string, string>> = {
   haiku: "Claude 계열에서 가장 빠르고 싸지만 판단이 얕다. 맡길 일: 알림 전달, 짧은 요약, 간단한 확인. 피할 일: 여러 단계 작업, 코드 수정, 판단이 필요한 대화",
   "gpt-6.2-sol": "OpenAI(Codex) 계열의 일상 모델. 맡길 일: 일상적인 코딩, 글쓰기, 여러 자료를 다루는 작업. 피할 일: 여러 서비스에 걸친 아주 복잡한 작업(그 일은 Astra급)",
   "gpt-6-luna": "OpenAI(Codex) 계열에서 가장 가볍고 빠르다. 맡길 일: 요약, 추출, 간단한 코드 수정, 대량의 반복 작업. 피할 일: 여러 단계의 긴 작업, 까다로운 판단",
-  "gemini-app": "Gemini 앱의 네이티브 프로토콜(Gemini 4 Neon)로 직접 붙는다. rhobot 도구를 함수로 직접 선언해 바로 쓰고(웹 검색 포함), Google AI 구독이라 Claude 쿼터를 아낀다. 사용자가 Gemini를 지정하면 이걸 고른다. 맡길 일: 사용자가 Gemini를 지정한 대화, 잡담·질문 답·설명·글쓰기·번역·요약·브레인스토밍, 최신 정보 검색, 메모리·예약·agenda·Jira 읽기를 곁들이는 일. 피할 일: rhobot 자신의 코드 수정·배포, 파일·브라우저 조작",
+  "gemini-app": "Gemini 앱의 네이티브 프로토콜(Gemini 4 Neon)로 직접 붙는다. rhobot 도구를 함수로 직접 선언해 바로 쓰고(웹 검색 포함), Google AI 구독이라 Claude 쿼터를 아낀다. Pro급이라 모델 호출 한 번이 Gemini 앱 5시간 한도를 Hydrogen의 수십 배 쓰고, 도구를 여러 번 부르는 일 하나로 한도가 찰 수 있다. 사용자가 Gemini(또는 Neon)를 지정하면 이걸 고른다. 맡길 일: 사용자가 Gemini를 지정한 대화 중 깊은 추론·긴 글쓰기가 필요한 것. 피할 일: 웹 검색·짧은 Q&A·잡담(gemini-app-hydrogen으로), rhobot 자신의 코드 수정·배포, 파일·브라우저 조작",
+  "gemini-app-hydrogen": "Gemini 앱의 네이티브 프로토콜(Gemini 4 Hydrogen)로 붙는 빠른 모델. rhobot 도구를 함수로 직접 쓰고(웹 검색 포함), Neon보다 한도를 수십 배 덜 써서 도구를 여러 번 부르는 일에도 Gemini 앱 한도가 잘 안 찬다. Claude 쿼터도 아낀다. 맡길 일: 최신 정보 웹 검색(가격 비교, 서비스 조사), 짧은 질문 답·설명·번역·요약·잡담, 메모리·예약·agenda·Jira 읽기를 곁들이는 가벼운 일. 피할 일: 까다로운 판단·긴 추론, rhobot 자신의 코드 수정·배포, 파일·브라우저 조작",
 };
 
 /**
