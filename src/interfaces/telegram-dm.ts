@@ -27,7 +27,12 @@ export type TelegramDmOptions = {
   topics?: boolean;
   /** /status: the tracking board (Telegram HTML), answered by the interface itself without a model turn. */
   status?: () => string;
+  /** Reopens an ended thread so a reply to one of its messages goes back to it; false when it cannot (unknown id). */
+  reviveThread?: (threadId: string) => boolean;
 };
+
+/** How many bot message ids keep the thread that sent them (a reply to an older message falls back to the router). */
+const AUTHORS_KEEP = 2000;
 
 /** The feedback buttons under an unsolicited message, in order: the outcome each records and its label. */
 export const FEEDBACK_BUTTONS = [
@@ -355,7 +360,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
    * Persisted: the getUpdates offset, and the open questions this bot asked. inputs maps the message_id of a force_reply question
    * to its requestId (a reply to that message answers it); decisions maps a requestId to its options (callback_data carries an index).
    */
-  type State = { offset: number; inputs: Record<string, string>; decisions: Record<string, string[]>; sent: Record<string, { chatId: number; messageId: number; text: string }>; topics: Record<string, { chatId: number; topicId: number; closedAt?: number }> };
+  type State = { offset: number; inputs: Record<string, string>; decisions: Record<string, string[]>; sent: Record<string, { chatId: number; messageId: number; text: string }>; topics: Record<string, { chatId: number; topicId: number; closedAt?: number }>; authors: Record<string, string> };
   let loaded: State | undefined;
   const load = async (): Promise<State> => {
     if (loaded) return loaded;
@@ -379,6 +384,8 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
       sent: isRecord(s["sent"]) ? (s["sent"] as State["sent"]) : {},
       // topics: the DM topic each rhobot thread lives in (private-chat forum topics, Bot API 9.3+).
       topics: isRecord(s["topics"]) ? (s["topics"] as State["topics"]) : {},
+      // authors: the thread that sent each bot message, so a reply to it goes back to that thread instead of the router's guess.
+      authors: isRecord(s["authors"]) ? (s["authors"] as State["authors"]) : {},
     };
     return loaded;
   };
@@ -545,11 +552,16 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
           // /new [text]: start a fresh thread with the rest of the text, bypassing the router (telegramNewThreadRule).
           const command = text === undefined ? null : NEW_COMMAND.exec(text);
           const body = command !== null && text !== undefined ? text.slice(command[0].length).trim() : (text ?? caption ?? "");
+          // A reply to a bot message outside a bound topic belongs to the thread that sent it: the router once guessed another
+          // thread from the text alone. An ended author is reopened; when it cannot be, the router decides as before.
+          const author = owner === undefined && command === null && reply?.fromBot === true ? state.authors[String(replyTo)] : undefined;
+          const reopened = author !== undefined && options.reviveThread !== undefined ? options.reviveThread(author) : undefined;
+          const replyOwner = reopened === false ? undefined : author;
+          const target = owner ?? replyOwner;
           const submitted = submit("TelegramDM", {
             type: "telegram.message",
-            ...(owner !== undefined && command === null ? { threadId: owner } : {}),
-            payload: {
-              chatId: chat["id"],
+            ...(target !== undefined && command === null ? { threadId: target } : {}),
+            payload: {              chatId: chat["id"],
               userId: from["id"],
               text: body,
               ...(command !== null || (topicId !== undefined && owner === undefined) ? { newThread: true } : {}),
@@ -868,6 +880,19 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
               if (isRecord(sent) && typeof sent["message_id"] === "number") state.sent[requestId] = { chatId, messageId: sent["message_id"], text: part };
             } else if (isRecord(sent) && typeof sent["message_id"] === "number") state.inputs[String(sent["message_id"])] = requestId;
             await save();
+          }
+        }
+        // The message is already out: failing to remember its author is logged, not thrown, so a retry does not send it twice.
+        if (event.threadId !== undefined && messageIds.length > 0) {
+          const threadId = event.threadId;
+          try {
+            const state = await load();
+            for (const id of messageIds) state.authors[String(id)] = threadId;
+            const ids = Object.keys(state.authors);
+            for (const id of ids.slice(0, Math.max(0, ids.length - AUTHORS_KEEP))) delete state.authors[id];
+            await save();
+          } catch (error) {
+            options.log(`telegram: remembering the author of ${messageIds.join(",")} failed: ${error instanceof Error ? error.message : String(error)}`);
           }
         }
         return stamp(messageIds.length === 0 ? undefined : { messageIds });

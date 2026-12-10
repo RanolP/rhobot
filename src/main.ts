@@ -155,6 +155,7 @@ const telegram = settings.telegram.enabled
         recordFeedback(id, outcome);
       },
       status: () => statusText?.() ?? "아직 시작 중이야.",
+      reviveThread: (threadId) => live.orchestrator?.reviveThread(threadId) ?? false,
     })
   : undefined;
 const jiraAuth = new JiraAuth({ store: keyringStore() });
