@@ -277,6 +277,34 @@ try {
   await afterK.stop();
   assert.equal(workerSeen.slice(seenBeforeK).length, 2, "redelivered once, not on every restart");
 
+  // k2. Regression caught: a thread's history scans every week file for its bodies (the panel stalled for seconds per render)
+  // instead of reading each at the locator its thread record carries, or a record without a locator (older history) loses its body.
+  const dirLoc = join(tmp, "durable-locator");
+  let locClock = Date.UTC(2026, 0, 5); // 2026-W02
+  const locOrch = mk(dirLoc, { handler: idleHandler, now: () => locClock });
+  locOrch.start();
+  const locOpening = locOrch.submit("TelegramDM", { type: "thread-start" });
+  await locOrch.idle();
+  const [locThread] = locOrch.threads.list();
+  assert.ok(locThread);
+  locClock += 7 * 86_400_000;
+  locOrch.submit("check", { type: "mystery" }); // rotates: the opening event, done, now lives only in the archived W02 file
+  await locOrch.idle();
+  await locOrch.stop();
+  const threadFile = join(dirLoc, "threads", `${locThread.id}.jsonl`);
+  const refRecord = (await readFile(threadFile, "utf8")).trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.kind === "event");
+  assert.equal(refRecord?.at?.week, "2026-W02");
+  // A later line with the same id is what a scan would pick (last occurrence wins); the locator still names the original line.
+  const archivedW02 = join(dirLoc, "archive", "events", "2026-W02.jsonl");
+  await writeFile(archivedW02, (await readFile(archivedW02, "utf8")) + JSON.stringify({ kind: "event", event: { ...locOpening, payload: "scanned" } }) + "\n");
+  assert.deepEqual(locOrch.threadLog(locThread.id)?.log.map((l) => [l.direction, l.event]), [["in", JSON.parse(JSON.stringify(locOpening))]], "read by locator, not by scan");
+  const withRef = async (rewrite: (r: Record<string, unknown>) => Record<string, unknown>) =>
+    writeFile(threadFile, (await readFile(threadFile, "utf8")).trim().split("\n").map((l) => JSON.parse(l)).map((r) => (r.kind === "event" ? rewrite(r) : r)).map((r) => JSON.stringify(r) + "\n").join(""));
+  await withRef(({ at: _at, ...rest }) => rest);
+  assert.deepEqual(locOrch.threadLog(locThread.id)?.log.map((l) => l.event.payload), ["scanned"], "a record without a locator resolves by scan");
+  await withRef((r) => ({ ...r, at: { ...refRecord.at, offset: refRecord.at.offset + 1 } }));
+  assert.deepEqual(locOrch.threadLog(locThread.id)?.log.map((l) => l.event.payload), ["scanned"], "a locator whose bytes moved falls back to the scan");
+
   // l. Regression caught: dedup state or done ids accumulate in memory (the old ever-growing id set) or dedup breaks without it.
   const dirE = join(tmp, "durable-e");
   const many = mk(dirE);
@@ -4443,7 +4471,8 @@ try {
     assert.ok(ok.ok && JSON.stringify(ok.value) === '{"r":3,"t":"undefinedundefinedundefined"}' && ok.logs[0] === "hi" && ok.usage.calls === 1, JSON.stringify(ok));
     const loop = await runSandbox("while(true){}", { limits: { cpuMs: 200 } });
     assert.ok(!loop.ok && loop.kind === "cpu", JSON.stringify(loop));
-    const mem = await runSandbox("const a=[]; while(true) a.push(new Array(1000000).fill(1));", { limits: { memoryBytes: 8 * 1024 * 1024 } }); // big chunks: hits the heap cap at once even on a loaded machine
+    // Few large allocations reach the cap at once; many small ones made QuickJS GC near the cap and, on a loaded machine, ran into the time limit.
+    const mem = await runSandbox("const a=[]; while(true) a.push(new Uint8Array(1<<20));", { limits: { memoryBytes: 8 * 1024 * 1024, cpuMs: 20_000 } });
     assert.ok(!mem.ok && mem.kind !== "cpu", JSON.stringify(mem));
     const many = await runSandbox("for (let i=0;i<10;i++) await tools.n(i); return 1;", { tools: { n: () => 1 }, limits: { maxCalls: 3 } });
     assert.ok(!many.ok && many.kind === "calls", JSON.stringify(many));

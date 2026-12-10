@@ -45,7 +45,7 @@ export async function relayAutoDeploy(options: RelayAutoDeployOptions): Promise<
 }
 
 /** The npx next to this node, run by this node, so a supervisor's thin PATH needs neither; output is kept for the error. */
-function runWrangler(args: string[], cwd: string): Promise<string> {
+export function runWrangler(args: string[], cwd: string, timeoutMs = 5 * 60_000): Promise<string> {
   return new Promise((resolve, reject) => {
     const npx = join(dirname(process.execPath), "npx");
     const child = existsSync(npx)
@@ -54,7 +54,7 @@ function runWrangler(args: string[], cwd: string): Promise<string> {
     let out = "";
     child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
     child.stderr.on("data", (chunk: Buffer) => (out += chunk.toString()));
-    const timer = setTimeout(() => child.kill(), 5 * 60_000);
+    const timer = setTimeout(() => child.kill(), timeoutMs);
     child.on("error", (error) => { clearTimeout(timer); reject(error); });
     child.on("close", (code) => {
       clearTimeout(timer);

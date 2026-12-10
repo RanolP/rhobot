@@ -31,7 +31,12 @@ export function defaultPaths(): AppPaths {
 }
 
 /** How the supervisor launcher tells its core child what it is: internal wiring between two supervisor processes, not a setting. */
-export type SupervisorCoreEnv = { core: boolean; repo: string | undefined; coreSha: string | undefined };
+/** Backup target overrides: RHOBOT_BACKUP_DIR (a directory instead of R2) and RHOBOT_BACKUP_BUCKET (another R2 bucket). */
+export function backupEnv(): { dir: string | undefined; bucket: string | undefined } {
+  return { dir: process.env["RHOBOT_BACKUP_DIR"], bucket: process.env["RHOBOT_BACKUP_BUCKET"] };
+}
+
+export type SupervisorCoreEnv ={ core: boolean; repo: string | undefined; coreSha: string | undefined };
 
 export function supervisorCoreEnv(): SupervisorCoreEnv {
   return { core: process.env["RHOBOT_SUPERVISOR_CORE"] === "1", repo: process.env["RHOBOT_REPO"], coreSha: process.env["RHOBOT_CORE_SHA"] };
