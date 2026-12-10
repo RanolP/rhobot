@@ -587,6 +587,21 @@ export class Drive {
     };
   }
 
+  /**
+   * One open agenda item drawn at random for the tick to triage (DEFER | WORK_NOW | DROP). The digest is sorted by priority,
+   * so low-priority items were never looked at again and sat open for days; a random draw gives every item a turn. Items
+   * judged in the last day are drawn only when nothing else is open. Kept out of status() so digestKey stays stable.
+   */
+  triagePick(random: () => number = Math.random): { id: string; what: string; why: string; ageHours: number; deferrals?: number; lastVerdict?: string } | undefined {
+    const now = this.#now();
+    const open = this.agendaOpen();
+    const fresh = open.filter((i) => i.lastVerdict === undefined || now - i.lastVerdict.at > 86_400_000);
+    const pool = fresh.length > 0 ? fresh : open;
+    const item = pool[Math.floor(random() * pool.length)];
+    if (item === undefined) return undefined;
+    return { id: item.id, what: item.what, why: item.why, ageHours: Math.round((now - item.createdAt) / 3_600_000), ...(item.deferrals === undefined ? {} : { deferrals: item.deferrals }), ...(item.lastVerdict === undefined ? {} : { lastVerdict: `${item.lastVerdict.verdict} @${kst(item.lastVerdict.at)}` }) };
+  }
+
   /** Initiatives that reached the user (ask, suggest, execute) in the last REPORTED_DAYS days, newest first, one line each. */
   reported(now = this.#now()): string[] {
     const since = now - REPORTED_DAYS * 86_400_000;

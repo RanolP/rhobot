@@ -251,7 +251,8 @@ const activate = async () => {
         ...(orchestrator.threads.has(item.threadId) ? { threadId: item.threadId } : {}),
       }),
     // The drive procedures (drive-events, dreaming) ride on the event instead of sitting in every session's system prompt.
-    tick: (digest) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_TICK, payload: { ...digest, ...driveSkills() } }),
+    // triage: one open agenda item drawn at random, judged DEFER | WORK_NOW | DROP by the tick (drive-events skill).
+    tick: (digest) => { const triage = drive.triagePick(); orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_TICK, payload: { ...digest, ...(triage === undefined ? {} : { triage }), ...driveSkills() } }); },
     prepare: (digest) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_PREPARE, payload: { ...digest, ...driveSkills("dreaming") } }),
     boundary: (input) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_BOUNDARY, payload: { ...input, ...driveSkills() } }),
     mayTick: () => (budget.percent("five_hour") ?? 0) < 75,
