@@ -43,19 +43,39 @@ export class OkfMemory {
     return out;
   }
 
-  /** Concepts whose text (frontmatter or body) contains every word of the query, case-insensitively. */
+  /**
+   * Concepts ranked by how well they match the query words (case-insensitive substrings). Concepts holding every word
+   * come first, as before; concepts holding only some follow instead of vanishing, so one stray or misspelt word no longer
+   * turns a search into nothing. Within a coverage level, a word counts more when it is rare across the bundle (idf) and
+   * when it sits in the path or frontmatter (title, description, tags) rather than only the body (after Hindsight's
+   * keyword channel, arXiv 2512.12818: rank, not a fixed first-N in file order).
+   */
   search(query: string, limit = 20): MemoryHit[] {
-    const words = query.toLowerCase().split(/\s+/).filter((w) => w !== "");
+    const words = [...new Set(query.toLowerCase().split(/\s+/).filter((w) => w !== ""))];
     if (words.length === 0) throw new Error("memory_search needs a query");
-    const hits: MemoryHit[] = [];
+    const docs: { path: string; text: string; head: string; body: string }[] = [];
     for (const path of this.#all()) {
       const text = readFileSync(join(this.#root, path), "utf8");
       const lower = text.toLowerCase();
-      if (!words.every((w) => lower.includes(w))) continue;
-      hits.push({ path, ...frontmatter(text) });
-      if (hits.length >= limit) break;
+      const end = lower.startsWith("---") ? lower.indexOf("\n---", 3) : -1;
+      docs.push({ path, text, head: path.toLowerCase() + "\n" + (end === -1 ? "" : lower.slice(0, end)), body: end === -1 ? lower : lower.slice(end + 4) });
     }
-    return hits;
+    const df = words.map((w) => docs.filter((d) => d.head.includes(w) || d.body.includes(w)).length);
+    const scored: { doc: (typeof docs)[number]; covered: number; score: number }[] = [];
+    for (const doc of docs) {
+      let covered = 0;
+      let score = 0;
+      words.forEach((w, i) => {
+        const inHead = doc.head.includes(w);
+        const inBody = occurrences(doc.body, w);
+        if (!inHead && inBody === 0) return;
+        covered++;
+        score += Math.log(1 + docs.length / (df[i] ?? 1)) * ((inHead ? 2 : 0) + Math.log1p(inBody));
+      });
+      if (covered > 0) scored.push({ doc, covered, score });
+    }
+    scored.sort((a, b) => b.covered - a.covered || b.score - a.score || a.doc.path.localeCompare(b.doc.path));
+    return scored.slice(0, limit).map(({ doc }) => ({ path: doc.path, ...frontmatter(doc.text) }));
   }
 
   /** The full text of one concept file (frontmatter and body), as stored. */
@@ -460,6 +480,13 @@ function fields(text: string): Record<string, unknown> {
 function body(text: string): string {
   const match = /^---\n[\s\S]*?\n---\n?/.exec(text);
   return (match ? text.slice(match[0].length) : text).trim();
+}
+
+/** How many times word occurs in text (non-overlapping), capped so one long note cannot drown the ranking. */
+function occurrences(text: string, word: string): number {
+  let n = 0;
+  for (let at = text.indexOf(word); at !== -1 && n < 50; at = text.indexOf(word, at + word.length)) n++;
+  return n;
 }
 
 /** The frontmatter fields memory_search reports. Values are JSON strings (JSON is valid YAML), so a plain parse suffices. */

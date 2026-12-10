@@ -4375,6 +4375,12 @@ try {
     assert.equal(mem.blocks().find((b) => b.label === "projects")?.limit, 5000);
     assert.throws(() => mem.write("blocks/human.md", { type: "note" }, "x"), /memory block/);
     assert.ok(mem.search("아주 짧게").some((h) => h.path === "blocks/human.md"));
+    mem.write("rank/a.md", { type: "note", title: "zebra stripes" }, "zebra zebra quokka");
+    mem.write("rank/b.md", { type: "note" }, "mentions zebra once");
+    const ranked = mem.search("zebra quokka").map((h) => h.path);
+    assert.equal(ranked[0], "rank/a.md", "all-words match ranks first");
+    assert.ok(ranked.includes("rank/b.md"), "partial matches follow instead of vanishing");
+    assert.equal(mem.search("zebra nosuchword")[0]?.path, "rank/a.md", "a stray word does not empty the search; title hits rank higher");
     const prompt = withBlocks("BASE", mem);
     assert.ok(prompt.startsWith("BASE\n\n# Memory blocks"));
     assert.ok(prompt.includes("<human>") && prompt.includes("반말, 아주 짧게") && prompt.includes("<projects>"));

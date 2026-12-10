@@ -875,7 +875,7 @@ const activate = async () => {
           },
           // A new chat opens its WebChat thread here, so the first message cannot be routed into some other thread.
           // Its agent is the router's pick for the first message.
-          chatSend: async (to, text) => {
+          chatSend: async (to, text, agent) => {
             const chatId = webChat.newAddress();
             // Repos mentioned as @owner/repo ride along in the payload, so the thread knows which repositories are meant.
             const mentions = repoMentions(text);
@@ -884,6 +884,8 @@ const activate = async () => {
             // Writing into an ended thread reopens it: the same thread and session pick up where they left off.
             const reopened = "threadId" in to && !orchestrator.threads.has(to.threadId) && orchestrator.reviveThread(to.threadId);
             const threadId = "threadId" in to && orchestrator.threads.has(to.threadId) ? to.threadId : (await orchestrator.openThread({ interface: WEB_CHAT, address: chatId }, opening)).id;
+            // Reopened on another agent: the next event hands the old session off (compacted) and goes on in a new one on that agent.
+            if (reopened && agent !== undefined && agent !== orchestrator.threads.agent(threadId) && agents.list().some((a) => a.id === agent)) orchestrator.threads.setAgent(threadId, agent);
             const origin = orchestrator.threads.origin(threadId);
             submit(WEB_CHAT, { type: "webchat.message", threadId, payload: { chatId: origin?.interface === WEB_CHAT ? origin.address : chatId, text, ...extra, ...(reopened ? { reopened: true } : {}) } });
             return threadId;

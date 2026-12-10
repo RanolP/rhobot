@@ -4,7 +4,8 @@ import { type Composer, enhanceComposer } from "./composer.ts";
 
 type Req = { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] };
 type Limit = { type: string; percent: number; resetsAt?: string; status?: string; at?: string };
-type ComposerInfo = { agent?: string; model?: string; limits: Limit[] };
+/** agents: set on an ended thread, the agents it may reopen on (its own resumes the session, another continues from a compacted handoff). */
+type ComposerInfo = { agent?: string; model?: string; limits: Limit[]; agents?: { id: string; model: string }[] };
 type View = { id: string; title: string; open: boolean; header: string; log: string; requests: Req[]; kind?: "dispatch"; composer?: ComposerInfo };
 
 const LIMIT_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d", seven_day_opus: "7d opus", seven_day_sonnet: "7d sonnet" };
@@ -36,12 +37,28 @@ function Ring(props: { percent: number }) {
 }
 
 /** Under the composer: the provider's logo, the full name of the model the next turn runs on, and a ring per rate-limit window (reset time on hover). */
-function ComposerFoot(props: { info?: ComposerInfo }) {
+function ComposerFoot(props: { info?: ComposerInfo; pick?: string; onPick?: (agent: string) => void }) {
   const limits = () => [...(props.info?.limits ?? [])].sort((a, b) => limitOrder(a.type) - limitOrder(b.type));
+  const choices = () => props.info?.agents;
+  const picked = () => props.pick ?? props.info?.agent ?? "";
   return (
-    <Show when={props.info?.model !== undefined || limits().length > 0}>
+    <Show when={props.info?.model !== undefined || limits().length > 0 || choices() !== undefined}>
       <div class="composer-foot">
-        <Show when={props.info?.model}>
+        <Show when={choices()}>
+          {(list) => (
+            <select
+              class="model"
+              title={picked() === props.info?.agent ? "같은 모델: 끝난 세션 그대로 다시 열기" : "다른 모델: 지금까지를 압축해 새 세션으로 이어 가기"}
+              value={picked()}
+              onChange={(e) => props.onPick?.(e.currentTarget.value)}
+            >
+              <For each={list()} keyed={(a: { id: string; model: string }) => a.id}>
+                {(a) => <option value={a().id}>{`${modelName(a().model)} · ${a().id}${a().id === props.info?.agent ? " (이어서)" : " (압축 후 전환)"}`}</option>}
+              </For>
+            </select>
+          )}
+        </Show>
+        <Show when={choices() === undefined && props.info?.model}>
           {(m) => (
             <span class="model" title={[m(), props.info?.agent ? `agent ${props.info.agent}` : ""].filter((s) => s !== "").join(" · ")}>
               <Show when={providerOf(m())}>{(p) => <img class="provider" src={`https://models.dev/logos/${p()}.svg`} alt={p()} width="14" height="14" />}</Show>
@@ -105,6 +122,8 @@ export function ThreadView(props: { id?: string }) {
   const [readOnly, setReadOnly] = createSignal(false);
   const [images, setImages] = createSignal<string[]>([]);
   const [info, setInfo] = createSignal<ComposerInfo | undefined>((props.id ? views.get(props.id) : undefined)?.composer);
+  // The agent an ended thread reopens on, when the user picked one other than its own.
+  const [pick, setPick] = createSignal<string | undefined>(undefined);
   let logEl!: HTMLDivElement;
   let box!: HTMLTextAreaElement;
   let composer: Composer | undefined;
@@ -233,6 +252,8 @@ export function ThreadView(props: { id?: string }) {
     drafts.set(from, "");
     box.focus();
     if (!from) logEl.querySelectorAll(":scope > p").forEach((p) => p.remove());
+    const agent = from && info()?.agents !== undefined && pick() !== undefined && pick() !== info()?.agent ? pick() : undefined;
+    setPick(undefined);
     const o: Out = { text, thread: from, seen: sentCount(text), state: "sending", el: bubble(text, pics) };
     outbox.push(o);
     logEl.append(o.el);
@@ -247,7 +268,7 @@ export function ThreadView(props: { id?: string }) {
       };
       let res: Response;
       try {
-        res = await post("/api/chat/send", from ? { threadId: from, text, images: pics } : { newThread: true, text, images: pics });
+        res = await post("/api/chat/send", from ? { threadId: from, text, images: pics, ...(agent === undefined ? {} : { agent }) } : { newThread: true, text, images: pics });
       } catch (err) {
         return fail(String(err));
       }
@@ -315,7 +336,7 @@ export function ThreadView(props: { id?: string }) {
           />
           {/* Like T3 Code's composer: the model and usage sit inside the box, on the bottom row left of the send button. */}
           <div class="bar">
-            <ComposerFoot info={info()} />
+            <ComposerFoot info={info()} pick={pick()} onPick={(a) => setPick(a)} />
             <button class="send" aria-label="Send" title="Send">↑</button>
           </div>
         </div>
