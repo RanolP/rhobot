@@ -533,12 +533,17 @@ const activate = async () => {
             return;
           }
           const rounds = [...carried, { findings: verdict.findings, sha }];
-          if (round >= REVIEW_MAX_ROUNDS || !orchestrator.threads.has(threadId)) {
+          // A safe verdict with no findings that only falls short on confidence gives the agent nothing to fix or rebut:
+          // sent to the agent it left the approval stuck at "AI 리뷰 중…", so it goes to the user at once.
+          const nothingToAnswer = verdict.safe && verdict.findings.length === 0;
+          if (nothingToAnswer || round >= REVIEW_MAX_ROUNDS || !orchestrator.threads.has(threadId)) {
             logRound("to-user");
             reviewRounds.delete(threadId);
             const dispute = round > 1 ? `rhobot과 ${round}라운드 핑퐁했는데 합의 못 했어. ` : "";
             requests.release(approvalRequest);
-            void telegram?.release(approvalRequest, `⚠️ ${dispute}AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}\n${verdict.findings.map((f) => `• ${f}`).join("\n")}`);
+            void telegram?.release(approvalRequest, nothingToAnswer
+              ? `⚠️ AI 리뷰는 지적 없이 safe인데 확신이 ${verdict.confidence}/10이라 직접 승인해 줘: ${verdict.summary}`
+              : `⚠️ ${dispute}AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}\n${verdict.findings.map((f) => `• ${f}`).join("\n")}`);
             toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: true, ...verdict });
             return;
           }
