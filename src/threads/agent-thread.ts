@@ -982,14 +982,19 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
   const forcedHandoff = async (threadId: string, sessionId: string, from: AgentSnapshot, to: AgentSnapshot, old: ResolvedAgent | undefined): Promise<string> => {
     let document: string | undefined;
     const changed = [from.id !== to.id ? `agent ${from.id} → ${to.id}` : "", from.model !== to.model ? `model ${from.model} → ${to.model}` : "", from.prompt !== to.prompt ? "system prompt" : "", JSON.stringify(from.tools ?? null) !== JSON.stringify(to.tools ?? null) ? `tools ${from.tools?.join(",") ?? "all"} → ${to.tools?.join(",") ?? "all"}` : ""].filter((s) => s !== "").join(", ");
+    // The old model may be the reason for the change (its usage limit): then no document, and the new session reads the archive.
+    const fallback = `[agent change] The previous session (${sessionId}, ${changed}) could not write a handoff. Read this thread's conversation with recall (latest entries first) and continue from where it stopped.`;
     const run = await backend.run({
       threadId,
       sessionId,
       ...(old === undefined ? {} : { agent: old }),
       prompt: `[agent change] This thread's agent settings changed (${changed}), so this session ends here and a new session continues the thread. Call the handoff tool now, once, with a document the new session can start from: the conversation so far, what was agreed with the user, work in progress, open request and schedule ids, and the next steps. Call no other tool and do not message the user.`,
       tools: { handoff: (d) => { document = d; }, exit: () => {}, startMessage: () => {}, sendMessage: unavailable, sendFile: unavailable, react: unavailable, sendSticker: unavailable, schedule: unavailable, listSchedules: unavailable, cancelSchedule: unavailable, listThreads: unavailable, requestInput: unavailable, requestDecision: unavailable, showUi: unavailable },
+    }).catch((error: unknown) => {
+      console.error(`thread ${threadId}: handoff on agent change failed (${error instanceof Error ? error.message.split("\n")[0] : String(error)}); continuing from the archive`);
+      return undefined;
     });
-    return document ?? run.text;
+    return document ?? (run?.text.trim() ? run.text : fallback);
   };
   return {
     name: "AgentThread",

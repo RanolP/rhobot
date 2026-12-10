@@ -112,6 +112,13 @@ const describeEvent = (event: Event): string => {
   return typeof text === "string" && text.trim() !== "" ? `${event.type}: ${clip(text, 200)}` : event.type;
 };
 
+/** Which usage quota an agent's model draws on (as routedBackend splits them): the Gemini app, OpenAI (Codex) or Claude's plan. */
+export function quotaPool(model: string): "gemini-app" | "openai" | "claude" {
+  if (/^gemini-app\b/i.test(model)) return "gemini-app";
+  if (/^(gpt|codex|o\d)/i.test(model)) return "openai";
+  return "claude";
+}
+
 /** The pseudo-event the router sees when it picks a new thread's agent; payload.event is the event that opens the thread. */
 export const AGENT_CHOOSE = "agent.choose";
 
@@ -165,6 +172,8 @@ export class Orchestrator {
   readonly #activity = new Map<string, Activity>();
   /** Per thread with a turn running: how to interrupt it (the main session's stop). */
   readonly #interrupts = new Map<string, () => void>();
+  /** Quota pools (quotaPool) a turn found exhausted, with when they lift: agents on them are not picked until then. */
+  readonly #limitedPools = new Map<string, number>();
   #stopped = false;
   #draining = false;
   #dispatching: Promise<boolean> | undefined;
@@ -346,12 +355,47 @@ export class Orchestrator {
     return agent;
   }
 
+  /** Whether an agent's quota pool is known exhausted right now. */
+  #limited(model: string, now = Date.now()): boolean {
+    const until = this.#limitedPools.get(quotaPool(model));
+    return until !== undefined && until > now;
+  }
+
+  /** The agents whose quota is not known exhausted; all of them when every pool is. */
+  #available() {
+    const list = this.#agents?.list() ?? [];
+    const free = list.filter((a) => !this.#limited(a.model));
+    return free.length > 0 ? free : list;
+  }
+
+  /**
+   * A thread's turn hit its model's usage limit: that quota pool is marked exhausted until `until`, and the thread moves to
+   * an agent on another pool (the default when free). Returns the new agent, or undefined when no other pool is free.
+   */
+  agentLimited(threadId: string, until: number): string | undefined {
+    const agents = this.#agents;
+    const current = this.threads.agent(threadId);
+    if (!agents || current === undefined) return undefined;
+    const list = agents.list();
+    const model = list.find((a) => a.id === current)?.model;
+    if (model === undefined) return undefined;
+    this.#limitedPools.set(quotaPool(model), until);
+    const free = list.filter((a) => !this.#limited(a.model));
+    const next = free.find((a) => a.id === agents.default) ?? free[0];
+    if (next === undefined) return undefined;
+    this.threads.setAgent(threadId, next.id, true);
+    this.#log(`thread ${threadId}: ${current} hit its usage limit; moved to ${next.id}`);
+    return next.id;
+  }
+
   /** The router picks among the agent definitions (agent.choose); one definition, an unknown answer or a failure gives fallback. */
   async #chooseAgent(stateId: string, payload: Record<string, unknown>, fallback: string): Promise<string> {
     const agents = this.#agents;
     if (!agents) return fallback;
-    const list = agents.list();
-    if (list.length < 2) return fallback;
+    // An agent whose quota is exhausted cannot answer at all, so it is not offered; a fallback on one gives way to a free agent.
+    const list = this.#available();
+    if (!list.some((a) => a.id === fallback)) fallback = (list.find((a) => a.id === agents.default) ?? list[0])?.id ?? fallback;
+    if (list.length < 2) return list[0]?.id ?? fallback;
     // Each criterion: the definition's own description, then what its model is good at.
     const criteria = Object.fromEntries(
       list.map((a) => {

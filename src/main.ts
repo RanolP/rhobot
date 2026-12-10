@@ -453,6 +453,14 @@ const activate = async () => {
         if (!userMessage) return;
         return `이번 답이 모델 오류로 끊겼어${reason === "" ? "" : ` (${reason})`}. 다시 보내 주면 이어서 할게.`;
       }
+      // Another model's quota is free: the thread moves there and the turn resumes now instead of waiting for the reset.
+      const moved = orchestrator.agentLimited(threadId, at);
+      if (moved !== undefined && attempt < MAX_RESUMES) {
+        const { id } = scheduler.add(threadId, { at: kst(Date.now() + 5_000), text: `${RESUME_LEAD}(재시도 ${attempt + 1}/${MAX_RESUMES}). 모델이 한도라 에이전트를 ${moved}로 바꿨다. 끊긴 요청: ${original.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
+        console.error(`turn of ${threadId} hit the usage limit; moved to ${moved}, resume scheduled now (${id})`);
+        if (!userMessage) return;
+        return "이 스레드 모델이 사용 한도에 걸려서 다른 모델로 바꿔 바로 이어갈게.";
+      }
       if (attempt >= MAX_RESUMES) {
         console.error(`turn of ${threadId} hit the usage limit again after ${attempt} resumes; giving up`);
         return `사용 한도가 ${attempt}번 다시 깨워도 안 풀려서 재시도를 멈췄어. 다시 말 걸면 이어서 할게.`;
