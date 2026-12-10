@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { every, getJson, href, navigate, post, refresh, route } from "./api.ts";
+import { getJson, href, navigate, on, post, refresh, route } from "./api.ts";
 
 type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
 type Row = { node: Node; depth: number };
@@ -10,12 +10,19 @@ type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: s
 export function Sidebar() {
   const [data, setData] = createSignal<Side>({ live: [], ended: [], waiting: {}, busy: [] });
   const [archived, setArchived] = createSignal<Set<string>>(new Set());
-  onSettled(() =>
-    every(2000, async () => {
+  // The server pushes the list when it changes; refresh() (after an archive) reads it at once.
+  onSettled(() => {
+    const stopPush = on("sidebar", (d) => setData(d as Side));
+    const read = async () => {
       const d = await getJson<Side>("/api/sidebar");
       if (d) setData(d);
-    }),
-  );
+    };
+    addEventListener("rhobot:refresh", read);
+    return () => {
+      stopPush();
+      removeEventListener("rhobot:refresh", read);
+    };
+  });
   const current = createMemo(() => /^\/threads\/(.+)$/.exec(route())?.[1]);
   // Optimistic archive: the row leaves the live list on click; a failure puts it back.
   const archive = async (id: string, _name: string) => {

@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { every, getJson, navigate, post, refresh, route } from "./api.ts";
+import { getJson, live, navigate, on, post, refresh, route } from "./api.ts";
 import { type Composer, enhanceComposer } from "./composer.ts";
 
 type Req = { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] };
@@ -194,7 +194,11 @@ export function ThreadView(props: { id?: string }) {
     composer = enhanceComposer(box);
     setImages(trays.get(id()) ?? []);
     box.focus();
-    const stop = every(2000, load);
+    // The view is read when the server's stamp for this thread moves (and once now).
+    const mine = id();
+    const stop = live(load, (run) => on("thread", (d) => {
+      if ((d as { id?: string }).id === mine) run();
+    }));
     return () => {
       gone = true;
       stop();
