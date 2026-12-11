@@ -670,6 +670,9 @@ export const CODE_NETWORK = ["github.com", "*.github.com", "*.githubusercontent.
 /** Shell commands that publish (git push, gh pr/repo create or fork, gh pr merge, gh release): denied to the code agent. */
 export const PUBLISH_COMMAND = /\bgit\b[^\n;&|]*\bpush\b|\bgh\s+(?:pr\s+(?:create|merge)|repo\s+(?:create|fork)|release\s+create)\b|\bgh\s+api\b[^\n;&|]*-X\s*(?:POST|PUT|PATCH|DELETE)/i;
 
+/** Shell commands that pull a secret out of the login keychain or a credential helper. The Seatbelt profile allows com.apple.SecurityServer, so file denies do not stop these; this is a speed bump against the obvious routes, not a boundary. */
+export const CREDENTIAL_COMMAND = /\bsecurity\s+(?:find-(?:generic|internet)-password|dump-keychain|export)\b|\bgh\s+auth\s+(?:token|status\s+[^\n;&|]*--show-token)\b|\bgit\b[^\n;&|]*\bcredential(?:-osxkeychain)?\s+(?:fill|get)\b/i;
+
 const CODE_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
 
 /** Credential stores under home a sandboxed shell must not read: the sandbox reads everywhere by default, and GitHub is reachable, so a key read there could leave through it. */
@@ -703,6 +706,9 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
         const command = input.tool_name === "Bash" && typeof (input.tool_input as Record<string, unknown>)["command"] === "string" ? String((input.tool_input as Record<string, unknown>)["command"]) : "";
         if (PUBLISH_COMMAND.test(command)) {
           return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: "pushing and opening PRs or repos need the user's approval through rhobot; commit locally and report instead." } };
+        }
+        if (CREDENTIAL_COMMAND.test(command)) {
+          return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: "reading credentials from the keychain or a credential helper is not allowed in a code task." } };
         }
         return {};
       }] }],
