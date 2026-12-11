@@ -190,7 +190,12 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
 
       let answered = false;
       const mark = <A extends unknown[], R>(g: (...args: A) => R) => (...args: A): R => { answered = true; return g(...args); };
-      const tools: AgentTools = { ...given, sendMessage: mark(given.sendMessage), sendFile: mark(given.sendFile), react: mark(given.react), sendSticker: mark(given.sendSticker) };
+      // exit and handoff end the thread or session: the text after them is a closing note to self (a quiet event pass
+      // that chose not to message), never a reply, so it must not be pushed to the user.
+      const tools: AgentTools = {
+        ...given, sendMessage: mark(given.sendMessage), sendFile: mark(given.sendFile), react: mark(given.react), sendSticker: mark(given.sendSticker),
+        exit: mark(given.exit), handoff: mark(given.handoff),
+      };
       const catalog = toolCatalog({ tools, deps: options.deps, threadId, ...(agent?.tools === undefined ? {} : { groups: agent.tools }) });
       const hubbed = options.hub === undefined ? [] : await options.hub.listTools().catch((error: unknown) => {
         console.error(`gemini-app: hub tools unavailable: ${error instanceof Error ? error.message : String(error)}`);
@@ -295,7 +300,7 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
         const dropped = messages.length - kept.length;
         saveCont(id, cont === undefined || cont.upto - dropped <= 0 ? undefined : { ...cont, upto: cont.upto - dropped });
       }
-      // A reply that did not go out through a send tool is sent to the user as text. A run where sending is unavailable
+      // A reply that did not go out through a send tool (and was not left by a run that called exit or handoff) is sent to the user as text. A run where sending is unavailable
       // (a forced handoff, idle housekeeping) keeps the text only as its result: the caller reads it, so the turn must not fail.
       if (!answered && text.trim() !== "") {
         try {
