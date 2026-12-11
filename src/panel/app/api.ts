@@ -76,13 +76,33 @@ function syncStream() {
   const es = new EventSource(`/api/stream${want === null ? "" : `?thread=${encodeURIComponent(want)}`}`);
   for (const kind of Object.keys(listeners) as Kind[]) {
     es.addEventListener(kind, (m) => {
-      const data = JSON.parse((m as MessageEvent<string>).data) as unknown;
-      latest[kind] = data;
-      if (kind === "tabs") dispatchEvent(new CustomEvent("rhobot:tabs", { detail: data }));
-      for (const f of listeners[kind]) f(data);
+      latest[kind] = JSON.parse((m as MessageEvent<string>).data) as unknown;
+      dirty.add(kind);
+      if (!frameQueued) {
+        frameQueued = true;
+        requestAnimationFrame(flush);
+      }
     });
   }
   stream = es;
+}
+/**
+ * A burst of pushes (a running turn stamps the thread many times a second) reaches the listeners once per frame with the
+ * latest value of each kind, not once per push: throttled to the paint rate rather than to a guessed delay (Nolan Lawson,
+ * "High-performance input handling on the web", 2019). The stream closes while the page is hidden, so frames do run.
+ */
+const dirty = new Set<Kind>();
+let frameQueued = false;
+function flush() {
+  frameQueued = false;
+  const kinds = [...dirty];
+  dirty.clear();
+  for (const kind of kinds) {
+    const data = latest[kind];
+    if (data === undefined) continue;
+    if (kind === "tabs") dispatchEvent(new CustomEvent("rhobot:tabs", { detail: data }));
+    for (const f of listeners[kind]) f(data);
+  }
 }
 /** Calls f with each pushed value of kind (and the last one at once, if any), until the returned stop. */
 export function on(kind: Kind, f: (data: unknown) => void): () => void {
