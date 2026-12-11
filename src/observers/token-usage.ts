@@ -25,6 +25,8 @@ export function createTokenUsageObserver(options: {
         return;
       }
       const ratio = usedTokens / contextWindow;
+      // The window a backend reports varies by model and plan (e.g. 200K vs 1M for the same alias); log it once per session so the threshold's absolute size can be checked.
+      if (latest.get(threadId)?.sessionId !== sessionId) options.log(`token-usage: thread ${threadId} session ${sessionId} window ${contextWindow} used ${usedTokens}`);
       latest.set(threadId, { ratio, sessionId });
       if (ratio < options.threshold || reported.has(sessionId)) return;
       reported.add(sessionId);
