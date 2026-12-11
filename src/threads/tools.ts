@@ -219,7 +219,7 @@ export const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
 const refuse = (t: NeutralTool, reason: string): NeutralTool => ({ ...t, run: () => { throw new Error(`${t.name} refused: ${reason}`); } });
 
 /** Tools code_run may call: reads only (no messages, no writes, no self-deploy), so a script cannot act on the world. */
-export const CODE_RUN_TOOLS: ReadonlySet<string> = new Set(["recall", "jira_search", "jira_info", "jira_show", "jira_comments", "paper_read", "pdf_read", "github_read", "github_search", "github_tree", "git", "lsp"]);
+export const CODE_RUN_TOOLS: ReadonlySet<string> = new Set(["recall", "jira_search", "jira_info", "jira_show", "jira_comments", "paper_read", "pdf_read", "web_read", "github_read", "github_search", "github_tree", "git", "lsp"]);
 
 /** Code mode v0: the model writes JS that calls read-only tools as `await tools.name(args)`; it runs in the sandbox (src/sandbox) with its default limits. */
 function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
@@ -264,6 +264,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
       }
       return pdfText(bytes, pages, max_chars);
     }),
+    def("web_read", "Read a web page's full main text as Markdown (article, blog post, docs page), extracted locally: no excerpts and no summary, unlike web_fetch/WebFetch. Returns a header (title, author, published, site, words, final url) and the body; long pages are cut at max_chars (default 60000) with the offset to continue. Fails clearly on JavaScript-rendered or blocked pages (then use browser_text or WebFetch) and on PDFs (use pdf_read).", { url: STR, offset: z.number().int().optional(), max_chars: z.number().int().optional() }, async ({ url, offset, max_chars }) => (await import("../web/read.ts")).readPage(url, max_chars, offset)),
     def("paper_figure","Look at a figure of an arXiv paper as an image. Without figure: lists the figures {index, caption} from the arXiv HTML version. With figure (index from the list): returns that figure's image. With page (and no figure): renders that PDF page as an image (needs poppler), for papers without HTML or for figures embedded in PDF pages.", { id_or_url: STR, figure: z.number().int().optional(), page: z.number().int().optional() }, async ({ id_or_url, figure, page }) => {
       if (figure === undefined && page !== undefined) {
         const image = await renderPdfPage(id_or_url, page);
