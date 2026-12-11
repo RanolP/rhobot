@@ -924,6 +924,7 @@ const activate = async () => {
             return merged;
           },
           dispatches: () => dispatches.list(),
+          mainThread: () => mainThread(),
           dispatchCalls: async (id) => {
             const d = dispatches.get(id);
             if (d?.sessionId === undefined) return [];

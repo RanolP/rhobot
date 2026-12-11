@@ -4,7 +4,7 @@ import { getJson, href, navigate, on, post, refresh, route } from "./api.ts";
 type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
 type Row = { node: Node; depth: number };
 type Item = { row?: Row; fold?: { parent: string; count: number; depth: number } };
-type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[] };
+type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string };
 
 /** The thread list: lives for the whole app, so its scroll, folds and the ended section survive every view change. */
 export function Sidebar() {
@@ -49,7 +49,7 @@ export function Sidebar() {
       if (r.depth === 0 || groups.length === 0) groups.push([r]);
       else groups[groups.length - 1]!.push(r);
     }
-    const need: Item[] = [], running: Item[] = [], rest: Item[] = [];
+    const main: Item[] = [], need: Item[] = [], running: Item[] = [], rest: Item[] = [];
     for (const g of groups) {
       const items: Item[] = [];
       const done = g.filter((r) => r.depth > 0 && r.node.kind === "dispatch" && !r.node.open && r.node.id !== current());
@@ -59,11 +59,14 @@ export function Sidebar() {
         if (unfolded().has(head)) for (const r of done) items.push({ row: r });
         else items.splice(1, 0, { fold: { parent: head, count: done.length, depth: done[0]!.depth } });
       }
-      if (g.some((r) => d.waiting[r.node.id])) need.push(...items);
+      // The main conversation (Claude Duet's one ongoing thread) stays pinned on top whatever it is doing.
+      if (head === d.main) main.push(...items);
+      else if (g.some((r) => d.waiting[r.node.id])) need.push(...items);
       else if (g.some((r) => d.busy.includes(r.node.id))) running.push(...items);
       else rest.push(...items);
     }
     return [
+      { label: "💬 메인 대화", items: main },
       { label: "답 기다림", items: need },
       { label: "작업 중", items: running },
       { label: "열린 스레드", items: rest },
@@ -79,10 +82,14 @@ export function Sidebar() {
           <a href={href("/")} class={{ current: route() === "/" }}>+ New chat</a>
         </li>
       </ul>
+      <Show when={data().main === undefined}>
+        <p class="side-section">💬 메인 대화</p>
+        <p class="meta">텔레그램 메인 채팅에 말을 걸면 여기 생겨.</p>
+      </Show>
       <For each={sections()} keyed={(s: { label: string }) => s.label}>
         {(s) => (
           <>
-            <Show when={sections().length > 1}>
+            <Show when={sections().length > 1 || s().items === sections()[0]?.items && data().main !== undefined}>
               <p class="side-section">{s().label}</p>
             </Show>
             <ul class="tree">

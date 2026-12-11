@@ -49,6 +49,8 @@ export type PanelDeps = {
   dropParked: (id: string) => void;
   /** parent: the thread whose work led to this one (the panel nests it there); causeType: the type of the event that opened it. */
   threads: () => { id: string; origin: { interface: string; address?: unknown }; agent?: string; auto?: boolean; createdAt?: string; parent?: string; causeType?: string;lastActivity?: string; usageRatio?: number; rollovers?: { count: number; last?: { at: string; reason: string } } }[];
+  /** The user's main conversation (the thread Telegram main-chat messages always reach), pinned atop the sidebar; undefined: none open yet. */
+  mainThread?: () => string | undefined;
   /** Agent definitions, shown only: the router alone picks a thread's agent. */
   agents?: () => { id: string; model: string; description: string; builtin: boolean; tools?: readonly string[] }[];
   /** The agent a thread gets when the router has nothing better. */
@@ -1387,7 +1389,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     const dispatches = options.deps.dispatches?.() ?? [];
     const forest = threadForest(options.deps.threads().map((t) => withTitle(options.deps, t)), options.deps.endedThreads().map((t) => withTitle(options.deps, t)), waiting, dispatches);
     const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
-    return JSON.stringify({ ...forest, waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] });
+    const main = options.deps.mainThread?.();
+    return JSON.stringify({ ...forest, ...(main === undefined ? {} : { main }), waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] });
   };
   // What a thread's view is drawn from, cheaply: it moves whenever /api/threads/<id>/view would answer differently.
   // Tool calls are read only while a turn runs (they change without the log changing only then).
