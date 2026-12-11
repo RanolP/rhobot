@@ -76,7 +76,7 @@ export type ToolDeps = {
     /** A digest of the raw API request dumps, while capture is on (src/observers/capture.ts). */
     capture?: () => unknown;
     /** Records one tool call (src/observers/tool-calls.ts); with it, every tool of the run is timed. */
-    calls?: (row: { threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown }) => void;
+    calls?: (row: { threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown; chars?: number }) => void;
     /** The tool-call ledger summed per tool over the last days. */
     tools?: (days: number) => unknown;
     /** The LLM deploy review's rounds: stacks approved, sent to the user, passed on a rebuttal alone, rounds taken. */
@@ -160,12 +160,22 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
   return all.map((t) => (GUARDED_TOOLS.has(t.name) ? guarded(t, guard, threadId, t.name === "jira_edit_apply" ? staged : undefined) : t));
 }
 
-/** Records each call of t (observability): time, outcome, the head of an error, and for code_run its sandbox usage. Never changes the result. */
+/** Size of a tool result as the agent will read it (chars), so the ledger shows which tools fill the context; undefined when it cannot be measured. */
+const resultChars = (value: unknown): number | undefined => {
+  if (typeof value === "string") return value.length;
+  try {
+    return JSON.stringify(value)?.length;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Records each call of t (observability): time, outcome, result size, the head of an error, and for code_run its sandbox usage. Never changes the result. */
 const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"]>["calls"]>, threadId: string | undefined): NeutralTool => ({
   ...t,
   run: async (args) => {
     const started = Date.now();
-    const note = (ok: boolean, extra: { error?: string; sandbox?: unknown }) => {
+    const note = (ok: boolean, extra: { error?: string; sandbox?: unknown; chars?: number }) => {
       try {
         record({ ...(threadId === undefined ? {} : { threadId }), tool: t.name, ms: Date.now() - started, ok, ...extra });
       } catch {
@@ -174,11 +184,13 @@ const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"
     };
     try {
       const value = await t.run(args);
+      const chars = resultChars(value);
+      const size = chars === undefined ? {} : { chars };
       if (t.name === "code_run" && typeof value === "object" && value !== null) {
         const v = value as Record<string, unknown>;
         const failed = typeof v["error"] === "string";
-        note(!failed, { ...(failed ? { error: String(v["error"]).slice(0, 300) } : {}), sandbox: { ...(typeof v["usage"] === "object" && v["usage"] !== null ? v["usage"] : {}), ...(typeof v["kind"] === "string" ? { kind: v["kind"] } : {}) } });
-      } else note(true, {});
+        note(!failed, { ...size, ...(failed ? { error: String(v["error"]).slice(0, 300) } : {}), sandbox: { ...(typeof v["usage"] === "object" && v["usage"] !== null ? v["usage"] : {}), ...(typeof v["kind"] === "string" ? { kind: v["kind"] } : {}) } });
+      } else note(true, size);
       return value;
     } catch (error) {
       note(false, { error: (error instanceof Error ? error.message : String(error)).slice(0, 300) });
