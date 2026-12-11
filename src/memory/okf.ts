@@ -12,7 +12,8 @@ export type MemoryConcept = { type: string; title?: string; description?: string
 export const MEMORY_BASES = ["observed", "told", "inferred"] as const;
 export type MemoryBasis = (typeof MEMORY_BASES)[number];
 
-export type MemoryHit = MemoryConcept & { path: string };
+/** tokens: rough cost of reading the whole concept (UTF-8 bytes / 4), shown so the reader can weigh which hits to open (claude-mem's progressive disclosure: show what exists and what it costs). */
+export type MemoryHit = MemoryConcept & { path: string; tokens: number };
 
 /**
  * The shared memory, kept as an OKF bundle (github.com/open-knowledge-format): one markdown file per concept, with YAML
@@ -75,7 +76,7 @@ export class OkfMemory {
       if (covered > 0) scored.push({ doc, covered, score });
     }
     scored.sort((a, b) => b.covered - a.covered || b.score - a.score || a.doc.path.localeCompare(b.doc.path));
-    return scored.slice(0, limit).map(({ doc }) => ({ path: doc.path, ...frontmatter(doc.text) }));
+    return scored.slice(0, limit).map(({ doc }) => ({ path: doc.path, ...frontmatter(doc.text), tokens: Math.ceil(Buffer.byteLength(doc.text, "utf8") / 4) }));
   }
 
   /** The full text of one concept file (frontmatter and body), as stored. */

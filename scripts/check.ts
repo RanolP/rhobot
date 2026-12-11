@@ -4441,6 +4441,8 @@ try {
     assert.equal(ranked[0], "rank/a.md", "all-words match ranks first");
     assert.ok(ranked.includes("rank/b.md"), "partial matches follow instead of vanishing");
     assert.equal(mem.search("zebra nosuchword")[0]?.path, "rank/a.md", "a stray word does not empty the search; title hits rank higher");
+    const hit = mem.search("zebra quokka")[0];
+    assert.ok(hit !== undefined && hit.tokens > 0 && hit.tokens === Math.ceil(Buffer.byteLength(mem.read("rank/a.md"), "utf8") / 4), "a hit shows the rough cost of reading it");
     const prompt = withBlocks("BASE", mem);
     assert.ok(prompt.startsWith("BASE\n\n# Memory blocks"));
     assert.ok(prompt.includes("<human>") && prompt.includes("반말, 아주 짧게") && prompt.includes("<projects>"));
