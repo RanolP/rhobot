@@ -689,8 +689,20 @@ export function coderEnv(env: Record<string, string | undefined>): Record<string
   return Object.fromEntries(Object.entries(env).filter(([name]) => !secret.has(name)));
 }
 
+/** zsh startup that drops exported secret-looking variables the user's own files were kept from setting but system files (/etc/zprofile and the like) still can; run at .zshenv and again at .zshrc, the last file read. */
+const ZSH_SECRET_UNSET = `() {
+  setopt localoptions extendedglob
+  local n
+  for n in \${(k)parameters}; do
+    [[ \${parameters[$n]} == *export* && $n == (#i)*(token|secret|pass|key|credential|auth)* && $n != GIT_CONFIG_(KEY|VALUE)_<-> ]] && unset $n
+  done
+}
+`;
+
+/** A ZDOTDIR with no user files, only the secret unset. */
 function emptyDir(path: string): string {
   mkdirSync(path, { recursive: true });
+  for (const file of [".zshenv", ".zshrc"]) writeFileSync(join(path, file), ZSH_SECRET_UNSET);
   return path;
 }
 
