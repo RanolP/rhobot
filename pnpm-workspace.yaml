@@ -1,5 +1,8 @@
 allowBuilds:
   esbuild: true
+# Supply-chain delay: a version must be public this long (minutes) before install resolves to it, so a
+# hijacked release is likely yanked first. Explicit so it does not hang on the pnpm version's default.
+minimumReleaseAge: 4320
 minimumReleaseAgeExclude:
   - '@solidjs/compiler-darwin-arm64@2.0.4'
   - '@solidjs/compiler-darwin-x64@2.0.4'
