@@ -151,6 +151,11 @@ export const startBackups = (options: {
   wrangler?: Wrangler;
   keep?: number;
   log: (message: string) => void;
+  /**
+   * Told once when backups start failing and once when they recover, not on every retry: a backup that fails only into
+   * the process log is a safety net the user trusts but that has silently stopped.
+   */
+  notify?: (change: { kind: "failed" | "recovered"; state: BackupState }) => void;
 }): (() => void) => {
   const { dataDir, log } = options;
   const bucketReady = { done: false };
@@ -166,9 +171,12 @@ export const startBackups = (options: {
         warned = true;
         return;
       }
+      const before = readState(dataDir);
       const state = await runBackup({ dataDir, dest, keep: options.keep ?? 7, wrangler: options.wrangler, bucketReady });
       if (state.skipped !== true) {
         log(state.ok ? `backup: ${state.name} -> ${state.dest} (${state.bytes} bytes)${state.error !== undefined ? `; warning: ${state.error}` : ""}` : `backup failed (${state.dest}): ${state.error}`);
+        if (!state.ok && before?.ok !== false) options.notify?.({ kind: "failed", state });
+        if (state.ok && before?.ok === false) options.notify?.({ kind: "recovered", state });
       }
     } catch (error) {
       log(`backup failed: ${error instanceof Error ? error.message : String(error)}`);
