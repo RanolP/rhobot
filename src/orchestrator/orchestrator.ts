@@ -17,6 +17,8 @@ import { FALLBACK_AGENT, ORCHESTRATOR, ThreadRegistry, type ThreadCause, type Th
 
 /** What the user typed in a chat: the router may not park these in Unspecified (see #route). */
 const CHAT_MESSAGES: ReadonlySet<string> = new Set(["telegram.message", "webchat.message"]);
+/** How long after a thread ends a user message can still be routed back into it (offered to the router, which judges). */
+const RECENTLY_ENDED_MS = 30 * 60_000;
 
 export { ORCHESTRATOR };
 
@@ -580,14 +582,35 @@ export class Orchestrator {
   }
 
   async #choose(event: Event, forMessage: boolean, note: (text: string) => void = () => {}): Promise<Destination | undefined> {
-    const { byLabel, criteria } = buildDestinations({
+    const built = buildDestinations({
       sinks: [this.#unspecified, nullSink],
       threads: this.threads.list(),
       ...(forMessage ? { interfaces: [...this.#interfaceMap().values()] } : {}),
       describeThread: (thread) => this.#threadContext(thread.id),
     });
+    // A user message may answer a thread that just ended (it asked something, then exited). Offered among the options, the
+    // router can send the answer back there instead of gluing it onto an unrelated open thread; picking one reopens it.
+    const byLabel = new Map(built.byLabel);
+    const criteria: Record<string, string | null> = { ...built.criteria };
+    const ended = new Set<string>();
+    if (CHAT_MESSAGES.has(event.type)) {
+      const since = Date.now() - RECENTLY_ENDED_MS;
+      for (const t of this.endedThreads(3)) {
+        if (Date.parse(t.endedAt) < since || this.threads.has(t.id)) continue;
+        const label = `thread:${t.id}`;
+        const extra = this.#threadContext(t.id);
+        ended.add(label);
+        byLabel.set(label, { kind: "thread", threadId: t.id });
+        criteria[label] = `방금(${t.endedAt}) 닫힌 스레드 ${t.id}. 이 메시지가 그 대화에 이어지는 말(그 스레드의 마지막 물음에 대한 답 등)이면 고른다; 고르면 다시 열린다${extra ? `\n${extra}` : ""}`;
+      }
+    }
     try {
       const { choice } = await this.#router.choose({ state: event, criteria });
+      if (ended.has(choice) && !this.reviveThread(choice.slice("thread:".length))) {
+        note(`could not reopen ${choice}`);
+        return undefined;
+      }
+      if (ended.has(choice)) note(`reopened ${choice}`);
       const destination = byLabel.get(choice);
       if (!destination) {
         this.#log(`router chose unknown destination "${choice}" for event ${event.id}`);
