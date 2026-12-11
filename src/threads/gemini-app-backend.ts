@@ -102,17 +102,20 @@ export function geminiAppModel(model: string | undefined): string {
 
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** Drops the oldest turns until the transcript fits, always starting at a user message so no tool result loses its call. */
-function trim(messages: Message[]): Message[] {
+/**
+ * Drops the oldest turns until the transcript fits, always starting at a user message so no tool result loses its call.
+ * A single turn longer than the budget is kept whole from its user message: cutting inside it would orphan a tool
+ * result, which the app rejects (INVALID_TOOL_RESULT) on every path, failing the turn for good.
+ */
+export function trim(messages: Message[]): Message[] {
   let size = messages.reduce((n, m) => n + JSON.stringify(m).length, 0);
   let start = 0;
-  while (size > TRANSCRIPT_CHARS && start < messages.length - 1) {
-    size -= JSON.stringify(messages[start]).length;
-    start++;
-    while (start < messages.length - 1 && messages[start]?.role !== "user") {
-      size -= JSON.stringify(messages[start]).length;
-      start++;
-    }
+  while (size > TRANSCRIPT_CHARS) {
+    let next = start + 1;
+    while (next < messages.length && messages[next]?.role !== "user") next++;
+    if (next >= messages.length) break;
+    for (let i = start; i < next; i++) size -= JSON.stringify(messages[i]).length;
+    start = next;
   }
   return messages.slice(start);
 }

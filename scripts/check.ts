@@ -22,7 +22,7 @@ import { createTokenUsageObserver } from "../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../src/observers/budget.ts";
 import { limitResumeAt, RESUME_LEAD, resumeChain } from "../src/observers/limit-resume.ts";
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
-import { continuationDelta, shrinkOld, type Message } from "../src/threads/gemini-app-backend.ts";
+import { continuationDelta, shrinkOld, trim as trimTranscript, type Message } from "../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
 import { cadence, occurrences, renderDeploy, renderLog, renderMonth, renderSchedules, renderWeek, scheduleHeadline, startPanel } from "../src/panel/panel.ts";
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
@@ -971,6 +971,14 @@ try {
     assert.equal(continuationDelta(conv, { upto: 1, key: "k" }, "k"), undefined);
     assert.equal(continuationDelta(conv, { upto: 3, key: "k" }, "k"), undefined);
     assert.equal(continuationDelta(conv, undefined, "k"), undefined);
+    // Trimming drops whole earlier turns, but never cuts into one turn longer than the budget (an orphan tool result is a hard 400).
+    const huge = "y".repeat(150_000);
+    const longTurn: Message[] = [{ role: "user", content: "old" }, { role: "assistant", content: "ok" }, { role: "user", content: "now" }];
+    for (let i = 0; i < 4; i++) longTurn.push({ role: "assistant", content: null, tool_calls: [{ id: `c${i}`, type: "function", function: { name: "t", arguments: "{}" } }] }, { role: "tool", tool_call_id: `c${i}`, content: huge });
+    const kept = trimTranscript(longTurn);
+    assert.equal(kept[0]!.role, "user");
+    assert.equal(kept[0]!.content, "now");
+    assert.equal(kept.length, longTurn.length - 2);
   }
   assert.equal(bandOf(49.9), 0);
   assert.equal(bandOf(75), 75);
