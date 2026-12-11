@@ -678,9 +678,15 @@ const CODE_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
 /** Credential stores under home a sandboxed shell must not read: the sandbox reads everywhere by default, and GitHub is reachable, so a key read there could leave through it. */
 export const CODE_SECRET_PATHS = ["~/.ssh", "~/.gnupg", "~/.config/gh", "~/.aws", "~/.kube", "~/.docker", "~/.claude", "~/.codex", "~/.netrc", "~/.git-credentials", "~/.npmrc", "~/.pypirc", "~/Library/Keychains"];
 
-/** Environment variables that look like secrets: unset for sandboxed commands (the SDK itself still gets them). */
+/** Environment variables that look like secrets: unset for sandboxed commands. Broad on purpose (a probe found *_ACCESS_KEY slipping past an API_KEY-only match); the git config pairs rhobot sets itself are not secrets. */
 export function secretEnvNames(env: Record<string, string | undefined>): string[] {
-  return Object.keys(env).filter((name) => /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH/i.test(name));
+  return Object.keys(env).filter((name) => /TOKEN|SECRET|PASS|KEY|CREDENTIAL|AUTH/i.test(name) && !/^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(name));
+}
+
+/** The SDK child's environment for a code task: every secret-looking variable dropped at the source except the model token the CLI itself needs, so the sandbox's unset is a second line, not the only one. */
+export function coderEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const secret = new Set(secretEnvNames(env).filter((name) => name !== "CLAUDE_CODE_OAUTH_TOKEN"));
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !secret.has(name)));
 }
 
 /** Edit and Write only inside the worktree (outside its .git); Read, Glob and Grep inside it pass on their own (the SDK's working directory). */
@@ -741,7 +747,7 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
           credentials: { envVars: secretEnvNames(options.env).map((name) => ({ name, mode: "deny" as const })) },
         },
         env: {
-          ...options.env,
+          ...coderEnv(options.env),
           // Caches inside the sandbox's writable cache dir; commits unsigned (no signing agent in the sandbox).
           XDG_CACHE_HOME: cacheDir,
           npm_config_cache: join(cacheDir, "npm"),
