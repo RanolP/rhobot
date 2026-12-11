@@ -115,11 +115,14 @@ export const USEFUL_CRITERIA: Criteria = {
   misleading: "따랐다면 답이 나빠졌을 내용이 있다",
 };
 
-export type AnnotationRecord = { at: string; threadId: string; eventId: string; text: string; annotation?: { intent: string; references: unknown[]; ambiguities: string[]; assumptions: string[]; confidence: number } };
+export type AnnotationRecord = { at: string; threadId: string; eventId: string; variant?: string; text: string; annotation?: { intent: string; references: unknown[]; ambiguities: string[]; assumptions: string[]; confidence: number } };
 
 export type ClassifiedRecord =
   | { kind: "initiative"; at: string; id: string; lastReply: string; choice: string; confidence?: number; applied: boolean }
-  | { kind: "annotation"; at: string; eventId: string; threadId: string; intent?: string; assumptions?: string; usefulness?: string };
+  | { kind: "annotation"; at: string; eventId: string; threadId: string; variant?: string; intent?: string; assumptions?: string; usefulness?: string };
+
+/** One annotation per event and way of annotating: the agent loop ("loop", also rows from before variants) keys by the event id alone. */
+const annotationKey = (r: { eventId: string; variant?: string }) => (r.variant === undefined || r.variant === "loop" ? r.eventId : `${r.eventId}#${r.variant}`);
 
 export type FeedbackClassifierOptions = {
   classify: BatchClassifier;
@@ -140,10 +143,13 @@ export function summarizeClassified(logFile: string, sinceMs: number) {
   const rows = (new JsonlFile(logFile).read(() => {}) as Partial<ClassifiedRecord>[]).filter((r) => typeof r.at === "string" && Date.parse(r.at) >= sinceMs);
   const count = (values: (string | undefined)[]) => values.reduce<Record<string, number>>((acc, v) => (v === undefined ? acc : { ...acc, [v]: (acc[v] ?? 0) + 1 }), {});
   const initiatives = rows.filter((r): r is Extract<ClassifiedRecord, { kind: "initiative" }> => r.kind === "initiative");
-  const annotations = rows.filter((r): r is Extract<ClassifiedRecord, { kind: "annotation" }> => r.kind === "annotation");
+  const all = rows.filter((r): r is Extract<ClassifiedRecord, { kind: "annotation" }> => r.kind === "annotation");
+  const grade = (list: typeof all) => ({ total: list.length, intent: count(list.map((r) => r.intent)), assumptions: count(list.map((r) => r.assumptions)), usefulness: count(list.map((r) => r.usefulness)) });
+  const variantOf = (r: { variant?: string }) => r.variant ?? "loop";
+  const variants = [...new Set(all.map(variantOf))];
   return {
     initiatives: { total: initiatives.length, applied: initiatives.filter((r) => r.applied).length, choice: count(initiatives.map((r) => r.choice)) },
-    annotations: { total: annotations.length, intent: count(annotations.map((r) => r.intent)), assumptions: count(annotations.map((r) => r.assumptions)), usefulness: count(annotations.map((r) => r.usefulness)) },
+    annotations: { ...grade(all.filter((r) => variantOf(r) === "loop")), byVariant: Object.fromEntries(variants.map((v) => [v, grade(all.filter((r) => variantOf(r) === v))])) },
   };
 }
 
@@ -170,7 +176,7 @@ export class FeedbackClassifier {
     this.#log = options.log ?? ((message) => console.error(message));
     for (const r of this.#file.read(this.#log) as Partial<ClassifiedRecord>[]) {
       if (r.kind === "initiative" && typeof r.id === "string" && typeof r.lastReply === "string") this.#initiativeSeen.set(r.id, r.lastReply);
-      else if (r.kind === "annotation" && typeof r.eventId === "string") this.#annotationSeen.add(r.eventId);
+      else if (r.kind === "annotation" && typeof r.eventId === "string") this.#annotationSeen.add(annotationKey({ eventId: r.eventId, ...(typeof r.variant === "string" ? { variant: r.variant } : {}) }));
     }
   }
 
@@ -221,7 +227,7 @@ export class FeedbackClassifier {
   async #annotations(): Promise<number> {
     const now = this.#now();
     const pending = (new JsonlFile(this.#o.annotationsFile).read(() => {}) as AnnotationRecord[]).filter((r) => {
-      if (r.annotation === undefined || typeof r.eventId !== "string" || this.#annotationSeen.has(r.eventId)) return false;
+      if (r.annotation === undefined || typeof r.eventId !== "string" || this.#annotationSeen.has(annotationKey(r))) return false;
       const age = now - Date.parse(r.at);
       return age >= ANNOTATION_SETTLE_MS && age < ANNOTATION_MAX_AGE_MS;
     });
@@ -244,13 +250,13 @@ export class FeedbackClassifier {
       chunk.forEach((r, n) => {
         const pick = (q: string) => answers[`a${n}_${q}`]?.choice;
         if (pick("intent") === undefined && pick("useful") === undefined) return;
-        const record: ClassifiedRecord = { kind: "annotation", at: new Date(now).toISOString(), eventId: r.eventId, threadId: r.threadId };
+        const record: ClassifiedRecord = { kind: "annotation", at: new Date(now).toISOString(), eventId: r.eventId, threadId: r.threadId, ...(typeof r.variant === "string" && r.variant !== "loop" ? { variant: r.variant } : {}) };
         const intent = pick("intent"), assumptions = pick("assume"), usefulness = pick("useful");
         if (intent !== undefined) record.intent = intent;
         if (assumptions !== undefined) record.assumptions = assumptions;
         if (usefulness !== undefined) record.usefulness = usefulness;
         this.#file.append(record);
-        this.#annotationSeen.add(r.eventId);
+        this.#annotationSeen.add(annotationKey(r));
         done++;
       });
     }

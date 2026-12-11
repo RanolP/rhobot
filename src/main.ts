@@ -21,7 +21,7 @@ import { JevRouter } from "./router/jev.ts";
 import { evaluate as evaluateRouting, RecordingRouter, RouteLog, replay, type ChooseRecord } from "./router/recording.ts";
 import { backupEnv, defaultPaths } from "./config/paths.ts";
 import { loadSettings, readAnnotate, readDrive, readMcpServers, readSources } from "./config/settings.ts";
-import { claudeAnnotatorRun, createAnnotator, summarizeAnnotations } from "./annotator/annotator.ts";
+import { claudeAnnotatorRun, createAnnotator, prefetchAnnotatorRun, summarizeAnnotations } from "./annotator/annotator.ts";
 import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
 import { createIntentGuard } from "./guard/intent.ts";
 import { stackLog, statusBoard, type RunningTask } from "./observers/status.ts";
@@ -330,9 +330,12 @@ const activate = async () => {
   // The message annotator (src/annotator): a read-only pass over the context a chat message points to; settings.annotate, hot-reloaded.
   // Every model run's cost and tokens (thread turns, annotator, classifier), for the self-review tool.
   const usageLedger = new UsageLedger(`${dataDir}/usage.jsonl`);
+  const annotatorDeps = { memory, transcript, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit } };
   const annotator = createAnnotator({
     config: () => annotateConfig,
-    run: claudeAnnotatorRun({ oauthToken, model: () => annotateConfig.model, cwd: `${dataDir}/annotator-cwd`, deps: { memory, transcript, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit } }, onStats: (stats, threadId) => usageLedger.record({ kind: "annotator", threadId, ...stats }) }),
+    run: claudeAnnotatorRun({ oauthToken, model: () => annotateConfig.model, cwd: `${dataDir}/annotator-cwd`, deps: annotatorDeps, onStats: (stats, threadId) => usageLedger.record({ kind: "annotator", threadId, ...stats }) }),
+    // Compared beside the agent loop for a week: parallel lookups from the message's clues, then one tool-less call (inject needs <8s).
+    shadowAlso: [{ variant: "prefetch", run: prefetchAnnotatorRun({ oauthToken, model: () => annotateConfig.model, cwd: `${dataDir}/annotator-cwd`, deps: annotatorDeps, onStats: (stats, threadId) => usageLedger.record({ kind: "annotator", threadId, ...stats }) }) }],
     recent: (threadId, exclude) => transcript.search({ threadId, limit: 13 }).filter((e) => e.eventId !== exclude).slice(0, 12).reverse(),
     logFile: `${dataDir}/annotations.jsonl`,
     log: (message) => console.error(message),
