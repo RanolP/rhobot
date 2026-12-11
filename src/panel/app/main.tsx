@@ -17,6 +17,21 @@ document.addEventListener("click", (e) => {
   navigate(view);
 });
 
+// Uncaught errors go to rhobot's log, so a broken view is debugged from there rather than from the user's browser console.
+function report(message: string, stack: string | undefined) {
+  void fetch("/api/client-error", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message, stack, view: location.pathname }),
+    keepalive: true,
+  }).catch(() => {});
+}
+window.addEventListener("error", (e) => report(e.message, e.error instanceof Error ? e.error.stack : `${e.filename}:${e.lineno}:${e.colno}`));
+window.addEventListener("unhandledrejection", (e) => {
+  const r: unknown = e.reason;
+  report(r instanceof Error ? r.message : String(r), r instanceof Error ? r.stack : undefined);
+});
+
 function App() {
   const thread = createMemo(() => /^\/threads\/([A-Za-z0-9_-]+)$/.exec(route())?.[1]);
   const page = createMemo(() => /^\/(status|settings|journal|storybook|news)$/.exec(route())?.[1]);
