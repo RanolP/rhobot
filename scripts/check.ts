@@ -4700,7 +4700,8 @@ try {
     }
   };
   walk(join(srcRoot, "src"));
-  assert.deepEqual(hits.sort(), ["src/config/paths.ts", "src/threads/agent-thread.ts"]);
+  // The message is written for the agent that trips it: it says how to fix, not just what differs.
+  assert.deepEqual(hits.sort(), ["src/config/paths.ts", "src/threads/agent-thread.ts"], `process.env read outside src/config/paths.ts in ${hits.filter((h) => h !== "src/config/paths.ts" && h !== "src/threads/agent-thread.ts").join(", ") || "(none; an allowed file stopped reading it, update this list)"}. Fix: add a small reader next to backupEnv()/supervisorCoreEnv() in src/config/paths.ts (or a field on resolvePaths()), and pass its value in through the caller's deps instead of reading process.env.`);
 
   // Regression caught: a router, plugin, interface or thread-handler failure was swallowed without a log line.
   logs.splice(0, logs.length, ...logs.filter((m) => !m.includes("dropping re-emitted"))); // expected from the redelivery scenarios k and l
