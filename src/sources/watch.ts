@@ -19,6 +19,8 @@ export function rssDebounce(quietMs = 120_000, maxWaitMs = 600_000): Rule {
   };
 }
 const EXCERPT = 2000;
+/** Failed polls in a row before a watch reports itself broken. */
+const FAIL_STREAK = 3;
 const KEEP_TEXT = 200_000;
 const KEEP_SEEN = 1000;
 
@@ -128,6 +130,9 @@ export class Watch {
   readonly #fetch: typeof fetch;
   readonly #timers = new Map<string, ReturnType<typeof setInterval>>();
   readonly #last = new Map<string, { at: string; error?: string }>();
+  /** Failed polls in a row per url, and the urls that already reported watch.failed (both reset on success). */
+  readonly #streak = new Map<string, number>();
+  readonly #failing = new Set<string>();
   #entries: readonly WatchSource[] = [];
   /** settings.json's sources.watch, as last configured; the polled set is it plus the agent's subscriptions. */
   #configured: readonly WatchSource[] = [];
@@ -244,9 +249,25 @@ export class Watch {
     });
   }
 
-  /** One poll of one entry; never throws. */
+  /**
+   * One poll of one entry; never throws.
+   * Like a sensor whose unexpected exit is reported back to its owner (Jido's StartSensor), a watch that keeps failing
+   * says so once: FAIL_STREAK failures in a row emit watch.failed { url, error, failures, note? }, and the first success
+   * after that emits watch.recovered { url }. A single blip stays in the log and the status only.
+   */
   async poll(entry: WatchSource): Promise<void> {
-    const note = (error?: string) => this.#last.set(entry.url, { at: new Date().toISOString(), ...(error === undefined ? {} : { error }) });
+    const note = (error?: string) => {
+      this.#last.set(entry.url, { at: new Date().toISOString(), ...(error === undefined ? {} : { error }) });
+      const streak = error === undefined ? 0 : (this.#streak.get(entry.url) ?? 0) + 1;
+      this.#streak.set(entry.url, streak);
+      const sub = this.#subs.find((s) => s.url === entry.url);
+      if (error !== undefined && streak === FAIL_STREAK) {
+        this.#emit({ type: "watch.failed", payload: { url: entry.url, error, failures: streak, ...(sub?.note === undefined ? {} : { note: sub.note }) } });
+        this.#failing.add(entry.url);
+      } else if (error === undefined && this.#failing.delete(entry.url)) {
+        this.#emit({ type: "watch.recovered", payload: { url: entry.url } });
+      }
+    };
     try {
       const response = await this.#fetch(entry.url);
       const body = await response.text();
