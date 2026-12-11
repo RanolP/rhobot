@@ -96,6 +96,18 @@ export class Transcript {
     return h;
   }
 
+  /** The event types the thread received, a batch counted by its members ("[type] …" lines). */
+  incomingTypes(threadId: string): Set<string> {
+    const types = new Set<string>();
+    if (!this.#valid(threadId) || !this.has(threadId)) return types;
+    for (const e of this.#read(threadId)) {
+      if (e.direction !== "in") continue;
+      if (e.type !== "batch") types.add(e.type);
+      else for (const m of e.text.matchAll(/^\[([\w.]+)\] /gm)) if (m[1] !== undefined) types.add(m[1]);
+    }
+    return types;
+  }
+
   has(threadId: string): boolean {
     return existsSync(join(this.#dir, `${threadId}.jsonl`));
   }
