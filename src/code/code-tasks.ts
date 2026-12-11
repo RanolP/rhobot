@@ -672,6 +672,14 @@ export const PUBLISH_COMMAND = /\bgit\b[^\n;&|]*\bpush\b|\bgh\s+(?:pr\s+(?:creat
 
 const CODE_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
 
+/** Credential stores under home a sandboxed shell must not read: the sandbox reads everywhere by default, and GitHub is reachable, so a key read there could leave through it. */
+export const CODE_SECRET_PATHS = ["~/.ssh", "~/.gnupg", "~/.config/gh", "~/.aws", "~/.kube", "~/.docker", "~/.claude", "~/.codex", "~/.netrc", "~/.git-credentials", "~/.npmrc", "~/.pypirc", "~/Library/Keychains"];
+
+/** Environment variables that look like secrets: unset for sandboxed commands (the SDK itself still gets them). */
+export function secretEnvNames(env: Record<string, string | undefined>): string[] {
+  return Object.keys(env).filter((name) => /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH/i.test(name));
+}
+
 /** Edit and Write only inside the worktree (outside its .git); Read, Glob and Grep inside it pass on their own (the SDK's working directory). */
 export function codeToolPermission(dir: string, name: string, input: Record<string, unknown>, blockedPath?: string): { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string } {
   const path = input["file_path"] ?? input["path"];
@@ -682,8 +690,8 @@ export function codeToolPermission(dir: string, name: string, input: Record<stri
 }
 
 /** The real coder over the Claude Agent SDK: file tools and sandboxed Bash in the worktree, the repo's own settings not loaded. */
-/** env: the SDK child's environment with the token (agent-thread.ts sdkEnv). */
-export function claudeCoder(options: { env: Record<string, string | undefined>; model?: string }): Coder {
+/** env: the SDK child's environment with the token (agent-thread.ts sdkEnv). privateDirs: rhobot's own config and data (memory, tokens), unreadable to sandboxed commands except the task's own dirs. */
+export function claudeCoder(options: { env: Record<string, string | undefined>; model?: string; privateDirs?: string[] }): Coder {
   return async ({ dir, gitDir, cacheDir, prompt, readOnly, network, resume, signal, steer, onActivity, onSession }) => {
     const abort = new AbortController();
     signal.addEventListener("abort", () => abort.abort(), { once: true });
@@ -722,7 +730,9 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
           autoAllowBashIfSandboxed: true,
           allowUnsandboxedCommands: false,
           network: { allowedDomains: [...new Set([...CODE_NETWORK, ...(network ?? [])])] },
-          filesystem: { allowWrite: readOnly === true ? [cacheDir] : [dir, gitDir, cacheDir] },
+          // denyRead hides secrets; allowRead wins over denyRead, so the task's own dirs under rhobot's data stay readable.
+          filesystem: { allowWrite: readOnly === true ? [cacheDir] : [dir, gitDir, cacheDir], denyRead: [...CODE_SECRET_PATHS, ...(options.privateDirs ?? [])], allowRead: [dir, gitDir, cacheDir] },
+          credentials: { envVars: secretEnvNames(options.env).map((name) => ({ name, mode: "deny" as const })) },
         },
         env: {
           ...options.env,
