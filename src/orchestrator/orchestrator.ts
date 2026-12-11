@@ -98,6 +98,10 @@ const FRONT_EVENTS: readonly string[] = ["telegram.message", "webchat.message"];
 const CHAT_SETTLE_MAX_MS = 6_000;
 /** A front slower than this is skipped: the message goes to the worker as if there were no front. */
 const FRONT_TIMEOUT_MS = 20_000;
+/** The user's rewrite of a bot message, marked "정답:" / "정답 :" at the start: feedback data for the worker, never answered by the front. */
+export function isRewriteFeedback(text: string): boolean {
+  return /^\s*(?:\(답장 대상:[^)]*\)\s*)?정답\s*[:：]/.test(text);
+}
 /** A user message within this long of the previous one to the same thread is part of a burst: the front adds no reaction to it. */
 const FRONT_BURST_MS = 5_000;
 
@@ -928,7 +932,8 @@ export class Orchestrator {
         // Main/worker split: a user message for a thread whose turn runs gets the main session's immediate answer first.
         const text = payloadOf(delivered)["text"];
         // A thread still settling (its turn waits for the user's follow-up messages) takes the message into the same turn instead.
-        if (this.#front && this.#inboxes.has(threadId) && !this.#settling.has(threadId) && FRONT_EVENTS.includes(delivered.type) && typeof text === "string" && text.trim() !== "") {
+        // A "정답:" message is the user's rewrite of a bot message (training data, not conversation): no quick answer, the worker takes it.
+        if (this.#front && this.#inboxes.has(threadId) && !this.#settling.has(threadId) && FRONT_EVENTS.includes(delivered.type) && typeof text === "string" && text.trim() !== "" && !isRewriteFeedback(text)) {
           const fronted = this.#fronted(threadId, label, delivered, attempt, text).finally(() => this.#drains.delete(fronted));
           this.#drains.add(fronted);
           return true;
