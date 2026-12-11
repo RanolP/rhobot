@@ -3379,7 +3379,15 @@ try {
     const broken = areaStreaks([ok(["src/main.ts"]), { areas: ["src/main.ts"], status: "failed", stage: "probe" }, ...Array.from({ length: 6 }, () => ok(["src/main.ts"]))]);
     assert.equal(broken.get("src/main.ts"), 1);
     assert.equal(classifyTier(["src/main.ts"], 40, broken).tier, "human");
-    assert.equal(areaStreaks([{ areas: ["src/main.ts"], status: "discarded" }, ok(["src/main.ts"])]).get("src/main.ts"), undefined);
+    assert.equal(areaStreaks([{ areas: ["src/main.ts"], status: "discarded" }, ok(["src/main.ts"])]).get("src/main.ts"), 0);
+    // Cooldown: an ordinary area whose newest deploy failed or was discarded goes to the user once; one clean deploy lifts it.
+    const cooled = areaStreaks([{ areas: ["src/drive"], status: "failed", stage: "probe" }, ok(["src/drive"])]);
+    assert.equal(cooled.get("src/drive"), 0);
+    assert.equal(classifyTier(["src/drive/drive.ts"], 10, cooled).tier, "human");
+    assert.match(tierLine(classifyTier(["src/drive/drive.ts"], 10, cooled)), /직전 배포 실패·폐기 영역: src\/drive/);
+    assert.equal(classifyTier(["src/drive/drive.ts"], 10, areaStreaks([ok(["src/drive"]), { areas: ["src/drive"], status: "discarded" }])).tier, "review");
+    assert.equal(classifyTier(["src/drive/drive.ts"], 10, new Map()).tier, "review");
+    assert.equal(classifyTier(["docs/a.md"], 1, areaStreaks([{ areas: ["docs"], status: "discarded" }])).tier, "auto");
     assert.equal(areaStreaks([{ areas: ["src/main.ts"], status: "failed", stage: "stale-base" }, { areas: ["src/main.ts"], status: "superseded" }, ok(["src/main.ts"])]).get("src/main.ts"), 1);
     // The policy, approval code and the check script never widen, whatever the streak.
     const all = new Map(["src/supervisor", "src/requests", "src/guard", "scripts", "src/main.ts"].map((a) => [a, 99]));
