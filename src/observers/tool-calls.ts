@@ -1,11 +1,11 @@
 import { JsonlFile } from "../durable/journal.ts";
 
-/** One tool call of an agent run: which tool, how long, whether it threw (and the head of the error), and code_run's sandbox usage. */
-export type ToolCallRow = { at: string; threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown };
+/** One tool call of an agent run: which tool, how long, whether it threw (and the head of the error), the result's size in chars, and code_run's sandbox usage. */
+export type ToolCallRow = { at: string; threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown; chars?: number };
 
 const pct = (sorted: number[], p: number) => (sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))]!);
 
-/** Per tool since a time: calls, errors, p50/p95/max ms and the latest error heads; code_run's sandbox usage summed; the slowest calls. */
+/** Per tool since a time: calls, errors, p50/p95/max ms, result size (total and p95/max chars, from rows that recorded it) and the latest error heads; code_run's sandbox usage summed; the slowest calls; the tools whose results fill the context most. */
 export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
   const recent = rows.filter((r) => Date.parse(r.at) >= sinceMs);
   const by = new Map<string, ToolCallRow[]>();
@@ -14,9 +14,13 @@ export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
     .map(([tool, list]) => {
       const ms = list.map((r) => r.ms).sort((a, b) => a - b);
       const errors = list.filter((r) => !r.ok);
-      return { tool, calls: list.length, errors: errors.length, p50Ms: pct(ms, 0.5), p95Ms: pct(ms, 0.95), maxMs: ms[ms.length - 1] ?? 0, ...(errors.length === 0 ? {} : { lastErrors: errors.slice(-3).map((r) => ({ at: r.at, threadId: r.threadId, error: r.error })) }) };
+      const chars = list.flatMap((r) => (typeof r.chars === "number" ? [r.chars] : [])).sort((a, b) => a - b);
+      const size: { totalChars?: number; p95Chars?: number; maxChars?: number } = chars.length === 0 ? {} : { totalChars: chars.reduce((a, b) => a + b, 0), p95Chars: pct(chars, 0.95), maxChars: chars[chars.length - 1]! };
+      return { tool, calls: list.length, errors: errors.length, p50Ms: pct(ms, 0.5), p95Ms: pct(ms, 0.95), maxMs: ms[ms.length - 1] ?? 0, ...size, ...(errors.length === 0 ? {} : { lastErrors: errors.slice(-3).map((r) => ({ at: r.at, threadId: r.threadId, error: r.error })) }) };
     })
     .sort((a, b) => b.calls - a.calls);
+  // Which tools put the most text into context (the field-mask / output-capping question).
+  const largest = tools.filter((t) => t.totalChars !== undefined).sort((a, b) => (b.totalChars ?? 0) - (a.totalChars ?? 0)).slice(0, 10).map((t) => ({ tool: t.tool, calls: t.calls, totalChars: t.totalChars, p95Chars: t.p95Chars, maxChars: t.maxChars }));
   // code_run's sandbox (src/sandbox): usage is {cpuMs, calls, ioBytes}; a limit hit is a failure of that kind (cpu, memory, calls, io, error).
   const sandbox = { runs: 0, failed: 0, failedByKind: {} as Record<string, number>, toolCalls: 0, cpuMsTotal: 0, maxCpuMs: 0, maxIoBytes: 0 };
   for (const r of recent) {
@@ -39,6 +43,7 @@ export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
     calls: recent.length,
     errors: recent.filter((r) => !r.ok).length,
     tools,
+    largest,
     sandbox,
     slowest: [...recent].sort((a, b) => b.ms - a.ms).slice(0, 10).map((r) => ({ at: r.at, tool: r.tool, threadId: r.threadId, ms: r.ms, ok: r.ok })),
   };

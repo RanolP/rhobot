@@ -53,7 +53,7 @@ export class OkfMemory {
    */
   search(query: string, limit = 20, track?: AccessTrack): MemoryHit[] {
     const words = [...new Set(query.toLowerCase().split(/\s+/).filter((w) => w !== ""))];
-    if (words.length === 0) throw new Error("memory_search needs a query");
+    if (words.length === 0) throw new Error("memory search needs a query");
     const docs: { path: string; text: string; head: string; body: string }[] = [];
     for (const path of this.#all()) {
       const text = readFileSync(join(this.#root, path), "utf8");
