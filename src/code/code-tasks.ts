@@ -689,6 +689,11 @@ export function coderEnv(env: Record<string, string | undefined>): Record<string
   return Object.fromEntries(Object.entries(env).filter(([name]) => !secret.has(name)));
 }
 
+function emptyDir(path: string): string {
+  mkdirSync(path, { recursive: true });
+  return path;
+}
+
 /** Edit and Write only inside the worktree (outside its .git); Read, Glob and Grep inside it pass on their own (the SDK's working directory). */
 export function codeToolPermission(dir: string, name: string, input: Record<string, unknown>, blockedPath?: string): { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string } {
   const path = input["file_path"] ?? input["path"];
@@ -751,6 +756,10 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
           ...coderEnv(options.env),
           // Caches inside the sandbox's writable cache dir; commits unsigned (no signing agent in the sandbox).
           XDG_CACHE_HOME: cacheDir,
+          // The CLI snapshots the user's shell startup files into every Bash call, re-exporting secrets the env filter dropped: an empty ZDOTDIR (and no BASH_ENV/ENV) keeps the user's rc files out.
+          ZDOTDIR: emptyDir(join(cacheDir, "zdotdir")),
+          BASH_ENV: undefined,
+          ENV: undefined,
           npm_config_cache: join(cacheDir, "npm"),
           npm_config_store_dir: join(cacheDir, "pnpm-store"),
           // Pushes to GitHub are rewritten to a dead URL: a push slipping past the hook still goes nowhere.
