@@ -76,7 +76,7 @@ export type ToolDeps = {
     /** A digest of the raw API request dumps, while capture is on (src/observers/capture.ts). */
     capture?: () => unknown;
     /** Records one tool call (src/observers/tool-calls.ts); with it, every tool of the run is timed. */
-    calls?: (row: { threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown }) => void;
+    calls?: (row: { threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown; chars?: number }) => void;
     /** The tool-call ledger summed per tool over the last days. */
     tools?: (days: number) => unknown;
     /** The LLM deploy review's rounds: stacks approved, sent to the user, passed on a rebuttal alone, rounds taken. */
@@ -160,12 +160,22 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
   return all.map((t) => (GUARDED_TOOLS.has(t.name) ? guarded(t, guard, threadId, t.name === "jira_edit_apply" ? staged : undefined) : t));
 }
 
-/** Records each call of t (observability): time, outcome, the head of an error, and for code_run its sandbox usage. Never changes the result. */
+/** Size of a tool result as the agent will read it (chars), so the ledger shows which tools fill the context; undefined when it cannot be measured. */
+const resultChars = (value: unknown): number | undefined => {
+  if (typeof value === "string") return value.length;
+  try {
+    return JSON.stringify(value)?.length;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Records each call of t (observability): time, outcome, result size, the head of an error, and for code_run its sandbox usage. Never changes the result. */
 const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"]>["calls"]>, threadId: string | undefined): NeutralTool => ({
   ...t,
   run: async (args) => {
     const started = Date.now();
-    const note = (ok: boolean, extra: { error?: string; sandbox?: unknown }) => {
+    const note = (ok: boolean, extra: { error?: string; sandbox?: unknown; chars?: number }) => {
       try {
         record({ ...(threadId === undefined ? {} : { threadId }), tool: t.name, ms: Date.now() - started, ok, ...extra });
       } catch {
@@ -174,11 +184,13 @@ const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"
     };
     try {
       const value = await t.run(args);
+      const chars = resultChars(value);
+      const size = chars === undefined ? {} : { chars };
       if (t.name === "code_run" && typeof value === "object" && value !== null) {
         const v = value as Record<string, unknown>;
         const failed = typeof v["error"] === "string";
-        note(!failed, { ...(failed ? { error: String(v["error"]).slice(0, 300) } : {}), sandbox: { ...(typeof v["usage"] === "object" && v["usage"] !== null ? v["usage"] : {}), ...(typeof v["kind"] === "string" ? { kind: v["kind"] } : {}) } });
-      } else note(true, {});
+        note(!failed, { ...size, ...(failed ? { error: String(v["error"]).slice(0, 300) } : {}), sandbox: { ...(typeof v["usage"] === "object" && v["usage"] !== null ? v["usage"] : {}), ...(typeof v["kind"] === "string" ? { kind: v["kind"] } : {}) } });
+      } else note(true, size);
       return value;
     } catch (error) {
       note(false, { error: (error instanceof Error ? error.message : String(error)).slice(0, 300) });
@@ -311,7 +323,7 @@ function inboxTools(inbox: NonNullable<AgentTools["inbox"]>): NeutralTool[] {
     ),
     def(
       "inbox_resolve",
-      "Handle one parked event of the Unspecified inbox. action send: deliver it to an open thread (thread: its id from list_threads, the one whose conversation it continues) or, with new_thread, to a new thread (an event that still needs acting on but belongs to no thread). action drop: discard it (stale, a duplicate, already handled elsewhere, or a notice nobody needs). why: one line on the judgement. Also route_label a misrouted user message so the router learns.",
+      "Handle one parked event of the Unspecified inbox. action send: deliver it to an open thread (thread: its id from recall source threads, the one whose conversation it continues) or, with new_thread, to a new thread (an event that still needs acting on but belongs to no thread). action drop: discard it (stale, a duplicate, already handled elsewhere, or a notice nobody needs). why: one line on the judgement. Also route_label a misrouted user message so the router learns.",
       { id: STR, action: z.enum(["send", "drop"]), thread: STR.optional(), new_thread: z.boolean().optional(), why: STR },
       async ({ id, action, thread, new_thread, why }) => {
         if (action === "drop") {
@@ -654,7 +666,7 @@ function recallTool(transcript: ToolDeps["transcript"], threadId: string | undef
   return def(
     "recall",
     "Look things up in what rhobot remembers. source (default conversation): threads = list every thread the host knows (id, origin, agent, auto, lastActivity; find a thread to address or judge); log = the last lines of rhobot's own process log (query: words that must all appear in a line, e.g. \"error\" or a thread id; since: ISO time; limit: lines, default 100, max 500; read it yourself when something failed); memory = the shared memory (OKF bundle): with path (e.g. people/ranolp.md) read that concept in full, else search by query (concepts ranked best first: those with all the words, then those with some, rare words and title/description hits weighing more; returns path, type, title, description and tokens, the rough cost of reading that concept in full, so open only the hits worth their size; limit). conversation = the following. " +
-      "Search the full conversation archive:every message and event this thread (or, with all_threads, any thread) received or sent, kept verbatim outside your context. Use it when a detail from before a compaction or handoff is missing (what the user said, a decision, an id, a link). query: words that must all appear (case-insensitive; empty lists the latest entries). since/until: ISO time bounds. Hits come newest first as {at, threadId, direction (in: to the thread, out: from it), type, eventId, text, messageIds?, replyTo?}: messageIds are the chat message ids (Telegram message_id; the user's message, or what a sent one got), replyTo the message it answered; a bare id as query finds that message and its replies (e.g. to read what payload.replyTo.messageId points at). around: an eventId from a hit, to read the conversation around it (radius entries each side, default 5). thread: one other thread's id (from list_threads) to read only its conversation, e.g. to judge whether it is over before close_thread.",
+      "Search the full conversation archive:every message and event this thread (or, with all_threads, any thread) received or sent, kept verbatim outside your context. Use it when a detail from before a compaction or handoff is missing (what the user said, a decision, an id, a link). query: words that must all appear (case-insensitive; empty lists the latest entries). since/until: ISO time bounds. Hits come newest first as {at, threadId, direction (in: to the thread, out: from it), type, eventId, text, messageIds?, replyTo?}: messageIds are the chat message ids (Telegram message_id; the user's message, or what a sent one got), replyTo the message it answered; a bare id as query finds that message and its replies (e.g. to read what payload.replyTo.messageId points at). around: an eventId from a hit, to read the conversation around it (radius entries each side, default 5). thread: one other thread's id (from source threads) to read only its conversation, e.g. to judge whether it is over before close_thread.",
     { source: z.enum(["conversation", "threads", "log", "memory"]).optional(), path: STR.optional(), query: STR.optional(), all_threads: z.boolean().optional(), thread: STR.optional(), since: STR.optional(), until: STR.optional(), around: STR.optional(), radius: z.number().int().optional(), limit: z.number().int().optional() },
     (a) => {
       if (a.source === "threads") return tools.listThreads();
