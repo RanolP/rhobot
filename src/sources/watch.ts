@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { XMLParser } from "fast-xml-parser";
 import type { EventInput } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
+import { stripInvisible } from "./invisible.ts";
 import type { SourceStatus } from "./status.ts";
 
 export type WatchSource = { url: string; kind: "page" | "rss"; everyMin: number };
@@ -33,7 +34,7 @@ const ENTITIES: { [name: string]: string } = { amp: "&", lt: "<", gt: ">", quot:
 export function htmlToText(html: string): string {
   return html
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style|noscript)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1>/gi, "")
     .replace(/<\/?(p|div|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|nav|blockquote|pre|hr)\b[^>]*>/gi, "\n")
     .replace(/<[^>]+>/g, "")
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
@@ -44,7 +45,7 @@ export function htmlToText(html: string): string {
       return ENTITIES[body.toLowerCase()] ?? whole;
     })
     .split("\n")
-    .map((line) => line.replace(/\s+/g, " ").trim())
+    .map((line) => stripInvisible(line).replace(/\s+/g, " ").trim())
     .filter((line) => line !== "")
     .join("\n");
 }
