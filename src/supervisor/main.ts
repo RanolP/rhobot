@@ -125,10 +125,10 @@ const supervisor = new Supervisor({
 });
 
 /**
- * Every good version also lands in git (2026-12-07, "하네스 수정이 생길 때마다 커밋 및 푸시도 알아서 챙겨줘"): local main
- * follows it and it is pushed to origin main, fast-forward only (publishGood in releases.ts). Anything that keeps git from
- * matching what runs reaches the user as a deploy.failed outcome (a new web chat thread), not only as a log line: on
- * 2026-12-07 every push was refused for two days and nobody heard of it.
+ * Every good version also lands in git: it is audited (the tree guard: node_modules, huge blobs, secrets, private data) and
+ * local main follows it (publishGood in releases.ts). Since 2026-12-11 it is no longer pushed on its own: the repo is meant to
+ * go public, so origin main moves only by the user's push from the panel's Git card, after the same audit. Anything that keeps
+ * git from matching what runs reaches the user as a deploy.failed outcome (a new web chat thread), not only as a log line.
  */
 let publishing = Promise.resolve();
 function publish(sha: string): void {
@@ -141,13 +141,13 @@ function publish(sha: string): void {
   };
   publishing = publishing
     .then(async () => {
-      const { problems, kinds, notes } = await publishGood(runCommand, repo, sha);
+      const { problems, kinds, notes } = await publishGood(runCommand, repo, sha, process.execPath, { push: false });
       for (const note of notes) log(`supervisor: ${note}`);
       for (const problem of problems) log(`supervisor: ${problem}`);
       // Told once per change of problem kinds, not on every deploy and core start while the same problem stands.
       const change = recordNotice(dataDir, "publish", kinds);
       if (change === "raise") notify(sha, "publish", `${sha} deployed and runs, but git does not match it: ${problems.join("; ")}`);
-      if (change === "clear") notify(sha, "publish-resolved", `git matches the running version again: local main and origin main are at ${sha}. The earlier publish problem is resolved; nothing to do.`);
+      if (change === "clear") notify(sha, "publish-resolved", `git matches the running version again: local main is at ${sha} (origin main follows on a push from the panel). The earlier publish problem is resolved; nothing to do.`);
     })
     .catch((error: unknown) => {
       const reason = error instanceof Error ? error.message : String(error);
