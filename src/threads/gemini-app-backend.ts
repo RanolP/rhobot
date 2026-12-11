@@ -15,6 +15,8 @@ export type Message =
   | { role: "assistant"; content: string | null; tool_calls?: Call[] }
   | { role: "tool"; tool_call_id: string; content: string };
 type Completion = { choices?: { message?: { content?: string | null; tool_calls?: Call[] }; finish_reason?: string | null }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; error?: { message?: string; code?: string } };
+/** The Gemini app's stock apology when a step on its side failed; seen glued in front of a real answer (2026-12-11). */
+const CANNED_ERROR = /^\s*I encountered an error doing what you asked\. Could you try again\?\s*/;
 
 export type GeminiAppBackendOptions = {
   /** The chat-completions fetch over the Gemini app's native protocol (src/threads/gemini-app-auth.ts); undefined while logged out. */
@@ -246,6 +248,14 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
           try {
             const r = await options.turn(body(), { signal: abort.signal, ...(continuing && cont !== undefined && delta !== undefined ? { continuation: { conversationId: cont.conversationId, bytes: Buffer.from(cont.bytes, "base64"), delta } } : {}) });
             if (r === undefined) break;
+            // The app sometimes puts its stock apology for an internal step that failed in front of the real answer. Alone it is a failed call.
+            const canned = r.content.match(CANNED_ERROR);
+            if (canned !== null) {
+              const rest = r.content.slice(canned[0].length);
+              if (rest.trim() === "" && r.calls.length === 0) throw Object.assign(new Error("reply was only the app's stock error"), { code: "CANNED_ERROR" });
+              console.error(`gemini-app: stripped the app's stock error from a ${r.continued ? "continued" : "full"} reply`);
+              r.content = rest;
+            }
             console.error(`gemini-app: ${r.continued ? "continued" : "full"} call, ${continuing ? JSON.stringify(delta).length : JSON.stringify(body()).length} chars sent, handle ${r.continuationHandle === undefined ? "none" : "kept"}`);
             return r;
           } catch (error) {
