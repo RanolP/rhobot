@@ -64,8 +64,12 @@ function keepLines(text: string): string {
   return end > 0 ? cut.slice(0, end) : cut;
 }
 
-/** A bare-number line (vote and view counters tick on their own) masked; a number inside text ("price 10") stays. */
-const shape = (line: string): string => (/^[\d,.:+\-%kKmM ]+$/.test(line) && /\d/.test(line) ? "#" : line);
+/**
+ * A counter line masked: a bare number ("6.8K", "35m", "15h"; votes, views, relative times tick on their own) or a number
+ * with one label word after it ("476 Followers", "2,430 posts"). A number inside text ("price 10") stays.
+ */
+const shape = (line: string): string =>
+  (/^[\d,.:+\-%kKmMbBhsdwy ]+$/.test(line) && /\d/.test(line)) || /^\d[\d,.]*\s*[kKmMbB]?\s+[A-Za-z]+$/.test(line) ? "#" : line;
 
 /** Whether two page texts differ beyond reordered lines and bare counters (a line set compared by shape). */
 export function meaningfulChange(before: string, after: string): boolean {
@@ -304,7 +308,9 @@ export class Watch {
       const added = onlyIn(kept, before.text);
       // The same excerpt on both sides (a cut line, a duplicate shuffled) is no change to report.
       if (gone !== added && added.split("\n").map(shape).join("\n") !== gone.split("\n").map(shape).join("\n")) {
-        this.#emit({ type: "watch.changed", payload: { url, ...(gone === "" ? {} : { before: gone }), after: added } });
+        // The subscription's note says what the user wanted from this watch, so the thread can judge the change against it.
+        const why = this.#subs.find((s) => s.url === url)?.note;
+        this.#emit({ type: "watch.changed", payload: { url, ...(gone === "" ? {} : { before: gone }), after: added, ...(why === undefined ? {} : { note: why }) } });
       }
     }
     if (!before || before.hash !== hash) this.#save(url, { hash, text: kept });

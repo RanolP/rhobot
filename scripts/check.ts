@@ -1594,6 +1594,13 @@ try {
   site["/page"] = { type: "text/html", body: "<p>stock ok</p><p>price 9</p><p>12</p>" };
   await w.poll(page);
   assert.equal(watchEvents.length, 2);
+  // bi3. Regression caught: a social profile's follower and post counters or relative times ("476 Followers", "15h") ticking emit a change (and a needless message) every poll.
+  site["/page"] = { type: "text/html", body: "<p>stock ok</p><p>price 9</p><p>12</p><p>475 Followers</p><p>2,429 posts</p><p>35m</p>" };
+  await w.poll(page);
+  watchEvents.length = 2;
+  site["/page"] = { type: "text/html", body: "<p>stock ok</p><p>price 9</p><p>12</p><p>476 Followers</p><p>2,430 posts</p><p>15h</p>" };
+  await w.poll(page);
+  assert.equal(watchEvents.length, 2);
   watchEvents.length = 1;
   // bj. Regression caught: a failed fetch is treated as an empty page (a false change when it recovers) or its failure goes unlogged.
   siteStatus = 503;
