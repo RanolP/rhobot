@@ -17,6 +17,21 @@ import { GUARDED_TOOLS, intentRefusal, type IntentGuard } from "../guard/intent.
 import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
 import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
+import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+
+/**
+ * Credential stores a file tool never sends out. The agent is an untrusted caller (a prompt injection in a page or mail can ask
+ * for ~/.ssh/id_rsa), so send_file resolves symlinks and `..` first and refuses these, whatever the path looks like.
+ */
+const CREDENTIAL_DIRS = [".ssh", ".aws", ".gnupg", ".config/gh", ".config/gcloud", ".kube", ".docker", ".netrc", ".npmrc", "Library/Keychains"];
+export function isCredentialPath(resolved: string, home = homedir()): boolean {
+  return CREDENTIAL_DIRS.some((d) => { const base = `${home}/${d}`; return resolved === base || resolved.startsWith(`${base}/`); });
+}
+async function refuseCredentialPath(path: string): Promise<void> {
+  const resolved = await realpath(path).catch(() => path);
+  if (isCredentialPath(resolved)) throw new Error(`refused: ${path} is inside a credential store; send_file never sends those`);
+}
 
 /**
  * The rhobot tools, defined once for every backend. A backend only exposes them: the Claude Agent SDK as in-process MCP tools
@@ -433,6 +448,7 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
     }),
     def("send_file","Send a file to the user: path (an absolute local file) or content (text, with file_name). caption goes under it; as_photo sends an image as a Telegram photo instead of a document; reply_to as in send_message. Interfaces without files show a [파일 name] placeholder.", { path: STR.optional(), content: STR.optional(), file_name: STR.optional(), caption: STR.optional(), as_photo: z.boolean().optional(), reply_to: z.number().int().optional() }, async (a) => {
       if (a.path !== undefined && !a.path.startsWith("/")) throw new Error("path must be absolute");
+      if (a.path !== undefined) await refuseCredentialPath(a.path);
       const sent = await tools.sendFile({ ...(a.path === undefined ? {} : { path: a.path }), ...(a.content === undefined ? {} : { content: a.content }), ...(a.file_name === undefined ? {} : { fileName: a.file_name }), ...(a.caption === undefined ? {} : { caption: a.caption }), ...(a.as_photo === undefined ? {} : { asPhoto: a.as_photo }), ...(a.reply_to === undefined ? {} : { replyTo: a.reply_to }) });
       return `File sent.${idsNote(sent)}`;
     }),
