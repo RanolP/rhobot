@@ -611,8 +611,9 @@ const activate = async () => {
     // Main/worker split: a fast tool-less model answers a user at once while the thread's worker turn is busy.
     // Debounced read: messages sent one after another (within 2 s of each other) become one turn.
     chatSettleMs: 2_000,
-    // Sonnet, not haiku: haiku read the user's cues (a reply marked "정답:", a correction) as small talk and chatted back.
-    front: claudeFront({ oauthToken, model: "sonnet", onStats: (stats, threadId) => usageLedger.record({ kind: "front", ...(threadId === undefined ? {} : { threadId }), ...stats }) }),
+    // Opus: the front speaks to the user, and only frontier models read the user's intent (smaller ones took a reply
+    // marked "정답:" or a correction as small talk and chatted back).
+    front: claudeFront({ oauthToken, model: "opus", onStats: (stats, threadId) => usageLedger.record({ kind: "front", ...(threadId === undefined ? {} : { threadId }), ...stats }) }),
     onRoute: (record) => {
       // The main-chat message the router placed while no main thread was open names the new main conversation.
       if (record.eventId === mainPending && record.destination.startsWith("thread:")) {

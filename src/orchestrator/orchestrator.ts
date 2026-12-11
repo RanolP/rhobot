@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileS
 import { join } from "node:path";
 import type { DeliveryReceipt, Interface } from "../interfaces/interface.ts";
 import type { Router } from "../router/router.ts";
+import { isFrontierModel } from "../agents/agents.ts";
 import type { Front, FrontAnswer } from "../front/front.ts";
 import type { DispatchVia } from "../router/recording.ts";
 import type { ThreadContext, ThreadHandle, ThreadHandler } from "../threads/thread-handler.ts";
@@ -360,7 +361,10 @@ export class Orchestrator {
     const current = this.threads.agent(threadId);
     if (current === undefined) throw new Error(`no open thread ${threadId}`);
     if (!this.#agents) return current;
-    const agent = await this.#chooseAgent(`${threadId}.${Date.now()}.agent`, { default: current, current, need, brief }, current);
+    // A thread the user opened by chatting stays with the user after a handoff, so it keeps a frontier model.
+    const thread = this.threads.list().find((t) => t.id === threadId);
+    const conversation = thread?.cause !== undefined ? FRONT_EVENTS.includes(thread.cause.type) : thread !== undefined && /telegram|webchat/i.test(thread.origin.interface);
+    const agent = await this.#chooseAgent(`${threadId}.${Date.now()}.agent`, { default: current, current, need, brief, ...(conversation ? { conversation: true } : {}) }, current);
     this.threads.setAgent(threadId, agent, true);
     return agent;
   }
@@ -409,7 +413,7 @@ export class Orchestrator {
     if (model === undefined) return undefined;
     this.#limitedPools.set(quotaPool(model), until);
     const free = list.filter((a) => !this.#limited(a.model));
-    const next = free.find((a) => a.id === agents.default) ?? free[0];
+    const next = free.find((a) => a.id === agents.default) ?? free.find((a) => isFrontierModel(a.model)) ?? free[0];
     if (next === undefined) return undefined;
     this.threads.setAgent(threadId, next.id, true);
     this.#log(`thread ${threadId}: ${current} hit its usage limit; moved to ${next.id}`);
@@ -422,13 +426,14 @@ export class Orchestrator {
     if (!agents) return fallback;
     // An agent whose quota is exhausted cannot answer at all, so it is not offered; a fallback on one gives way to a free agent.
     let list = this.#available();
-    // A conversation with the user never runs on haiku: it misreads the user's cues (corrections, rewrites) and chats back.
+    // Whatever faces the user runs on a frontier model (Opus, Neon): smaller ones misread the user's intent. They stay
+    // for spawned threads and automation.
     const opening = payload["event"];
     const openingType = typeof opening === "object" && opening !== null ? (opening as { type?: unknown }).type : undefined;
     const conversational = payload["conversation"] === true || (typeof openingType === "string" && FRONT_EVENTS.includes(openingType));
     if (conversational) {
-      const weighty = list.filter((a) => !/haiku/i.test(a.model));
-      if (weighty.length > 0) list = weighty;
+      const frontier = list.filter((a) => isFrontierModel(a.model));
+      if (frontier.length > 0) list = frontier;
     }
     if (!list.some((a) => a.id === fallback)) fallback = (list.find((a) => a.id === agents.default) ?? list[0])?.id ?? fallback;
     if (list.length < 2) return list[0]?.id ?? fallback;

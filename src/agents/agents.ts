@@ -23,6 +23,15 @@ export type AgentDefinition = {
 
 export const DEFAULT_AGENT = "opus";
 
+/**
+ * Whether a model is frontier-class (Claude Opus, Gemini Neon, OpenAI Astra). Only these may face the user: smaller
+ * models (sonnet, haiku, hydrogen, luna, sol) misread the user's intent and are kept to spawned threads and automation.
+ */
+export function isFrontierModel(model: string): boolean {
+  const m = model.toLowerCase();
+  return m.includes("opus") || m === "gemini-app" || m.includes("neon") || m.includes("astra");
+}
+
 /** A built-in's description says only what the definition adds; what the model is good at comes from its model note. */
 const GENERAL = "범용 정의(추가 프롬프트, 도구 제한 없음). 어떤 일에 맞는지는 모델 설명을 따른다";
 
@@ -44,7 +53,7 @@ export const BUILTIN_AGENTS: readonly AgentDefinition[] = [
  */
 export const BUILTIN_MODEL_NOTES: Readonly<Record<string, string>> = {
   opus: "Claude 계열에서 가장 강하고, 가장 느리고 비싸다. 맡길 일: 여러 단계를 거치는 작업, 코드 수정, 조사, 까다로운 판단. 피할 일: 알림 전달처럼 짧고 가벼운 일",
-  sonnet: "Claude 계열의 중간. 속도와 능력이 균형을 이룬다. 맡길 일: 일상 대화, 보통 난이도의 작업, 간단한 코드 수정. 피할 일: 긴 조사나 큰 코드 수정",
+  sonnet: "Claude 계열의 중간. 속도와 능력이 균형을 이루지만 사람의 의도를 잘 못 읽는다. 맡길 일: 사용자가 보지 않는 파생 스레드·백그라운드 작업, 보통 난이도의 자동화. 피할 일: 사용자와의 대화(어떤 것이든), 긴 조사나 큰 코드 수정",
   haiku: "Claude 계열에서 가장 빠르고 싸지만 매우 제한적이다. 프롬프트로 단단히 짜인 좁은 자동화에만 쓴다. 맡길 일: 정해진 형식의 알림 전달, 짧은 요약, 간단한 확인. 피할 일: 사용자와의 대화(어떤 것이든), 판단, 여러 단계 작업, 코드 수정",
   "gpt-6.2-sol": "OpenAI(Codex) 계열의 일상 모델. 맡길 일: 일상적인 코딩, 글쓰기, 여러 자료를 다루는 작업. 피할 일: 여러 서비스에 걸친 아주 복잡한 작업(그 일은 Astra급)",
   "gpt-6-luna": "OpenAI(Codex) 계열에서 가장 가볍고 빠르다. 맡길 일: 요약, 추출, 간단한 코드 수정, 대량의 반복 작업. 피할 일: 여러 단계의 긴 작업, 까다로운 판단",
