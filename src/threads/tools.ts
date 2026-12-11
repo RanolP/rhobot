@@ -8,6 +8,7 @@ import { OPS } from "../jira/html-edit.ts";
 import { GithubGrantNeeded, type GithubReads } from "../github/reads.ts";
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
 import { MEMORY_BASES, type OkfMemory } from "../memory/okf.ts";
+import { evaluate as evaluateMemoryRanking } from "../memory/rank-eval.ts";
 import type { Transcript } from "../memory/transcript.ts";
 import { fetchImage, listFigures, readPaper, renderPdfPage } from "../papers/papers.ts";
 import { DRIVES, MODES, OUTCOMES, VERDICTS, type Drive } from "../drive/drive.ts";
@@ -223,7 +224,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
     ...(deps.routing ? routingTools(deps.routing, threadId) : []),
     ...(tools.threadHolds && tools.closeThread ? [closeThreadTool(tools, deps)] : []),
     ...(tools.inbox ? inboxTools(tools.inbox) : []),
-    def("paper_read", "Read an arXiv or Hugging Face paper: pass an arXiv id (2401.12345) or an arxiv.org / huggingface.co/papers URL. Returns title, authors, abstract and the full text (truncated at max_chars, default 60000).", { id_or_url: STR, max_chars: z.number().int().optional() }, ({ id_or_url, max_chars }) => readPaper(id_or_url, max_chars)),
+    def("paper_read", "Read a paper: pass an arXiv id (2401.12345), an arxiv.org / huggingface.co/papers URL, or a DOI (10.xxxx/..., or a doi.org / publisher URL containing one). A DOI is resolved through OpenAlex (Unpaywall's data) to its legal open-access copy; paywalled papers without one return metadata and abstract only. Returns title, authors, abstract and the full text (truncated at max_chars, default 60000).", { id_or_url: STR, max_chars: z.number().int().optional() }, ({ id_or_url, max_chars }) => readPaper(id_or_url, max_chars)),
     def("pdf_read", "Read any PDF on the web (slides, papers, reports; not only arXiv): pass its http(s) url. Returns the text per page under \"--- page N ---\" markers; pages narrows it (\"3\", \"2-5\", \"1,4,7-9\"), max_chars cuts it (default 60000). With page_image: returns that page rendered as an image instead (for slides, diagrams, scans without a text layer). Use it whenever a link is a PDF instead of saying you cannot read it.", { url: STR, pages: STR.optional(), max_chars: z.number().int().optional(), page_image: z.number().int().optional() }, async ({ url, pages, max_chars, page_image }) => {
       const { fetchPdf, pdfText, pdfPageImage } = await import("../papers/pdf.ts");
       const bytes = await fetchPdf(url);
@@ -422,7 +423,7 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
       await tools.topic(action, name?.trim());
       return action === "rename" ? "Renamed." : action === "close" ? "Closed." : action === "delete" ? "Deleted." : "Reopened.";
     }),
-    def("progress", "Show the progress of long work as a message being written (Telegram: a live draft under the chat, replaced by each call and never kept). Write the whole status each time (e.g. '✅ 읽기\\n⏳ 수정\\n▫️ 배포'). It disappears when you send_message or the turn ends, or with done: true; it is not an answer, so send the result with send_message.", { text: STR, done: z.boolean().optional() }, ({ text, done }) => {
+    def("progress", "Show the progress of long work as a message being written (Telegram: a live draft under the chat, replaced by each call and never kept). Write the whole status each time (e.g. '✅ 읽기\\n⏳ 수정\\n▫️ 배포'); mark a failed step ❌ and one that finished with a problem ⚠️, with a few words of why, never ✅. It disappears when you send_message or the turn ends, or with done: true; it is not an answer, so send the result with send_message.", { text: STR, done: z.boolean().optional() }, ({ text, done }) => {
       if (!tools.progress) throw new Error("progress is not available here");
       if (text.trim() === "") throw new Error("text is empty");
       tools.progress(text, done);
@@ -495,7 +496,8 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined): NeutralTo
       memory.write(path, { type, ...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
       return `Saved ${path}.`;
     }),
-    def("memory_block_append", "Append a line to a memory block (the always-in-prompt memory shown under # Memory blocks in the system prompt, shared by every thread). Fails over the block's char limit.", { label: STR, content: STR }, ({ label, content }) => memory.blockAppend(label, content)),
+    def("memory_rank_eval", "Read-only experiment: replay the logged memory searches (recall source memory) and score alternative rankers (baseline, recency, zoxide-style frecency, McFly-style selection history, combined; weights 0.5/1/2) by where the concept the agent then opened would have landed. Returns searches, unopened, trials and per ranker MRR, hit@1, hit@3, and trials moved up (better) or down (worse) against baseline.", {}, () => evaluateMemoryRanking(memory.accessLog())),
+    def("memory_block_append","Append a line to a memory block (the always-in-prompt memory shown under # Memory blocks in the system prompt, shared by every thread). Fails over the block's char limit.", { label: STR, content: STR }, ({ label, content }) => memory.blockAppend(label, content)),
     def("memory_block_replace", "Replace the one exact occurrence of old_content in a memory block with new_content (empty new_content deletes it). Copy old_content exactly from the system prompt.", { label: STR, old_content: STR, new_content: STR }, ({ label, old_content, new_content }) => memory.blockReplace(label, old_content, new_content)),
     def("memory_block_rethink", "Rewrite a memory block whole (to reorganize or condense it). A label that does not exist yet creates a new block and needs description (what belongs in it); limit is its char limit (default 2000, max 5000).", { label: STR, new_value: STR, description: STR.optional(), limit: z.number().int().positive().optional() }, ({ label, new_value, description, limit }) => memory.blockRethink(label, new_value, { ...(description === undefined ? {} : { description }), ...(limit === undefined ? {} : { limit }) })),
     def("skill_read", "Load one skill (a reusable procedure listed under # Skills in the system prompt) in full: when to use it and its steps. Read it before doing a task it covers.", { name: STR }, ({ name }) => memory.skillRead(name, thread)),
@@ -614,7 +616,7 @@ function routingTools(routing: NonNullable<ToolDeps["routing"]>, threadId: strin
 function recallTool(transcript: ToolDeps["transcript"], threadId: string | undefined, tools: AgentTools, memory: OkfMemory | undefined, logs: NonNullable<NonNullable<ToolDeps["review"]>["logs"]> | undefined): NeutralTool {
   return def(
     "recall",
-    "Look things up in what rhobot remembers. source (default conversation): threads = list every thread the host knows (id, origin, agent, auto, lastActivity; find a thread to address or judge); log = the last lines of rhobot's own process log (query: words that must all appear in a line, e.g. \"error\" or a thread id; since: ISO time; limit: lines, default 100, max 500; read it yourself when something failed); memory = the shared memory (OKF bundle): with path (e.g. people/ranolp.md) read that concept in full, else search by query (concepts ranked best first: those with all the words, then those with some, rare words and title/description hits weighing more; returns path, type, title, description; limit). conversation = the following. " +
+    "Look things up in what rhobot remembers. source (default conversation): threads = list every thread the host knows (id, origin, agent, auto, lastActivity; find a thread to address or judge); log = the last lines of rhobot's own process log (query: words that must all appear in a line, e.g. \"error\" or a thread id; since: ISO time; limit: lines, default 100, max 500; read it yourself when something failed); memory = the shared memory (OKF bundle): with path (e.g. people/ranolp.md) read that concept in full, else search by query (concepts ranked best first: those with all the words, then those with some, rare words and title/description hits weighing more; returns path, type, title, description and tokens, the rough cost of reading that concept in full, so open only the hits worth their size; limit). conversation = the following. " +
       "Search the full conversation archive:every message and event this thread (or, with all_threads, any thread) received or sent, kept verbatim outside your context. Use it when a detail from before a compaction or handoff is missing (what the user said, a decision, an id, a link). query: words that must all appear (case-insensitive; empty lists the latest entries). since/until: ISO time bounds. Hits come newest first as {at, threadId, direction (in: to the thread, out: from it), type, eventId, text, messageIds?, replyTo?}: messageIds are the chat message ids (Telegram message_id; the user's message, or what a sent one got), replyTo the message it answered; a bare id as query finds that message and its replies (e.g. to read what payload.replyTo.messageId points at). around: an eventId from a hit, to read the conversation around it (radius entries each side, default 5). thread: one other thread's id (from list_threads) to read only its conversation, e.g. to judge whether it is over before close_thread.",
     { source: z.enum(["conversation", "threads", "log", "memory"]).optional(), path: STR.optional(), query: STR.optional(), all_threads: z.boolean().optional(), thread: STR.optional(), since: STR.optional(), until: STR.optional(), around: STR.optional(), radius: z.number().int().optional(), limit: z.number().int().optional() },
     (a) => {
@@ -625,9 +627,10 @@ function recallTool(transcript: ToolDeps["transcript"], threadId: string | undef
       }
       if (a.source === "memory") {
         if (!memory) throw new Error("this host has no shared memory");
-        if (a.path !== undefined) return memory.read(a.path);
+        const track = threadId === undefined ? {} : { threadId };
+        if (a.path !== undefined) return memory.read(a.path, track);
         if (a.query === undefined) throw new Error("source memory needs path (read) or query (search)");
-        return memory.search(a.query, a.limit);
+        return memory.search(a.query, a.limit, track);
       }
       if (!transcript) throw new Error("this host has no conversation archive");
       return transcript.search({

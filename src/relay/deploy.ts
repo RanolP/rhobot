@@ -59,7 +59,7 @@ export function runWrangler(args: string[], cwd: string, timeoutMs = 5 * 60_000)
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code === 0) resolve(out);
-      else reject(new Error(`wrangler ${args.join(" ")} exited with ${code}: ${out.trim().split("\n").slice(-5).join(" | ")}`));
+      else reject(Object.assign(new Error(`wrangler ${args.join(" ")} exited with ${code}: ${out.trim().split("\n").slice(-5).join(" | ")}`), { output: out }));
     });
   });
 }
