@@ -2590,7 +2590,17 @@ try {
       // Regression caught: a deploy result (or any non-user event) was drawn as the user's own bubble.
       const dep = { id: "ev3", type: "deploy.succeeded", source: "Supervisor", createdAt: new Date(0).toISOString(), payload: { sha: "abc" } } as unknown as Event;
       const mixed = renderLog([{ direction: "in", event: e }, { direction: "in", event: dep }], new Map(), false);
-      assert.ok(mixed.includes('class="msg in"') && mixed.includes('<details class="msg sys" data-ev="ev3"><summary class="meta"') && mixed.includes(">deploy.succeeded · ") && !mixed.includes(">deploy.succeeded · Supervisor"), mixed);
+      // Known system events are said in words (deploy, idle compaction), not their type name; unknown ones keep the generic line.
+      assert.ok(mixed.includes('class="msg in"') && mixed.includes('<div class="msg sys ok">') && mixed.includes("🚀 배포됐어 · <code>abc</code>") && !mixed.includes(">deploy.succeeded"), mixed);
+      {
+        const ev = (type: string, payload: unknown) => ({ id: `s-${type}`, type, source: "X", createdAt: new Date(0).toISOString(), payload }) as unknown as Event;
+        const failed = renderLog([{ direction: "in", event: ev("deploy.failed", { sha: "abcdef12", stage: "typecheck", reason: "TS2322 <x>", logTail: "line" }) }], new Map(), false);
+        assert.ok(failed.includes('<details class="msg sys bad"') && failed.includes("❌ 배포 실패 · typecheck") && failed.includes("TS2322 &lt;x&gt;") && failed.includes("<pre>line</pre>"), failed);
+        const idle = renderLog([{ direction: "in", event: ev("thread.idle", { mode: "handoff" }) }], new Map(), false);
+        assert.ok(idle.includes("새 세션으로 넘겼어") && !idle.includes("<details"), idle);
+        const other = renderLog([{ direction: "in", event: ev("rss.item", { title: "T" }) }], new Map(), false);
+        assert.ok(other.includes(">rss.item · "), other);
+      }
       // Regression caught: an event without text (rss.item) was drawn as a raw JSON <pre> instead of a surface with its title and link.
       // A pasted image is saved, rides in the text as a mark, and shows as an image (not the mark) in the user's bubble; a typed mark is not trusted.
       {

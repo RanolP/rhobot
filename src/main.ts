@@ -675,6 +675,7 @@ const activate = async () => {
     dest: async () => backupDestination(backupEnv(),(await keyringStore().get(RELAY_SECRETS.url)) !== undefined),
     wrangler: (args, timeoutMs) => runWrangler(args, relayDir, timeoutMs),
     log: (message) => console.error(message),
+    notify: ({ kind, state }) => void orchestrator.submit("Backup", { type: `backup.${kind}`, payload: state }),
   });
   fileWatcher.configure(settings.sources.files);
   watcher.configure(settings.sources.watch);
