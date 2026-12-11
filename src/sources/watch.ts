@@ -252,7 +252,7 @@ export class Watch {
   /**
    * One poll of one entry; never throws.
    * Like a sensor whose unexpected exit is reported back to its owner (Jido's StartSensor), a watch that keeps failing
-   * says so once: FAIL_STREAK failures in a row emit watch.failed { url, error, failures, note? }, and the first success
+   * says so once: FAIL_STREAK failures in a row emit watch.failed { url, error, failures, origin, note? }, and the first success
    * after that emits watch.recovered { url }. A single blip stays in the log and the status only.
    */
   async poll(entry: WatchSource): Promise<void> {
@@ -260,9 +260,12 @@ export class Watch {
       this.#last.set(entry.url, { at: new Date().toISOString(), ...(error === undefined ? {} : { error }) });
       const streak = error === undefined ? 0 : (this.#streak.get(entry.url) ?? 0) + 1;
       this.#streak.set(entry.url, streak);
-      const sub = this.#subs.find((s) => s.url === entry.url);
       if (error !== undefined && streak === FAIL_STREAK) {
-        this.#emit({ type: "watch.failed", payload: { url: entry.url, error, failures: streak, ...(sub?.note === undefined ? {} : { note: sub.note }) } });
+        // settings.json entries win over a subscription of the same url (configure) and watch_remove cannot drop them.
+        const fromSettings = this.#configured.some((c) => c.url === entry.url);
+        const sub = fromSettings ? undefined : this.#subs.find((s) => s.url === entry.url);
+        const origin = fromSettings ? "settings" : "subscription";
+        this.#emit({ type: "watch.failed", payload: { url: entry.url, error, failures: streak, origin, ...(sub?.note === undefined ? {} : { note: sub.note }) } });
         this.#failing.add(entry.url);
       } else if (error === undefined && this.#failing.delete(entry.url)) {
         this.#emit({ type: "watch.recovered", payload: { url: entry.url } });
