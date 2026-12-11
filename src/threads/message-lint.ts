@@ -7,20 +7,21 @@
 
 export type LintHit = { rule: string; match: string; message: string };
 
-type Rule = { id: string; scope: "prose" | "all"; pattern: RegExp; message: string };
+// prose: code, pre and URLs removed; markup: code and pre removed but URLs kept (a Markdown link is made of one); all: URLs removed.
+type Rule = { id: string; scope: "prose" | "markup" | "all"; pattern: RegExp; message: string };
 
 const RULES: Rule[] = [
   { id: "markdown-bold", scope: "prose", pattern: /\*\*[^*\n]+\*\*/, message: "Markdown is not rendered on Telegram: use <b>…</b>." },
   { id: "markdown-code", scope: "prose", pattern: /`[^`\n]+`/, message: "Markdown is not rendered on Telegram: use <code>…</code>." },
-  { id: "markdown-link", scope: "prose", pattern: /\[[^\]\n]+\]\((?:https?:)?[^)\s]+\)/, message: "Markdown links are not rendered: use <a href=\"…\">…</a>." },
+  { id: "markdown-link", scope: "markup", pattern: /\[[^\]\n]+\]\((?:https?:)?[^)\s]+\)/, message: "Markdown links are not rendered: use <a href=\"…\">…</a>." },
   { id: "local-path", scope: "prose", pattern: /(?:^|[\s(>"'])((?:\/Users\/|~\/|\/private\/|\/var\/folders\/)[^\s<"')]+)/, message: "Local file paths mean nothing to the user: name a public link or say it in words." },
   { id: "memory-path", scope: "prose", pattern: /(?:^|[\s(>"'])((?:research|prepared|notes|memory|skills|private|stickers)\/[\w.\-/]*\.md)\b/, message: "Memory paths are not for the user: say \"기억해 뒀어\" or link a public page." },
 ];
 
 /** The text with URLs removed (links are fine), and for prose also code and pre blocks (code is not prose). */
 const scoped = (text: string, scope: Rule["scope"]): string => {
-  let t = text.replace(/https?:\/\/[^\s<>"']+/g, " ");
-  if (scope === "prose") t = t.replace(/<pre[\s>][\s\S]*?<\/pre>/gi, " ").replace(/<code>[\s\S]*?<\/code>/gi, " ");
+  let t = scope === "markup" ? text : text.replace(/https?:\/\/[^\s<>"']+/g, " ");
+  if (scope !== "all") t = t.replace(/<pre[\s>][\s\S]*?<\/pre>/gi, " ").replace(/<code>[\s\S]*?<\/code>/gi, " ");
   return t;
 };
 
