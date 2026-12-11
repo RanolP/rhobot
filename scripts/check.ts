@@ -45,7 +45,7 @@ import { createServer } from "node:http";
 import { FileWatcher, fileDebounce } from "../src/sources/files.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "../src/supervisor/deploy-route.ts";
 import { coalesceQueue } from "../src/supervisor/batch.ts";
-import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine } from "../src/supervisor/tier.ts";
+import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../src/supervisor/tier.ts";
 import { createWebChat } from "../src/interfaces/web-chat.ts";
 import { Watch, htmlToText, parseFeed, type WatchSource } from "../src/sources/watch.ts";
 import type { EventInput } from "../src/orchestrator/event.ts";
@@ -55,7 +55,7 @@ import { McpHub, IDLE_MS } from "../src/mcp/hub.ts";
 import { serveHub } from "../src/mcp/hub-server.ts";
 import { parseMcpServers, parseSources } from "../src/config/settings.ts";
 import { createTelegramDm, telegramStickers } from "../src/interfaces/telegram-dm.ts";
-import { ToolImage, toolCatalog, toolResult } from "../src/threads/tools.ts";
+import { guardSharedPromptWrites, ToolImage, toolCatalog, toolResult } from "../src/threads/tools.ts";
 import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../src/threads/agent-thread.ts";
 import { Transcript, eventText } from "../src/memory/transcript.ts";
 import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, modelNote, parseAgent } from "../src/agents/agents.ts";
@@ -3378,6 +3378,20 @@ try {
     // The policy, approval code and the check script never widen, whatever the streak.
     const all = new Map(["src/supervisor", "src/requests", "src/guard", "scripts", "src/main.ts"].map((a) => [a, 99]));
     for (const file of ["src/supervisor/tier.ts", "src/requests/x.ts", "src/guard/x.ts", "scripts/check.ts", "package.json"]) assert.equal(classifyTier([file, "src/main.ts"], 10, all).tier, "human", file);
+    // A thread that read third-party text (prompt injection, Clinejection) never approves itself, docs included.
+    const tainted = untrustedInputs(["telegram.message", "rss.item", "github.notification", "rss.item"]);
+    assert.deepEqual(tainted, ["github.notification", "rss.item"]);
+    assert.deepEqual(untrustedInputs(["telegram.message", "drive.tick"]), []);
+    assert.equal(classifyTier(["docs/a.md"], 1, undefined, tainted).tier, "human");
+    assert.equal(classifyTier(["src/drive/drive.ts"], 10, undefined, tainted).tier, "human");
+    assert.match(tierLine(classifyTier(["src/drive/drive.ts"], 10, undefined, tainted)), /외부 입력을 읽은 스레드: github\.notification, rss\.item/);
+    assert.equal(classifyTier(["src/drive/drive.ts"], 10, undefined, []).tier, "review");
+    // The same thread cannot plant into blocks or skills either (the shared store every later prompt reads).
+    const probe = (name: string) => ({ name, description: "", shape: {}, run: () => "ran" });
+    const [block, note] = guardSharedPromptWrites([probe("skill_patch"), probe("memory_write")], () => tainted);
+    assert.throws(() => block!.run({}), /skill_patch refused: this thread read third-party text \(github\.notification, rss\.item\)/);
+    assert.equal(note!.run({}), "ran");
+    assert.equal(guardSharedPromptWrites([probe("memory_block_append")], () => [])[0]!.run({}), "ran");
     assert.equal(areaOf("src/drive/drive.ts"), "src/drive");
     assert.equal(areaOf("relay/src/index.ts"), "relay");
     assert.equal(await changedLines(runCommand, wt, next.sha, docsLayer.sha), 1);
