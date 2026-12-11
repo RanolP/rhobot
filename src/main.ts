@@ -354,7 +354,7 @@ const activate = async () => {
   const reviewRounds = new Map<string, ReviewRound[]>();
   const reviewLog = new DeployReviewLog(`${dataDir}/deploy-reviews.jsonl`);
   const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
-  const codeTasks = new CodeTasks({ dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken) }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
+  const codeTasks = new CodeTasks({ dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
   const secretIntake = new SecretIntake({ store: keyringStore(), relayUrl: () => relay.url(), onStored: (threadId, name) => toThread(threadId, "secret.stored", { name }) });
   // Generative UI widgets (show_widget): self-contained HTML pages the relay's /w opens as a Mini App for the allowed user.
