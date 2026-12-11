@@ -701,7 +701,8 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
     const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
       PreToolUse: [{ hooks: [async (input) => {
         if (input.hook_event_name !== "PreToolUse") return {};
-        onActivity(`${input.tool_name} ${activityOf(input.tool_input)}`);
+        // A hook that throws counts as a non-blocking failure and the tool call goes ahead (fail-open), so a throwing activity callback must not skip the deny below.
+        try { onActivity(`${input.tool_name} ${activityOf(input.tool_input)}`); } catch { /* activity is display only */ }
         // Publishing is the user's call (code_ship asks them): the agent never pushes or opens PRs/repos itself.
         const command = input.tool_name === "Bash" && typeof (input.tool_input as Record<string, unknown>)["command"] === "string" ? String((input.tool_input as Record<string, unknown>)["command"]) : "";
         if (PUBLISH_COMMAND.test(command)) {
