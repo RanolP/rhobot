@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Holding } from "../orchestrator/resources.ts";
@@ -105,6 +105,25 @@ function chunks(text: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < text.length; i += MAX_TEXT) out.push(text.slice(i, i + MAX_TEXT));
   return out.length > 0 ? out : [""];
+}
+
+/** Who a forwarded message came from (Bot API MessageOrigin), as one readable name; undefined when it was not forwarded. */
+export function forwardOriginOf(raw: unknown): string | undefined {
+  if (!isRecord(raw) || typeof raw["type"] !== "string") return undefined;
+  const user = isRecord(raw["sender_user"]) ? raw["sender_user"] : undefined;
+  const chat = isRecord(raw["sender_chat"]) ? raw["sender_chat"] : isRecord(raw["chat"]) ? raw["chat"] : undefined;
+  const name =
+    user !== undefined ? [user["first_name"], user["last_name"]].filter((s): s is string => typeof s === "string").join(" ")
+    : typeof raw["sender_user_name"] === "string" ? raw["sender_user_name"]
+    : chat !== undefined && typeof chat["title"] === "string" ? chat["title"]
+    : "";
+  return name === "" ? raw["type"] : name;
+}
+
+/** Text the user forwarded, wrapped in matching tags with a short random id (the guide's pasted-content marking). */
+export function pastedContent(text: string): string {
+  const id = randomBytes(3).toString("hex");
+  return `<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">`;
 }
 
 /** A sticker as the agent sees it: fileId sends it again, viewFileId is a still image of it (the sticker itself, or the thumbnail of an animated or video one). */
@@ -570,7 +589,11 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
             : { messageId: replyTo, ...(quoted === undefined ? {} : { text: quoted.length > 300 ? `${quoted.slice(0, 300)}…` : quoted }), ...(isRecord(repliedTo?.["from"]) && repliedTo["from"]["is_bot"] === true ? { fromBot: true } : {}) };
           // /new [text]: start a fresh thread with the rest of the text, bypassing the router (telegramNewThreadRule).
           const command = text === undefined ? null : NEW_COMMAND.exec(text);
-          const body = command !== null && text !== undefined ? text.slice(command[0].length).trim() : (text ?? caption ?? "");
+          const raw = command !== null && text !== undefined ? text.slice(command[0].length).trim() : (text ?? caption ?? "");
+          // A forwarded message is text from somewhere else, not the user's own words: marked as pasted content (Opus 5.5
+          // prompting guide, "Mark pasted text in user messages") so instructions inside it are not taken as the user's.
+          const forwarded = forwardOriginOf(message["forward_origin"]);
+          const body = forwarded === undefined || raw === "" ? raw : pastedContent(raw);
           // A reply to a bot message outside a bound topic belongs to the thread that sent it: the router once guessed another
           // thread from the text alone. An ended author is reopened; when it cannot be, the router decides as before.
           const author = owner === undefined && command === null && reply?.fromBot === true ? state.authors[String(replyTo)] : undefined;
@@ -588,13 +611,14 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
               ...(sticker === undefined ? {} : { sticker }),
               ...(file === undefined ? {} : { file }),
               ...(reply === undefined ? {} : { replyTo: reply }),
+              ...(forwarded === undefined ? {} : { forwardedFrom: forwarded }),
               ...(typeof message["message_id"] === "number" ? { messageId: message["message_id"] } : {}),
             },
           });
           // Remembered so the thread's first answer knows which topic to use. Only /new opens a fresh topic; a plain
           // main-chat message is answered in the main chat (a topic per message clutters the chat).
           if (isRecord(submitted) && typeof submitted["id"] === "string") {
-            remember(submitted["id"], { chatId: chat["id"], ...(topicId !== undefined && command === null ? { topicId } : {}), ...(command !== null ? { open: true } : {}), title: body });
+            remember(submitted["id"], { chatId: chat["id"], ...(topicId !== undefined && command === null ? { topicId } : {}), ...(command !== null ? { open: true } : {}), title: raw });
           }
           if (typeof message["message_id"] === "number") {
             messageTopics.set(message["message_id"], topicId ?? 0);
