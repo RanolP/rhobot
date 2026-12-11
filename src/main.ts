@@ -54,6 +54,7 @@ import { JiraLogin } from "./jira/login.ts";
 import { McpLogin } from "./mcp/login.ts";
 import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
+import { WidgetStore } from "./relay/widgets.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
@@ -356,6 +357,8 @@ const activate = async () => {
   const codeTasks = new CodeTasks({ dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken) }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
   const secretIntake = new SecretIntake({ store: keyringStore(), relayUrl: () => relay.url(), onStored: (threadId, name) => toThread(threadId, "secret.stored", { name }) });
+  // Generative UI widgets (show_widget): self-contained HTML pages the relay's /w opens as a Mini App for the allowed user.
+  const widgets = new WidgetStore({ dir: `${dataDir}/widgets`, relayUrl: () => relay.url(), verify: (initData) => telegram?.verifyInitData(initData) });
   const relay = new RelayClient({
     config: async () => {
       const [url, key] = await Promise.all([keyringStore().get(RELAY_SECRETS.url), keyringStore().get(RELAY_SECRETS.hostKey)]);
@@ -369,6 +372,7 @@ const activate = async () => {
       if (telegram.verifyInitData(initData) === undefined) return { ok: false, message: "텔레그램 안에서 허용된 사용자만 열 수 있어." };
       return { ok: true, message: statusText?.() ?? "아직 시작 중이야." };
     },
+    onWidget: (initData, id) => widgets.open(initData, id),
     onReady: (url) => void telegram?.setMenuApp(`${url}/app`),
   });
   const mcpLogin = new McpLogin({ hub });
@@ -379,6 +383,7 @@ const activate = async () => {
       return { url };
     },
     secretRequest: (threadId: string, name: string) => secretIntake.request(threadId, name),
+    widget: (title: string, html: string) => widgets.save(title, html),
     remote: {
       start: (threadId: string, title: string, instructions: string) => remoteTasks.start(threadId, title, instructions),
       send: (id: string, text: string) => remoteTasks.send(id, text),

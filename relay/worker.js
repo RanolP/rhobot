@@ -3,7 +3,8 @@
 // - /oauth/callback  an MCP OAuth redirect: the query goes to the host, which matches the state against its waiting login.
 // - /secret          the secret page: the value is encrypted in the browser with the host's one-time public key (in the URL fragment).
 // - /secret/submit   the encrypted envelope, relayed as is; only the host holds the private key.
-// - /remote/done     a Claude Code cloud session's task report (POST JSON); the host checks its one-time key.
+// - /w, /w/data      a generative UI widget (show_widget) as a Mini App; the host checks initData and hands the page over.
+// - /remote/done    a Claude Code cloud session's task report (POST JSON); the host checks its one-time key.
 // - /mcp, /.well-known/oauth-*, /oauth/{authorize,token,register}
 //                    plain HTTP answered by the host: rhobot's tools as a public MCP server (Gemini connector) and its OAuth.
 // The relay stores nothing and sees no plaintext secret.
@@ -17,6 +18,8 @@ export default {
     if (pathname === "/secret") return html(SECRET_PAGE, 200, { "content-security-policy": "frame-ancestors https://web.telegram.org https://*.telegram.org" });
     // The bot's menu button opens this as a Mini App: it shows the host's status board, for the user Telegram's initData proves.
     if (pathname === "/app") return html(APP_PAGE, 200, { "content-security-policy": "frame-ancestors https://web.telegram.org https://*.telegram.org" });
+    // A generative UI widget (show_widget) as a Mini App: the shell fetches the page for the user initData proves and runs it sandboxed.
+    if (pathname === "/w") return html(WIDGET_PAGE, 200, { "content-security-policy": "frame-ancestors https://web.telegram.org https://*.telegram.org" });
     return env.RELAY.get(env.RELAY.idFromName("main")).fetch(request);
   },
 };
@@ -87,6 +90,21 @@ export class Relay extends DurableObject {
       }
       if (typeof initData !== "string" || initData === "") return Response.json({ ok: false, message: "텔레그램 안에서 열어 줘." }, { status: 400 });
       const reply = await this.ask({ type: "app", initData });
+      return Response.json({ ok: reply.ok === true, message: reply.message ?? "" }, { status: reply.ok ? 200 : 403, headers: { "cache-control": "no-store" } });
+    }
+    if (url.pathname === "/w/data") {
+      if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
+      const text = await request.text();
+      if (text.length > MAX_BODY) return Response.json({ ok: false, message: "too large" }, { status: 413 });
+      let body;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = {};
+      }
+      if (typeof body.initData !== "string" || body.initData === "") return Response.json({ ok: false, message: "텔레그램 안에서 열어 줘." }, { status: 400 });
+      if (typeof body.id !== "string") return Response.json({ ok: false, message: "잘못된 위젯 링크야." }, { status: 400 });
+      const reply = await this.ask({ type: "widget", initData: body.initData, widget: body.id });
       return Response.json({ ok: reply.ok === true, message: reply.message ?? "" }, { status: reply.ok ? 200 : 403, headers: { "cache-control": "no-store" } });
     }
     if (passthrough(url.pathname)) return this.forward(request, url);
@@ -229,6 +247,45 @@ async function load() {
   }
 }
 document.getElementById("again").addEventListener("click", load);
+load();
+</script></body></html>`;
+
+// A widget page (src/relay/widgets.ts) runs in an iframe sandboxed to scripts only (opaque origin: no cookies, no parent access,
+// no navigation or popups), and its own CSP shuts the network, so the agent's HTML can draw and react but not call out.
+const WIDGET_PAGE = `<!doctype html><html lang="ko"><head>${HEAD}<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>html,body{height:100%}body{background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#222);margin:0;max-width:none;padding:0}#msg{padding:1rem}iframe{border:0;width:100%;height:100vh;display:block}</style>
+<title>rhobot</title></head><body><div id="msg" class="muted">불러오는 중...</div>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+const msg = document.getElementById("msg");
+const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
+function theme() {
+  const p = (tg && tg.themeParams) || {};
+  const v = (k, d) => (typeof p[k] === "string" && /^#[0-9a-fA-F]{3,8}$/.test(p[k]) ? p[k] : d);
+  const dark = tg && tg.colorScheme === "dark";
+  return ":root{color-scheme:" + (dark ? "dark" : "light") + ";--bg:" + v("bg_color", dark ? "#17212b" : "#fff") + ";--fg:" + v("text_color", dark ? "#f5f5f5" : "#222") + ";--hint:" + v("hint_color", "#888") + ";--accent:" + v("button_color", "#2563eb") + ";--accent-fg:" + v("button_text_color", "#fff") + ";--card:" + v("secondary_bg_color", dark ? "#232e3c" : "#f1f1f4") + ";--link:" + v("link_color", "#2563eb") + "}body{margin:0;padding:12px;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}";
+}
+async function load() {
+  const id = new URLSearchParams(location.search).get("id") || "";
+  if (!tg || !tg.initData) { msg.textContent = "텔레그램 안에서 열어 줘."; return; }
+  try {
+    const res = await fetch("/w/data", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ initData: tg.initData, id }) });
+    const out = await res.json().catch(() => ({}));
+    if (!out.ok) { msg.textContent = out.message || ("실패: " + res.status); return; }
+    const w = JSON.parse(out.message);
+    document.title = w.title || "rhobot";
+    const frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.setAttribute("referrerpolicy", "no-referrer");
+    const head = '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + CSP + '"><meta name="viewport" content="width=device-width,initial-scale=1"><style>' + theme() + "</style>";
+    frame.srcdoc = /<head[^>]*>/i.test(w.html) ? w.html.replace(/<head[^>]*>/i, (m) => m + head) : "<!doctype html><html><head>" + head + "</head><body>" + w.html + "</body></html>";
+    msg.remove();
+    document.body.append(frame);
+  } catch (err) {
+    msg.textContent = "실패: " + err;
+  }
+}
 load();
 </script></body></html>`;
 

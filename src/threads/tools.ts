@@ -84,6 +84,8 @@ export type ToolDeps = {
   relay?: {
     mcpLogin(threadId: string, server: string): Promise<{ url: string }>;
     secretRequest(threadId: string, name: string): Promise<{ url: string; expiresAt: string }>;
+    /** A generative UI widget (src/relay/widgets.ts): keeps the HTML page and returns the Mini App url that opens it. */
+    widget?(title: string, html: string): { id: string; url: string };
     /** Remote compute on Claude Code cloud sessions (src/relay/remote.ts); reports come back as remote.done events. */
     remote?: {
       start(threadId: string, title: string, instructions: string): Promise<unknown>;
@@ -672,8 +674,19 @@ function relayTools(relay: NonNullable<ToolDeps["relay"]>, threadId: string): Ne
   return [
     def("mcp_login", "Start the OAuth login of an MCP server configured with oauth: true (settings.json mcpServers), with its callback through the relay, so the user can approve on any device. Returns {url}: send it to the user as is. The outcome arrives in this thread as an mcp.login event (server, ok, error?). One login at a time; it expires after 5 minutes.", { server: STR }, ({ server }) => relay.mcpLogin(threadId, server)),
     def("secret_request", "Ask the user for a secret value without it ever reaching you: returns {url, expiresAt}, a one-time page (15 minutes) where the user pastes it. Their browser encrypts it for the host, which stores it in the OS keychain (service rhobot) under name. Send the url to the user as a send_message button with web_app: true (it opens inside Telegram); a secret.stored event (name only) arrives in this thread when it is saved. Reference it in settings.json as {\"secret\": name}. Never ask the user to paste a secret in chat.", { name: STR }, ({ name }) => relay.secretRequest(threadId, name)),
+    ...(relay.widget === undefined ? [] : [widgetTool(relay.widget)]),
     ...(relay.remote === undefined ? [] : remoteTools(relay.remote, threadId)),
   ];
+}
+
+/** Generative UI (after Antigravity's /generative_ui): the answer as an interactive page instead of screens of text. */
+function widgetTool(widget: NonNullable<NonNullable<ToolDeps["relay"]>["widget"]>): NeutralTool {
+  return def(
+    "show_widget",
+    "Show an answer as an interactive widget (generative UI) instead of describing it: a diagram to click through, a chart, a step-by-step explainer, a comparison with tabs, a calculator with sliders that shows how a value changes the result, a UI mockup. html is ONE self-contained page (inline <style> and <script>, max 200 KB): it runs in a sandboxed iframe with no network (no CDN, fetch, external fonts or images; draw with inline SVG, canvas or CSS; data: images are fine) and nothing it does reaches you. Theme with CSS variables the host sets: var(--bg), var(--fg), var(--hint), var(--accent), var(--card) (they follow the Telegram light/dark theme); write the labels in the user's language, keep it compact and mobile-first (about 380px wide). Returns {id, url}: send it with send_message, a one-line caption and button {text: '🧩 <short title>', url, web_app: true} (it opens inside Telegram; only the allowed user can open it). Use it when the structure or a what-if is the answer; a short plain answer stays a send_message.",
+    { title: STR, html: STR },
+    ({ title, html }) => widget(title, html),
+  );
 }
 
 /** Remote compute (src/relay/remote.ts): Claude Code cloud sessions on the subscription, reporting back through the relay. */
