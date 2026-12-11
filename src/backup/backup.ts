@@ -81,13 +81,14 @@ const ensureBucket = async (wrangler: Wrangler, bucket: string): Promise<string 
   try {
     await wrangler(["r2", "bucket", "create", bucket], 2 * 60_000);
   } catch (error) {
-    if (!/already exists|already own/i.test(String(error))) throw error;
+    // The error message keeps only wrangler's last lines (a log-file footer), so match the full output too.
+    if (!/already exists|already own/i.test(`${String(error)} ${(error as { output?: unknown }).output ?? ""}`)) throw error;
   }
   try {
     await wrangler(["r2", "bucket", "lifecycle", "add", bucket, "expire-snapshots", "rhobot-", "--expire-days", String(R2_KEEP_DAYS), "--force"], 2 * 60_000);
     return undefined;
   } catch (error) {
-    return /already exists|duplicate/i.test(String(error)) ? undefined : `no expiry rule on ${bucket}: ${error instanceof Error ? error.message : String(error)}`;
+    return /already exists|duplicate/i.test(`${String(error)} ${(error as { output?: unknown }).output ?? ""}`) ? undefined : `no expiry rule on ${bucket}: ${error instanceof Error ? error.message : String(error)}`;
   }
 };
 
