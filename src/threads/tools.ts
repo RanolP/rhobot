@@ -15,6 +15,7 @@ import { summarize, type ReplayResult, type RouteRecord } from "../router/record
 import { GUARDED_TOOLS, intentRefusal, type IntentGuard } from "../guard/intent.ts";
 import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
 import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
+import { createMessageLintGate } from "./message-lint.ts";
 
 /**
  * The rhobot tools, defined once for every backend. A backend only exposes them: the Claude Agent SDK as in-process MCP tools
@@ -384,6 +385,7 @@ function idsNote(sent: unknown): string {
 }
 
 function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): NeutralTool[] {
+  const lintGate = createMessageLintGate();
   return [
     def("handoff", "End this session and continue the same thread in a new session that starts from the document alone (a clean context, no compaction). Give agent_description when the work now calls for a different kind of agent (heavier or lighter, or another specialty): describe what the next session needs to do and be good at, not an agent name, and the router picks the agent from it. Without it the same agent continues.", { document: STR, agent_description: STR.optional() }, ({ document, agent_description }) => {
       tools.handoff(document, agent_description === undefined || agent_description.trim() === "" ? undefined : agent_description);
@@ -404,6 +406,7 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
     def("send_message", "Send text to the user. Your final response text is not shown to them; only what you send here is. On Telegram the text is sent with parse_mode HTML: use <b>, <i>, <code>, <pre>, <a href>, <blockquote>, <tg-spoiler> for formatting, and write a literal & < > as &amp; &lt; &gt; (if the HTML is invalid it falls back to plain text). Markdown is not rendered.reply_to (a messageId from an event payload) makes it a Telegram reply to that message; use it when answering one of several messages. button {text, url, web_app?} puts a link button under the message (interfaces without buttons show the url); web_app: true opens it inside Telegram as a Mini App, for pages made for it such as secret_request's url. initiative: the id initiative_log returned, when this message IS that unsolicited intervention; Telegram puts 👍/👎/🔕 buttons under it and a press records the feedback itself (no initiative_feedback needed for it). pin: true pins the sent message in the chat (Telegram, silently), for something the user should keep in sight (a running status, a decision, a link); unpin it later with pin_message. topic: a short title (Telegram DM topics); when this thread has no topic yet, a new topic with that title opens, this message starts it and the thread's later messages and the user's replies in it stay there. Use it when you start a conversation of your own (drive, an event) that deserves its own topic; ignored when the thread already has one.", { text: STR, reply_to: z.number().int().optional(), button: z.object({ text: STR, url: STR, web_app: z.boolean().optional() }).optional(), initiative: STR.optional(), pin: z.boolean().optional(), topic: STR.optional() }, async ({ text, reply_to, button, initiative, pin, topic }) => {
       if (button !== undefined && !/^https:\/\//.test(button.url)) throw new Error("button.url must be https");
       if (initiative !== undefined && !/^[A-Za-z0-9-]+$/.test(initiative)) throw new Error("initiative must be an id from initiative_log");
+      lintGate(text);
       const sent = await tools.sendMessage(text, reply_to, button === undefined ? undefined : { text: button.text, url: button.url, ...(button.web_app === true ? { webApp: true } : {}) }, initiative, pin, topic);
       return `${pin === true ? "Message sent and pinned." : "Message sent."}${idsNote(sent)}`;
     }),
