@@ -191,10 +191,17 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
       let answered = false;
       const mark = <A extends unknown[], R>(g: (...args: A) => R) => (...args: A): R => { answered = true; return g(...args); };
       // exit and handoff end the thread or session: the text after them is a closing note to self (a quiet event pass
-      // that chose not to message), never a reply, so it must not be pushed to the user.
+      // that chose not to message), never a reply, so it must not be pushed to the user. They count only once they took
+      // effect: a refused handoff (no answer yet) throws, and its leftover text must still reach the user.
+      const markDone = <A extends unknown[], R>(g: (...args: A) => R) => (...args: A): R => {
+        const result = g(...args);
+        if (result instanceof Promise) return result.then((value: unknown) => { answered = true; return value; }) as R;
+        answered = true;
+        return result;
+      };
       const tools: AgentTools = {
         ...given, sendMessage: mark(given.sendMessage), sendFile: mark(given.sendFile), react: mark(given.react), sendSticker: mark(given.sendSticker),
-        exit: mark(given.exit), handoff: mark(given.handoff),
+        exit: markDone(given.exit), handoff: markDone(given.handoff),
       };
       const catalog = toolCatalog({ tools, deps: options.deps, threadId, ...(agent?.tools === undefined ? {} : { groups: agent.tools }) });
       const hubbed = options.hub === undefined ? [] : await options.hub.listTools().catch((error: unknown) => {
