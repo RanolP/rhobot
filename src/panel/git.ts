@@ -3,9 +3,9 @@ import { treeCheck, type Runner } from "../supervisor/releases.ts";
 
 /**
  * The Status page's Git card (2026-12-09: the reset history had to be force-pushed from a terminal, since nothing in rhobot
- * could). The supervisor still pushes every good version itself (publishGood, never forced); this is the manual path for
- * when that push fails or local main and origin main have diverged: what each side has that the other lacks, each commit's
- * diff, and a push from the panel.
+ * could). The supervisor audits every good version and moves local main to it but does not push (publishGood with push:
+ * false); this card is how origin main moves: what each side has that the other lacks, each commit's diff to review, and
+ * a push from the panel behind the same audit.
  */
 
 export type GitCommit = { sha: string; subject: string; author: string; at: string };

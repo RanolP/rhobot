@@ -2730,6 +2730,17 @@ try {
     assert.equal((await git(repo, "rebase", "--continue")).code, 0);
     assert.equal(await readFile(join(repo, "b.txt"), "utf8"), "2\n");
     assert.equal(await rev("refs/heads/main"), await rev("HEAD"));
+    // push: false (the supervisor's way since the repo is to go public): audited and local main moved, origin untouched.
+    await git(repo, "push", "-q", "--force", "origin", `${await rev("HEAD")}:refs/heads/main`);
+    const before = await rev("refs/heads/main", origin);
+    await writeFile(join(repo, "c.txt"), "1\n");
+    await git(repo, "add", "-A");
+    await git(repo, "commit", "-q", "-m", "six");
+    const six = await rev("HEAD");
+    const held = await publishGood(runCommand, repo, six, process.execPath, { push: false });
+    assert.deepEqual(held.problems, [], JSON.stringify(held));
+    assert.ok(held.notes.some((n) => /manual push/.test(n)), JSON.stringify(held));
+    assert.deepEqual([await rev("refs/heads/main"), await rev("refs/heads/main", origin)], [six, before]);
   }
 
   // Regression caught: the panel's force push overwrote an origin that moved after the page was drawn (2026-12-09: the reset

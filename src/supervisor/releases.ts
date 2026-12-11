@@ -99,8 +99,10 @@ export type PublishResult = { problems: string[]; kinds: string[]; notes: string
  * and for a branch that a worktree has checked out or is rebasing or bisecting (an `update-ref` there broke
  * `git rebase --continue`), and else by `merge --ff-only` in the clean worktree that has main checked out. Then good is
  * pushed to origin main, never forced. Anything else is a problem; nothing is ever forced or reset.
+ * push: false stops after the audit (the tree guard) and local main: origin is left to the user's own push from the panel's
+ * Git card, which runs the same audit again.
  */
-export async function publishGood(run: Runner, repo: string, sha: string, node = process.execPath): Promise<PublishResult> {
+export async function publishGood(run: Runner, repo: string, sha: string, node = process.execPath, options: { push?: boolean } = {}): Promise<PublishResult> {
   const problems: string[] = [];
   const kinds: string[] = [];
   const notes: string[] = [];
@@ -132,6 +134,10 @@ export async function publishGood(run: Runner, repo: string, sha: string, node =
         }
       }
     }
+  }
+  if (options.push === false) {
+    notes.push(`audited ${sha}; origin main waits for a manual push from the panel`);
+    return { problems, kinds, notes };
   }
   // No terminal under launchd: a credential prompt must fail at once instead of hanging.
   const pushed = await git("-c", "core.sshCommand=ssh -o BatchMode=yes", "push", "--quiet", "origin", `${sha}:refs/heads/main`);
