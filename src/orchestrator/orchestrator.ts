@@ -98,6 +98,8 @@ const FRONT_EVENTS: readonly string[] = ["telegram.message", "webchat.message"];
 const CHAT_SETTLE_MAX_MS = 6_000;
 /** A front slower than this is skipped: the message goes to the worker as if there were no front. */
 const FRONT_TIMEOUT_MS = 20_000;
+/** A user message within this long of the previous one to the same thread is part of a burst: the front adds no reaction to it. */
+const FRONT_BURST_MS = 5_000;
 
 /** What a thread's running turn is doing, for the main session. */
 type Activity = { startedAt: number; request: string; tool?: { name: string; since: number }; progress?: string };
@@ -170,6 +172,8 @@ export class Orchestrator {
   /** Event id -> thread id for events routed to a thread and not yet finished. */
   readonly #threadOf = new Map<string, string>();
   readonly #front: Front | undefined;
+  /** Per thread: when the last user message the front saw arrived (burst detection). */
+  readonly #frontArrivals = new Map<string, number>();
   /** Per thread with a turn running: what it is doing (src/front). */
   readonly #activity = new Map<string, Activity>();
   /** Per thread with a turn running: how to interrupt it (the main session's stop). */
@@ -968,6 +972,11 @@ export class Orchestrator {
    * unless the answer settled it. A failing or slow front forwards the message untouched.
    */
   async #fronted(threadId: string, label: string, event: Event, attempt: number, text: string): Promise<void> {
+    // A burst (forwarded links, pasted news, one after another) gets no per-message reaction: a 👌 on each of them is noise.
+    const arrived = Date.now();
+    const previous = this.#frontArrivals.get(threadId);
+    this.#frontArrivals.set(threadId, arrived);
+    const inBurst = previous !== undefined && arrived - previous < FRONT_BURST_MS;
     let answer: FrontAnswer | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -978,6 +987,7 @@ export class Orchestrator {
           new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), FRONT_TIMEOUT_MS); }),
         ]);
         if (answer === undefined) this.#log(`front for ${event.id} timed out; forwarded`);
+        else if (inBurst && answer.react !== "") answer = { ...answer, react: "" };
       }
     } catch (error) {
       this.#log(`front for ${event.id} failed; forwarded: ${error instanceof Error ? error.message : String(error)}`);
