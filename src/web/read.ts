@@ -43,9 +43,22 @@ async function extract(body: string, finalUrl: string, markdown: boolean): Promi
   return { title: r.title, author: r.author, published: r.published, site: r.site, wordCount: r.wordCount ?? 0, content: (r.content ?? "").trim(), source: "" };
 }
 
+/** A redirect to a challenge path, or a short body that only asks for JavaScript, cookies or a browser check: such a page
+ * passes the word-count floor and would come back as if it were the article. */
+export function looksLikeBotCheck(finalUrl: string, r: Pick<Extract, "wordCount" | "content">): boolean {
+  let path = "";
+  try { path = new URL(finalUrl).pathname.toLowerCase(); } catch { /* keep empty */ }
+  if (/(^|[/_-])(check|challenge|captcha|verify)([/_.-]|$)/.test(path)) return true;
+  if (r.wordCount > 300) return false;
+  return /enable javascript|enable cookies|checking your browser|verify you are (a )?human|are you a robot|just a moment|브라우저.{0,10}확인|자바스크립트.{0,10}(활성|허용)|로봇이 아닙니다/i.test(r.content);
+}
+
 export async function readPage(url: string, maxChars = 60_000, offset = 0): Promise<string> {
   const { body, finalUrl, markdown } = await fetchPage(url);
   const r = await extract(body, finalUrl, markdown);
+  if (looksLikeBotCheck(finalUrl, r)) {
+    throw new WebReadError(`${finalUrl} is a bot-check page, not the article; use parallel web_fetch, WebFetch or browser_text.`);
+  }
   if (r.wordCount < 50 || r.content === "") {
     throw new WebReadError(`Extraction found no article body at ${finalUrl} (wordCount ${r.wordCount}); the page is probably rendered by JavaScript or blocked. Use browser_text or WebFetch.`);
   }
