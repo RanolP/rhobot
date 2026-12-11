@@ -420,7 +420,7 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
       await tools.topic(action, name?.trim());
       return action === "rename" ? "Renamed." : action === "close" ? "Closed." : action === "delete" ? "Deleted." : "Reopened.";
     }),
-    def("progress", "Show the progress of long work as a message being written (Telegram: a live draft under the chat, replaced by each call and never kept). Write the whole status each time (e.g. '✅ 읽기\\n⏳ 수정\\n▫️ 배포'). It disappears when you send_message or the turn ends, or with done: true; it is not an answer, so send the result with send_message.", { text: STR, done: z.boolean().optional() }, ({ text, done }) => {
+    def("progress", "Show the progress of long work as a message being written (Telegram: a live draft under the chat, replaced by each call and never kept). Write the whole status each time (e.g. '✅ 읽기\\n⏳ 수정\\n▫️ 배포'); mark a failed step ❌ and one that finished with a problem ⚠️, with a few words of why, never ✅. It disappears when you send_message or the turn ends, or with done: true; it is not an answer, so send the result with send_message.", { text: STR, done: z.boolean().optional() }, ({ text, done }) => {
       if (!tools.progress) throw new Error("progress is not available here");
       if (text.trim() === "") throw new Error("text is empty");
       tools.progress(text, done);
