@@ -248,6 +248,25 @@ export function telegramNewThreadRule(): Rule {
   };
 }
 
+/**
+ * The main conversation (after Claude Duet's one ongoing thread): a plain main-chat message (no topic, no reply that names a
+ * thread, no /new) goes to the main thread while it is open instead of the router splitting the chat into many threads.
+ * With no main thread open it passes, and unclaimed(event) is told so the host can learn the thread the router picks.
+ */
+export function telegramMainRule(main: () => string | undefined, unclaimed?: (event: Event) => void): Rule {
+  return {
+    name: "telegram-main",
+    evaluate(event) {
+      if (event.source !== "TelegramDM" || event.type !== "telegram.message" || event.threadId !== undefined || !isRecord(event.payload)) return "pass";
+      if (event.payload["newThread"] === true || event.payload["topicId"] !== undefined) return "pass";
+      const thread = main();
+      if (thread !== undefined) return { route: { thread } };
+      unclaimed?.(event);
+      return "pass";
+    },
+  };
+}
+
 /** Telegram DM: messages from allowed users become events; a message delivered here goes to the chat id in its address. */
 export function createTelegramDm(options: TelegramDmOptions): { iface: Interface; stickers: ReturnType<typeof telegramStickers>; start(submit: Submit): void; stop(): void; pollOnce(submit: Submit, signal?: AbortSignal): Promise<void>; retire(requestId: string, note: string): Promise<void>; release(requestId: string, note: string): Promise<void>; verifyInitData(initData: string, maxAgeS?: number): number | undefined; setMenuApp(url: string): Promise<void> } {
   const allowed = new Set(options.allowedUserIds);
