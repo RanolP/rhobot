@@ -238,7 +238,8 @@ export class CodeTasks {
     task.sha = await this.#git(["rev-parse", "HEAD"], task.dir);
     this.#tasks.set(id, task);
     this.#save();
-    this.#launch(task, reviewPrompt(task, input.focus));
+    const previous = task.of === undefined ? undefined : [...this.#tasks.values()].filter((t) => t.kind === "review" && t.of === task.of && t.id !== id && t.report !== undefined).at(-1)?.report;
+    this.#launch(task, reviewPrompt(task, input.focus, previous));
     return { id, base: task.base };
   }
 
@@ -559,7 +560,7 @@ export function investigatePrompt(task: Pick<CodeTask, "repo" | "base">, questio
 }
 
 /** The reviewer's prompt: read-only, the change against its base, findings ranked. */
-export function reviewPrompt(task: Pick<CodeTask, "repo" | "branch" | "base">, focus: string | undefined): string {
+export function reviewPrompt(task: Pick<CodeTask, "repo" | "branch" | "base">, focus: string | undefined, previous?: string): string {
   return [
     `You are a code reviewer rhobot (the user's assistant) started on ${task.repo}: review the change on ${task.branch} against origin/${task.base} (git diff origin/${task.base}...HEAD, git log origin/${task.base}..HEAD).`,
     "You cannot edit files. Shell commands run in a sandbox that cannot write the worktree, so run only read-only checks (tests or typecheck that need no build output in the tree may fail: then say so).",
@@ -568,8 +569,18 @@ export function reviewPrompt(task: Pick<CodeTask, "repo" | "branch" | "base">, f
     "Cover three angles every time: (1) behaviour the diff removed or changed that callers, tests or docs still rely on; (2) callers and dependents of every changed contract, including those outside the diff; (3) a final pass asking only what the first two missed.",
     "A finding needs the invariant it violates (quote where it is stated) and a complete path from a reachable entry to the violating state, with nothing assumed. A concern with an invariant and a path but one missing or assumed link (reachability, an unchecked precondition, a dependency you could not read) is a candidate: report it separately and name that link. A concern without both is speculation: leave it out.",
     "End with the review as your final text: a one-line verdict (ship / ship after fixes / rethink / incomplete), then findings, most severe first, each with file:line, the invariant, the path, why it matters and the smallest fix; then candidates the same way under 'Candidates'. If evidence you needed was unavailable (diff missing, code you could not read), the verdict is incomplete: name what is missing and never call the change clean.",
-    'Close with exactly one fenced block tagged rhobot-review that agrees with the text: {"verdict": "ship" | "ship_after_fixes" | "rethink" | "incomplete", "findings": [{"class": "finding" | "candidate", "severity": "critical" | "high" | "medium" | "low", "path": "file", "line": 12, "invariant": "..."}], "missing": "only for incomplete"}. A review without a valid block is not recorded and never counts as clean.',
+    "Mark each finding and candidate introduced (the change created or exposed it) or pre-existing (already on the base, the change neither made nor worsened it). List pre-existing ones last under 'Pre-existing' so they are not read as the author's fault; they never block shipping.",
+    'Close with exactly one fenced block tagged rhobot-review that agrees with the text: {"verdict": "ship" | "ship_after_fixes" | "rethink" | "incomplete", "findings": [{"class": "finding" | "candidate", "introduced": true | false, "severity": "critical" | "high" | "medium" | "low", "path": "file", "line": 12, "invariant": "..."}], "missing": "only for incomplete"}. A review without a valid block is not recorded and never counts as clean.',
     ...(focus === undefined || focus.trim() === "" ? [] : ["", `Focus: ${focus}`]),
+    ...(previous === undefined
+      ? []
+      : [
+          "",
+          "This is a re-review. The previous round's review is below. For each of its findings say only whether it is fixed, still open or now moot; then review what changed since, and do not repeat a finding already raised unless the new code changed it.",
+          "",
+          "Previous review:",
+          previous.slice(-12000),
+        ]),
   ].join("\n");
 }
 
@@ -612,7 +623,7 @@ export function parseVerifyBlock(text: string): VerifyRecord {
 }
 
 export type ReviewRecord =
-  | { verdict: "ship" | "ship_after_fixes" | "rethink" | "incomplete"; findings: number; candidates: number; worst?: string; missing?: string }
+  | { verdict: "ship" | "ship_after_fixes" | "rethink" | "incomplete"; findings: number; candidates: number; preExisting?: number; worst?: string; missing?: string }
   | { verdict: "unrecorded"; reason: string };
 
 const VERDICTS = ["ship", "ship_after_fixes", "rethink", "incomplete"] as const;
@@ -634,14 +645,16 @@ export function parseReviewBlock(text: string): ReviewRecord {
   const findings = (data as { findings?: unknown }).findings;
   if (typeof verdict !== "string" || !(VERDICTS as readonly string[]).includes(verdict)) return { verdict: "unrecorded", reason: `bad verdict ${JSON.stringify(verdict)}` };
   if (!Array.isArray(findings)) return { verdict: "unrecorded", reason: "findings is not a list" };
-  const items = findings.filter((f): f is { class?: unknown; severity?: unknown } => typeof f === "object" && f !== null);
-  if (items.length !== findings.length) return { verdict: "unrecorded", reason: "a finding is not an object" };
+  const all = findings.filter((f): f is { class?: unknown; severity?: unknown; introduced?: unknown } => typeof f === "object" && f !== null);
+  if (all.length !== findings.length) return { verdict: "unrecorded", reason: "a finding is not an object" };
+  const items = all.filter((f) => f.introduced !== false);
+  const preExisting = all.length - items.length;
   const real = items.filter((f) => f.class !== "candidate");
   if (verdict === "ship" && real.length > 0) return { verdict: "unrecorded", reason: "verdict ship with findings" };
   const missing = (data as { missing?: unknown }).missing;
   if (verdict === "incomplete" && (typeof missing !== "string" || missing.trim() === "")) return { verdict: "unrecorded", reason: "incomplete without missing" };
   const worst = SEVERITY.find((s) => real.some((f) => f.severity === s));
-  return { verdict: verdict as (typeof VERDICTS)[number], findings: real.length, candidates: items.length - real.length, ...(worst === undefined ? {} : { worst }), ...(verdict === "incomplete" ? { missing: missing as string } : {}) };
+  return { verdict: verdict as (typeof VERDICTS)[number], findings: real.length, candidates: items.length - real.length, ...(preExisting > 0 ? { preExisting } : {}), ...(worst === undefined ? {} : { worst }), ...(verdict === "incomplete" ? { missing: missing as string } : {}) };
 }
 
 const ghClone =
