@@ -683,10 +683,16 @@ export function secretEnvNames(env: Record<string, string | undefined>): string[
   return Object.keys(env).filter((name) => /TOKEN|SECRET|PASS|KEY|CREDENTIAL|AUTH/i.test(name) && !/^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(name));
 }
 
-/** The SDK child's environment for a code task: every secret-looking variable dropped at the source except the model token the CLI itself needs, so the sandbox's unset is a second line, not the only one. */
+/** Host variables a code task keeps: terminal, locale, temp, XDG, proxy/CA, and toolchain roots builds look up. An allowlist, not a secret filter: a credential in an innocuous name (DATABASE_URL, *_DSN, webhook URLs) never matches a secret pattern. Idea from Agent Safehouse's sanitized env (github.com/eugene1g/agent-safehouse, Apache-2.0). */
+const CODER_ENV_KEEP = new Set(["PATH", "HOME", "SHELL", "TMPDIR", "USER", "LOGNAME", "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "LANG", "TZ", "TMP", "TEMP", "EDITOR", "VISUAL", "__CF_USER_TEXT_ENCODING",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+  "SDKROOT", "DEVELOPER_DIR", "JAVA_HOME", "GOPATH", "GOROOT", "CARGO_HOME", "RUSTUP_HOME", "PYENV_ROOT", "NVM_DIR", "VOLTA_HOME", "PNPM_HOME", "BUN_INSTALL", "DENO_INSTALL", "ANDROID_HOME", "ANDROID_SDK_ROOT", "HOMEBREW_PREFIX"]);
+const CODER_ENV_KEEP_PREFIX = /^(?:LC_|XDG_|CLAUDE_|DISABLE_)/;
+
+/** The SDK child's environment for a code task: only allowlisted host variables, minus anything secret-looking but the model token the CLI itself needs, so the sandbox's unset is a second line, not the only one. */
 export function coderEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
   const secret = new Set(secretEnvNames(env).filter((name) => name !== "CLAUDE_CODE_OAUTH_TOKEN"));
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !secret.has(name)));
+  return Object.fromEntries(Object.entries(env).filter(([name]) => (CODER_ENV_KEEP.has(name) || CODER_ENV_KEEP_PREFIX.test(name)) && !secret.has(name)));
 }
 
 /** zsh startup that drops exported secret-looking variables the user's own files were kept from setting but system files (/etc/zprofile and the like) still can; run at .zshenv and again at .zshrc, the last file read. */
