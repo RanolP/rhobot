@@ -2123,6 +2123,12 @@ try {
     assert.equal(await gated.read("o/r", "docs/frev.md"), "헬로 frev");
     await assert.rejects(gated.search("frev org:other", "o/r"), /qualifier/);
     await assert.rejects(gated.read("o/other", "x"), GithubGrantNeeded);
+    // A self-assessed grant (no user question) allows the repo and keeps its reason across a restart.
+    grants.grant("O/Other", "the user's own repo, named in the task");
+    const reread = new GithubGrants(grantFile);
+    assert.ok(reread.allowed("o/other") && reread.allowed("o/r"));
+    assert.equal(reread.reason("o/OTHER"), "the user's own repo, named in the task");
+    assert.equal(reread.reason("o/r"), undefined);
 
     // Per-repo sandbox domains: bad hosts are refused, widening applies only on approval, narrowing at once, and the list survives a restart.
     const { RepoNetwork } = await import("../src/code/network.ts");

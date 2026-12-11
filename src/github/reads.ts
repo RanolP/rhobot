@@ -6,7 +6,7 @@ const MAX_TREE = 2_000;
 const MAX_SEARCH = 30;
 
 /** owner/name, or an error the agent can correct. */
-function repoOf(repo: string): string {
+export function repoOf(repo: string): string {
   const trimmed = repo.trim().replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/+$/, "");
   if (!REPO.test(trimmed)) throw new Error(`repo must be owner/name, got "${repo}"`);
   return trimmed;
