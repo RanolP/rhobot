@@ -355,6 +355,24 @@ export class Orchestrator {
     return agent;
   }
 
+  /**
+   * A user's chat message reaching a thread that runs on a non-default agent: the agent was picked for the event that opened
+   * the thread (a watch notice gets the cheapest model), so the router weighs again what the user now asks. Without this a
+   * notice thread kept its cheap model while the router piled the user's deep requests into it. A failure keeps the agent.
+   */
+  async #repickForUser(threadId: string, event: Event): Promise<void> {
+    const agents = this.#agents;
+    if (!agents || !CHAT_MESSAGES.has(event.type)) return;
+    // A thread this very message opened already had its agent picked for it.
+    if (this.threads.firstIn(threadId) === undefined) return;
+    const current = this.threads.agent(threadId);
+    if (current === undefined || current === agents.default) return;
+    const agent = await this.#chooseAgent(`${event.id}.agent`, { default: current, current, conversation: true, event }, current);
+    if (agent === current) return;
+    this.threads.setAgent(threadId, agent, true);
+    this.#log(`thread ${threadId}: user message ${event.id} moved it from ${current} to ${agent}`);
+  }
+
   /** Whether an agent's quota pool is known exhausted right now. */
   #limited(model: string, now = Date.now()): boolean {
     const until = this.#limitedPools.get(quotaPool(model));
@@ -870,6 +888,7 @@ export class Orchestrator {
         return false;
       case "thread": {
         const { threadId } = destination;
+        if (attempt === 1) await this.#repickForUser(threadId, event);
         this.threads.recordEvent(threadId, event.id, "in", this.#events.locate(event.id));
         this.#threadOf.set(event.id, threadId);
         const delivered: Event = { ...event, threadId };

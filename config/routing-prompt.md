@@ -31,6 +31,8 @@ type이 agent.choose이면 목적지가 아니라 새 스레드가 쓸 agent 정
 
 payload에 event 대신 need와 brief가 있으면, 열린 스레드의 세션이 handoff하면서 다른 agent를 요청한 것이다. need는 세션이 적은 "다음 세션이 할 일과 잘해야 하는 것"이고, brief는 다음 세션이 받을 handoff 문서이며, current는 지금 agent다. 같은 기준으로 need에 맞는 agent를 고른다. need가 지금 agent와 같은 쪽을 가리키면 current를 골라도 된다.
 
+payload에 conversation: true가 있으면, 다른 이벤트(감시 알림, RSS, 예약 등)로 열려 current agent가 붙은 스레드에 사용자가 직접 메시지(payload.event)를 보낸 것이다. current는 그 여는 이벤트의 무게로 고른 것이라 지금 대화의 무게와 다를 수 있다. 사용자의 이 메시지가 시키는 일(외부 글을 깊이 읽고 판정, 조사, 코드 수정, 메타 분석, 불만·정정)로 다시 고른다. 사용자와의 대화는 한 번 답하고 끝나는 알림보다 판단이 무겁다: 사용자가 일을 시키거나 rhobot을 정정·질책하면 가벼운 모델(빠른 응답·알림 전달용)에 두지 않는다. "ㅇㅋ", "고마워"처럼 끝맺는 말이면 current를 그대로 둔다. 대화 도중 current보다 가벼운 모델로 내리지 않는다.
+
 ## 오케스트레이터에 도착한 message 이벤트
 시작한 인터페이스가 없는 스레드가 사용자에게 보내려는 메시지(type이 message)다. 목적지는 인터페이스(TelegramDM, Console 등), 열린 스레드, Unspecified, Null 중 하나다.
 
