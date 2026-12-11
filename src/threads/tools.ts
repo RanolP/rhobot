@@ -287,17 +287,17 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
 
 /**
  * Ends another thread on the agent's judgement, after it read the thread's conversation (recall thread) and found it over.
- * The mechanical holds (a running turn, schedules, unanswered requests, open agenda items, running code tasks) still refuse.
+ * The mechanical holds (a running turn, schedules, unanswered requests, running code tasks) still refuse.
  */
 function closeThreadTool(tools: AgentTools, deps: ToolDeps): NeutralTool {
   return def(
     "close_thread",
-    "End another thread that is effectively over, as if its agent had called exit (its journal moves to the archive; recall still reads it). Judge it first: read its conversation with recall (thread: its id) and close only when its topic concluded and nothing it promised (\"~할게\") is left undone. why: one line on what shows it is over. Refused while something still holds it (a running turn or queued event, a schedule, an unanswered request_input/decision, an open agenda item, a running code task); the error lists them, so settle those first or leave the thread open. Never this thread (use exit).",
+    "End another thread that is effectively over, as if its agent had called exit (its journal moves to the archive; recall still reads it). Judge it first: read its conversation with recall (thread: its id) and close only when its topic concluded and nothing it promised (\"~할게\") is left undone. why: one line on what shows it is over. Refused while something still holds it (a running turn or queued event, a schedule, an unanswered request_input/decision, a running code task; open agenda items do not hold it, they outlive the thread); the error lists them, so settle those first or leave the thread open. Never this thread (use exit).",
     { id: STR, why: STR },
     ({ id, why }) => {
       const holds = tools.threadHolds?.(id) ?? [];
-      const agenda = deps.drive?.agendaOpen(id).length ?? 0;
-      if (agenda > 0) holds.push(`${agenda} open agenda item(s)`);
+      // Open agenda items do not hold a thread: they outlive it (agenda.due is routed afresh when its thread is archived,
+      // and the drive tick triages every item), the same as exit, which never counted them.
       const running = deps.code ? (deps.code.list(id) as { state?: string }[]).filter((c) => c.state === "running").length : 0;
       if (running > 0) holds.push(`${running} running code task(s)`);
       if (holds.length > 0) throw new Error(`thread ${id} is still held open: ${holds.join(", ")}`);
