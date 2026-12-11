@@ -5,8 +5,6 @@
 // - /secret/submit   the encrypted envelope, relayed as is; only the host holds the private key.
 // - /w, /w/data      a generative UI widget (show_widget) as a Mini App; the host checks initData and hands the page over.
 // - /remote/done    a Claude Code cloud session's task report (POST JSON); the host checks its one-time key.
-// - /mcp, /.well-known/oauth-*, /oauth/{authorize,token,register}
-//                    plain HTTP answered by the host: rhobot's tools as a public MCP server (Gemini connector) and its OAuth.
 // The relay stores nothing and sees no plaintext secret.
 import { DurableObject } from "cloudflare:workers";
 
@@ -25,14 +23,7 @@ export default {
 };
 
 const REPLY_MS = 20_000;
-/** Gemini's connector gives a tool call about 60s; the host answers just before that. */
-const MCP_REPLY_MS = 58_000;
 const MAX_BODY = 64 * 1024;
-
-/** Paths answered by the host as plain HTTP (RelayClient onHttp): the public MCP endpoint and its OAuth server. */
-const passthrough = (path) => path === "/mcp" || path.startsWith("/.well-known/oauth-") || path === "/oauth/authorize" || path === "/oauth/token" || path === "/oauth/register";
-const FORWARD_HEADERS = ["authorization", "content-type", "accept", "mcp-session-id", "mcp-protocol-version"];
-const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type, accept, mcp-session-id, mcp-protocol-version", "access-control-allow-methods": "GET, POST, DELETE, OPTIONS", "access-control-expose-headers": "mcp-session-id, www-authenticate" };
 
 export class Relay extends DurableObject {
   constructor(ctx, env) {
@@ -107,27 +98,7 @@ export class Relay extends DurableObject {
       const reply = await this.ask({ type: "widget", initData: body.initData, widget: body.id });
       return Response.json({ ok: reply.ok === true, message: reply.message ?? "" }, { status: reply.ok ? 200 : 403, headers: { "cache-control": "no-store" } });
     }
-    if (passthrough(url.pathname)) return this.forward(request, url);
     return new Response("not found", { status: 404 });
-  }
-
-  /**
-   * A plain HTTP exchange answered by the host (its RelayClient onHttp): the public MCP endpoint for Gemini's connector
-   * and the OAuth server in front of it. The relay checks nothing here; the host does all auth.
-   */
-  async forward(request, url) {
-    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
-    const body = request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
-    if (body.length > MAX_BODY * 4) return Response.json({ error: "too large" }, { status: 413, headers: CORS });
-    const headers = {};
-    for (const name of FORWARD_HEADERS) {
-      const value = request.headers.get(name);
-      if (value !== null) headers[name] = value;
-    }
-    const reply = await this.ask({ type: "http", method: request.method, path: url.pathname, query: url.search, headers, body }, url.pathname === "/mcp" ? MCP_REPLY_MS : REPLY_MS);
-    const http = reply.http;
-    if (!http) return Response.json({ error: "host_unavailable", error_description: reply.message ?? "" }, { status: 503, headers: CORS });
-    return new Response(http.body ?? "", { status: http.status ?? 200, headers: { ...CORS, "cache-control": "no-store", ...(http.headers ?? {}) } });
   }
 
   host(request) {
@@ -171,7 +142,7 @@ export class Relay extends DurableObject {
   }
 
   /** Sends a request to the host and waits for its {type:"reply", id, ok, message}. */
-  ask(payload, waitMs = REPLY_MS) {
+  ask(payload) {
     const ws = this.ctx.getWebSockets().find((s) => s.deserializeAttachment()?.authed);
     if (!ws) return Promise.resolve({ ok: false, message: "rhobot 호스트가 지금 연결되어 있지 않아. 잠시 뒤 다시 해 줘." });
     const id = crypto.randomUUID();
@@ -179,7 +150,7 @@ export class Relay extends DurableObject {
       this.pending.set(id, resolve);
       setTimeout(() => {
         if (this.pending.delete(id)) resolve({ ok: false, message: "rhobot 호스트가 응답하지 않아." });
-      }, waitMs);
+      }, REPLY_MS);
       ws.send(JSON.stringify({ ...payload, id }));
     });
   }

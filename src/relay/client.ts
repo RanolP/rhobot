@@ -9,12 +9,8 @@ export type RelayRequest =
   | { id: string; type: "secret"; envelope: unknown }
   | { id: string; type: "app"; initData: string }
   | { id: string; type: "widget"; initData: string; widget: string }
-  | { id: string; type: "remote"; query: string; body: unknown }
-  | ({ id: string; type: "http" } & RelayHttpRequest);
-/** A plain HTTP exchange through the relay (its /mcp, /.well-known/oauth-*, /oauth/{authorize,token,register}). */
-export type RelayHttpRequest = { method: string; path: string; query: string; headers: Record<string, string>; body: string };
-export type RelayHttpResponse = { status: number; headers?: Record<string, string>; body?: string };
-export type RelayReply = { ok: boolean; message?: string; http?: RelayHttpResponse };
+  | { id: string; type: "remote"; query: string; body: unknown };
+export type RelayReply = { ok: boolean; message?: string };
 
 type Socket = Pick<WebSocket, "send" | "close" | "readyState"> & {
   addEventListener(type: "open" | "close" | "error", listener: () => void): void;
@@ -32,8 +28,6 @@ export type RelayClientOptions = {
   onWidget?: (initData: string, id: string) => RelayReply | Promise<RelayReply>;
   /** A cloud session's report (/remote/done, src/relay/remote.ts): its query (task id and key) and JSON body. */
   onRemote?: (query: string, body: unknown) => RelayReply | Promise<RelayReply>;
-  /** A plain HTTP request through the relay (public MCP + OAuth); absent: 404. */
-  onHttp?: (request: RelayHttpRequest) => Promise<RelayHttpResponse>;
   /** The relay became reachable at url (each connection). */
   onReady?: (url: string) => void;
   log?: (message: string) => void;
@@ -117,12 +111,6 @@ export class RelayClient {
     if (request.type === "app") return this.#options.onApp && typeof request.initData === "string" ? this.#options.onApp(request.initData) : { ok: false, message: "앱을 열 수 없어." };
     if (request.type === "widget") return this.#options.onWidget && typeof request.initData === "string" && typeof request.widget === "string" ? this.#options.onWidget(request.initData, request.widget) : { ok: false, message: "위젯을 열 수 없어." };
     if (request.type === "remote") return this.#options.onRemote && typeof request.query === "string" ? this.#options.onRemote(request.query, request.body) : { ok: false, message: "remote tasks are off" };
-    if (request.type === "http") {
-      const handler = this.#options.onHttp;
-      if (handler === undefined) return { ok: true, http: { status: 404, body: "not found" } };
-      const { method, path, query, headers, body } = request;
-      return { ok: true, http: await handler({ method: String(method), path: String(path), query: typeof query === "string" ? query : "", headers: headers ?? {}, body: typeof body === "string" ? body : "" }) };
-    }
     return { ok: false, message: "unknown request" };
   }
 
@@ -179,7 +167,7 @@ export class RelayClient {
       const id = message.id;
       void this.handle(message as RelayRequest)
         .catch((error: unknown): RelayReply => ({ ok: false, message: error instanceof Error ? error.message : String(error) }))
-        .then((reply) => { if (this.#socket === socket) socket.send(JSON.stringify({ type: "reply", id, ok: reply.ok, ...(reply.message === undefined ? {} : { message: reply.message }), ...(reply.http === undefined ? {} : { http: reply.http }) })); });
+        .then((reply) => { if (this.#socket === socket) socket.send(JSON.stringify({ type: "reply", id, ok: reply.ok, ...(reply.message === undefined ? {} : { message: reply.message }) })); });
     });
     const dropped = () => {
       if (this.#socket !== socket) return;
