@@ -10,7 +10,19 @@ import type { Runner } from "./releases.ts";
  * change cannot pass by being split into small layers. This file lives under src/supervisor/, which is core: widening the
  * allowlist always needs the user's approval.
  */
-export type ReviewTier = { tier: "auto" | "review" | "human"; files: string[]; blocking: string[]; adaptive?: { areas: string[]; streak: number } };
+export type ReviewTier = { tier: "auto" | "review" | "human"; files: string[]; blocking: string[]; adaptive?: { areas: string[]; streak: number }; tainted?: string[] };
+
+/**
+ * Events whose payload a third party wrote and that wake a thread with no user in the loop (Clinejection, 2026-02: an issue
+ * title prompt-injected an issue-triage agent that anyone could trigger). A thread that read one may be acting on an
+ * attacker's words, and an LLM reviewer reading a diff is injectable the same way, so its self-deploy never approves itself.
+ */
+export const EXTERNAL_EVENTS = new Set(["rss.item", "watch.changed", "github.notification", "jira.issue.updated"]);
+
+/** The external event types among those a thread received, sorted; empty when it saw none. */
+export function untrustedInputs(types: Iterable<string>): string[] {
+  return [...new Set([...types].filter((t) => EXTERNAL_EVENTS.has(t)))].sort();
+}
 
 /** Paths a change may touch and still deploy without the user: documentation only. */
 const AUTO_PATHS: RegExp[] = [/^docs\/[^/]+(\/[^/]+)*\.md$/];
@@ -78,8 +90,10 @@ export function areaStreaks(newestFirst: AreaOutcome[]): Map<string, number> {
 /**
  * lines: changed lines (added + deleted) of the whole diff; without it the middle tier is never offered.
  * streaks: incident-free deploys per area (areaStreaks); without it nothing widens.
+ * tainted: external event types the requesting thread read (untrustedInputs); any of them sends the stack to the user.
  */
-export function classifyTier(files: string[], lines?: number, streaks?: Map<string, number>): ReviewTier {
+export function classifyTier(files: string[], lines?: number, streaks?: Map<string, number>, tainted: string[] = []): ReviewTier {
+  if (tainted.length > 0) return { tier: "human", files, blocking: files, tainted };
   const blocking = files.filter((file) => !AUTO_PATHS.some((re) => re.test(file)));
   if (files.length > 0 && blocking.length === 0) return { tier: "auto", files, blocking };
   const fits = files.length > 0 && files.length <= REVIEW_MAX_FILES && lines !== undefined && lines <= REVIEW_MAX_LINES && !files.some((file) => file.includes(".."));
@@ -97,6 +111,7 @@ export function classifyTier(files: string[], lines?: number, streaks?: Map<stri
 
 /** One line for the approval message: which tier, and the core areas it touches. */
 export function tierLine(t: ReviewTier): string {
+  if (t.tainted !== undefined && t.tainted.length > 0) return `리뷰 등급: 사람(외부 입력을 읽은 스레드: ${t.tainted.join(", ")})`;
   if (t.tier === "auto") return "리뷰 등급: 자동(문서만)";
   if (t.tier === "review" && t.adaptive !== undefined) return `리뷰 등급: AI 리뷰(적응형: ${t.adaptive.areas.join(", ")} 연속 ${t.adaptive.streak}회 무사고), 안전 판정이면 자동 승인`;
   if (t.tier === "review") return "리뷰 등급: AI 리뷰(코어 아닌 코드·프롬프트), 안전 판정이면 자동 승인";
