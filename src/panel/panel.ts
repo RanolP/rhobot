@@ -1374,6 +1374,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
   // The agent's own browser is logged in too, so it can open the panel, look at it and judge its own UI.
   browserHub.authorize(COOKIE, token);
   const log = options.log ?? ((m) => console.error(m));
+  let clientErrors = { minute: 0, count: 0 };
   const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
   const authorized = (req: IncomingMessage) => {
     const match = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]*)`).exec(req.headers.cookie ?? "");
@@ -1545,6 +1546,19 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const tab = typeof body["tab"] === "string" ? body["tab"] : "";
         await browserHub.input(tab, body as unknown as BrowserInput).catch(() => {});
         return void send(res, 200, "application/json", "{\"ok\":true}");
+      }
+      if (req.method === "POST" && url.pathname === "/api/client-error") {
+        // The panel app's uncaught errors, forwarded so rhobot can find them in its own log (recall source log) instead of
+        // the user having to open the browser console. Capped per minute so a render loop cannot flood the log.
+        if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
+        const body = await readJson(req);
+        const minute = Math.floor(Date.now() / 60_000);
+        if (clientErrors.minute !== minute) clientErrors = { minute, count: 0 };
+        if (++clientErrors.count <= 10) {
+          const text = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : "");
+          log(`panel client error at ${text(body["view"], 200)}: ${text(body["message"], 500)}\n${text(body["stack"], 2000)}`);
+        }
+        return void send(res, 204, "text/plain", "");
       }
       if (req.method === "GET" && url.pathname === "/api/git") {
         if (!options.deps.git) return void send(res, 404, "text/plain", "no git card here");

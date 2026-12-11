@@ -53,7 +53,7 @@ export class OkfMemory {
    */
   search(query: string, limit = 20, track?: AccessTrack): MemoryHit[] {
     const words = [...new Set(query.toLowerCase().split(/\s+/).filter((w) => w !== ""))];
-    if (words.length === 0) throw new Error("memory_search needs a query");
+    if (words.length === 0) throw new Error("memory search needs a query");
     const docs: { path: string; text: string; head: string; body: string }[] = [];
     for (const path of this.#all()) {
       const text = readFileSync(join(this.#root, path), "utf8");
@@ -133,7 +133,25 @@ export class OkfMemory {
     for (const [key, value] of Object.entries(extra)) lines.push(`${key}: ${JSON.stringify(value)}`);
     lines.push(`timestamp: ${now.toISOString()}`, "---", "", body.trimEnd(), "");
     mkdirSync(dirname(file), { recursive: true });
+    this.#keepPrevious(path, file, now);
     writeFileSync(file, lines.join("\n"));
+  }
+
+  /**
+   * Blocks and skills are rhobot's prompt layer: they steer every later turn, and an edit leaves no other trace (a write
+   * from a thread that read poisoned external text would silently persist). So the text they replace is kept under
+   * .history/<path>/<time>.prev (not .md, so search never sees it) to diff and roll back.
+   */
+  #keepPrevious(path: string, file: string, now: Date): void {
+    const rel = path.replace(/^\.?\//, "");
+    if (!(rel.startsWith(`${BLOCK_DIR}/`) || rel.startsWith(`${SKILL_DIR}/`)) || !existsSync(file)) return;
+    try {
+      const dir = join(this.#root, HISTORY_DIR, rel.replace(/\.md$/, ""));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${now.toISOString().replace(/[:.]/g, "-")}.prev`), readFileSync(file, "utf8"));
+    } catch {
+      // keeping history must never block the edit itself
+    }
   }
 
   // Memory blocks (after Letta's core memory, docs.letta.com/guides/agents/memory-blocks): a few small labelled texts,
@@ -453,6 +471,7 @@ export class OkfMemory {
 export type SkillInfo = { name: string; description: string };
 
 const LEDGER = ".skill-ledger.jsonl";
+const HISTORY_DIR = ".history";
 const MEMORY_ACCESS = ".memory-access.jsonl";
 
 /** Who searched or opened: given only by the agent-facing tool, so internal reads stay out of the experiment's data. */

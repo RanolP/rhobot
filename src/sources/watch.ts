@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { XMLParser } from "fast-xml-parser";
 import type { EventInput } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
+import { stripInvisible } from "./invisible.ts";
 import type { SourceStatus } from "./status.ts";
 
 export type WatchSource = { url: string; kind: "page" | "rss"; everyMin: number };
@@ -19,6 +20,8 @@ export function rssDebounce(quietMs = 120_000, maxWaitMs = 600_000): Rule {
   };
 }
 const EXCERPT = 2000;
+/** Failed polls in a row before a watch reports itself broken. */
+const FAIL_STREAK = 3;
 const KEEP_TEXT = 200_000;
 const KEEP_SEEN = 1000;
 
@@ -31,7 +34,7 @@ const ENTITIES: { [name: string]: string } = { amp: "&", lt: "<", gt: ">", quot:
 export function htmlToText(html: string): string {
   return html
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style|noscript)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1>/gi, "")
     .replace(/<\/?(p|div|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|nav|blockquote|pre|hr)\b[^>]*>/gi, "\n")
     .replace(/<[^>]+>/g, "")
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
@@ -42,7 +45,7 @@ export function htmlToText(html: string): string {
       return ENTITIES[body.toLowerCase()] ?? whole;
     })
     .split("\n")
-    .map((line) => line.replace(/\s+/g, " ").trim())
+    .map((line) => stripInvisible(line).replace(/\s+/g, " ").trim())
     .filter((line) => line !== "")
     .join("\n");
 }
@@ -61,8 +64,12 @@ function keepLines(text: string): string {
   return end > 0 ? cut.slice(0, end) : cut;
 }
 
-/** A bare-number line (vote and view counters tick on their own) masked; a number inside text ("price 10") stays. */
-const shape = (line: string): string => (/^[\d,.:+\-%kKmM ]+$/.test(line) && /\d/.test(line) ? "#" : line);
+/**
+ * A counter line masked: a bare number ("6.8K", "35m", "15h"; votes, views, relative times tick on their own) or a number
+ * with one label word after it ("476 Followers", "2,430 posts"). A number inside text ("price 10") stays.
+ */
+const shape = (line: string): string =>
+  (/^[\d,.:+\-%kKmMbBhsdwy ]+$/.test(line) && /\d/.test(line)) || /^\d[\d,.]*\s*[kKmMbB]?\s+[A-Za-z]+$/.test(line) ? "#" : line;
 
 /** Whether two page texts differ beyond reordered lines and bare counters (a line set compared by shape). */
 export function meaningfulChange(before: string, after: string): boolean {
@@ -128,6 +135,9 @@ export class Watch {
   readonly #fetch: typeof fetch;
   readonly #timers = new Map<string, ReturnType<typeof setInterval>>();
   readonly #last = new Map<string, { at: string; error?: string }>();
+  /** Failed polls in a row per url, and the urls that already reported watch.failed (both reset on success). */
+  readonly #streak = new Map<string, number>();
+  readonly #failing = new Set<string>();
   #entries: readonly WatchSource[] = [];
   /** settings.json's sources.watch, as last configured; the polled set is it plus the agent's subscriptions. */
   #configured: readonly WatchSource[] = [];
@@ -244,9 +254,28 @@ export class Watch {
     });
   }
 
-  /** One poll of one entry; never throws. */
+  /**
+   * One poll of one entry; never throws.
+   * Like a sensor whose unexpected exit is reported back to its owner (Jido's StartSensor), a watch that keeps failing
+   * says so once: FAIL_STREAK failures in a row emit watch.failed { url, error, failures, origin, note? }, and the first success
+   * after that emits watch.recovered { url }. A single blip stays in the log and the status only.
+   */
   async poll(entry: WatchSource): Promise<void> {
-    const note = (error?: string) => this.#last.set(entry.url, { at: new Date().toISOString(), ...(error === undefined ? {} : { error }) });
+    const note = (error?: string) => {
+      this.#last.set(entry.url, { at: new Date().toISOString(), ...(error === undefined ? {} : { error }) });
+      const streak = error === undefined ? 0 : (this.#streak.get(entry.url) ?? 0) + 1;
+      this.#streak.set(entry.url, streak);
+      if (error !== undefined && streak === FAIL_STREAK) {
+        // settings.json entries win over a subscription of the same url (configure) and watch_remove cannot drop them.
+        const fromSettings = this.#configured.some((c) => c.url === entry.url);
+        const sub = fromSettings ? undefined : this.#subs.find((s) => s.url === entry.url);
+        const origin = fromSettings ? "settings" : "subscription";
+        this.#emit({ type: "watch.failed", payload: { url: entry.url, error, failures: streak, origin, ...(sub?.note === undefined ? {} : { note: sub.note }) } });
+        this.#failing.add(entry.url);
+      } else if (error === undefined && this.#failing.delete(entry.url)) {
+        this.#emit({ type: "watch.recovered", payload: { url: entry.url } });
+      }
+    };
     try {
       const response = await this.#fetch(entry.url);
       const body = await response.text();
@@ -279,7 +308,9 @@ export class Watch {
       const added = onlyIn(kept, before.text);
       // The same excerpt on both sides (a cut line, a duplicate shuffled) is no change to report.
       if (gone !== added && added.split("\n").map(shape).join("\n") !== gone.split("\n").map(shape).join("\n")) {
-        this.#emit({ type: "watch.changed", payload: { url, ...(gone === "" ? {} : { before: gone }), after: added } });
+        // The subscription's note says what the user wanted from this watch, so the thread can judge the change against it.
+        const why = this.#subs.find((s) => s.url === url)?.note;
+        this.#emit({ type: "watch.changed", payload: { url, ...(gone === "" ? {} : { before: gone }), after: added, ...(why === undefined ? {} : { note: why }) } });
       }
     }
     if (!before || before.hash !== hash) this.#save(url, { hash, text: kept });

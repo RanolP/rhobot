@@ -45,7 +45,7 @@ import { createServer } from "node:http";
 import { FileWatcher, fileDebounce } from "../src/sources/files.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "../src/supervisor/deploy-route.ts";
 import { coalesceQueue } from "../src/supervisor/batch.ts";
-import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine } from "../src/supervisor/tier.ts";
+import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../src/supervisor/tier.ts";
 import { createWebChat } from "../src/interfaces/web-chat.ts";
 import { Watch, htmlToText, parseFeed, type WatchSource } from "../src/sources/watch.ts";
 import type { EventInput } from "../src/orchestrator/event.ts";
@@ -55,7 +55,7 @@ import { McpHub, IDLE_MS } from "../src/mcp/hub.ts";
 import { serveHub } from "../src/mcp/hub-server.ts";
 import { parseMcpServers, parseSources } from "../src/config/settings.ts";
 import { createTelegramDm, telegramStickers } from "../src/interfaces/telegram-dm.ts";
-import { ToolImage, toolCatalog, toolResult } from "../src/threads/tools.ts";
+import { guardSharedPromptWrites, ToolImage, toolCatalog, toolResult } from "../src/threads/tools.ts";
 import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../src/threads/agent-thread.ts";
 import { Transcript, eventText } from "../src/memory/transcript.ts";
 import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, modelNote, parseAgent } from "../src/agents/agents.ts";
@@ -64,7 +64,7 @@ import { DRIVE_SOURCE, Drive, IDLE_AFTER_MS, IDLE_DAY_MAX_MS, IDLE_QUIET_MAX_MS,
 import { parseDrive } from "../src/config/settings.ts";
 import { SecretIntake } from "../src/relay/secrets.ts";
 import { REMOTE_SECRETS, RemoteTasks, type RemoteDone } from "../src/relay/remote.ts";
-import { CodeTasks, codeToolPermission, parseReviewBlock, parseVerifyBlock, parseVerdict, type CodeDone, type CodeShipped, type Coder } from "../src/code/code-tasks.ts";
+import { CodeTasks, codeToolPermission, coderEnv,parseReviewBlock, parseVerifyBlock, parseVerdict, type CodeDone, type CodeShipped, type Coder } from "../src/code/code-tasks.ts";
 
 const tmp = await mkdtemp(join(tmpdir(), "rhobot-check-"));
 const pluginDir = join(tmp, "plugins");
@@ -1594,6 +1594,13 @@ try {
   site["/page"] = { type: "text/html", body: "<p>stock ok</p><p>price 9</p><p>12</p>" };
   await w.poll(page);
   assert.equal(watchEvents.length, 2);
+  // bi3. Regression caught: a social profile's follower and post counters or relative times ("476 Followers", "15h") ticking emit a change (and a needless message) every poll.
+  site["/page"] = { type: "text/html", body: "<p>stock ok</p><p>price 9</p><p>12</p><p>475 Followers</p><p>2,429 posts</p><p>35m</p>" };
+  await w.poll(page);
+  watchEvents.length = 2;
+  site["/page"] = { type: "text/html", body: "<p>stock ok</p><p>price 9</p><p>12</p><p>476 Followers</p><p>2,430 posts</p><p>15h</p>" };
+  await w.poll(page);
+  assert.equal(watchEvents.length, 2);
   watchEvents.length = 1;
   // bj. Regression caught: a failed fetch is treated as an empty page (a false change when it recovers) or its failure goes unlogged.
   siteStatus = 503;
@@ -2123,6 +2130,12 @@ try {
     assert.equal(await gated.read("o/r", "docs/frev.md"), "헬로 frev");
     await assert.rejects(gated.search("frev org:other", "o/r"), /qualifier/);
     await assert.rejects(gated.read("o/other", "x"), GithubGrantNeeded);
+    // A self-assessed grant (no user question) allows the repo and keeps its reason across a restart.
+    grants.grant("O/Other", "the user's own repo, named in the task");
+    const reread = new GithubGrants(grantFile);
+    assert.ok(reread.allowed("o/other") && reread.allowed("o/r"));
+    assert.equal(reread.reason("o/OTHER"), "the user's own repo, named in the task");
+    assert.equal(reread.reason("o/r"), undefined);
 
     // Per-repo sandbox domains: bad hosts are refused, widening applies only on approval, narrowing at once, and the list survives a restart.
     const { RepoNetwork } = await import("../src/code/network.ts");
@@ -3373,11 +3386,33 @@ try {
     const broken = areaStreaks([ok(["src/main.ts"]), { areas: ["src/main.ts"], status: "failed", stage: "probe" }, ...Array.from({ length: 6 }, () => ok(["src/main.ts"]))]);
     assert.equal(broken.get("src/main.ts"), 1);
     assert.equal(classifyTier(["src/main.ts"], 40, broken).tier, "human");
-    assert.equal(areaStreaks([{ areas: ["src/main.ts"], status: "discarded" }, ok(["src/main.ts"])]).get("src/main.ts"), undefined);
+    assert.equal(areaStreaks([{ areas: ["src/main.ts"], status: "discarded" }, ok(["src/main.ts"])]).get("src/main.ts"), 0);
+    // Cooldown: an ordinary area whose newest deploy failed or was discarded goes to the user once; one clean deploy lifts it.
+    const cooled = areaStreaks([{ areas: ["src/drive"], status: "failed", stage: "probe" }, ok(["src/drive"])]);
+    assert.equal(cooled.get("src/drive"), 0);
+    assert.equal(classifyTier(["src/drive/drive.ts"], 10, cooled).tier, "human");
+    assert.match(tierLine(classifyTier(["src/drive/drive.ts"], 10, cooled)), /직전 배포 실패·폐기 영역: src\/drive/);
+    assert.equal(classifyTier(["src/drive/drive.ts"], 10, areaStreaks([ok(["src/drive"]), { areas: ["src/drive"], status: "discarded" }])).tier, "review");
+    assert.equal(classifyTier(["src/drive/drive.ts"], 10, new Map()).tier, "review");
+    assert.equal(classifyTier(["docs/a.md"], 1, areaStreaks([{ areas: ["docs"], status: "discarded" }])).tier, "auto");
     assert.equal(areaStreaks([{ areas: ["src/main.ts"], status: "failed", stage: "stale-base" }, { areas: ["src/main.ts"], status: "superseded" }, ok(["src/main.ts"])]).get("src/main.ts"), 1);
     // The policy, approval code and the check script never widen, whatever the streak.
     const all = new Map(["src/supervisor", "src/requests", "src/guard", "scripts", "src/main.ts"].map((a) => [a, 99]));
     for (const file of ["src/supervisor/tier.ts", "src/requests/x.ts", "src/guard/x.ts", "scripts/check.ts", "package.json"]) assert.equal(classifyTier([file, "src/main.ts"], 10, all).tier, "human", file);
+    // A thread that read third-party text (prompt injection, Clinejection) never approves itself, docs included.
+    const tainted = untrustedInputs(["telegram.message", "rss.item", "github.notification", "rss.item"]);
+    assert.deepEqual(tainted, ["github.notification", "rss.item"]);
+    assert.deepEqual(untrustedInputs(["telegram.message", "drive.tick"]), []);
+    assert.equal(classifyTier(["docs/a.md"], 1, undefined, tainted).tier, "human");
+    assert.equal(classifyTier(["src/drive/drive.ts"], 10, undefined, tainted).tier, "human");
+    assert.match(tierLine(classifyTier(["src/drive/drive.ts"], 10, undefined, tainted)), /외부 입력을 읽은 스레드: github\.notification, rss\.item/);
+    assert.equal(classifyTier(["src/drive/drive.ts"], 10, undefined, []).tier, "review");
+    // The same thread cannot plant into blocks or skills either (the shared store every later prompt reads).
+    const probe = (name: string) => ({ name, description: "", shape: {}, run: () => "ran" });
+    const [block, note] = guardSharedPromptWrites([probe("skill_patch"), probe("memory_write")], () => tainted);
+    assert.throws(() => block!.run({}), /skill_patch refused: this thread read third-party text \(github\.notification, rss\.item\)/);
+    assert.equal(note!.run({}), "ran");
+    assert.equal(guardSharedPromptWrites([probe("memory_block_append")], () => [])[0]!.run({}), "ran");
     assert.equal(areaOf("src/drive/drive.ts"), "src/drive");
     assert.equal(areaOf("relay/src/index.ts"), "relay");
     assert.equal(await changedLines(runCommand, wt, next.sha, docsLayer.sha), 1);
@@ -4110,6 +4145,8 @@ try {
       assert.deepEqual(codeToolPermission("/w", "Write", { file_path: "/etc/x" }).behavior, "deny");
       assert.deepEqual(codeToolPermission("/w", "Edit", { file_path: "/w/.git/config" }).behavior, "deny");
       assert.deepEqual(codeToolPermission("/w", "Bash", { command: "rm -rf /" }).behavior, "deny");
+      assert.deepEqual(coderEnv({ PATH: "/bin", HOME: "/h", LC_ALL: "C", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CODE_MESSAGING_TOKEN: "m", DATABASE_URL: "postgres://u:p@h", SENTRY_DSN: "x", NPM_TOKEN: "n", JAVA_HOME: "/j" }),
+        { PATH: "/bin", HOME: "/h", LC_ALL: "C", CLAUDE_CODE_OAUTH_TOKEN: "t", JAVA_HOME: "/j" }, "code task env is an allowlist: innocuous-named credentials stay out");
       await rm(cdir, { recursive: true, force: true });
     }
 
@@ -4663,7 +4700,8 @@ try {
     }
   };
   walk(join(srcRoot, "src"));
-  assert.deepEqual(hits.sort(), ["src/config/paths.ts", "src/threads/agent-thread.ts"]);
+  // The message is written for the agent that trips it: it says how to fix, not just what differs.
+  assert.deepEqual(hits.sort(), ["src/config/paths.ts", "src/threads/agent-thread.ts"], `process.env read outside src/config/paths.ts in ${hits.filter((h) => h !== "src/config/paths.ts" && h !== "src/threads/agent-thread.ts").join(", ") || "(none; an allowed file stopped reading it, update this list)"}. Fix: add a small reader next to backupEnv()/supervisorCoreEnv() in src/config/paths.ts (or a field on resolvePaths()), and pass its value in through the caller's deps instead of reading process.env.`);
 
   // Regression caught: a router, plugin, interface or thread-handler failure was swallowed without a log line.
   logs.splice(0, logs.length, ...logs.filter((m) => !m.includes("dropping re-emitted"))); // expected from the redelivery scenarios k and l

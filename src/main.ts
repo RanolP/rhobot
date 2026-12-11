@@ -79,7 +79,7 @@ import { Requests } from "./requests/requests.ts";
 import { SECRET_NAMES, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
 import { randomBytes } from "node:crypto";
 import { coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
-import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, type ReviewRound } from "./supervisor/tier.ts";
+import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, untrustedInputs, type ReviewRound } from "./supervisor/tier.ts";
 import { claudeDeployReviewer } from "./supervisor/reviewer.ts";
 import { DeployReviewLog } from "./supervisor/review-log.ts";
 
@@ -516,7 +516,8 @@ const activate = async () => {
       const good = readState(dataDir).good;
       const files = await changedFiles(runCommand, worktree, good, sha);
       // Adaptive widening: areas with a run of incident-free deploys may move a small core change down to AI review.
-      const tier = files === undefined ? undefined : classifyTier(files, await changedLines(runCommand, worktree, good, sha), areaStreaks(readDeployHistory(dataDir, 500)));
+      // A thread that read third-party text (an RSS item, a GitHub notification) never approves itself: prompt injection.
+      const tier = files === undefined ? undefined : classifyTier(files, await changedLines(runCommand, worktree, good, sha), areaStreaks(readDeployHistory(dataDir, 500)), untrustedInputs(transcript.incomingTypes(threadId)));
       // The review tier holds the buttons back: the AI reviewer answers first, and only a verdict it will not approve hands it to the user.
       const aiReview = tier?.tier === "review";
       const tierText = `${tier === undefined ? "리뷰 등급: 사람(diff 확인 실패)" : tierLine(tier)}${aiReview ? "\n🤖 AI 리뷰 중…" : ""}`;
