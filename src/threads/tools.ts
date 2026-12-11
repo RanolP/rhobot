@@ -8,6 +8,7 @@ import { OPS } from "../jira/html-edit.ts";
 import { GithubGrantNeeded, type GithubReads } from "../github/reads.ts";
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
 import { MEMORY_BASES, type OkfMemory } from "../memory/okf.ts";
+import { evaluate as evaluateMemoryRanking } from "../memory/rank-eval.ts";
 import type { Transcript } from "../memory/transcript.ts";
 import { fetchImage, listFigures, readPaper, renderPdfPage } from "../papers/papers.ts";
 import { DRIVES, MODES, OUTCOMES, VERDICTS, type Drive } from "../drive/drive.ts";
@@ -492,7 +493,8 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined): NeutralTo
       memory.write(path, { type, ...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
       return `Saved ${path}.`;
     }),
-    def("memory_block_append", "Append a line to a memory block (the always-in-prompt memory shown under # Memory blocks in the system prompt, shared by every thread). Fails over the block's char limit.", { label: STR, content: STR }, ({ label, content }) => memory.blockAppend(label, content)),
+    def("memory_rank_eval", "Read-only experiment: replay the logged memory searches (recall source memory) and score alternative rankers (baseline, recency, zoxide-style frecency, McFly-style selection history, combined; weights 0.5/1/2) by where the concept the agent then opened would have landed. Returns searches, unopened, trials and per ranker MRR, hit@1, hit@3, and trials moved up (better) or down (worse) against baseline.", {}, () => evaluateMemoryRanking(memory.accessLog())),
+    def("memory_block_append","Append a line to a memory block (the always-in-prompt memory shown under # Memory blocks in the system prompt, shared by every thread). Fails over the block's char limit.", { label: STR, content: STR }, ({ label, content }) => memory.blockAppend(label, content)),
     def("memory_block_replace", "Replace the one exact occurrence of old_content in a memory block with new_content (empty new_content deletes it). Copy old_content exactly from the system prompt.", { label: STR, old_content: STR, new_content: STR }, ({ label, old_content, new_content }) => memory.blockReplace(label, old_content, new_content)),
     def("memory_block_rethink", "Rewrite a memory block whole (to reorganize or condense it). A label that does not exist yet creates a new block and needs description (what belongs in it); limit is its char limit (default 2000, max 5000).", { label: STR, new_value: STR, description: STR.optional(), limit: z.number().int().positive().optional() }, ({ label, new_value, description, limit }) => memory.blockRethink(label, new_value, { ...(description === undefined ? {} : { description }), ...(limit === undefined ? {} : { limit }) })),
     def("skill_read", "Load one skill (a reusable procedure listed under # Skills in the system prompt) in full: when to use it and its steps. Read it before doing a task it covers.", { name: STR }, ({ name }) => memory.skillRead(name, thread)),
@@ -622,9 +624,10 @@ function recallTool(transcript: ToolDeps["transcript"], threadId: string | undef
       }
       if (a.source === "memory") {
         if (!memory) throw new Error("this host has no shared memory");
-        if (a.path !== undefined) return memory.read(a.path);
+        const track = threadId === undefined ? {} : { threadId };
+        if (a.path !== undefined) return memory.read(a.path, track);
         if (a.query === undefined) throw new Error("source memory needs path (read) or query (search)");
-        return memory.search(a.query, a.limit);
+        return memory.search(a.query, a.limit, track);
       }
       if (!transcript) throw new Error("this host has no conversation archive");
       return transcript.search({

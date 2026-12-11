@@ -51,7 +51,7 @@ export class OkfMemory {
    * when it sits in the path or frontmatter (title, description, tags) rather than only the body (after Hindsight's
    * keyword channel, arXiv 2512.12818: rank, not a fixed first-N in file order).
    */
-  search(query: string, limit = 20): MemoryHit[] {
+  search(query: string, limit = 20, track?: AccessTrack): MemoryHit[] {
     const words = [...new Set(query.toLowerCase().split(/\s+/).filter((w) => w !== ""))];
     if (words.length === 0) throw new Error("memory_search needs a query");
     const docs: { path: string; text: string; head: string; body: string }[] = [];
@@ -76,12 +76,43 @@ export class OkfMemory {
       if (covered > 0) scored.push({ doc, covered, score });
     }
     scored.sort((a, b) => b.covered - a.covered || b.score - a.score || a.doc.path.localeCompare(b.doc.path));
-    return scored.slice(0, limit).map(({ doc }) => ({ path: doc.path, ...frontmatter(doc.text), tokens: Math.ceil(Buffer.byteLength(doc.text, "utf8") / 4) }));
+    const top = scored.slice(0, limit);
+    // The ranking experiment's data (src/memory/rank-eval.ts): each agent search with every hit's coverage, score and
+    // write time, so other rankers can re-order the same candidates offline.
+    if (track) this.#access({ kind: "search", query, ...track, hits: top.map(({ doc, covered, score }) => ({ path: doc.path, covered, score: Math.round(score * 1000) / 1000, ...(typeof fields(doc.text)["timestamp"] === "string" ? { ts: fields(doc.text)["timestamp"] } : {}) })) });
+    return top.map(({ doc }) => ({ path: doc.path, ...frontmatter(doc.text), tokens: Math.ceil(Buffer.byteLength(doc.text, "utf8") / 4) }));
   }
 
-  /** The full text of one concept file (frontmatter and body), as stored. */
-  read(path: string): string {
-    return readFileSync(this.#file(path), "utf8");
+  /** The full text of one concept file (frontmatter and body), as stored. track: log the read as an agent's open (rank-eval's label). */
+  read(path: string, track?: AccessTrack): string {
+    const text = readFileSync(this.#file(path), "utf8");
+    if (track) this.#access({ kind: "read", path, ...track });
+    return text;
+  }
+
+  /** Agent searches and opens, append-only at the bundle root (MEMORY_ACCESS); a failed append never breaks the call. */
+  #access(entry: Record<string, unknown>): void {
+    try {
+      appendFileSync(join(this.#root, MEMORY_ACCESS), `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+    } catch {
+      // logging is best effort
+    }
+  }
+
+  /** The access log rows (searches and opens), oldest first; torn lines skipped. */
+  accessLog(): unknown[] {
+    const file = join(this.#root, MEMORY_ACCESS);
+    if (!existsSync(file)) return [];
+    const out: unknown[] = [];
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (line === "") continue;
+      try {
+        out.push(JSON.parse(line));
+      } catch {
+        // skip a torn line
+      }
+    }
+    return out;
   }
 
   /** Writes (or replaces) one concept: the frontmatter carries the type and the optional fields, a timestamp, and the body follows. */
@@ -422,6 +453,10 @@ export class OkfMemory {
 export type SkillInfo = { name: string; description: string };
 
 const LEDGER = ".skill-ledger.jsonl";
+const MEMORY_ACCESS = ".memory-access.jsonl";
+
+/** Who searched or opened: given only by the agent-facing tool, so internal reads stay out of the experiment's data. */
+export type AccessTrack = { threadId?: string };
 type LedgerEntry = { at: string; kind: string; skill: string; evidence?: string; threadId?: string };
 export type SkillStat = { name: string; reads: number; readsSinceEdit: number; lastRead: string | null; edits: number; repairs: number; corrections: number; patchesWithoutEvidence: number; literals: number; chars: number; canary: "no-edit" | "pending" | "validated" | "regressed" | "inconclusive-no-baseline" | "inconclusive-zero-tie"; flags: string[] };
 const CANARY_NEED = 5;
