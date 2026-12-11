@@ -385,7 +385,7 @@ function idsNote(sent: unknown): string {
 }
 
 function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): NeutralTool[] {
-  const lintGate = createMessageLintGate();
+  const lintGate = createMessageLintGate(threadId);
   return [
     def("handoff", "End this session and continue the same thread in a new session that starts from the document alone (a clean context, no compaction). Give agent_description when the work now calls for a different kind of agent (heavier or lighter, or another specialty): describe what the next session needs to do and be good at, not an agent name, and the router picks the agent from it. Without it the same agent continues.", { document: STR, agent_description: STR.optional() }, ({ document, agent_description }) => {
       tools.handoff(document, agent_description === undefined || agent_description.trim() === "" ? undefined : agent_description);
