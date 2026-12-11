@@ -984,6 +984,49 @@ export function eventSurface(event: Event): string {
   return surfaceHtml({ id: `event:${event.id}`, components: new Map<string, unknown>(components.map((c): [string, unknown] => [c.id, c])), dataModel }, " event");
 }
 
+/**
+ * Known system events said in words instead of their type name: an icon and a sentence for the quiet line, a tone that
+ * colours it, and the detail it opens to (escaped HTML; none for an event with nothing more to show). Undefined keeps
+ * the generic line with the payload surface.
+ */
+export function sysLine(event: Event): { line: string; tone?: "ok" | "bad" | "warn"; detail?: string } | undefined {
+  const p = (typeof event.payload === "object" && event.payload !== null ? event.payload : {}) as Record<string, unknown>;
+  const str = (k: string) => (typeof p[k] === "string" && (p[k] as string).trim() !== "" ? (p[k] as string) : undefined);
+  const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+  const sha = str("sha") === undefined ? "" : ` · <code>${esc((str("sha") as string).slice(0, 7))}</code>`;
+  switch (event.type) {
+    case "thread.idle":
+      return { line: p.mode === "handoff" ? "💤 쉬는 동안 새 세션으로 넘겼어" : "💤 쉬는 동안 대화를 압축했어" };
+    case "deploy.succeeded":
+      return { line: `🚀 배포됐어${sha}`, tone: "ok" };
+    case "deploy.failed": {
+      const stage = str("stage");
+      const reason = str("reason");
+      const detail = [reason ? `<div class="text">${esc(reason)}</div>` : "", str("logTail") ? `<pre>${esc(str("logTail") as string)}</pre>` : ""].join("");
+      return { line: `❌ 배포 실패${stage ? ` · ${esc(stage)}` : ""}${sha}${reason ? ` · <span class="hint">${esc(clip(reason, 80))}</span>` : ""}`, tone: "bad", ...(detail === "" ? {} : { detail }) };
+    }
+    case "deploy.reviewed": {
+      const findings = Array.isArray(p.findings) ? p.findings.map((f) => (typeof f === "string" ? f : JSON.stringify(f))) : [];
+      const round = typeof p.round === "number" ? ` · ${p.round}${typeof p.maxRounds === "number" ? `/${p.maxRounds}` : ""}차` : "";
+      const verdict = p.escalated === true ? "사용자에게 넘김" : p.safe === true ? "안전" : "지적 있음";
+      const summary = str("summary");
+      const detail = [summary ? `<div class="text">${esc(summary)}</div>` : "", findings.length > 0 ? `<ul>${findings.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""].join("");
+      return { line: `🔍 AI 리뷰 · ${verdict}${round}${sha}${findings.length > 0 ? ` · 지적 ${findings.length}개` : ""}`, tone: p.safe === true && p.escalated !== true ? "ok" : "warn", ...(detail === "" ? {} : { detail }) };
+    }
+    case "schedule.fired": {
+      const text = str("text");
+      return { line: `⏰ 예약${text ? ` · <span class="hint">${esc(clip(text.split("\n")[0] as string, 80))}</span>` : ""}`, ...(text && (text.length > 80 || text.includes("\n")) ? { detail: `<div class="text">${esc(text)}</div>` } : {}) };
+    }
+    case "agenda.due": {
+      const what = str("what");
+      const why = str("why");
+      return { line: `📌 할 때가 됐어${what ? ` · <span class="hint">${esc(clip(what, 80))}</span>` : ""}`, ...(why ? { detail: `<div class="text">${esc(why)}</div>` } : {}) };
+    }
+    default:
+      return undefined;
+  }
+}
+
 /** Incoming events the user wrote; any other incoming event (deploy result, schedule, watched source) shows as a system line, not as the user's bubble. */
 const USER_TYPES = new Set(["webchat.message", "telegram.message", "user.input", "user.decision", "ui.action"]);
 /** Tools that only carry the conversation itself (the message is already in the log): not listed among a turn's tool calls. */
@@ -1081,6 +1124,13 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
       const child = event.type === "task.done" ? (event.payload as { id?: unknown } | null)?.id : undefined;
       if (typeof child === "string" && /^[A-Za-z0-9_-]+$/.test(child)) {
         return `<details class="msg sys" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.source)}">↳ 파견 결과 · <a href="/threads/${child}">${esc(typeof t === "string" ? t : child)}</a> · ${time}</summary>${body}</details>${folded}${after(event.id)}`;
+      }
+      const said = sysLine(event);
+      if (said !== undefined) {
+        const cls = `msg sys${said.tone === undefined ? "" : ` ${said.tone}`}`;
+        const head = `${said.line} · ${time}`;
+        if (said.detail === undefined) return `<div class="${cls}"><span class="meta pill" title="${full} · ${esc(event.type)}">${head}</span></div>${folded}${after(event.id)}`;
+        return `<details class="${cls}" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.type)}">${head}</summary><div class="sysbody">${said.detail}</div></details>${folded}${after(event.id)}`;
       }
       const hint = typeof t === "string" && t !== "" ? ` · <span class="hint">${esc(t)}</span>` : "";
       return `<details class="msg sys" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.source)}">${esc(event.type)}${hint} · ${time}</summary>${body}</details>${folded}${after(event.id)}`;
@@ -1286,6 +1336,8 @@ nav .links{font-size:0;gap:.2rem;margin-bottom:.6rem;padding-bottom:.6rem;border
 details.msg.sys{max-width:100%;margin:.3rem auto;padding:0;border:0;text-align:center;font-size:12px;opacity:1}
 details.msg.sys>summary{display:inline-block;cursor:pointer;list-style:none;padding:.1rem .7rem;border-radius:999px;background:var(--sunken);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:top}details.msg.sys>summary::-webkit-details-marker{display:none}details.msg.sys>summary:hover{color:var(--text)}
 details.msg.sys .hint{color:var(--text)}details.msg.sys[open]{text-align:left;border:1px dashed var(--border-strong);border-radius:var(--radius);padding:.4rem .75rem}details.msg.sys[open]>summary{background:none;padding:0;white-space:normal}
+div.msg.sys{max-width:100%;margin:.3rem auto;padding:0;border:0;text-align:center;font-size:12px}div.msg.sys>.pill{display:inline-block;padding:.1rem .7rem;border-radius:999px;background:var(--sunken);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0;opacity:1;font-size:12px}
+.msg.sys .hint{color:var(--text)}.msg.sys code{font-size:11px}.msg.sys.ok>.meta{color:var(--ok,#3fb950)}.msg.sys.bad>.meta{color:var(--danger,#f85149)}.msg.sys.warn>.meta{color:var(--warn,#d29922)}.msg.sys .sysbody{margin-top:.35rem;color:var(--text)}.msg.sys .sysbody pre{max-height:16rem;overflow:auto;font-size:11px}.msg.sys .sysbody ul{margin:.3rem 0;padding-left:1.2rem}
 form>div{align-items:stretch}form button{border-radius:var(--radius);padding:0 1.1rem}form textarea:focus{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent)}
 #log>.meta.thinking{text-align:center}
 form .attach{display:flex;flex-wrap:wrap;gap:.4rem}form .attach:not(:empty){margin-bottom:.5rem}form .attach button{padding:0;border:1px solid var(--border);border-radius:var(--radius-sm);background:none;overflow:hidden;cursor:pointer}form .attach button:hover{border-color:var(--danger)}form .attach img{display:block;height:4rem;width:auto;max-width:8rem;object-fit:cover}
