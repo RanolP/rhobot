@@ -45,7 +45,7 @@ export const BUILTIN_AGENTS: readonly AgentDefinition[] = [
 export const BUILTIN_MODEL_NOTES: Readonly<Record<string, string>> = {
   opus: "Claude 계열에서 가장 강하고, 가장 느리고 비싸다. 맡길 일: 여러 단계를 거치는 작업, 코드 수정, 조사, 까다로운 판단. 피할 일: 알림 전달처럼 짧고 가벼운 일",
   sonnet: "Claude 계열의 중간. 속도와 능력이 균형을 이룬다. 맡길 일: 일상 대화, 보통 난이도의 작업, 간단한 코드 수정. 피할 일: 긴 조사나 큰 코드 수정",
-  haiku: "Claude 계열에서 가장 빠르고 싸지만 판단이 얕다. 맡길 일: 알림 전달, 짧은 요약, 간단한 확인. 피할 일: 여러 단계 작업, 코드 수정, 판단이 필요한 대화",
+  haiku: "Claude 계열에서 가장 빠르고 싸지만 매우 제한적이다. 프롬프트로 단단히 짜인 좁은 자동화에만 쓴다. 맡길 일: 정해진 형식의 알림 전달, 짧은 요약, 간단한 확인. 피할 일: 사용자와의 대화(어떤 것이든), 판단, 여러 단계 작업, 코드 수정",
   "gpt-6.2-sol": "OpenAI(Codex) 계열의 일상 모델. 맡길 일: 일상적인 코딩, 글쓰기, 여러 자료를 다루는 작업. 피할 일: 여러 서비스에 걸친 아주 복잡한 작업(그 일은 Astra급)",
   "gpt-6-luna": "OpenAI(Codex) 계열에서 가장 가볍고 빠르다. 맡길 일: 요약, 추출, 간단한 코드 수정, 대량의 반복 작업. 피할 일: 여러 단계의 긴 작업, 까다로운 판단",
   "gemini-app": "Gemini 앱의 네이티브 프로토콜(Gemini 4 Neon)로 직접 붙는다. rhobot 도구를 함수로 직접 선언해 바로 쓰고(웹 검색 포함), Google AI 구독이라 Claude 쿼터를 아낀다. Pro급이라 모델 호출 한 번이 Gemini 앱 5시간 한도를 Hydrogen의 수십 배 쓰고, 도구를 여러 번 부르는 일 하나로 한도가 찰 수 있다. 사용자가 Gemini(또는 Neon)를 지정하면 이걸 고른다. 맡길 일: 사용자가 Gemini를 지정한 대화 중 깊은 추론·긴 글쓰기가 필요한 것. 피할 일: 웹 검색·짧은 Q&A·잡담(gemini-app-hydrogen으로), rhobot 자신의 코드 수정·배포, 파일·브라우저 조작",

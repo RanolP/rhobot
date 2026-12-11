@@ -421,7 +421,15 @@ export class Orchestrator {
     const agents = this.#agents;
     if (!agents) return fallback;
     // An agent whose quota is exhausted cannot answer at all, so it is not offered; a fallback on one gives way to a free agent.
-    const list = this.#available();
+    let list = this.#available();
+    // A conversation with the user never runs on haiku: it misreads the user's cues (corrections, rewrites) and chats back.
+    const opening = payload["event"];
+    const openingType = typeof opening === "object" && opening !== null ? (opening as { type?: unknown }).type : undefined;
+    const conversational = payload["conversation"] === true || (typeof openingType === "string" && FRONT_EVENTS.includes(openingType));
+    if (conversational) {
+      const weighty = list.filter((a) => !/haiku/i.test(a.model));
+      if (weighty.length > 0) list = weighty;
+    }
     if (!list.some((a) => a.id === fallback)) fallback = (list.find((a) => a.id === agents.default) ?? list[0])?.id ?? fallback;
     if (list.length < 2) return list[0]?.id ?? fallback;
     // Each criterion: the definition's own description, then what its model is good at.
