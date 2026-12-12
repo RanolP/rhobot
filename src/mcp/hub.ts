@@ -207,7 +207,7 @@ export class McpHub {
       const requests = (result["inputRequests"] ?? {}) as Record<string, { params?: Asked; elicitRequest?: Asked }>;
       for (const [key, request] of Object.entries(requests)) {
         const asked = request.params ?? request.elicitRequest ?? {};
-        const answer = gate.handle({ server, message: asked.message ?? "", schema: asked.requestedSchema ?? {} });
+        const answer = await gate.decide({ server, message: asked.message ?? "", schema: asked.requestedSchema ?? {}, tool, args });
         if (answer.action !== "accept") {
           this.#declined.add(server);
           return { isError: true, content: [{ type: "text", text: `declined: ${asked.message ?? key}` }] };
