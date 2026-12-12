@@ -203,7 +203,8 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
     const last = [...asked.entries()].at(-1);
     if (last !== undefined && last[1].kind !== "decision" && text.trim() !== "" && Date.now() - (last[1].at ?? 0) < INPUT_TTL_MS) {
       forget(last[0]);
-      return submit(DISCORD, { type: "user.input", payload: { requestId: last[1].id, text } });
+      // Answered elsewhere already (no open request took it): the message is ordinary chat, not lost.
+      if (submit(DISCORD, { type: "user.input", payload: { requestId: last[1].id, text } }) !== false) return;
     }
     const attachments = Array.isArray(m["attachments"]) ? m["attachments"].filter(isRecord).map((a) => ({ url: a["url"], fileName: a["filename"], mimeType: a["content_type"] })) : [];
     submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, messageId: m["id"], text, ...(attachments.length > 0 ? { attachments } : {}) } });
