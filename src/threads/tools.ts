@@ -1,5 +1,6 @@
 import { z, type ZodRawShape } from "zod";
 import type { AgentTools } from "./agent-thread.ts";
+import { stripInvisible } from "../sources/invisible.ts";
 import type { ToolGroup } from "../agents/agents.ts";
 import type { JiraReads } from "../jira/cards.ts";
 import type { JiraFlow } from "../jira/flow.ts";
@@ -692,7 +693,38 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
     } else if (tool === "skill_patch") memory.skillPatch(s("name"), s("old_text"), s("new_text"), undefined, true);
     else if (tool === "skill_write" && s("body").length > SKILL_MAX) throw new Error(`skill body is ${s("body").length} chars, over ${SKILL_MAX}: split it or keep only the steps`);
   });
-  return critic === undefined ? guarded : critiqueSharedPromptWrites(guarded, critic, (tool, args) => ruleEditOf(memory, tool, args));
+  return gateMemoryWrites(critic === undefined ? guarded : critiqueSharedPromptWrites(guarded, critic, (tool, args) => ruleEditOf(memory, tool, args)));
+}
+
+/** Tools whose text lands in the shared memory and is read back by later sessions. */
+const MEMORY_WRITES: ReadonlySet<string> = new Set(["memory_write", ...SHARED_PROMPT_WRITES]);
+
+/**
+ * Harness markup a later session trusts as rhobot's own frame, not memory content. Text copied from a web page or an MCP
+ * result that carries one would, once recalled, pose as a system message in every later session (cross-session poisoning).
+ */
+const FORGED_TAG = /<\/?(system-reminder|memory_blocks|pasted_content|functions?_?results?|antml:[a-z_]+)\b/i;
+/** Credentials by their published prefixes: a key written into memory is read by every later session and backed up. */
+const SECRET = /\b(sk-ant-[A-Za-z0-9_-]{20,}|sk-(proj-)?[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|xox[abpr]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})/;
+
+/**
+ * Write gate for memory (the idea Claude Code applies before saving memories): hidden characters are dropped, and text
+ * carrying forged harness tags or a credential is refused, whatever thread writes it. Old-text arguments are matched
+ * against stored text, so they pass through as given.
+ */
+export function gateMemoryWrites(tools: NeutralTool[]): NeutralTool[] {
+  const MATCH_ARGS = new Set(["old_text", "old_content"]);
+  return tools.map((t) => (MEMORY_WRITES.has(t.name) ? { ...t, run: (raw: unknown) => {
+    const args = { ...((raw ?? {}) as Record<string, unknown>) };
+    for (const [k, v] of Object.entries(args)) {
+      if (typeof v !== "string" || MATCH_ARGS.has(k)) continue;
+      const tag = FORGED_TAG.exec(v);
+      if (tag) throw new Error(`${t.name} refused: ${k} contains the harness tag ${tag[0]}>, which a later session would read as a system message. Quote it without the angle brackets if the note is about it.`);
+      if (SECRET.test(v)) throw new Error(`${t.name} refused: ${k} contains what looks like a credential. Keep secrets out of memory (secret_request stores them); write where it lives instead.`);
+      args[k] = stripInvisible(v);
+    }
+    return t.run(args);
+  } } : t));
 }
 
 /** Every tool name offered to any run since start, so the tools review can list registered tools nobody called. */
