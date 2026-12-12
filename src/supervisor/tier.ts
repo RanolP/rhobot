@@ -17,7 +17,7 @@ export type ReviewTier = { tier: "auto" | "review" | "human"; files: string[]; b
  * title prompt-injected an issue-triage agent that anyone could trigger). A thread that read one may be acting on an
  * attacker's words, and an LLM reviewer reading a diff is injectable the same way, so its self-deploy never approves itself.
  */
-export const EXTERNAL_EVENTS = new Set(["rss.item", "watch.changed", "github.notification", "jira.issue.updated"]);
+export const EXTERNAL_EVENTS = new Set(["rss.item", "watch.changed", "github.notification", "jira.issue.updated", "mail.received"]);
 
 /** The external event types among those a thread received, sorted; empty when it saw none. */
 export function untrustedInputs(types: Iterable<string>): string[] {

@@ -41,6 +41,7 @@ import { FILE_SOURCE, FileWatcher, fileDebounce } from "./sources/files.ts";
 import { WATCH_SOURCE, Watch, rssDebounce } from "./sources/watch.ts";
 import { JIRA_SOURCE, JiraWatch, jiraDebounce } from "./sources/jira.ts";
 import { GITHUB_SOURCE, GithubWatch, githubDebounce } from "./sources/github.ts";
+import { FASTMAIL_SOURCE, FastmailWatch } from "./sources/fastmail.ts";
 import { GithubReads } from "./github/reads.ts";
 import { GRANT_CHOICES, GithubGrants } from "./github/grants.ts";
 import { SHARED_WRITE_CHOICES, sharedWriteApprovals } from "./memory/shared-write-approvals.ts";
@@ -55,6 +56,7 @@ const threadTitles = new Map<string, string>();
 import { repoMentions } from "./panel/mentions.ts";
 import { JiraLogin } from "./jira/login.ts";
 import { McpLogin } from "./mcp/login.ts";
+import { localCallback } from "./mcp/oauth.ts";
 import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
@@ -207,6 +209,16 @@ const activate = async () => {
   const watcher = new Watch({ stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });
   const jiraWatch = new JiraWatch({ stateFile: `${dataDir}/jira-state.json`, emit: (input) => orchestrator.submit(JIRA_SOURCE, input), log: (message) => console.error(message), search: (jql, fields, max) => jira.searchRaw(jql, fields, max) });
   const githubWatch = new GithubWatch({ stateFile: `${dataDir}/github-state.json`, emit: (input) => orchestrator.submit(GITHUB_SOURCE, input), log: (message) => console.error(message) });
+  const fastmailWatch = new FastmailWatch({
+    stateFile: `${dataDir}/fastmail-state.json`,
+    emit: (input) => orchestrator.submit(FASTMAIL_SOURCE, input),
+    log: (message) => console.error(message),
+    accessToken: async (server) => {
+      const oauth = hub.oauth(server);
+      if (!oauth) throw new Error(`mcp server ${server} is not an oauth server in settings.json mcpServers`);
+      return oauth.accessToken();
+    },
+  });
   // Edits of mcpServers apply to the next call without a restart; a broken edit is reported and the previous set stays.
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
   const settingsWatcher = watch(configDir, (_event, name) => {
@@ -215,7 +227,7 @@ const activate = async () => {
     const failed = (what: string) => (error: unknown) => console.error(`${what} not reloaded: ${error instanceof Error ? error.message : String(error)}`);
     reloadTimer = setTimeout(() => {
       readMcpServers(configDir).then((servers) => hub.configure(servers), failed("mcpServers"));
-      readSources(configDir).then((sources) => { fileWatcher.configure(sources.files); watcher.configure(sources.watch); jiraWatch.configure(sources.jira); githubWatch.configure(sources.github); }, failed("sources"));
+      readSources(configDir).then((sources) => { fileWatcher.configure(sources.files); watcher.configure(sources.watch); jiraWatch.configure(sources.jira); githubWatch.configure(sources.github); fastmailWatch.configure(sources.fastmail); }, failed("sources"));
       readDrive(configDir).then((config) => drive.configure(config), failed("drive"));
       readAnnotate(configDir).then((config) => { annotateConfig = config; }, failed("annotate"));
     }, 200);
@@ -390,8 +402,14 @@ const activate = async () => {
   const relayTools = {
     mcpLogin: async (threadId: string, server: string) => {
       if (relay.url() === undefined) throw new Error("the relay is not set up: the user runs node scripts/relay-deploy.ts on the host");
-      const url = await mcpLogin.startRemote(server, relay.oauthCallback(), (result) => toThread(threadId, "mcp.login", { server, ...result }));
-      return { url };
+      const done = (result: { ok: true } | { ok: false; error: string }) => toThread(threadId, "mcp.login", { server, ...result });
+      try {
+        return { url: await mcpLogin.startRemote(server, relay.oauthCallback(), done) };
+      } catch (error) {
+        // Some authorization servers register only loopback redirects (RFC 8252); then the login comes back to this host alone.
+        if (!/redirect/i.test(error instanceof Error ? error.message : String(error))) throw error;
+        return { url: await mcpLogin.startRemote(server, localCallback(), done), hostOnly: "the server refused the relay redirect: this link works only in a browser on the rhobot host" };
+      }
     },
     mcpAdd: (name: string, url: string, oauth: boolean) => addMcpServer(configDir, name, { url, oauth }),
     secretRequest: (threadId: string, name: string) => secretIntake.request(threadId, name),
@@ -753,6 +771,7 @@ const activate = async () => {
   watcher.configure(settings.sources.watch);
   jiraWatch.configure(settings.sources.jira);
   githubWatch.configure(settings.sources.github);
+  fastmailWatch.configure(settings.sources.fastmail);
   // Answers to user requests get their thread from the request registry; unknown or repeated answers are dropped there.
   // closeDeployApproval: a stack layer's approval ends without the user's answer (included in a deploy above, stale or lost in
   // a restack): its staged deploy is dropped, the request closed and its Telegram buttons retired.
@@ -911,7 +930,7 @@ const activate = async () => {
           },
           journal: (n) => orchestrator.journalTail(n),
           mcp: () => hub.status(),
-          sources: () => [...fileWatcher.status(), ...watcher.status(), ...jiraWatch.status(), ...githubWatch.status()],
+          sources: () => [...fileWatcher.status(), ...watcher.status(), ...jiraWatch.status(), ...githubWatch.status(), ...fastmailWatch.status()],
           jira: async () => {
             const status = await jiraAuth.status();
             if (status.state !== "ok") return status;
@@ -1067,6 +1086,7 @@ const activate = async () => {
     watcher.stop();
     jiraWatch.stop();
     githubWatch.stop();
+    fastmailWatch.stop();
     await panel?.close();
     await orchestrator.stop();
     await hub.stop();
@@ -1095,6 +1115,7 @@ const activate = async () => {
     watcher.stop();
     jiraWatch.stop();
     githubWatch.stop();
+    fastmailWatch.stop();
     // An unfinished event replays in the next process, so a timeout is not a failure.
     await Promise.race([orchestrator.drain(), new Promise((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS))]);
     requests.stop();

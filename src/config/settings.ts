@@ -5,6 +5,7 @@ import type { FileSource } from "../sources/files.ts";
 import type { WatchSource } from "../sources/watch.ts";
 import type { JiraSource } from "../sources/jira.ts";
 import type { GithubSource } from "../sources/github.ts";
+import type { FastmailSource } from "../sources/fastmail.ts";
 import { DEFAULT_AGENT } from "../agents/agents.ts";
 import { DRIVE_DEFAULTS, type DriveConfig } from "../drive/drive.ts";
 import { nextCron } from "../scheduler/scheduler.ts";
@@ -25,7 +26,7 @@ export type Settings = {
   /** The provider's built-in web search (Claude WebSearch/WebFetch) for agent threads; default true. Set false to leave search to MCP servers such as Parallel. */
   webSearch: boolean;
   /** Event sources: files to watch (fs.watch) and urls to poll (web page text or RSS/Atom feed, every everyMin minutes). */
-  sources: { files: FileSource[]; watch: WatchSource[]; jira?: JiraSource; github?: GithubSource };
+  sources: { files: FileSource[]; watch: WatchSource[]; jira?: JiraSource; github?: GithubSource; fastmail?: FastmailSource };
   /** Control panel on the host: a local HTTP server on 127.0.0.1 only. */
   panel: { enabled: boolean; port: number };
   /** Agent definition a thread gets when neither the user nor the router picked one (built-in: opus, sonnet, haiku; or a folder under <config>/agents). */
@@ -115,7 +116,16 @@ export function parseSources(file: string, json: unknown): Settings["sources"] {
     }
     github = { everyMin, ...(reasons === undefined ? {} : { reasons: reasons as string[] }), ...(repos === undefined ? {} : { repos: repos as string[] }) };
   }
-  return { files, watch, ...(jira ? { jira } : {}), ...(github ? { github } : {}) };
+  let fastmail: FastmailSource | undefined;
+  if (root["fastmail"] !== undefined) {
+    const row = root["fastmail"];
+    if (typeof row !== "object" || row === null || Array.isArray(row)) throw new Error(`${file}: "sources.fastmail" must be an object`);
+    const { everyMin = 2, server = "fastmail" } = row as Record<string, unknown>;
+    if (typeof everyMin !== "number" || !(everyMin > 0)) throw new Error(`${file}: "sources.fastmail.everyMin" must be a number above 0`);
+    if (typeof server !== "string" || server === "") throw new Error(`${file}: "sources.fastmail.server" must be the name of an oauth mcpServers entry`);
+    fastmail = { everyMin, server };
+  }
+  return { files, watch, ...(jira ? { jira } : {}), ...(github ? { github } : {}), ...(fastmail ? { fastmail } : {}) };
 }
 
 /** Re-reads only sources from <configDir>/settings.json, for hot reload. */
