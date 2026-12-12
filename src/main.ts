@@ -221,11 +221,7 @@ const activate = async () => {
     stateFile: `${dataDir}/fastmail-state.json`,
     emit: (input) => orchestrator.submit(FASTMAIL_SOURCE, input),
     log: (message) => console.error(message),
-    accessToken: async (server) => {
-      const oauth = hub.oauth(server);
-      if (!oauth) throw new Error(`mcp server ${server} is not an oauth server in settings.json mcpServers`);
-      return oauth.accessToken();
-    },
+    search: (server, args) => hub.callTool(`${server}__search_email`, args),
   });
   // Edits of mcpServers apply to the next call without a restart; a broken edit is reported and the previous set stays.
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
