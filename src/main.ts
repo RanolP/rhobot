@@ -169,8 +169,6 @@ const discord = discordToken ? createDiscordDm({ token: discordToken, stateFile:
 const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
 /** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */
 const releaseRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.release(id, note), discord?.release(id, note)]);
-/** What became of a closed request (a deploy's result) joins the message that asked it, wherever it was shown (never throws). */
-const annotateRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.annotate(id, note), discord?.annotate(id, note)]);
 const jiraAuth = new JiraAuth({ store: keyringStore() });
 const jiraMcp = new JiraMcp({ auth: jiraAuth });
 const jira = new JiraReads(jiraMcp);
@@ -712,13 +710,7 @@ const activate = async () => {
     .then((ids) => { if (ids.length > 0) console.error(`deploy history: settled ${ids.join(", ")}`); })
     .catch((error: unknown) => console.error(`deploy history settle failed: ${error instanceof Error ? error.message : String(error)}`));
   // Deploy results the supervisor left in its outbox become deploy.succeeded / deploy.failed events.
-  // The approval message itself shows the result, so the user needs no agent's word for it.
-  const outbox = setInterval(() => deliverOutcomes(dataDir, (input) => {
-    if (input.type === "deploy.succeeded") drive.deployDone();
-    const o = input.payload;
-    if (o.id !== undefined) void annotateRequest(o.id, o.result === "ok" ? `🚀 배포됐어 (${o.sha.slice(0, 7)})` : `❌ 배포 실패${o.stage === undefined ? "" : `(${o.stage})`}: ${(o.reason ?? "").split("\n")[0]?.slice(0, 200) ?? ""}`);
-    return orchestrator.submit(SUPERVISOR_SOURCE, input);
-  },(id) => orchestrator.threads.has(id), (message) => console.error(message)), 3_000);
+  const outbox = setInterval(() => deliverOutcomes(dataDir, (input) => { if (input.type === "deploy.succeeded") drive.deployDone(); return orchestrator.submit(SUPERVISOR_SOURCE, input); }, (id) => orchestrator.threads.has(id), (message) => console.error(message)), 3_000);
   // The plan's 5h / 7d windows (self_review_data limits, the budget line, drive's quota check): read off the API's own
   // rate-limit headers every 20 minutes, since the SDK reports them only near a limit. Logged on the first result and on a change of outcome.
   let quotaOk: boolean | undefined;

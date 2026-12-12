@@ -70,6 +70,16 @@ function chunks(text: string): string[] {
 }
 
 /**
+ * A /rqq event's address: rqq:<interaction id>:<DM channel>. What its thread says goes into that interaction's own response
+ * (the command answers itself); the channel is the fallback once the interaction is gone (a restart, past 15 minutes).
+ */
+function rqqAddress(payload: Json): string | undefined {
+  const channelId = payload["channelId"];
+  if (typeof channelId !== "string") return undefined;
+  return typeof payload["rqq"] === "string" ? `rqq:${payload["rqq"]}:${channelId}` : channelId;
+}
+
+/**
  * The Discord conversation is its own main conversation, apart from Telegram's: every DM from the owner goes to one thread
  * while it is open; with none open it starts one at that DM channel, and the host learns it from onRoute.
  */
@@ -78,10 +88,10 @@ export function discordMainRule(main: () => string | undefined, unclaimed: (even
     name: "discord-main",
     evaluate(event) {
       if (event.source !== DISCORD || event.type !== "discord.message" || event.threadId !== undefined || !isRecord(event.payload)) return "pass";
-      // /rqq: a one-shot question in a fresh thread at the same DM channel, apart from the main conversation.
+      // /rqq: a one-shot question in a fresh thread apart from the main conversation, answered as the command's own response.
       if (event.payload["oneShot"] === true) {
-        const channelId = event.payload["channelId"];
-        return typeof channelId === "string" ? { route: { newThread: { interface: DISCORD, address: channelId } } } : "pass";
+        const address = rqqAddress(event.payload);
+        return address !== undefined ? { route: { newThread: { interface: DISCORD, address } } } : "pass";
       }
       const thread = main();
       if (thread !== undefined) return { route: { thread } };
@@ -100,18 +110,8 @@ export type DiscordDmOptions = { token: string; log: (message: string) => void; 
 type Asked = { id: string; kind: string; options: string[]; at?: number; channel?: string; content?: string; held?: boolean };
 /** How long a free-text question waits for the next plain message to be its answer. */
 const INPUT_TTL_MS = 30 * 60_000;
-
-type Closed = { messageId: string; channel: string; content: string };
-
-function loadClosed(file: string | undefined): Map<string, Closed> {
-  if (file === undefined || !existsSync(file)) return new Map();
-  try {
-    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    return new Map(isRecord(raw) ? Object.entries(raw).filter((e): e is [string, Closed] => isRecord(e[1]) && typeof e[1]["messageId"] === "string" && typeof e[1]["channel"] === "string" && typeof e[1]["content"] === "string") : []);
-  } catch {
-    return new Map();
-  }
-}
+/** An interaction token can edit its response for 15 minutes; a little short of that, the answer goes to the DM instead. */
+const INTERACTION_TTL_MS = 14 * 60_000;
 
 function loadAsked(file: string | undefined): Map<string, Asked> {
   if (file === undefined || !existsSync(file)) return new Map();
@@ -132,7 +132,6 @@ export function createDiscordDm(options: DiscordDmOptions): {
   start(submit: Submit): Promise<void>;
   stop(): void;
   retire(requestId: string, note: string): Promise<void>;
-  annotate(requestId: string, note: string): Promise<void>;
   release(requestId: string, note: string): Promise<void>;
 } {
   const headers = { Authorization: `Bot ${options.token}`, "Content-Type": "application/json" };
@@ -167,22 +166,9 @@ export function createDiscordDm(options: DiscordDmOptions): {
     asked.delete(messageId);
     saveAsked();
   };
-  /** Request id → its message once answered or retired (latest 50), so a later outcome (a deploy's result) still joins that message. */
-  const closedFile = options.stateFile === undefined ? undefined : `${options.stateFile.replace(/\.json$/, "")}-closed.json`;
-  const closed = loadClosed(closedFile);
-  const keepClosed = (requestId: string, at: Closed) => {
-    closed.delete(requestId);
-    closed.set(requestId, at);
-    for (const old of [...closed.keys()].slice(0, Math.max(0, closed.size - 50))) closed.delete(old);
-    if (closedFile === undefined) return;
-    try {
-      writeFileSync(`${closedFile}.tmp`, JSON.stringify(Object.fromEntries(closed)));
-      renameSync(`${closedFile}.tmp`, closedFile);
-    } catch (error) {
-      options.log(`discord: saving closed questions failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  };
   const typing = new Map<string, ReturnType<typeof setInterval>>();
+  /** Open /rqq interactions by id: where their answer goes (the interaction webhook) and whether it has a first part yet. */
+  const rqqs = new Map<string, { appId: string; token: string; at: number; answered: boolean }>();
 
   const sendTyping = (channel: string) => void rest("POST", `/channels/${channel}/typing`).catch(() => {});
 
@@ -190,12 +176,27 @@ export function createDiscordDm(options: DiscordDmOptions): {
     name: DISCORD,
     describe: "디스코드 DM으로 사용자와 나누는 대화(텔레그램과 별개인 메인 대화)",
     addressOf(event) {
-      return isRecord(event.payload) && typeof event.payload["channelId"] === "string" ? event.payload["channelId"] : undefined;
+      return isRecord(event.payload) ? rqqAddress(event.payload) : undefined;
     },
     async deliver(event, ctx) {
-      const channel = typeof ctx.address === "string" ? ctx.address : undefined;
-      if (channel === undefined) throw new Error("discord: no DM channel address");
+      const address = typeof ctx.address === "string" ? ctx.address : undefined;
+      if (address === undefined) throw new Error("discord: no DM channel address");
       const p = event.payload;
+      const one = /^rqq:([^:]+):(.+)$/.exec(address);
+      const channel = one?.[2] ?? address;
+      // /rqq: the answer is the command's own response (its "생각 중…" becomes the answer, more parts follow it).
+      const interaction = one?.[1] === undefined ? undefined : rqqs.get(one[1]);
+      if (interaction !== undefined && Date.now() - interaction.at < INTERACTION_TTL_MS) {
+        if (event.type === "reaction") return { where: `discord /rqq ${one?.[1]}` };
+        const text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
+        for (const part of chunks(htmlToDiscord(text))) {
+          const hook = `/webhooks/${interaction.appId}/${interaction.token}`;
+          if (interaction.answered) await rest("POST", hook, { content: part, allowed_mentions: { parse: [] } });
+          else await rest("PATCH", `${hook}/messages/@original`, { content: part, allowed_mentions: { parse: [] } });
+          interaction.answered = true;
+        }
+        return { where: `discord /rqq ${one?.[1]}` };
+      }
       // A reaction (the react tool) marks the user's message with an emoji.
       if (event.type === "reaction") {
         const id = isRecord(p) ? p["messageId"] : undefined;
@@ -235,7 +236,8 @@ export function createDiscordDm(options: DiscordDmOptions): {
       return { where: `discord DM ${channel}` };
     },
     composing(state, address) {
-      if (typeof address !== "string") return;
+      // A /rqq shows Discord's own "생각 중…" until its answer replaces it.
+      if (typeof address !== "string" || address.startsWith("rqq:")) return;
       clearInterval(typing.get(address));
       typing.delete(address);
       if (state === "start") {
@@ -291,15 +293,19 @@ export function createDiscordDm(options: DiscordDmOptions): {
       if (submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } }) === false) {
         return void callback({ type: 7, data: { content: `${content}\n→ (이미 닫힌 질문이라 반영 안 됐어)`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
       }
-      const picked = `${content}\n→ **${choice}**`.slice(0, MAX_LEN);
-      if (request.channel !== undefined) keepClosed(request.id, { messageId, channel: request.channel, content: picked });
-      return void callback({ type: 7, data: { content: picked, components: [], allowed_mentions: { parse: [] } } });
+      return void callback({ type: 7, data: { content: `${content}\n→ **${choice}**`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
     }
     if (data["name"] !== RQQ.name) return void reply("모르는 명령이야.", true);
     const option = Array.isArray(data["options"]) ? data["options"].filter(isRecord).find((o) => o["name"] === "prompt") : undefined;
     const text = typeof option?.["value"] === "string" ? option["value"] : "";
-    void reply(`> ${text.split("\n").join("\n> ")}`, false);
-    submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, text, oneShot: true } });
+    // Deferred: Discord shows "생각 중…" under the command (which already shows the question) until the answer replaces it.
+    void callback({ type: 5 });
+    const appId = typeof i["application_id"] === "string" ? i["application_id"] : undefined;
+    if (appId !== undefined) {
+      rqqs.set(i["id"], { appId, token: i["token"], at: Date.now(), answered: false });
+      for (const [id, r] of rqqs) if (Date.now() - r.at > INTERACTION_TTL_MS) rqqs.delete(id);
+    }
+    submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, text, oneShot: true, ...(appId !== undefined ? { rqq: i["id"] } : {}) } });
   };
 
   const connect = (submit: Submit, url: string) => {
@@ -344,18 +350,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const [messageId, at] = found;
       forget(messageId);
       if (at.channel === undefined || at.content === undefined) return;
-      const content = `${at.content}\n⏭ ${note}`.slice(0, MAX_LEN);
-      keepClosed(requestId, { messageId, channel: at.channel, content });
-      await edit(messageId, at, content, []).catch((e: unknown) => options.log(`discord: retiring ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
-    },
-    /** What became of a closed request (a deploy's result) joins its own message, so the message answers for itself. Never throws. */
-    async annotate(requestId, note) {
-      const at = closed.get(requestId);
-      if (at === undefined) return;
-      const content = `${at.content}\n${note}`.slice(0, MAX_LEN);
-      keepClosed(requestId, { ...at, content });
-      await rest("PATCH", `/channels/${at.channel}/messages/${at.messageId}`, { content, allowed_mentions: { parse: [] } })
-        .catch((e: unknown) => options.log(`discord: annotating ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
+      await edit(messageId, at, `${at.content}\n⏭ ${note}`, []).catch((e: unknown) => options.log(`discord: retiring ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
     },
     /** A held decision now needs the user: the note joins the message and its buttons appear. Never throws. */
     async release(requestId, note) {

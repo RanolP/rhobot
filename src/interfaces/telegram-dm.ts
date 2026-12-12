@@ -287,7 +287,7 @@ export function telegramMainRule(main: () => string | undefined, unclaimed?: (ev
 }
 
 /** Telegram DM: messages from allowed users become events; a message delivered here goes to the chat id in its address. */
-export function createTelegramDm(options: TelegramDmOptions): { iface: Interface; stickers: ReturnType<typeof telegramStickers>; start(submit: Submit): void; stop(): void; pollOnce(submit: Submit, signal?: AbortSignal): Promise<void>; retire(requestId: string, note: string): Promise<void>; release(requestId: string, note: string): Promise<void>; annotate(requestId: string, note: string): Promise<void>; verifyInitData(initData: string, maxAgeS?: number): number | undefined; setMenuApp(url: string): Promise<void> } {
+export function createTelegramDm(options: TelegramDmOptions): { iface: Interface; stickers: ReturnType<typeof telegramStickers>; start(submit: Submit): void; stop(): void; pollOnce(submit: Submit, signal?: AbortSignal): Promise<void>; retire(requestId: string, note: string): Promise<void>; release(requestId: string, note: string): Promise<void>; verifyInitData(initData: string, maxAgeS?: number): number | undefined; setMenuApp(url: string): Promise<void> } {
   const allowed = new Set(options.allowedUserIds);
   const told = new Set<number>();
   const abort = new AbortController();
@@ -398,12 +398,8 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
    * Persisted: the getUpdates offset, and the open questions this bot asked. inputs maps the message_id of a force_reply question
    * to its requestId (a reply to that message answers it); decisions maps a requestId to its options (callback_data carries an index).
    */
-  type State = { offset: number; inputs: Record<string, string>; decisions: Record<string, string[]>; sent: Record<string, { chatId: number; messageId: number; text: string }>; closed: Record<string, { chatId: number; messageId: number; text: string }>; topics: Record<string, { chatId: number; topicId: number; closedAt?: number }>; authors: Record<string, string> };
+  type State = { offset: number; inputs: Record<string, string>; decisions: Record<string, string[]>; sent: Record<string, { chatId: number; messageId: number; text: string }>; topics: Record<string, { chatId: number; topicId: number; closedAt?: number }>; authors: Record<string, string> };
   let loaded: State | undefined;
-  const keepClosed = (state: State, requestId: string, at: State["closed"][string]) => {
-    state.closed[requestId] = at;
-    for (const old of Object.keys(state.closed).slice(0, Math.max(0, Object.keys(state.closed).length - 50))) delete state.closed[old];
-  };
   const load = async (): Promise<State> => {
     if (loaded) return loaded;
     // A file cut short (a restart mid-write before writes were atomic) must not take the whole interface down: fall back to the
@@ -424,8 +420,6 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
       decisions: isRecord(s["decisions"]) ? (s["decisions"] as Record<string, string[]>) : {},
       // sent: where each open decision's buttons are, so a request closed elsewhere (superseded, thread archived) can take them off.
       sent: isRecord(s["sent"]) ? (s["sent"] as State["sent"]) : {},
-      // closed: answered or retired decisions' messages (latest 50), so a later outcome (a deploy's result) still joins its message.
-      closed: isRecord(s["closed"]) ? (s["closed"] as State["closed"]) : {},
       // topics: the DM topic each rhobot thread lives in (private-chat forum topics, Bot API 9.3+).
       topics: isRecord(s["topics"]) ? (s["topics"] as State["topics"]) : {},
       // authors: the thread that sent each bot message, so a reply to it goes back to that thread instead of the router's guess.
@@ -524,8 +518,6 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
         const accepted = fromAllowed && requestId !== undefined && choice !== undefined;
         if (accepted) {
           delete state.decisions[requestId];
-          const at = state.sent[requestId];
-          if (at !== undefined) keepClosed(state, requestId, { ...at, text: `${at.text}\n\n✅ ${choice}`.slice(0, MAX_TEXT) });
           delete state.sent[requestId];
           submit("TelegramDM", { type: "user.decision", payload: { requestId, choice } });
         }
@@ -1006,26 +998,11 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
         const at = state.sent[requestId];
         delete state.decisions[requestId];
         delete state.sent[requestId];
-        const text = at === undefined ? "" : `${at.text}\n\n⏭ ${note}`.slice(0, MAX_TEXT);
-        if (at !== undefined) keepClosed(state, requestId, { ...at, text });
         await save();
         if (at === undefined) return;
-        await call(options, "editMessageText", { chat_id: at.chatId, message_id: at.messageId, text });
+        await call(options, "editMessageText", { chat_id: at.chatId, message_id: at.messageId, text: `${at.text}\n\n⏭ ${note}`.slice(0, MAX_TEXT) });
       } catch (error) {
         options.log(`telegram: retiring ${requestId} failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    },
-    /** What became of a closed request (a deploy's result) joins its own message, so the message answers for itself. Never throws. */
-    async annotate(requestId, note) {
-      try {
-        const state = await load();
-        const at = state.closed[requestId];
-        if (at === undefined) return;
-        at.text = `${at.text}\n${note}`.slice(0, MAX_TEXT);
-        await save();
-        await call(options, "editMessageText", { chat_id: at.chatId, message_id: at.messageId, text: at.text });
-      } catch (error) {
-        options.log(`telegram: annotating ${requestId} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     },
     /** A held decision (request.held) now needs the user: the note joins the message and its buttons appear. Never throws. */
