@@ -182,6 +182,8 @@ export type ClaudeAgentSdkOptions = {
   cwd: string;
   /** The host's MCP hub (serveHub().config); attached to every session as "rhobot-hub". */
   hub?: { type: "http"; url: string; headers: Record<string, string> };
+  /** Host-side calls into the same hub (ToolDeps["hub"]): drive_unzip is offered only when present. */
+  hubCall?: ToolDeps["hub"];
   /** The shared memory (src/memory/okf.ts): the memory_* tools, offered to every session when present. */
   memory?: OkfMemory;
   /** The conversation archive: the recall tool, offered to every session when present. */
@@ -494,6 +496,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           ...(options.routing ? { routing: options.routing } : {}),
           ...(options.intent ? { intent: options.intent } : {}),
           ...(options.code ? { code: options.code } : {}),
+          ...(options.hubCall ? { hub: options.hubCall } : {}),
           ...(self && worktree && deploy ? { deploy: { worktree, run: deploy, ensure: () => self.ensure(threadId), ...(check ? { check: () => check(threadId) } : {}) } } : {}),
         },
       });
