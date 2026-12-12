@@ -780,8 +780,11 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
       // A reaction (the react tool) marks a user's message with an emoji; it sends no text.
       if (event.type === "reaction") {
         const payload = isRecord(event.payload) ? event.payload : {};
-        if (typeof payload["messageId"] !== "number" || typeof payload["emoji"] !== "string") throw new Error(`TelegramDM got reaction ${event.id} without a messageId and emoji`);
-        await call(options, "setMessageReaction", { chat_id: chatId, message_id: payload["messageId"], reaction: [{ type: "emoji", emoji: payload["emoji"] }] });
+        // The react tool takes a number or a string id, so a Telegram id can arrive as a digit string ("2846").
+        const raw = payload["messageId"];
+        const messageId = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
+        if (typeof messageId !== "number" || typeof payload["emoji"] !== "string") throw new Error(`TelegramDM got reaction ${event.id} without a numeric messageId and an emoji (messageId: ${JSON.stringify(raw)})`);
+        await call(options, "setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji: payload["emoji"] }] });
         return;
       }
       // A pin (the pin_message tool): pins a message silently, or unpins it (no messageId: the most recently pinned one).

@@ -775,6 +775,17 @@ try {
   await tg.iface.deliver({ id: "t1", type: "message", source: "AgentThread", payload: { text: "a".repeat(5000) }, createdAt: "" }, { attempt: 1, address: 100 });
   assert.deepEqual(sent.map((m) => [m.chat_id, m.text.length]), [[100, 4096], [100, 904]]);
 
+  // ag2. Regression caught: the react tool passes a Telegram message id as a digit string ("2846") and the reaction is refused instead of sent.
+  const reactions: Record<string, unknown>[] = [];
+  const tgReact = createTelegramDm({ token: "TOKEN", allowedUserIds: [7], stateFile: join(tmp, "tg", "react.json"), log: (m) => logs.push(m), fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/setMessageReaction")) reactions.push(JSON.parse(String(init?.body ?? "{}")));
+    return new Response(JSON.stringify({ ok: true, result: true }));
+  }) as typeof fetch });
+  await tgReact.iface.deliver({ id: "r-str", type: "reaction", source: "AgentThread", payload: { messageId: "2846", emoji: "👌" }, createdAt: "" }, { attempt: 1, address: 100 });
+  await tgReact.iface.deliver({ id: "r-num", type: "reaction", source: "AgentThread", payload: { messageId: 2847, emoji: "👌" }, createdAt: "" }, { attempt: 1, address: 100 });
+  assert.deepEqual(reactions.map((r) => r["message_id"]), [2846, 2847]);
+  await assert.rejects(async () => tgReact.iface.deliver({ id: "r-bad", type: "reaction", source: "AgentThread", payload: { messageId: "abc", emoji: "👌" }, createdAt: "" }, { attempt: 1, address: 100 }));
+
   // ah. Regression caught: telegram.message -> new thread (one router call) -> start_message/send_message -> typing action then the message in the same chat breaks, or costs an extra router call.
   sent.length = 0;
   actions.length = 0;
