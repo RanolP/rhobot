@@ -8,14 +8,17 @@ const API = "https://discord.com/api/v10";
 /** DIRECT_MESSAGES (1 << 12) | MESSAGE_CONTENT (1 << 15): the owner's DMs with their text. */
 const INTENTS = (1 << 12) | (1 << 15);
 const MAX_LEN = 2000;
-/** /rqq: a quick question answered in its own one-shot thread. contexts [1]: only in DMs with the bot; integration_types [0]: guild install. */
+/**
+ * /rqq: a quick question answered in its own one-shot thread. contexts [1]: only in DMs with the bot. integration_types
+ * [0, 1]: guild or user install; a guild install alone needs a server shared with the bot, user install works without one.
+ */
 const RQQ = {
   name: "rqq",
   description: "메인 대화와 따로, 한 번 답하고 끝나는 새 세션에 묻기",
   type: 1,
   options: [{ type: 3, name: "prompt", description: "물을 것", required: true }],
   contexts: [1],
-  integration_types: [0],
+  integration_types: [0, 1],
 };
 
 type Json = Record<string, unknown>;
@@ -322,6 +325,8 @@ export function createDiscordDm(options: DiscordDmOptions): {
       ownerId = owner;
       // The app's commands are only rhobot's, so a bulk overwrite keeps them exactly this list.
       if (typeof app["id"] === "string") {
+        // A user install (no shared server needed) for the slash commands: the owner opens this link once.
+        options.log(`discord: user install link https://discord.com/oauth2/authorize?client_id=${app["id"]}&integration_type=1&scope=applications.commands`);
         await rest("PUT", `/applications/${app["id"]}/commands`, [RQQ])
           .catch((e: unknown) => options.log(`discord: registering commands failed: ${e instanceof Error ? e.message : String(e)}`));
       }
