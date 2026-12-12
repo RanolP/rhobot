@@ -150,6 +150,13 @@ export interface AgentBackend {
     textIsReport?: boolean;
     /** Reasoning effort for this turn (effortFor); absent: the model's default. Backends without it ignore it. */
     effort?: "low" | "medium" | "high";
+    /** Called once the run's session id is known (a fork's new id included), so a process that dies mid-run can resume it. */
+    onSession?(sessionId: string): void;
+    /**
+     * Hands over a suspend function while the run is live (undefined when it ends): it stops the run at its next suspension
+     * point, once no tool call is in flight, and the run returns like an interrupted one (empty text, the session resumable).
+     */
+    suspendable?(suspend: (() => void) | undefined): void;
   }): Promise<AgentRun>;
   /**
    * Redelivery aid: true when the session already holds a finished turn for the user message containing marker
@@ -454,7 +461,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const sessionId = running.get(threadId);
       return sessionId === undefined ? undefined : { sessionId, backend: BACKEND };
     },
-    async run({ prompt, sessionId, tools, agent, threadId, fork, textIsReport, effort }) {
+    async run({ prompt, sessionId, tools, agent, threadId, fork, textIsReport, effort, onSession, suspendable }) {
       more ??= serveRunRoutes("rhobot").catch((error: unknown) => {
         console.warn(`deferred tool server failed to start: ${error instanceof Error ? error.message : String(error)}`);
         return undefined;
@@ -516,12 +523,16 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         const window = seenSession === undefined ? undefined : CONTEXT_WINDOWS.get(seenSession);
         return meterLine({ calls: toolCount, minutes: (Date.now() - turnStart) / 60_000, ...(used === undefined ? {} : { used }), ...(window === undefined ? {} : { window }) });
       };
+      // Suspension (suspendable): tool calls in flight, and whether a suspend waits for them to end. The run stops when the
+      // tool results reach the stream (they are in the session by then), so a resumed run neither loses nor repeats a call.
+      let toolsInFlight = 0;
+      let suspendAsked = false;
       const turnHooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
         // Activity: the tool in flight, for the main session's status answers while this turn runs.
-        PreToolUse: [{ hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") tools.activity?.({ tool: input.tool_name }); return {}; }] }],
-        PostToolUseFailure: [{ hooks: [async () => { tools.activity?.({ tool: null }); return {}; }] }],
+        PreToolUse: [{ hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") { toolsInFlight += 1; tools.activity?.({ tool: input.tool_name }); } return {}; }] }],
+        PostToolUseFailure: [{ hooks: [async () => { toolsInFlight = Math.max(0, toolsInFlight - 1); tools.activity?.({ tool: null }); return {}; }] }],
         PostToolUse: [
-          { hooks: [async () => { tools.activity?.({ tool: null }); return {}; }] },
+          { hooks: [async () => { toolsInFlight = Math.max(0, toolsInFlight - 1); tools.activity?.({ tool: null }); return {}; }] },
           { matcher: USER_FACING_TOOLS.map(qualified).join("|"), hooks: [async () => { reached = true; return {}; }] },
           // Steering: user messages that arrived mid-turn reach the model after the next tool call.
           { hooks: [async (input) => {
@@ -647,14 +658,23 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         return { sessionId: seenSession, text: "", usage: undefined, ...(used === undefined ? {} : { usedTokens: used }) };
       };
       tools.interruptible?.(() => abort.abort());
+      suspendable?.(() => {
+        suspendAsked = true;
+        if (toolsInFlight === 0) abort.abort();
+        // A call whose end no hook reports (denied before it ran) would hold the count up: past the grace the run stops anyway.
+        else setTimeout(() => abort.abort(), SUSPEND_GRACE_MS).unref();
+      });
       try {
       for await (const message of stream) {
         if ("session_id" in message && typeof message.session_id === "string") {
+          if (seenSession !== message.session_id) onSession?.(message.session_id);
           seenSession = message.session_id;
           // A fork (dispatch) shares the thread id but is not the thread's own session.
           if (fork !== true) running.set(threadId, seenSession);
         }
         if (message.type === "assistant" && message.parent_tool_use_id === null) { lastCall = message.message.usage; compacted = undefined; firstCall ??= message.message.usage; }
+        // A suspension point: the tool results are in the session and no call is running.
+        if (suspendAsked && message.type === "user" && message.parent_tool_use_id === null && toolsInFlight === 0) abort.abort();
         if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; }
         if (message.type === "rate_limit_event") options.onRateLimit?.(message.rate_limit_info);
         // The tool list and MCP status the session starts with: a new thread can only share the cached prefix when these match too.
@@ -699,6 +719,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         throw error;
       } finally {
         tools.interruptible?.(undefined);
+        suspendable?.(undefined);
         closeRoutes();
         if (fork !== true && seenSession !== undefined && running.get(threadId) === seenSession) running.delete(threadId);
       }
@@ -721,6 +742,9 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
     },
   };
 }
+
+/** How long a suspend waits for running tool calls before it stops the run regardless. */
+const SUSPEND_GRACE_MS = 30_000;
 
 /** How often (in tool calls within one turn) the meter line rides on a tool result. */
 const METER_EVERY = 10;
@@ -901,7 +925,23 @@ export const USER_TURN_EVENTS = ["telegram.message", "webchat.message", "stdin",
 export type BackgroundReview = { every: number; log?: (message: string) => void };
 
 /** Background tasks (delegate): at most max per thread at once; done delivers a finished task to the thread as a task.done event. */
-export type BackgroundTasks = { max: number; started?(threadId: string, task: { id: string; title: string; instructions: string }): void; done(threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }): void };
+export type BackgroundTasks = {
+  max: number;
+  started?(threadId: string, task: { id: string; title: string; instructions: string; agentId?: string }): void;
+  /** The fork's session id as soon as it is known: a dispatch the process loses mid-run resumes from it. */
+  session?(id: string, sessionId: string): void;
+  /** A suspended dispatch (suspendAll, a restart's drain): it is not done; the next process resumes its session. */
+  suspended?(threadId: string, task: { id: string; title: string; sessionId: string }): void;
+  done(threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }): void;
+  /** Receives the controls once: suspend every running dispatch at its next suspension point, or resume a suspended one. */
+  control?(c: TaskControl): void;
+};
+export type TaskControl = {
+  /** Asks every running dispatch (and any started from now on) to stop at its next suspension point; resolves once they have. */
+  suspendAll(): Promise<void>;
+  /** Continues a dispatch an earlier process suspended or lost, in its own session; it ends with task.done like any dispatch. */
+  resume(task: { id: string; threadId: string; title: string; sessionId: string; agentId?: string }): void;
+};
 export const TASK_DONE_EVENT = "task.done";
 
 /** The prompt of a background review: memory only, nothing to the user. */
@@ -923,6 +963,62 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
   const selfDeploy = options.selfDeploy;
   let taskSeq = 0;
   const runningTasks = new Map<string, number>();
+  // Live dispatches by id: how to suspend each, and when it has settled. suspending: suspendAll was called (a restart drains),
+  // so a dispatch started from now on stops at its first suspension point too and the next process carries it on.
+  const liveTasks = new Map<string, { suspend?: () => void; asked: boolean; settled: Promise<void> }>();
+  let suspending = false;
+  const noMessage = () => { throw new Error("not available in a background task: nobody is messaged; the final text of your last turn is the report the thread gets"); };
+  const taskTools: AgentTools = { handoff: noMessage, exit: () => {}, startMessage: () => {}, sendMessage: noMessage, progress: noMessage, sendFile: noMessage, react: noMessage, sendSticker: noMessage, schedule: noMessage, listSchedules: noMessage, cancelSchedule: noMessage, listThreads: noMessage, requestInput: noMessage, requestDecision: noMessage, showUi: noMessage };
+  /** One dispatch run (a first start or a resume): it ends in task.done, or, when suspended, in tasks.suspended for the next process. */
+  const launch = (t: BackgroundTasks, threadId: string, id: string, title: string, eventType: string, agentId: string | undefined, request: { prompt: string; sessionId?: string; fork?: boolean; agent?: ResolvedAgent }) => {
+    runningTasks.set(threadId, (runningTasks.get(threadId) ?? 0) + 1);
+    const entry: { suspend?: () => void; asked: boolean; settled: Promise<void> } = { asked: suspending, settled: Promise.resolve() };
+    liveTasks.set(id, entry);
+    entry.settled = backend
+      .run({
+        threadId,
+        ...request,
+        textIsReport: true,
+        tools: taskTools,
+        onSession: (sessionId) => t.session?.(id, sessionId),
+        suspendable: (suspend) => {
+          entry.suspend = suspend;
+          if (suspend !== undefined && entry.asked) suspend();
+        },
+      })
+      .then((run) => {
+        if (run.stats !== undefined) options.onRunStats?.({ threadId, eventType: `task:${eventType}`, ...(agentId === undefined ? {} : { agent: agentId }), stats: run.stats });
+        // Stopped at a suspension point (an interrupted run has no text): not done, the next process resumes the session.
+        if (entry.asked && run.text === "" && t.suspended !== undefined) t.suspended(threadId, { id, title, sessionId: run.sessionId });
+        else t.done(threadId, { id, title, ok: true, text: run.text, sessionId: run.sessionId, ...(run.backend === undefined ? {} : { backend: run.backend }) });
+      })
+      .catch((error: unknown) => t.done(threadId, { id, title, ok: false, text: error instanceof Error ? error.message : String(error) }))
+      .finally(() => {
+        liveTasks.delete(id);
+        runningTasks.set(threadId, Math.max(0, (runningTasks.get(threadId) ?? 1) - 1));
+      });
+  };
+  options.tasks?.control?.({
+    suspendAll: async () => {
+      suspending = true;
+      for (const entry of liveTasks.values()) {
+        entry.asked = true;
+        entry.suspend?.();
+      }
+      // A dispatch started while these settle is asked at its start; wait until none is left.
+      while (liveTasks.size > 0) await Promise.all([...liveTasks.values()].map((e) => e.settled));
+    },
+    resume: ({ id, threadId, title, sessionId, agentId }) => {
+      const t = options.tasks;
+      if (t === undefined) return;
+      const agent = agentId !== undefined ? options.agents?.resolve(agentId) : undefined;
+      launch(t, threadId, id, title, "resume", agentId, {
+        sessionId,
+        prompt: `[background task ${id} resumed: ${title}] rhobot restarted onto a new version while you worked on this task; your work so far is above. Carry on with the same task from where it stopped: check what is already done before redoing anything with side effects (writes, archives, deletes). The same rules hold: do not message the user, do not deploy, do not ask questions, and end with the report as your final response text.`,
+        ...(agent === undefined ? {} : { agent }),
+      });
+    },
+  });
   /** Fire and forget: a fork of the session does the work; its final text (or failure) returns as a task.done event of the thread. */
   const delegate = (threadId: string, sessionId: string | undefined, agent: ResolvedAgent | undefined, eventType: string, agentId: string | undefined, title: string, instructions: string): { id: string } => {
     const t = options.tasks;
@@ -931,24 +1027,12 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
     const forked = sessionId !== undefined;
     if ((runningTasks.get(threadId) ?? 0) >= t.max) throw new Error(`${t.max} background tasks already run in this thread; wait for one to finish`);
     const id = `t${++taskSeq}-${Date.now().toString(36)}`;
-    runningTasks.set(threadId, (runningTasks.get(threadId) ?? 0) + 1);
-    t.started?.(threadId, { id, title, instructions });
-    const noMessage = () => { throw new Error("not available in a background task: nobody is messaged; the final text of your last turn is the report the thread gets"); };
-    void backend
-      .run({
-        threadId,
-        ...(forked ? { sessionId, fork: true } : {}),
-        textIsReport: true,
-        prompt: `[background task ${id}: ${title}] ${forked ? "This is a background fork of the conversation above" : "This is a background task for a rhobot thread; you do not see its conversation, only the task below"}; the user never sees it and the thread does not remember it. Do this task with your read and research tools, then end with a report: your final response text goes to the main thread, which tells the user. Be concise and put the result first. Do not message the user, do not deploy, and do not ask questions; if blocked, say what is missing in the report.\n\nTask: ${instructions}`,
-        ...(agent === undefined ? {} : { agent }),
-        tools: { handoff: noMessage, exit: () => {}, startMessage: () => {}, sendMessage: noMessage, progress: noMessage, sendFile: noMessage, react: noMessage, sendSticker: noMessage, schedule: noMessage, listSchedules: noMessage, cancelSchedule: noMessage, listThreads: noMessage, requestInput: noMessage, requestDecision: noMessage, showUi: noMessage },
-      })
-      .then((run) => {
-        if (run.stats !== undefined) options.onRunStats?.({ threadId, eventType: `task:${eventType}`, ...(agentId === undefined ? {} : { agent: agentId }), stats: run.stats });
-        t.done(threadId, { id, title, ok: true, text: run.text, sessionId: run.sessionId, ...(run.backend === undefined ? {} : { backend: run.backend }) });
-      })
-      .catch((error: unknown) => t.done(threadId, { id, title, ok: false, text: error instanceof Error ? error.message : String(error) }))
-      .finally(() => runningTasks.set(threadId, Math.max(0, (runningTasks.get(threadId) ?? 1) - 1)));
+    t.started?.(threadId, { id, title, instructions, ...(agentId === undefined ? {} : { agentId }) });
+    launch(t, threadId, id, title, eventType, agentId, {
+      ...(forked ? { sessionId, fork: true } : {}),
+      prompt: `[background task ${id}: ${title}] ${forked ? "This is a background fork of the conversation above" : "This is a background task for a rhobot thread; you do not see its conversation, only the task below"}; the user never sees it and the thread does not remember it. Do this task with your read and research tools, then end with a report: your final response text goes to the main thread, which tells the user. Be concise and put the result first. Do not message the user, do not deploy, and do not ask questions; if blocked, say what is missing in the report.\n\nTask: ${instructions}`,
+      ...(agent === undefined ? {} : { agent }),
+    });
     return { id };
   };
   const userTurns = new Map<string, number>();

@@ -4,7 +4,7 @@ import { Orchestrator } from "./orchestrator/orchestrator.ts";
 import { ResourceBroker } from "./orchestrator/resources.ts";
 import { PluginDirectory } from "./plugins/loader.ts";
 import { DispatchLog } from "./threads/dispatches.ts";
-import { BACKEND, CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, sessionToolCalls, type AgentTools, type IdleCompaction, type ToolCallRecord } from "./threads/agent-thread.ts";
+import { BACKEND, CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, sessionToolCalls, type AgentTools, type IdleCompaction, type TaskControl, type ToolCallRecord } from "./threads/agent-thread.ts";
 import { toolCatalog } from "./threads/tools.ts";
 import { toolEntry } from "./panel/storybook.ts";
 import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
@@ -208,6 +208,8 @@ const usageObserver = createTokenUsageObserver({
 });
 
 const DRAIN_TIMEOUT_MS = 120_000;
+/** After the turns drain, how long dispatches get to reach a suspension point (within the supervisor's drain timeout). */
+const TASK_SUSPEND_TIMEOUT_MS = 20_000;
 /** How long a self-deploy approval waits for another approval in the same stack before the deploy starts (debounce). */
 const DEPLOY_SETTLE_MS = 15_000;
 const supervised = typeof process.send === "function";
@@ -475,6 +477,8 @@ const activate = async () => {
   const runningTasks = new Map<string, RunningTask>();
   // Every dispatch with its fork's session, for the panel's child-thread view of it.
   const dispatches = new DispatchLog(`${dataDir}/dispatches.json`);
+  // Suspend and resume dispatches across a restart (createAgentThread hands these over through tasks.control).
+  let taskControl: TaskControl | undefined;
   // The one thread drive.idle keeps going to (driveRoute), learned from where the last one was routed; a restart opens a new one.
   let idleThreadId: string | undefined;
   // What the idle thread last got (procedure, digest key), and what the drive.idle being routed carries until onRoute sees it.
@@ -573,7 +577,7 @@ const activate = async () => {
     interfaces: () => plugins.interfaces,
     rules: () => [deployRoute(), driveRoute(driveOrigin, () => (idleThreadId !== undefined && orchestrator.threads.has(idleThreadId) ? idleThreadId : undefined)),telegramNewThreadRule(), telegramMainRule(mainThread, (event) => { mainPending = event.id; }), discordMainRule(discordThread, (event) => { discordPending = event.id; }), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
     builtinInterfaces: [createConsole(), webChat.iface, ...(telegram ? [telegram.iface] : []), ...(discord ? [discord.iface] : [])],
-    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, hub: hubServer.config, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, ...(telegram ? { telegram: telegram.stickers } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ onUsage: (report) => usageObserver.report(report), transcript,onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); return budget.line(sessionId ?? `new:${threadId}`, u !== undefined && u.sessionId === sessionId ? u.ratio : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, mainThread: () => [mainThread(), discordThread()].filter((id): id is string => id !== undefined), idle: IDLE_COMPACTION, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, started: (threadId: string, task: { id: string; title: string; instructions: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => {
+    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, hub: hubServer.config, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, ...(telegram ? { telegram: telegram.stickers } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ onUsage: (report) => usageObserver.report(report), transcript,onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); return budget.line(sessionId ?? `new:${threadId}`, u !== undefined && u.sessionId === sessionId ? u.ratio : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, mainThread: () => [mainThread(), discordThread()].filter((id): id is string => id !== undefined), idle: IDLE_COMPACTION, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, control: (c: TaskControl) => { taskControl = c; }, session: (id: string, sessionId: string) => dispatches.session(id, sessionId), suspended: (_threadId: string, task: { id: string; sessionId: string }) => { runningTasks.delete(task.id); dispatches.suspend(task.id, task.sessionId); }, started: (threadId: string, task: { id: string; title: string; instructions: string; agentId?: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => {
       const worktree = await self.ensure(threadId);
       const { sha, committed } = await selfCommit(runCommand, worktree, dataDir, message);
       // Stacking, like stacked PRs: this thread's approvals still waiting stay open as the lower layers; this one is a new layer
@@ -735,6 +739,16 @@ const activate = async () => {
   // Dispatches (delegate_task) a restart cut off: their threads would otherwise wait forever for the task.done.
   for (const d of dispatches.takeInterrupted()) {
     if (orchestrator.threads.has(d.threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId: d.threadId, payload: { id: d.id, title: d.title, ok: false, text: d.text ?? "" } });
+  }
+  // Dispatches the last process suspended at a suspension point (or lost with a known session): they carry on in their own session.
+  for (const d of dispatches.takeResumable()) {
+    if (!orchestrator.threads.has(d.threadId) || taskControl === undefined || d.sessionId === undefined) {
+      dispatches.abandon(d.id, "rhobot이 재시작돼서 파견이 도중에 끊겼어. 결과는 없으니 필요하면 다시 파견해라.");
+      continue;
+    }
+    runningTasks.set(d.id, { id: d.id, title: d.title, threadId: d.threadId, at: Date.now() });
+    console.error(`dispatch ${d.id}: resuming session ${d.sessionId} after the restart`);
+    taskControl.resume({ id: d.id, threadId: d.threadId, title: d.title, sessionId: d.sessionId, ...(d.agentId === undefined ? {} : { agentId: d.agentId }) });
   }
   // Worktrees of threads archived while deploy layers waited (onArchive keeps those) go once the thread is gone and no layer waits.
   if (self) void sweepThreadWorktrees(runCommand, root, dataDir, (id) => orchestrator.threads.has(id) || pendingLayers(dataDir, id).length > 0)
@@ -1136,6 +1150,9 @@ const activate = async () => {
     fastmailWatch.stop();
     // An unfinished event replays in the next process, so a timeout is not a failure.
     await Promise.race([orchestrator.drain(), new Promise((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS))]);
+    // Dispatches stop at their next suspension point and resume in the next process; one that does not stop in time is
+    // cut with the process and still resumes from its recorded session.
+    if (taskControl !== undefined) await Promise.race([taskControl.suspendAll(), new Promise((resolve) => setTimeout(resolve, TASK_SUSPEND_TIMEOUT_MS))]);
     requests.stop();
     await plugins.stop();
     // Tell the supervisor the work is done so it holds requests at the proxy, then wait for its go before the panel closes
