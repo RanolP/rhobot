@@ -7,25 +7,26 @@
 const TIMEOUT_MS = 15_000;
 const MAX_BYTES = 5 * 1024 * 1024;
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
-const ACCEPT = "text/markdown, text/html;q=0.9, application/xhtml+xml;q=0.8";
+const ACCEPT = "text/markdown, text/html;q=0.9, application/xhtml+xml;q=0.8, application/json;q=0.5";
 
 export class WebReadError extends Error {
   override name = "WebReadError";
 }
 
-async function fetchPage(url: string): Promise<{ body: string; finalUrl: string; markdown: boolean }> {
+async function fetchPage(url: string): Promise<{ body: string; finalUrl: string; markdown: boolean; json: boolean }> {
   if (!/^https?:\/\//i.test(url)) throw new WebReadError("web_read needs an http(s) url.");
   const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { "user-agent": UA, accept: ACCEPT } });
   if (!res.ok) throw new WebReadError(`HTTP ${res.status} for ${url}; try WebFetch or browser_text.`);
   const type = res.headers.get("content-type") ?? "";
   if (/pdf/i.test(type)) throw new WebReadError("This url is a PDF; use pdf_read.");
   const markdown = /text\/(x-)?markdown/i.test(type);
-  if (!markdown && type !== "" && !/html|xml/i.test(type)) throw new WebReadError(`Not an HTML page (content-type ${type}).`);
+  const json = /[/+]json\b/i.test(type);
+  if (!markdown && !json && type !== "" && !/html|xml/i.test(type)) throw new WebReadError(`Not an HTML page (content-type ${type}).`);
   const length = Number(res.headers.get("content-length") ?? "0");
   if (length > MAX_BYTES) throw new WebReadError(`Page too large (${length} bytes).`);
   const buf = await res.arrayBuffer();
   if (buf.byteLength > MAX_BYTES) throw new WebReadError(`Page too large (${buf.byteLength} bytes).`);
-  return { body: new TextDecoder().decode(buf), finalUrl: res.url || url, markdown };
+  return { body: new TextDecoder().decode(buf), finalUrl: res.url || url, markdown, json };
 }
 
 type Extract = { title?: string; author?: string; published?: string; site?: string; wordCount: number; content: string; source: string };
@@ -54,7 +55,13 @@ export function looksLikeBotCheck(finalUrl: string, r: Pick<Extract, "wordCount"
 }
 
 export async function readPage(url: string, maxChars = 60_000, offset = 0): Promise<string> {
-  const { body, finalUrl, markdown } = await fetchPage(url);
+  const { body, finalUrl, markdown, json } = await fetchPage(url);
+  // A public JSON API (Bluesky, Mastodon) comes back as its raw body, so code_run can JSON.parse it and page through.
+  if (json) {
+    const slice = body.slice(offset, offset + maxChars);
+    const rest = body.length - (offset + slice.length);
+    return rest > 0 ? `${slice}\n\n[truncated: ${rest} more chars; call again with offset ${offset + slice.length}]` : slice;
+  }
   const r = await extract(body, finalUrl, markdown);
   if (looksLikeBotCheck(finalUrl, r)) {
     throw new WebReadError(`${finalUrl} is a bot-check page, not the article; use parallel web_fetch, WebFetch or browser_text.`);
