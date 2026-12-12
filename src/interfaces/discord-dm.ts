@@ -422,6 +422,11 @@ export function createDiscordDm(options: DiscordDmOptions): {
         // A user install (no shared server needed) for the slash commands: the owner opens this link once.
         options.log(`discord: user install link https://discord.com/oauth2/authorize?client_id=${app["id"]}&integration_type=1&scope=applications.commands`);
         await rest("PUT", `/applications/${app["id"]}/commands`, [RQQ])
+          .then((r: unknown) => {
+            // What Discord actually stored, so a command missing from autocomplete can be told apart from a client cache.
+            const cmds = Array.isArray(r) ? r : [];
+            options.log(`discord: registered ${cmds.map((c) => (isRecord(c) ? `${String(c["name"])} contexts=${JSON.stringify(c["contexts"])} integration_types=${JSON.stringify(c["integration_types"])}` : "?")).join(", ")}`);
+          })
           .catch((e: unknown) => options.log(`discord: registering commands failed: ${e instanceof Error ? e.message : String(e)}`));
       }
       const gateway = (await rest("GET", "/gateway/bot")) as Json;
