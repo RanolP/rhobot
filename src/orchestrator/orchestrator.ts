@@ -946,7 +946,8 @@ export class Orchestrator {
         const text = payloadOf(delivered)["text"];
         // A thread still settling (its turn waits for the user's follow-up messages) takes the message into the same turn instead.
         // A "정답:" message is the user's rewrite of a bot message (training data, not conversation): no quick answer, the worker takes it.
-        if (this.#front && this.#inboxes.has(threadId) && !this.#settling.has(threadId) && FRONT_EVENTS.includes(delivered.type) && typeof text === "string" && text.trim() !== "" && !isRewriteFeedback(text)) {
+        // Idle threads too: the user gets an answer in seconds instead of waiting for a worker turn to start and think.
+        if (this.#front && !this.#settling.has(threadId) && FRONT_EVENTS.includes(delivered.type) && typeof text === "string" && text.trim() !== "" && !isRewriteFeedback(text)) {
           const fronted = this.#fronted(threadId, label, delivered, attempt, text).finally(() => this.#drains.delete(fronted));
           this.#drains.add(fronted);
           return true;
