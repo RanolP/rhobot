@@ -7,7 +7,9 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,99}$/;
 const RESERVED = new Set(["relay-host-key", "relay-url"]);
 const MAX_VALUE = 32 * 1024;
 
-type Pending = { threadId: string; name: string; key: KeyObject; expiresAt: number };
+/** Takes the value instead of the keychain (e.g. an OAuth redirect address finishing a login); a refusal goes back to the page. */
+export type SecretConsumer = (value: string) => { ok: boolean; error?: string };
+type Pending = { threadId: string; name: string; key: KeyObject; expiresAt: number; consume?: SecretConsumer };
 
 export type SecretIntakeOptions = {
   store: SecretStore;
@@ -35,7 +37,7 @@ export class SecretIntake {
     this.#now = options.now ?? Date.now;
   }
 
-  async request(threadId: string, name: string): Promise<{ url: string; expiresAt: string }> {
+  async request(threadId: string, name: string, consume?: SecretConsumer): Promise<{ url: string; expiresAt: string }> {
     if (!NAME.test(name) || RESERVED.has(name)) throw new Error(`secret name "${name}" is not allowed: letters, digits and . _ : @ - (up to 100), not a relay key`);
     const base = this.#options.relayUrl();
     if (base === undefined) throw new Error("the relay is not set up: the user runs node scripts/relay-deploy.ts on the host");
@@ -43,8 +45,8 @@ export class SecretIntake {
     const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const id = randomBytes(18).toString("base64url");
     const expiresAt = this.#now() + (this.#options.ttlMs ?? 15 * 60_000);
-    this.#pending.set(id, { threadId, name, key: privateKey, expiresAt });
-    const replaces = (await this.#options.store.get(name)) !== undefined;
+    this.#pending.set(id, { threadId, name, key: privateKey, expiresAt, ...(consume ? { consume } : {}) });
+    const replaces = consume === undefined && (await this.#options.store.get(name)) !== undefined;
     // The request (a public key, nothing secret) rides in the query, not the fragment: a Telegram Mini App
     // (web_app button) appends its own launch parameters to the fragment.
     const request = Buffer.from(JSON.stringify({ id, name, key: publicKey.export({ format: "jwk" }), exp: expiresAt, ...(replaces ? { replaces: true } : {}) })).toString("base64url");
@@ -72,6 +74,10 @@ export class SecretIntake {
     }
     if (value === "") return { ok: false, message: "값이 비었어." };
     this.#pending.delete(id);
+    if (pending.consume) {
+      const result = pending.consume(value);
+      return result.ok ? { ok: true, message: "로그인 마무리 중이야. 창 닫아도 돼." } : { ok: false, message: `처리 못 했어: ${result.error ?? "알 수 없는 오류"}` };
+    }
     await this.#options.store.set(pending.name, value);
     this.#options.onStored(pending.threadId, pending.name);
     return { ok: true, message: `${pending.name} 저장됐어.` };

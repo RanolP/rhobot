@@ -104,7 +104,7 @@ export type ToolDeps = {
   };
   /** The relay (src/relay): MCP logins and secret pages the user opens on any device; results come back as events to threadId. */
   relay?: {
-    mcpLogin(threadId: string, server: string): Promise<{ url: string; hostOnly?: string }>;
+    mcpLogin(threadId: string, server: string): Promise<{ url: string; pasteUrl?: string; hostOnly?: string }>;
     /** Adds an http MCP server to settings.json mcpServers (hot-reloaded into the hub). */
     mcpAdd?(name: string, url: string, oauth: boolean): Promise<{ added: string; replaced: boolean }>;
     secretRequest(threadId: string, name: string): Promise<{ url: string; expiresAt: string }>;
