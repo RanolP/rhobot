@@ -164,7 +164,7 @@ const telegram = settings.telegram.enabled
   : undefined;
 // Discord DM: on when the discord-bot-token secret is stored (the panel's secret page); its owner is the only user.
 const discordToken = await keyringStore().get("discord-bot-token");
-const discord = discordToken ? createDiscordDm({ token: discordToken, log: (message) => console.error(message) }) : undefined;
+const discord = discordToken ? createDiscordDm({ token: discordToken, stateFile: `${dataDir}/discord-dm.json`, log: (message) => console.error(message) }) : undefined;
 const jiraAuth = new JiraAuth({ store: keyringStore() });
 const jiraMcp = new JiraMcp({ auth: jiraAuth });
 const jira = new JiraReads(jiraMcp);

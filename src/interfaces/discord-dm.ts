@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { Event } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
@@ -73,7 +74,20 @@ export function discordMainRule(main: () => string | undefined, unclaimed: (even
   };
 }
 
-export type DiscordDmOptions = { token: string; log: (message: string) => void };
+/** stateFile keeps the open questions across restarts: a deploy restarts rhobot while its own approval question waits. */
+export type DiscordDmOptions = { token: string; log: (message: string) => void; stateFile?: string };
+
+type Asked = { id: string; kind: string; options: string[] };
+
+function loadAsked(file: string | undefined): Map<string, Asked> {
+  if (file === undefined || !existsSync(file)) return new Map();
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return new Map(isRecord(raw) ? Object.entries(raw).filter((e): e is [string, Asked] => isRecord(e[1]) && typeof e[1]["id"] === "string") : []);
+  } catch {
+    return new Map();
+  }
+}
 
 /**
  * Discord DM chat with the application's owner over the Gateway (no library): only the owner's DMs become discord.message
@@ -97,7 +111,21 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
   let seq: number | null = null;
   let stopped = false;
   /** Bot message id → the request it asked (request_input / request_decision), so a reply to it answers that request. */
-  const asked = new Map<string, { id: string; kind: string; options: string[] }>();
+  const asked = loadAsked(options.stateFile);
+  const saveAsked = () => {
+    if (options.stateFile === undefined) return;
+    try {
+      const tmp = `${options.stateFile}.tmp`;
+      writeFileSync(tmp, JSON.stringify(Object.fromEntries(asked)));
+      renameSync(tmp, options.stateFile);
+    } catch (error) {
+      options.log(`discord: saving open questions failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const forget = (messageId: string) => {
+    asked.delete(messageId);
+    saveAsked();
+  };
   const typing = new Map<string, ReturnType<typeof setInterval>>();
 
   const sendTyping = (channel: string) => void rest("POST", `/channels/${channel}/typing`).catch(() => {});
@@ -146,7 +174,11 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
         if (typeof sent["id"] === "string") ids.push(sent["id"]);
       }
       const last = ids.at(-1);
-      if (request && last !== undefined) asked.set(last, { id: request["id"] as string, kind: String(request["kind"] ?? "input"), options: opts });
+      if (request && last !== undefined) {
+        asked.set(last, { id: request["id"] as string, kind: String(request["kind"] ?? "input"), options: opts });
+        for (const old of [...asked.keys()].slice(0, Math.max(0, asked.size - 50))) asked.delete(old);
+        saveAsked();
+      }
       return { where: `discord DM ${channel}` };
     },
     composing(state, address) {
@@ -166,14 +198,21 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
     const channelId = String(m["channel_id"]);
     const text = typeof m["content"] === "string" ? m["content"] : "";
     const ref = isRecord(m["message_reference"]) ? m["message_reference"]["message_id"] : undefined;
-    const request = typeof ref === "string" ? asked.get(ref) : undefined;
-    if (request !== undefined) {
-      asked.delete(ref as string);
-      if (request.kind === "decision") {
-        const n = Number(text.trim());
-        const choice = Number.isInteger(n) && n >= 1 && n <= request.options.length ? request.options[n - 1] : text.trim();
-        submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } });
-      } else submit(DISCORD, { type: "user.input", payload: { requestId: request.id, text } });
+    const pick = (options: string[]): string | undefined => {
+      const t = text.trim();
+      const n = /^\d+$/.test(t) ? Number(t) : NaN;
+      return n >= 1 && n <= options.length ? options[n - 1] : options.find((o) => o === t);
+    };
+    // A reply to a question message answers it; a bare number or option text (no reply) answers the last question asked,
+    // when that one is a decision (an older one may have been answered elsewhere, so only the last is guessed at).
+    let key = typeof ref === "string" && asked.has(ref) ? ref : undefined;
+    const lastAsked = [...asked.entries()].at(-1);
+    if (key === undefined && ref === undefined && lastAsked !== undefined && lastAsked[1].kind === "decision" && pick(lastAsked[1].options) !== undefined) key = lastAsked[0];
+    const request = key === undefined ? undefined : asked.get(key);
+    if (key !== undefined && request !== undefined) {
+      forget(key);
+      if (request.kind === "decision") submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice: pick(request.options) ?? text.trim() } });
+      else submit(DISCORD, { type: "user.input", payload: { requestId: request.id, text } });
       return;
     }
     const attachments = Array.isArray(m["attachments"]) ? m["attachments"].filter(isRecord).map((a) => ({ url: a["url"], fileName: a["filename"], mimeType: a["content_type"] })) : [];
@@ -199,7 +238,7 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       const index = /^decision:(\d+)$/.exec(String(data["custom_id"] ?? ""))?.[1];
       const choice = request !== undefined && index !== undefined ? request.options[Number(index)] : undefined;
       if (request === undefined || choice === undefined) return void reply("이미 답했거나 지난 질문이야.", true);
-      asked.delete(messageId);
+      forget(messageId);
       submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } });
       const content = typeof message["content"] === "string" ? message["content"] : "";
       return void callback({ type: 7, data: { content: `${content}\n→ **${choice}**`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
