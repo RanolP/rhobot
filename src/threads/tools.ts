@@ -538,13 +538,19 @@ const RULE_TEXT_GUIDE = "Write it as a general rule, short: the mechanism (what 
 export const SHARED_PROMPT_WRITES: ReadonlySet<string> = new Set(["memory_block_append", "memory_block_replace", "memory_block_rethink", "skill_write", "skill_patch"]);
 
 /**
+ * Skills are know-how rhobot improves by trying them, not rules the user signs off: with the rule critic in place a
+ * skill write is reviewed by it alone, even in a thread that read third-party text. Blocks still ask the user.
+ */
+const SKILL_WRITES: ReadonlySet<string> = new Set(["skill_write", "skill_patch"]);
+
+/**
  * Clinejection (2026-02) went from an injected issue title to the release secrets through a store the low-trust workflow
  * shared with the trusted one (the Actions cache). Blocks and skills are rhobot's shared store: a thread that read a third
  * party's text could plant an instruction every later thread follows. Such a thread asks the user to approve that exact
  * write (ask; the approval binds to the arguments and runs once), or, with no way to ask, proposes instead (a note, an agenda item).
  */
-export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => string[], ask?: (question: string, options: string[]) => string): NeutralTool[] {
-  return tools.map((t) => (SHARED_PROMPT_WRITES.has(t.name) ? { ...t, description: `${t.description} intent: one line in the user's language saying the direction of the change (what rhobot will do differently), not the text; a thread that read third-party text asks the user to confirm that line.`, shape: { ...t.shape, intent: z.string().optional() }, run: (raw: unknown) => {
+export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => string[], ask?: (question: string, options: string[]) => string, exempt: ReadonlySet<string> = new Set()): NeutralTool[] {
+  return tools.map((t) => (SHARED_PROMPT_WRITES.has(t.name) && !exempt.has(t.name) ? { ...t, description: `${t.description} intent: one line in the user's language saying the direction of the change (what rhobot will do differently), not the text; a thread that read third-party text asks the user to confirm that line.`, shape: { ...t.shape, intent: z.string().optional() }, run: (raw: unknown) => {
     const { intent, ...args } = (raw ?? {}) as Record<string, unknown>;
     const seen = tainted();
     if (seen.length === 0) return t.run(args);
@@ -632,7 +638,7 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
     def("correction_log", "Record a correction the user made to how rhobot works (tone, length, format, asking instead of doing, a wrong habit), in the turn it happens, next to the block edit. kind: a short stable lowercase-with-dashes name reused for the same kind (check correction_stats first, e.g. message-tone); what: what the user corrected (quote briefly); rule: the general rule it implies; evidence: the eventId or messageId. Returns the kind's history, escalate and advice: escalate true (seen twice without a structural fix, or back after one) means fix it structurally now (config prompt, skill or code, then self_deploy and correction_resolve).", { kind: STR, what: STR, rule: STR, evidence: STR.optional() }, ({ kind, what, rule, evidence }) => memory.correctionLog({ kind, what, rule, ...(evidence === undefined ? {} : { evidence }), ...thread })),
     def("correction_resolve", "Mark a correction kind as structurally fixed: ref is the deploy sha, skill name or config path of the fix. A correction of the same kind after this counts as the fix not holding. note: what this fix changed and, when it replaces a fix that did not hold, why that one missed; the next attempt starts from it.", { kind: STR, ref: STR, note: STR.optional() }, ({ kind, ref, note }) => memory.correctionResolve(kind, ref, note)),
     def("correction_stats", "The correction ledger per kind, most open first: corrections, fixes, openSinceFix, recurredAfterFix, the last fix and the latest rules. Read it before correction_log to reuse a kind, and in dreaming / self-review to find corrections still waiting for a structural fix.", {}, () => JSON.stringify(memory.correctionStats(), null, 1)),
-  ], tainted, ask);
+  ], tainted, ask, critic === undefined ? new Set() : SKILL_WRITES);
   return critic === undefined ? guarded : critiqueSharedPromptWrites(guarded, critic, (tool, args) => ruleEditOf(memory, tool, args));
 }
 
