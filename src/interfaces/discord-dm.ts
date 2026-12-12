@@ -91,7 +91,7 @@ function loadAsked(file: string | undefined): Map<string, Asked> {
 
 /**
  * Discord DM chat with the application's owner over the Gateway (no library): only the owner's DMs become discord.message
- * events, and what a thread sends goes to the DM channel in its address. A reply to a question message answers that request.
+ * events, and what a thread sends goes to the DM channel in its address. A decision is answered by its buttons.
  */
 export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void } {
   const headers = { Authorization: `Bot ${options.token}`, "Content-Type": "application/json" };
@@ -110,7 +110,7 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let seq: number | null = null;
   let stopped = false;
-  /** Bot message id → the request it asked (request_input / request_decision), so a reply to it answers that request. */
+  /** Bot message id → the request it asked (request_input / request_decision), so a button on it or the next plain message answers that request. */
   const asked = loadAsked(options.stateFile);
   const saveAsked = () => {
     if (options.stateFile === undefined) return;
@@ -152,11 +152,9 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       const text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
       const request = isRecord(p) && isRecord(p["request"]) && typeof p["request"]["id"] === "string" ? p["request"] : undefined;
       const opts = request && Array.isArray(request["options"]) ? request["options"].map(String) : [];
-      // A decision's options become buttons (Discord allows 5 rows of 5); past that they stay a numbered list answered by reply.
+      // A decision's options become buttons (Discord allows 5 rows of 5); past that they stay a numbered list answered by number.
       const asButtons = opts.length > 0 && opts.length <= 25;
-      const hint = opts.length > 0
-        ? (asButtons ? "" : `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n(이 메시지에 답장으로 번호나 선택지를 보내 줘)`)
-        : request ? "\n(이 메시지에 답장으로 답해 줘)" : "";
+      const hint = opts.length > 0 && !asButtons ? `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n(번호를 보내 줘)` : "";
       const body = htmlToDiscord(text) + hint;
       const button = isRecord(p) && isRecord(p["button"]) && typeof p["button"]["text"] === "string" && typeof p["button"]["url"] === "string" && /^https?:\/\//.test(p["button"]["url"]) ? p["button"] : undefined;
       const rows: Json[] = [];
@@ -197,23 +195,23 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
     if (m["guild_id"] !== undefined || author === undefined || author["bot"] === true || author["id"] !== ownerId) return;
     const channelId = String(m["channel_id"]);
     const text = typeof m["content"] === "string" ? m["content"] : "";
-    const ref = isRecord(m["message_reference"]) ? m["message_reference"]["message_id"] : undefined;
-    const pick = (options: string[]): string | undefined => {
+    // No reply-to-answer: only the last question asked is answered by a plain message. An open free-text question takes the
+    // next message; a decision (normally answered by its buttons) takes a bare number or exact option text, else the
+    // message is ordinary chat. Older questions may have been answered elsewhere, so they are not guessed at.
+    const last = [...asked.entries()].at(-1);
+    if (last !== undefined) {
+      const [key, request] = last;
       const t = text.trim();
       const n = /^\d+$/.test(t) ? Number(t) : NaN;
-      return n >= 1 && n <= options.length ? options[n - 1] : options.find((o) => o === t);
-    };
-    // A reply to a question message answers it; a bare number or option text (no reply) answers the last question asked,
-    // when that one is a decision (an older one may have been answered elsewhere, so only the last is guessed at).
-    let key = typeof ref === "string" && asked.has(ref) ? ref : undefined;
-    const lastAsked = [...asked.entries()].at(-1);
-    if (key === undefined && ref === undefined && lastAsked !== undefined && lastAsked[1].kind === "decision" && pick(lastAsked[1].options) !== undefined) key = lastAsked[0];
-    const request = key === undefined ? undefined : asked.get(key);
-    if (key !== undefined && request !== undefined) {
-      forget(key);
-      if (request.kind === "decision") submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice: pick(request.options) ?? text.trim() } });
-      else submit(DISCORD, { type: "user.input", payload: { requestId: request.id, text } });
-      return;
+      const choice = n >= 1 && n <= request.options.length ? request.options[n - 1] : request.options.find((o) => o === t);
+      if (request.kind === "decision" && choice !== undefined) {
+        forget(key);
+        return submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } });
+      }
+      if (request.kind !== "decision" && t !== "") {
+        forget(key);
+        return submit(DISCORD, { type: "user.input", payload: { requestId: request.id, text } });
+      }
     }
     const attachments = Array.isArray(m["attachments"]) ? m["attachments"].filter(isRecord).map((a) => ({ url: a["url"], fileName: a["filename"], mimeType: a["content_type"] })) : [];
     submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, messageId: m["id"], text, ...(attachments.length > 0 ? { attachments } : {}) } });
