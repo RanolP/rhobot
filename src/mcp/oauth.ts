@@ -22,7 +22,32 @@ export type McpCredentials = {
   scope?: string;
   /** The redirect URI the client was registered with; absent: the local callback of older logins. */
   redirect_uri?: string;
+  /** Secret of a static (user-created) client; absent for a dynamically registered public client. */
+  client_secret?: string;
 };
+
+/** A client the user created at the provider (Google has no Dynamic Client Registration). */
+export type StaticClient = { client_id: string; client_secret?: string };
+
+/**
+ * Reads a static client from what the user pasted: the JSON a provider's console downloads ({"web": {...}} or
+ * {"installed": {...}} for Google) or a bare {"client_id", "client_secret"}. undefined when it holds no client_id.
+ */
+export function parseStaticClient(raw: string | undefined): StaticClient | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  const outer = asRecord(json);
+  const inner = asRecord(outer["web"] ?? outer["installed"] ?? outer);
+  const id = inner["client_id"];
+  const secret = inner["client_secret"];
+  if (typeof id !== "string" || id === "") return undefined;
+  return { client_id: id, ...(typeof secret === "string" && secret !== "" ? { client_secret: secret } : {}) };
+}
 export type McpOAuthOptions = {
   store: SecretStore;
   mcpUrl: string;
@@ -38,6 +63,8 @@ export type McpOAuthOptions = {
   label?: string;
   /** Sentence naming where to log in, used in error texts. */
   loginHint?: string;
+  /** The static client to use instead of registering one; consulted at each login. */
+  staticClient?: () => Promise<StaticClient | undefined>;
   fetch?: Fetch;
   now?: () => number;
 };
@@ -126,6 +153,7 @@ export class McpOAuth<C extends McpCredentials = McpCredentials> {
   readonly #mcpUrl: string;
   readonly #fetch: Fetch;
   readonly #now: () => number;
+  readonly #staticClient: () => Promise<StaticClient | undefined>;
   #refreshing: Promise<C> | undefined;
   #refreshError: string | undefined;
 
@@ -140,6 +168,7 @@ export class McpOAuth<C extends McpCredentials = McpCredentials> {
     this.#mcpUrl = options.mcpUrl;
     this.#fetch = options.fetch ?? fetch;
     this.#now = options.now ?? Date.now;
+    this.#staticClient = options.staticClient ?? (async () => undefined);
   }
 
   async credentials(): Promise<C | undefined> {
@@ -184,7 +213,7 @@ export class McpOAuth<C extends McpCredentials = McpCredentials> {
   async #doRefresh(): Promise<C> {
     const creds = await this.credentials();
     if (!creds?.refresh_token) throw new McpOAuthError(`no ${this.#label} refresh token: ${this.#loginHint}`);
-    const { status, json, text } = await this.#form(creds.endpoints.token, { grant_type: "refresh_token", refresh_token: creds.refresh_token, client_id: creds.client_id, ...(creds.endpoints.resource ? { resource: creds.endpoints.resource } : {}) });
+    const { status, json, text } = await this.#form(creds.endpoints.token, { grant_type: "refresh_token", refresh_token: creds.refresh_token, client_id: creds.client_id, ...(creds.client_secret ? { client_secret: creds.client_secret } : {}), ...(creds.endpoints.resource ? { resource: creds.endpoints.resource } : {}) });
     if (status !== 200 || typeof asRecord(json)["access_token"] !== "string") throw new McpOAuthError(`${this.#label} token refresh failed: HTTP ${status}\n${text.slice(0, 400)}\n  ${this.#loginHint.replace(/^log in/, "log in again")}`);
     const next: C = { ...creds, ...(json as Partial<C>), obtained_at: Math.floor(this.#now() / 1000) };
     await this.save(next);
@@ -223,11 +252,18 @@ export class McpOAuth<C extends McpCredentials = McpCredentials> {
     for (const metadataUrl of metadataUrls) {
       const { status, json } = await this.#get(metadataUrl);
       const meta = asRecord(json);
-      if (status === 200 && typeof meta["registration_endpoint"] === "string" && typeof meta["authorization_endpoint"] === "string" && typeof meta["token_endpoint"] === "string") {
-        return { register: meta["registration_endpoint"], authorize: meta["authorization_endpoint"], token: meta["token_endpoint"], ...resource };
+      // No registration endpoint (Google): register stays empty and only a static client can log in.
+      if (status === 200 && typeof meta["authorization_endpoint"] === "string" && typeof meta["token_endpoint"] === "string") {
+        return { register: typeof meta["registration_endpoint"] === "string" ? meta["registration_endpoint"] : "", authorize: meta["authorization_endpoint"], token: meta["token_endpoint"], ...resource };
       }
     }
-    throw new McpOAuthError(`authorization server ${issuer} publishes no registration, authorization and token endpoints (tried ${metadataUrls.join(", ")})`);
+    // Google's issuer publishes OpenID metadata only.
+    const { status, json } = await this.#get(`${base.origin}/.well-known/openid-configuration`);
+    const oidc = asRecord(json);
+    if (status === 200 && typeof oidc["authorization_endpoint"] === "string" && typeof oidc["token_endpoint"] === "string") {
+      return { register: typeof oidc["registration_endpoint"] === "string" ? oidc["registration_endpoint"] : "", authorize: oidc["authorization_endpoint"], token: oidc["token_endpoint"], ...resource };
+    }
+    throw new McpOAuthError(`authorization server ${issuer} publishes no authorization and token endpoints (tried ${metadataUrls.join(", ")}, openid-configuration)`);
   }
 
   /**
@@ -246,8 +282,12 @@ export class McpOAuth<C extends McpCredentials = McpCredentials> {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const arrived = Promise.race([callback.arrived, new Promise<{ code?: string; error?: string }>((resolve) => (timeout = setTimeout(() => resolve({ error: "no authorization code arrived in time" }), options.timeoutMs ?? 300_000)))]);
     try {
+      const fixed = await this.#staticClient();
+      // A static client is registered at the provider for loopback redirects only; the "redirect" in this error sends mcp_login to its loopback fallback.
+      if (fixed && !redirect.startsWith("http://localhost")) throw new McpOAuthError(`${this.#label} uses a static client registered for the loopback redirect only, not ${redirect}`);
       const endpoints = reuse && existing ? existing.endpoints : await this.discover();
-      let clientId = reuse ? existing?.client_id : undefined;
+      let clientId = fixed ? fixed.client_id : reuse ? existing?.client_id : undefined;
+      if (!clientId && endpoints.register === "") throw new McpOAuthError(`${this.#label}'s authorization server has no Dynamic Client Registration: store the client the user created at the provider (its downloaded JSON) as the secret mcp-client:${this.#label}`);
       if (!clientId) {
         const { status, json, text } = await this.#json(endpoints.register, {
           client_name: this.#clientName,
@@ -268,14 +308,16 @@ export class McpOAuth<C extends McpCredentials = McpCredentials> {
       for (const [key, value] of Object.entries({ response_type: "code", client_id: clientId, redirect_uri: redirect, state, code_challenge: b64url(createHash("sha256").update(verifier).digest()), code_challenge_method: "S256" })) url.searchParams.set(key, value);
       if (endpoints.scopes) url.searchParams.set("scope", endpoints.scopes);
       if (endpoints.resource) url.searchParams.set("resource", endpoints.resource);
+      // Google issues a refresh token only for offline access, and again only on a fresh consent.
+      if (fixed) for (const [key, value] of Object.entries({ access_type: "offline", prompt: "consent" })) url.searchParams.set(key, value);
       log(`Approve in the browser: ${url.href}`);
       await options.openBrowser(url.href);
       const result = await arrived;
       if (result.error) throw new McpOAuthError(result.error);
       if (!result.code) throw new McpOAuthError("the callback carried no authorization code");
-      const { status, json, text } = await this.#form(endpoints.token, { grant_type: "authorization_code", code: result.code, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, ...(endpoints.resource ? { resource: endpoints.resource } : {}) });
+      const { status, json, text } = await this.#form(endpoints.token, { grant_type: "authorization_code", code: result.code, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, ...(fixed?.client_secret ? { client_secret: fixed.client_secret } : {}), ...(endpoints.resource ? { resource: endpoints.resource } : {}) });
       if (status !== 200 || typeof asRecord(json)["access_token"] !== "string") throw new McpOAuthError(`token exchange failed: HTTP ${status}\n${text.slice(0, 400)}`);
-      const creds = ({ ...(existing?.client_id === clientId ? existing : {}), ...(json as Partial<C>), client_id: clientId, endpoints, redirect_uri: redirect, obtained_at: Math.floor(this.#now() / 1000) }) as C;
+      const creds = ({ ...(existing?.client_id === clientId ? existing : {}), ...(json as Partial<C>), client_id: clientId, ...(fixed?.client_secret ? { client_secret: fixed.client_secret } : {}), endpoints, redirect_uri: redirect, obtained_at: Math.floor(this.#now() / 1000) }) as C;
       await this.save(creds);
       return creds;
     } finally {

@@ -3,7 +3,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { SecretStore } from "../config/secrets.ts";
-import { McpOAuth } from "./oauth.ts";
+import { McpOAuth, parseStaticClient } from "./oauth.ts";
 
 /** A value that is a plain string or a reference to a keychain secret ({"secret": "<name>"}, stored with scripts/set-secret.ts). */
 export type Value = string | { secret: string };
@@ -78,6 +78,7 @@ export class McpHub {
         userAgent: "rhobot",
         label: server,
         loginHint: "log in from the control panel (MCP section)",
+        staticClient: async () => parseStaticClient(await this.#secret(`mcp-client:${server}`)),
         ...(this.#fetch ? { fetch: this.#fetch } : {}),
         now: this.#now,
       });
