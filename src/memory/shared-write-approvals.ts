@@ -47,14 +47,12 @@ export class SharedWriteApprovals {
 
 export const sharedWriteApprovals = new SharedWriteApprovals();
 
-const clip = (s: unknown, n: number): string => {
-  const text = typeof s === "string" ? s : JSON.stringify(s);
-  return text.length > n ? `${text.slice(0, n)}…` : text;
-};
-
-/** The approval question: what the write changes, shown in full enough for the user to judge it. */
-export function sharedWriteQuestion(name: string, args: Record<string, unknown>, seen: string[]): string {
-  const head = `외부 글(${seen.join(", ")})을 읽은 스레드가 모든 세션 프롬프트에 들어가는 ${name}을 하려 해. 이 내용 그대로 적용할까?`;
-  const body = Object.entries(args).map(([k, v]) => `[${k}]\n${clip(v, 1200)}`).join("\n\n");
-  return `${head}\n\n${clip(body, 3200)}`;
+/**
+ * The approval question: the direction only (the agent's intent line), not the raw text, since the user confirms where
+ * rhobot is heading and leaves the wording to it. Without an intent it names just the target.
+ */
+export function sharedWriteQuestion(name: string, args: Record<string, unknown>, intent?: string): string {
+  const target = typeof args["name"] === "string" ? `${args["name"]} 스킬` : typeof args["label"] === "string" ? `${args["label"]} 기억` : name;
+  const line = intent?.trim() ? intent.trim().slice(0, 300) : `${target}을 고치려 해.`;
+  return `${target}: ${line} 이 방향으로 바꿔도 돼?`;
 }

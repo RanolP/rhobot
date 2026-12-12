@@ -3426,10 +3426,12 @@ try {
     {
       const asked: string[] = [];
       const [guarded] = guardSharedPromptWrites([probe("skill_patch")], () => tainted, (q) => { asked.push(q); return `sw-${asked.length}`; });
-      assert.throws(() => guarded!.run({ name: "x", new_text: "a" }), /waits for the user: .*request sw-1/);
+      assert.throws(() => guarded!.run({ name: "x", new_text: "a", intent: "리뷰에 운영 질문을 더해" }), /waits for the user: .*request sw-1/);
       assert.throws(() => guarded!.run({ name: "x", new_text: "a" }), /request sw-1/);
       assert.equal(asked.length, 1);
-      assert.match(asked[0]!, /\[new_text\]\na/);
+      // The user confirms the direction, not the raw text.
+      assert.match(asked[0]!, /^x 스킬: 리뷰에 운영 질문을 더해/);
+      assert.doesNotMatch(asked[0]!, /new_text/);
       assert.equal(sharedWriteApprovals.resolve("sw-1", true), true);
       assert.throws(() => guarded!.run({ name: "x", new_text: "b" }), /request sw-2/);
       assert.equal(guarded!.run({ name: "x", new_text: "a" }), "ran");
