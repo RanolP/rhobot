@@ -145,6 +145,8 @@ export type ToolDeps = {
     /** Per-repo extra sandbox domains; widening is staged under the user's approval. */
     network?: RepoNetwork;
   };
+  /** The MCP hub (src/mcp/hub.ts): host-side tools that move bytes between hub servers without passing them through the model. */
+  hub?: { callTool(name: string, args: Record<string, unknown>): Promise<unknown> };
   /** Web page and feed subscriptions (src/sources/watch.ts): changes come back as watch.changed / rss.item events. */
   watch?: {
     subscribe(entry: { url: string; kind: "page" | "rss"; everyMin: number; note?: string }): Promise<unknown>;
@@ -301,6 +303,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
       if (ids.length !== 1) throw new Error("confirm unsubscribes one email at a time: pass the one id the user picked");
       return m.unsubscribeOneClick(ids[0]!, deps);
     }),
+    ...(deps.hub ? [driveUnzipTool(deps.hub)] : []),
     def("paper_figure","Look at a figure of an arXiv paper as an image. Without figure: lists the figures {index, caption} from the arXiv HTML version. With figure (index from the list): returns that figure's image. With page (and no figure): renders that PDF page as an image (needs poppler), for papers without HTML or for figures embedded in PDF pages.", { id_or_url: STR, figure: z.number().int().optional(), page: z.number().int().optional() }, async ({ id_or_url, figure, page }) => {
       if (figure === undefined && page !== undefined) {
         const image = await renderPdfPage(id_or_url, page);
@@ -326,6 +329,13 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
  * Ends another thread on the agent's judgement, after it read the thread's conversation (recall thread) and found it over.
  * The mechanical holds (a running turn, schedules, unanswered requests, running code tasks) still refuse.
  */
+function driveUnzipTool(hub: NonNullable<ToolDeps["hub"]>): NeutralTool {
+  return def("drive_unzip", "Unzip a .zip file in Google Drive into a new Drive folder, without the bytes passing through your context (a base64 download of a large zip would fill it). file_id: the zip; parent_id: where the new folder goes; folder_title: its name (default: the zip's name without Drive's \"-20261212T084849Z-1-001\" download suffix). A single top folder inside the zip is flattened. Files keep their names inside the zip; rename them afterwards with update_file if needed. The zip is left in place. Returns the folder id, counts, and any files that failed to upload.", { file_id: STR, parent_id: STR, folder_title: STR.optional() }, async ({ file_id, parent_id, folder_title }) => {
+    const { driveUnzip } = await import("../mcp/drive-unzip.ts");
+    return driveUnzip((name, args) => hub.callTool(name, args), { fileId: file_id, parentId: parent_id, ...(folder_title === undefined ? {} : { folderTitle: folder_title }) });
+  });
+}
+
 function closeThreadTool(tools: AgentTools, deps: ToolDeps): NeutralTool {
   return def(
     "close_thread",

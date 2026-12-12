@@ -479,7 +479,7 @@ const activate = async () => {
       : claudeBatch({ model: settings.router.model, oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", ...stats }) });
   // The intent guard (src/guard/intent.ts): every Jira write is checked against the thread's conversation by that model first.
   const intent = createIntentGuard({ classify: batchClassify, transcript, logFile: `${dataDir}/intent-guard.jsonl` });
-  const toolDeps = { memory, ruleCritic, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}) };
+  const toolDeps = { memory, ruleCritic, transcript, drive, review, hub: { callTool: (name: string, args: Record<string, unknown>) => hub.callTool(name, args) }, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}) };
   // Codex agents (a gpt-*/o-series model): their own working directory, the only place Codex may write; the hub is attached as for Claude.
   const codex = await codexBackend({ cwd: `${dataDir}/codex-cwd`, systemPromptFile: settings.prompts.agentThread, hub: hubServer.config, deps: toolDeps });
   // The Gemini app's native protocol over Google OAuth (opencode-gemini-app); the credential is in the keychain.
