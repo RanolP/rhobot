@@ -109,15 +109,15 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       const channel = typeof ctx.address === "string" ? ctx.address : undefined;
       if (channel === undefined) throw new Error("discord: no DM channel address");
       const p = event.payload;
-      // A reaction (the react tool) marks the user's message with an emoji; a pin has no Discord counterpart here.
+      // A reaction (the react tool) marks the user's message with an emoji.
       if (event.type === "reaction") {
         const id = isRecord(p) ? p["messageId"] : undefined;
         const emoji = isRecord(p) ? p["emoji"] : undefined;
-        if ((typeof id !== "string" && typeof id !== "number") || typeof emoji !== "string") throw new Error(`discord: reaction ${event.id} without a messageId and emoji`);
-        await rest("PUT", `/channels/${channel}/messages/${id}/reactions/${encodeURIComponent(emoji)}/@me`);
+        // The id goes into the API path: only a snowflake, so no other value can steer the bot-token request elsewhere.
+        if (!/^\d+$/.test(String(id)) || typeof emoji !== "string") throw new Error(`discord: reaction ${event.id} without a message snowflake and emoji`);
+        await rest("PUT", `/channels/${channel}/messages/${String(id)}/reactions/${encodeURIComponent(emoji)}/@me`);
         return { where: `discord DM ${channel}` };
       }
-      if (event.type === "pin") return { where: `discord DM ${channel}` };
       const text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
       const request = isRecord(p) && isRecord(p["request"]) && typeof p["request"]["id"] === "string" ? p["request"] : undefined;
       const opts = request && Array.isArray(request["options"]) ? request["options"].map(String) : [];
