@@ -232,7 +232,10 @@ export function createDiscordDm(options: DiscordDmOptions): {
       if (submit(DISCORD, { type: "user.input", payload: { requestId: last[1].id, text } }) !== false) return;
     }
     const attachments = Array.isArray(m["attachments"]) ? m["attachments"].filter(isRecord).map((a) => ({ url: a["url"], fileName: a["filename"], mimeType: a["content_type"] })) : [];
-    submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, messageId: m["id"], text, ...(attachments.length > 0 ? { attachments } : {}) } });
+    // A Discord reply: what it points at is the message's subject ("이런 거"), so it travels as payload.replyTo like Telegram's.
+    const ref = isRecord(m["referenced_message"]) ? m["referenced_message"] : undefined;
+    const replyTo = ref === undefined ? undefined : { messageId: ref["id"], text: typeof ref["content"] === "string" ? ref["content"] : "", fromBot: isRecord(ref["author"]) && ref["author"]["bot"] === true };
+    submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, messageId: m["id"], text, ...(replyTo ? { replyTo } : {}), ...(attachments.length > 0 ? { attachments } : {}) } });
   };
 
   /** A slash command (only /rqq): the owner's becomes a one-shot discord.message; anyone else's is refused, seen only by them. */

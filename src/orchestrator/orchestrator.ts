@@ -100,6 +100,13 @@ const CHAT_SETTLE_MAX_MS = 6_000;
 /** A front slower than this is skipped: the message goes to the worker as if there were no front. */
 const FRONT_TIMEOUT_MS = 20_000;
 /** The user's rewrite of a bot message, marked "정답:" / "정답 :" at the start: feedback data for the worker, never answered by the front. */
+/** The user's message as the front reads it: a reply carries the message it points at, which is often its whole subject. */
+function withReplyContext(event: Event, text: string): string {
+  const replyTo = payloadOf(event)["replyTo"];
+  const quoted = typeof replyTo === "object" && replyTo !== null ? (replyTo as Record<string, unknown>)["text"] : undefined;
+  return typeof quoted === "string" && quoted.trim() !== "" ? `(답장 대상 메시지: ${quoted.slice(0, 600)})\n${text}` : text;
+}
+
 export function isRewriteFeedback(text: string): boolean {
   return /^\s*(?:\(답장 대상:[^)]*\)\s*)?정답\s*[:：]/.test(text);
 }
@@ -1002,7 +1009,7 @@ export class Orchestrator {
       const front = this.#front;
       if (front) {
         answer = await Promise.race([
-          front({ threadId, message: text, status: this.#statusLine(threadId), recent: this.#recentLines(threadId, 10) }),
+          front({ threadId, message: withReplyContext(event, text), status: this.#statusLine(threadId), recent: this.#recentLines(threadId, 10) }),
           new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), FRONT_TIMEOUT_MS); }),
         ]);
         if (answer === undefined) this.#log(`front for ${event.id} timed out; forwarded`);
