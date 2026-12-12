@@ -21,7 +21,7 @@ import { claudeFront } from "./front/front.ts";
 import { JevRouter } from "./router/jev.ts";
 import { evaluate as evaluateRouting, RecordingRouter, RouteLog, replay, type ChooseRecord } from "./router/recording.ts";
 import { backupEnv, defaultPaths } from "./config/paths.ts";
-import { loadSettings, readAnnotate, readDrive, readMcpServers, readSources } from "./config/settings.ts";
+import { addMcpServer, loadSettings, readAnnotate, readDrive, readMcpServers, readSources } from "./config/settings.ts";
 import { claudeAnnotatorRun, createAnnotator, prefetchAnnotatorRun, summarizeAnnotations } from "./annotator/annotator.ts";
 import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
 import { createIntentGuard } from "./guard/intent.ts";
@@ -393,6 +393,7 @@ const activate = async () => {
       const url = await mcpLogin.startRemote(server, relay.oauthCallback(), (result) => toThread(threadId, "mcp.login", { server, ...result }));
       return { url };
     },
+    mcpAdd: (name: string, url: string, oauth: boolean) => addMcpServer(configDir, name, { url, oauth }),
     secretRequest: (threadId: string, name: string) => secretIntake.request(threadId, name),
     widget: (title: string, html: string) => widgets.save(title, html),
     remote: {

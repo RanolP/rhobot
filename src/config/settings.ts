@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { SEPARATOR, type McpServers, type Value } from "../mcp/hub.ts";
 import type { FileSource } from "../sources/files.ts";
@@ -186,6 +186,27 @@ export async function readMcpServers(configDir: string): Promise<McpServers> {
   const file = join(configDir, "settings.json");
   const json: unknown = JSON.parse(await readFile(file, "utf8"));
   return parseMcpServers(file, typeof json === "object" && json !== null ? (json as Record<string, unknown>)["mcpServers"] : undefined);
+}
+
+/**
+ * Adds (or replaces) one http MCP server in <configDir>/settings.json; the settings watcher hot-reloads the hub.
+ * Only url servers: a stdio entry would let an agent run any command on the host, so those stay a hand edit.
+ * Writes through tmp+rename so a crash never leaves a cut-off settings.json.
+ */
+export async function addMcpServer(configDir: string, name: string, entry: { url: string; oauth?: boolean }): Promise<{ added: string; replaced: boolean }> {
+  const file = join(configDir, "settings.json");
+  const json: unknown = JSON.parse(await readFile(file, "utf8"));
+  if (typeof json !== "object" || json === null || Array.isArray(json)) throw new Error(`${file}: the root must be an object`);
+  const root = json as Record<string, unknown>;
+  const servers = (root["mcpServers"] ?? {}) as Record<string, unknown>;
+  const raw = { url: entry.url, ...(entry.oauth === true ? { oauth: true } : {}) };
+  parseMcpServers(file, { [name]: raw }); // validate the new entry before touching the file
+  const replaced = name in servers;
+  root["mcpServers"] = { ...servers, [name]: raw };
+  const tmp = `${file}.tmp-${process.pid}`;
+  await writeFile(tmp, `${JSON.stringify(root, null, 2)}\n`);
+  await rename(tmp, file);
+  return { added: name, replaced };
 }
 
 const PROMPT_FILES = { routing: "routing-prompt.md", agentThread: "agent-thread.md" } as const;
