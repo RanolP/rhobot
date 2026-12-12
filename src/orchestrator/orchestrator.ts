@@ -1041,7 +1041,7 @@ export class Orchestrator {
     } catch (error) {
       this.#log(`front reply for ${event.id} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-    // Stop: interrupt the worker first, so the message cannot be steered into the turn being cut; it then starts the next turn.
+    // Stop: interrupt the worker. A message still in the inbox starts the next turn; one already taken is re-enqueued below.
     const interrupt = answer?.stop === true ? this.#interrupts.get(threadId) : undefined;
     if (interrupt) {
       this.#interrupts.delete(threadId);
@@ -1056,7 +1056,13 @@ export class Orchestrator {
     // withdraws it); once the worker took it, the front's reply simply stands beside the worker's.
     const items = this.#inboxes.get(threadId)?.items;
     const index = items?.findIndex((i) => i.event.id === event.id) ?? -1;
-    if (answer === undefined || items === undefined || index < 0) return;
+    if (answer === undefined) return;
+    if (items === undefined || index < 0) {
+      // The worker took it (steered into the turn just cut, or a turn of its own): a stop must not lose it with that turn,
+      // so it comes back as the next turn's message, marked stopped.
+      if (interrupt) this.#enqueueForThread(threadId, label, { ...event, payload: { ...payloadOf(event), front: { ...(answer.reply ? { reply: answer.reply } : {}), stopped: true } } }, 1);
+      return;
+    }
     if (answer.forward) {
       const said = answer.reply !== "" || answer.react !== "" || interrupt !== undefined;
       if (said) {
