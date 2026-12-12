@@ -29,16 +29,31 @@ const spares = new Map<string, Promise<WarmQuery>>();
 /** Distinct model/prompt pairs kept parked; an edited prompt's old spare is closed rather than left holding memory. */
 const MAX_SPARES = 2;
 
+/** Started spares not yet used, closed when rhobot exits so each restart (every deploy) does not leave one behind. */
+const parked = new Set<WarmQuery>();
+process.once("exit", () => {
+  for (const w of parked) w.close();
+});
+
 function park(key: string, options: Options): void {
   if (spares.has(key)) return;
   while (spares.size >= MAX_SPARES) {
     const [oldest, spare] = spares.entries().next().value as [string, Promise<WarmQuery>];
     spares.delete(oldest);
-    void spare.then((w) => w.close(), () => {});
+    void spare.then(
+      (w) => {
+        parked.delete(w);
+        w.close();
+      },
+      () => {},
+    );
   }
   const spare = startup({ options });
   // A spare that fails to start is dropped; the next choice spawns as before and parks again.
-  spare.catch(() => spares.get(key) === spare && spares.delete(key));
+  spare.then(
+    (w) => parked.add(w),
+    () => spares.get(key) === spare && spares.delete(key),
+  );
   spares.set(key, spare);
 }
 
@@ -47,7 +62,9 @@ async function takeSpare(key: string): Promise<WarmQuery | undefined> {
   const spare = spares.get(key);
   if (spare === undefined) return undefined;
   spares.delete(key);
-  return spare.catch(() => undefined);
+  const warm = await spare.catch(() => undefined);
+  if (warm !== undefined) parked.delete(warm);
+  return warm;
 }
 
 /** Router over the Claude subscription: one Agent SDK query with a json_schema answer naming one of the offered labels. */
