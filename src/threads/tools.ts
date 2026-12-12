@@ -236,7 +236,7 @@ const guarded = (t: NeutralTool, guard: IntentGuard, threadId: string, detailOf?
 export const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
   "start_message", "send_message", "pin_message", "topic_manage", "progress", "send_file", "react", "send_sticker", "send_widget",
   "request_input", "request_decision", "show_ui", "mcp_login", "mcp_server_add", "mcp_confirm", "secret_request", "remote_task", "remote_send", "code_task", "code_send", "code_ship",
-  "jira_comment_add", "jira_move", "jira_edit_apply", "self_deploy", "inbox_resolve", "revng", "revng_file",
+  "jira_comment_add", "jira_move", "jira_edit_apply", "self_deploy", "inbox_resolve", "revng", "revng_file", "mail_unsubscribe",
 ]);
 
 const refuse = (t: NeutralTool, reason: string): NeutralTool => ({ ...t, run: () => { throw new Error(`${t.name} refused: ${reason}`); } });
@@ -289,6 +289,13 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
       return pdfText(bytes, pages, max_chars);
     }),
     def("web_read", "Read a web page's full main text as Markdown (article, blog post, docs page), extracted locally: no excerpts and no summary, unlike web_fetch/WebFetch. Returns a header (title, author, published, site, words, final url) and the body; long pages are cut at max_chars (default 60000) with the offset to continue. Fails clearly on JavaScript-rendered or blocked pages (then use browser_text or WebFetch) and on PDFs (use pdf_read).", { url: STR, offset: z.number().int().optional(), max_chars: z.number().int().optional() }, async ({ url, offset, max_chars }) => (await import("../web/read.ts")).readPage(url, max_chars, offset)),
+    def("mail_unsubscribe", "Standard unsubscribe for mail in the user's Fastmail box (the List-Unsubscribe header Fastmail's own Unsubscribe button reads). ids: Fastmail email ids (from search_email / mail.received). Without confirm: reports per email whether RFC 8058 one-click is offered (oneClick) and any other links; nothing is sent. With confirm: true (one id): does the one-click unsubscribe (a POST to the sender's link). Unsubscribing is the user's call: check first, ask with request_decision (one button per sender), and confirm only the ones the user picked. When oneClick is false, give the user the links instead (an https page may want clicks).", { ids: z.array(STR).min(1).max(20), confirm: z.boolean().optional() }, async ({ ids, confirm }) => {
+      const m = await import("../mail/unsubscribe.ts");
+      const deps = { token: async () => (await import("../config/secrets.ts")).keyringStore().get(m.FASTMAIL_TOKEN_SECRET) };
+      if (confirm !== true) return m.unsubscribeInfo(ids, deps);
+      if (ids.length !== 1) throw new Error("confirm unsubscribes one email at a time: pass the one id the user picked");
+      return m.unsubscribeOneClick(ids[0]!, deps);
+    }),
     def("paper_figure","Look at a figure of an arXiv paper as an image. Without figure: lists the figures {index, caption} from the arXiv HTML version. With figure (index from the list): returns that figure's image. With page (and no figure): renders that PDF page as an image (needs poppler), for papers without HTML or for figures embedded in PDF pages.", { id_or_url: STR, figure: z.number().int().optional(), page: z.number().int().optional() }, async ({ id_or_url, figure, page }) => {
       if (figure === undefined && page !== undefined) {
         const image = await renderPdfPage(id_or_url, page);
