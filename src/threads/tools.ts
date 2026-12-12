@@ -538,7 +538,17 @@ export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => str
     const seen = tainted();
     if (seen.length === 0) return t.run(args);
     const key = SharedWriteApprovals.key(t.name, args);
-    if (sharedWriteApprovals.consume(key)) return t.run(args);
+    if (sharedWriteApprovals.consume(key)) {
+      // A write that fails (over a size limit, old text not found) keeps its approval: the user approved the content, not one attempt.
+      try {
+        const out = t.run(args);
+        if (out instanceof Promise) return out.catch((error: unknown) => { sharedWriteApprovals.grant(key); throw error; });
+        return out;
+      } catch (error) {
+        sharedWriteApprovals.grant(key);
+        throw error;
+      }
+    }
     if (ask === undefined) throw new Error(`${t.name} refused: this thread read third-party text (${seen.join(", ")}), and blocks and skills reach every later session's prompt, so an injected instruction would spread. Write the proposed change as a memory note (memory_write, with its source) and an agenda item; a thread with the user in it applies it.`);
     let id = sharedWriteApprovals.pendingFor(key);
     if (id === undefined) {

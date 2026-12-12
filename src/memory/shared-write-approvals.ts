@@ -34,6 +34,11 @@ export class SharedWriteApprovals {
     return true;
   }
 
+  /** Put an approval back (the approved write failed and may be retried as is). */
+  grant(key: string): void {
+    this.#approved.add(key);
+  }
+
   /** True once per approval: the approved write runs once. */
   consume(key: string): boolean {
     return this.#approved.delete(key);
