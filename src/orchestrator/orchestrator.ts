@@ -444,6 +444,10 @@ export class Orchestrator {
     }
     if (!list.some((a) => a.id === fallback)) fallback = (list.find((a) => a.id === agents.default) ?? list[0])?.id ?? fallback;
     if (list.length < 2) return list[0]?.id ?? fallback;
+    // A one-shot quick question (/rqq) waits on this pick before anything answers: the router call was over half its
+    // latency. It is a user's turn, so the frontier fallback above is already the right agent.
+    const openingPayload = typeof opening === "object" && opening !== null ? (opening as { payload?: unknown }).payload : undefined;
+    if (typeof openingPayload === "object" && openingPayload !== null && (openingPayload as { oneShot?: unknown }).oneShot === true) return fallback;
     // Each criterion: the definition's own description, then what its model is good at.
     const criteria = Object.fromEntries(
       list.map((a) => {
