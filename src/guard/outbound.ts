@@ -1,4 +1,5 @@
-import { SECRETS } from "../supervisor/tree-guard.ts";
+import { defaultPaths } from "../config/paths.ts";
+import { SECRETS, privateTerms } from "../supervisor/tree-guard.ts";
 
 /**
  * Credential gate on what tools send out or keep. Rules in the prompt do not stop a determined extraction (adaptive
@@ -16,6 +17,43 @@ export const OUTBOUND_GATED: ReadonlySet<string> = new Set([
 ]);
 
 const mask = (s: string) => `${s.slice(0, 4)}…`;
+
+/**
+ * Tools that carry text outside the operator's workplace (a cloud session, a public widget page, a watched third-party
+ * URL). Work details never go there, even on the user's own request: the operator set it as a standing rule, so the
+ * refusal offers no override. The operator's work words live in private/terms.md, never in code.
+ */
+export const OUTSIDE_WORK: ReadonlySet<string> = new Set(["remote_task", "remote_send", "show_widget", "watch_add"]);
+
+let termsCache: { at: number; terms: string[] } | undefined;
+/** private/terms.md, re-read at most every 30 s so a term rhobot just added counts at once. */
+export function currentPrivateTerms(): string[] {
+  const now = Date.now();
+  if (termsCache === undefined || now - termsCache.at > 30_000) {
+    try {
+      termsCache = { at: now, terms: privateTerms(defaultPaths().dataDir) };
+    } catch {
+      termsCache = { at: now, terms: [] };
+    }
+  }
+  return termsCache.terms;
+}
+
+/** Work terms in args that tool would carry outside the workplace, each as `work term (masked)`. */
+export function outsideWorkOffenders(tool: string, args: unknown, terms: readonly string[]): string[] {
+  if (!OUTSIDE_WORK.has(tool) || terms.length === 0) return [];
+  let low: string;
+  try {
+    low = (typeof args === "string" ? args : JSON.stringify(args) ?? "").toLowerCase();
+  } catch {
+    return [];
+  }
+  return [...new Set(terms.filter((t) => low.includes(t.toLowerCase())).map((t) => `work term (${mask(t)})`))];
+}
+
+export function outsideWorkRefusal(tool: string, offenders: readonly string[]): string {
+  return `${tool} refused: it would carry work details outside the workplace (${offenders.join(", ")}). This is a standing rule of the user's and holds even when the user asks for it: do the work without the work details, or keep it inside (the chat, the work Jira and repos, a local code_task).`;
+}
 
 /** Credential-shaped strings in args that tool would send or keep, each as `what (masked)`; empty when it may go. */
 export function outboundOffenders(tool: string, args: unknown): string[] {

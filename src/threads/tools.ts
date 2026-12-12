@@ -17,7 +17,7 @@ import { GUARDED_TOOLS, intentRefusal, type IntentGuard } from "../guard/intent.
 import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
 import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
-import { OUTBOUND_GATED, outboundOffenders, outboundRefusal } from "../guard/outbound.ts";
+import { OUTBOUND_GATED, OUTSIDE_WORK, currentPrivateTerms, outboundOffenders, outboundRefusal, outsideWorkOffenders, outsideWorkRefusal } from "../guard/outbound.ts";
 import { untrustedInputs } from "../supervisor/tier.ts";
 import { CRITIC_MAX_ROUNDS, type RuleCritic, type RuleEdit } from "../memory/rule-critic.ts";
 import { SHARED_WRITE_CHOICES, SharedWriteApprovals, sharedWriteApprovals, sharedWriteQuestion } from "../memory/shared-write-approvals.ts";
@@ -155,7 +155,7 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
   const base = baseCatalog(run);
   const record = run.deps.review?.calls;
   for (const name of [...base.map((t) => t.name), "code_run"]) catalogNames.add(name);
-  const all = [...base, codeRunTool(base)].map((t) => (record === undefined ? t : timed(t, record, run.threadId))).map((t) => (OUTBOUND_GATED.has(t.name) ? credentialGated(t) : t));
+  const all = [...base, codeRunTool(base)].map((t) => (record === undefined ? t : timed(t, record, run.threadId))).map((t) => (OUTBOUND_GATED.has(t.name) || OUTSIDE_WORK.has(t.name) ? credentialGated(t) : t));
   const reason = run.tools.readOnly;
   if (reason !== undefined) return all.map((t) => (OUTWARD_TOOLS.has(t.name) ? refuse(t, reason) : t));
   const guard = run.deps.intent, threadId = run.threadId;
@@ -210,6 +210,8 @@ const credentialGated = (t: NeutralTool): NeutralTool => ({
   run: (args) => {
     const offenders = outboundOffenders(t.name, args);
     if (offenders.length > 0) throw new Error(outboundRefusal(t.name, offenders));
+    const work = outsideWorkOffenders(t.name, args, currentPrivateTerms());
+    if (work.length > 0) throw new Error(outsideWorkRefusal(t.name, work));
     return t.run(args);
   },
 });
