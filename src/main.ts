@@ -64,7 +64,7 @@ const threadTitles = new Map<string, string>();
 import { repoMentions } from "./panel/mentions.ts";
 import { JiraLogin } from "./jira/login.ts";
 import { McpLogin } from "./mcp/login.ts";
-import { localCallback } from "./mcp/oauth.ts";
+import { localCallback, pasteCallback } from "./mcp/oauth.ts";
 import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
@@ -416,7 +416,9 @@ const activate = async () => {
       } catch (error) {
         // Some authorization servers register only loopback redirects (RFC 8252); then the login comes back to this host alone.
         if (!/redirect/i.test(error instanceof Error ? error.message : String(error))) throw error;
-        return { url: await mcpLogin.startRemote(server, localCallback(), done), hostOnly: "the server refused the relay redirect: on another device the final localhost page will not load; have the user paste that address back and call mcp_login with pasted" };
+        const url = await mcpLogin.startRemote(server, localCallback(), done);
+        const paste = await secretIntake.request(threadId, `oauth-redirect:${server}`, pasteCallback);
+        return { url, pasteUrl: paste.url, hostOnly: "the server refused the relay redirect: on another device the final localhost page will not load; send url and pasteUrl as two buttons (pasteUrl with web_app: true): the user pastes that localhost address into the pasteUrl page, which finishes the login without the address entering the chat" };
       }
     },
     mcpAdd: (name: string, url: string, oauth: boolean) => addMcpServer(configDir, name, { url, oauth }),
