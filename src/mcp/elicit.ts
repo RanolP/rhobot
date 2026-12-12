@@ -51,9 +51,12 @@ const keyOf = (request: Elicitation): string => `${request.server}\n${request.me
 
 /** A form filled with what confirming means: each field's default, true for a boolean, the first enum value. */
 function fill(schema: Record<string, unknown>): Record<string, unknown> {
-  const properties = (schema["properties"] ?? {}) as Record<string, Record<string, unknown>>;
+  // Standard JSON Schema keeps fields under properties; Google's form puts them at the top level with enumSchema.enumList.
+  const properties = (schema["properties"] ?? Object.fromEntries(Object.entries(schema).filter(([, v]) => typeof v === "object" && v !== null && !Array.isArray(v)))) as Record<string, Record<string, unknown>>;
   const out: Record<string, unknown> = {};
-  for (const [name, field] of Object.entries(properties)) {
+  for (const [name, raw] of Object.entries(properties)) {
+    const enumSchema = raw["enumSchema"] as { enumList?: unknown[] } | undefined;
+    const field = enumSchema?.enumList ? { ...raw, enum: enumSchema.enumList } : raw;
     if (field["default"] !== undefined) out[name] = field["default"];
     else if (field["type"] === "boolean") out[name] = true;
     else if (Array.isArray(field["enum"]) && field["enum"].length > 0) {

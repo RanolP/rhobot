@@ -193,14 +193,18 @@ export class McpHub {
     let params: Record<string, unknown> = { name: tool, arguments: args, _meta: meta };
     const responses: Record<string, unknown> = {};
     for (let round = 0; round < 4; round++) {
-      const result = (await client.request({ method: "tools/call", params }, LooseResult)) as Record<string, unknown>;
-      if (result["resultType"] !== "input_required") return result;
-      const requests = (result["inputRequests"] ?? {}) as Record<string, { method?: string; params?: { message?: string; requestedSchema?: Record<string, unknown> } }>;
+      const raw = (await client.request({ method: "tools/call", params }, LooseResult)) as Record<string, unknown>;
+      // Google wraps it as {inputRequiredResult: {resultType: "RESULT_TYPE_INPUT_REQUIRED", inputRequests: {k: {elicitRequest}}}}.
+      const result = (raw["inputRequiredResult"] ?? raw) as Record<string, unknown>;
+      if (!/input_required/i.test(String(result["resultType"] ?? ""))) return raw;
+      type Asked = { message?: string; requestedSchema?: Record<string, unknown> };
+      const requests = (result["inputRequests"] ?? {}) as Record<string, { params?: Asked; elicitRequest?: Asked }>;
       for (const [key, request] of Object.entries(requests)) {
-        const answer = gate.handle({ server, message: request.params?.message ?? "", schema: request.params?.requestedSchema ?? {} });
+        const asked = request.params ?? request.elicitRequest ?? {};
+        const answer = gate.handle({ server, message: asked.message ?? "", schema: asked.requestedSchema ?? {} });
         if (answer.action !== "accept") {
           this.#declined.add(server);
-          return { isError: true, content: [{ type: "text", text: `declined: ${request.params?.message ?? key}` }] };
+          return { isError: true, content: [{ type: "text", text: `declined: ${asked.message ?? key}` }] };
         }
         responses[key] = answer;
       }
