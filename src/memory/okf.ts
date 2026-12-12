@@ -370,7 +370,7 @@ export class OkfMemory {
   }
 
   /** Replaces the one exact occurrence of old in a skill's body (empty new deletes it). */
-  skillPatch(name: string, old: string, replacement: string, evidence?: string): string {
+  skillPatch(name: string, old: string, replacement: string, evidence?: string, dryRun = false): string {
     const file = join(this.#root, skillPath(checkSkillName(name)));
     if (!existsSync(file)) throw new Error(`no skill ${name}`);
     if (old === "") throw new Error("old_text is empty");
@@ -380,6 +380,11 @@ export class OkfMemory {
     if (at === -1) throw new Error(`old_text not found in skill ${name}; skill_read it and copy exactly`);
     if (b.indexOf(old, at + 1) !== -1) throw new Error(`old_text occurs more than once in skill ${name}; include more context`);
     const f = fields(text);
+    if (dryRun) {
+      const size = b.length - old.length + replacement.length;
+      if (size > SKILL_MAX) throw new Error(`skill body would be ${size} chars, over ${SKILL_MAX}: trim other text in the same patch or split the skill`);
+      return "ok";
+    }
     const result = this.skillWrite(name, typeof f["description"] === "string" ? f["description"] : name, b.slice(0, at) + replacement + b.slice(at + old.length), new Date(), true);
     this.#log({ kind: "patch", skill: name, removed: old.length, added: replacement.length, ...(evidence === undefined || evidence.trim() === "" ? {} : { evidence: evidence.trim().slice(0, 500) }) });
     return result;
@@ -504,7 +509,7 @@ const checkKind = (kind: string) => {
 
 const SKILL_DIR = "skills";
 const SKILL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
-const SKILL_MAX = 8000;
+export const SKILL_MAX = 8000;
 const skillPath = (name: string) => `${SKILL_DIR}/${name}.md`;
 const isSkillPath = (path: string) => path.replace(/^\.?\//, "").startsWith(`${SKILL_DIR}/`);
 const checkSkillName = (name: string) => {

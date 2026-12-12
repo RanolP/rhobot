@@ -8,7 +8,7 @@ import { OPS } from "../jira/html-edit.ts";
 import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts";
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
 import { CONFIRM_CHOICES, type ElicitGate } from "../mcp/elicit.ts";
-import { MEMORY_BASES, type OkfMemory } from "../memory/okf.ts";
+import { MEMORY_BASES, SKILL_MAX, type OkfMemory } from "../memory/okf.ts";
 import { evaluate as evaluateMemoryRanking } from "../memory/rank-eval.ts";
 import type { Transcript } from "../memory/transcript.ts";
 import { fetchImage, listFigures, readPaper, renderPdfPage } from "../papers/papers.ts";
@@ -689,7 +689,8 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
       const limit = typeof args["limit"] === "number" ? args["limit"] : undefined;
       const description = typeof args["description"] === "string" ? args["description"] : undefined;
       memory.blockCheck(() => memory.blockRethink(s("label"), s("new_value"), { ...(description === undefined ? {} : { description }), ...(limit === undefined ? {} : { limit }) }));
-    }
+    } else if (tool === "skill_patch") memory.skillPatch(s("name"), s("old_text"), s("new_text"), undefined, true);
+    else if (tool === "skill_write" && s("body").length > SKILL_MAX) throw new Error(`skill body is ${s("body").length} chars, over ${SKILL_MAX}: split it or keep only the steps`);
   });
   return critic === undefined ? guarded : critiqueSharedPromptWrites(guarded, critic, (tool, args) => ruleEditOf(memory, tool, args));
 }
