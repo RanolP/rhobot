@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+/** A shared-prompt write as the model called it (intent left out): what an approval applies to. */
+export interface SharedWriteCall { tool: string; args: Record<string, unknown> }
+
 /** The question's options; the first applies. */
 export const SHARED_WRITE_CHOICES = ["적용", "거부"] as const;
 
@@ -14,14 +17,20 @@ export const SHARED_WRITE_CHOICES = ["적용", "거부"] as const;
 export class SharedWriteApprovals {
   readonly #pending = new Map<string, string>();
   readonly #approved = new Set<string>();
+  /**
+   * The exact call each pending request asks about. A session handoff between the question and the answer lost the
+   * arguments, so the retry could not reproduce them and asked the user again; the answer now carries them back.
+   */
+  readonly #calls = new Map<string, SharedWriteCall>();
   #file: string | undefined;
 
   /** Load the saved state from file and save every change there (tmp+rename). */
   persistTo(file: string): void {
     this.#file = file;
     try {
-      const saved = JSON.parse(readFileSync(file, "utf8")) as { pending?: [string, string][]; approved?: string[] };
+      const saved = JSON.parse(readFileSync(file, "utf8")) as { pending?: [string, string][]; approved?: string[]; calls?: [string, SharedWriteCall][] };
       for (const [id, key] of saved.pending ?? []) this.#pending.set(id, key);
+      for (const [id, call] of saved.calls ?? []) this.#calls.set(id, call);
       for (const key of saved.approved ?? []) this.#approved.add(key);
     } catch {
       // No file yet (or unreadable): start empty.
@@ -31,7 +40,7 @@ export class SharedWriteApprovals {
   #save(): void {
     if (this.#file === undefined) return;
     mkdirSync(dirname(this.#file), { recursive: true });
-    writeFileSync(`${this.#file}.tmp`, JSON.stringify({ pending: [...this.#pending], approved: [...this.#approved] }));
+    writeFileSync(`${this.#file}.tmp`, JSON.stringify({ pending: [...this.#pending], approved: [...this.#approved], calls: [...this.#calls] }));
     renameSync(`${this.#file}.tmp`, this.#file);
   }
 
@@ -44,9 +53,15 @@ export class SharedWriteApprovals {
     return undefined;
   }
 
-  stage(requestId: string, key: string): void {
+  stage(requestId: string, key: string, call?: SharedWriteCall): void {
     this.#pending.set(requestId, key);
+    if (call !== undefined) this.#calls.set(requestId, call);
     this.#save();
+  }
+
+  /** The exact call a pending request asks about, read before resolve() drops it. */
+  call(requestId: string): SharedWriteCall | undefined {
+    return this.#calls.get(requestId);
   }
 
   /** The user's answer; returns whether requestId was a shared-write request. */
@@ -54,6 +69,7 @@ export class SharedWriteApprovals {
     const key = this.#pending.get(requestId);
     if (key === undefined) return false;
     this.#pending.delete(requestId);
+    this.#calls.delete(requestId);
     if (allow) this.#approved.add(key);
     this.#save();
     return true;

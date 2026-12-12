@@ -613,9 +613,9 @@ export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => str
       // Validate before asking: an edit that cannot land (over the limit, old text missing) would spend the user's approval and ask again.
       precheck?.(t.name, args);
       id = ask(sharedWriteQuestion(t.name, args, typeof intent === "string" ? intent : undefined), [...SHARED_WRITE_CHOICES]);
-      sharedWriteApprovals.stage(id, key);
+      sharedWriteApprovals.stage(id, key, { tool: t.name, args });
     }
-    throw new Error(`${t.name} waits for the user: this thread read third-party text (${seen.join(", ")}), so the user was asked to approve this exact change (request ${id}). End the turn or go on with other work; after the user.decision with that requestId says "${SHARED_WRITE_CHOICES[0]}", call ${t.name} again with the same arguments (intent may differ).`);
+    throw new Error(`${t.name} waits for the user: this thread read third-party text (${seen.join(", ")}), so the user was asked to approve this exact change (request ${id}). End the turn or go on with other work; after the user.decision with that requestId says "${SHARED_WRITE_CHOICES[0]}", call ${t.name} again with the same arguments (intent may differ): that event carries them as approvedCall.args, so copy them from there rather than rewriting them.`);
   } } : t));
 }
 

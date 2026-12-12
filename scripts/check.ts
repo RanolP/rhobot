@@ -3433,7 +3433,10 @@ try {
       // The user confirms the direction, not the raw text.
       assert.match(asked[0]!, /^x 스킬: 리뷰에 운영 질문을 더해/);
       assert.doesNotMatch(asked[0]!, /new_text/);
+      // The exact arguments stay with the request (intent left out), so the answer can hand them back after a handoff.
+      assert.deepEqual(sharedWriteApprovals.call("sw-1"), { tool: "skill_patch", args: { name: "x", new_text: "a" } });
       assert.equal(sharedWriteApprovals.resolve("sw-1", true), true);
+      assert.equal(sharedWriteApprovals.call("sw-1"), undefined);
       assert.throws(() => guarded!.run({ name: "x", new_text: "b" }), /request sw-2/);
       assert.equal(guarded!.run({ name: "x", new_text: "a" }), "ran");
       assert.throws(() => guarded!.run({ name: "x", new_text: "a" }), /request sw-3/);

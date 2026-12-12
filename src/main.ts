@@ -866,7 +866,9 @@ const activate = async () => {
       // An MCP server's confirmation is allowed here, from the user's answer, never from the model.
       elicitGate.resolve(answer.requestId, String(answer.choice));
       // A shared-prompt write (block, skill) from a thread that read third-party text runs only once the user approved that exact write.
-      sharedWriteApprovals.resolve(answer.requestId, answer.choice === SHARED_WRITE_CHOICES[0]);
+      // The approved call rides on the answer, so a thread that lost the arguments (a handoff) retries them exactly instead of asking again.
+      const sharedCall = sharedWriteApprovals.call(answer.requestId);
+      if (sharedWriteApprovals.resolve(answer.requestId, answer.choice === SHARED_WRITE_CHOICES[0]) && answer.choice === SHARED_WRITE_CHOICES[0] && sharedCall !== undefined) (answer as Record<string, unknown>).approvedCall = sharedCall;
       // A PR approval pushes and opens it here, from the user's answer, never from the model; the outcome follows as code.shipped.
       codeTasks.resolveShip(answer.requestId, answer.choice === SHIP_CHOICES[0], (threadId, shipped) => toThread(threadId, CODE_SHIPPED_EVENT, shipped));
       // A cleanup approval removes the worktrees here, from the user's answer; the agent hears the answer as usual.
