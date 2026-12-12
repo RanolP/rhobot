@@ -882,7 +882,7 @@ export function compactPrompt(judgeAnswer: string): string {
 export const IDLE_JUDGE_PROMPT = `[idle] The conversation has gone quiet and this session's context is large, so it is about to be compacted. Decide first whether to compact it or end the thread. The user is not waiting and must not be messaged.
 ${IDLE_OVER}
 - Over: ${IDLE_SAVE} Then call exit (the conversation stays searchable with recall; a later reply from the user opens a new thread).
-- Not over: call no tool and answer "compact:" followed by what the compacted summary must keep for this thread to go on, in your own judgement (whatever later turns will act on or the user will refer back to); everything else may go.
+- Not over: ${IDLE_SAVE} Exact values the thread will act on (ids, paths, figures) survive a summary poorly, so the memory gets the ones it lacks. Then, as your last text, answer "compact:" followed by what the compacted summary must keep for this thread to go on, in your own judgement (whatever later turns will act on or the user will refer back to); everything else may go.
 Call no user-facing tool.`;
 
 /** The prompt of an idle handoff: the session ends the thread when it is over; otherwise saves what lasts and writes its handoff; nothing reaches the user. */
