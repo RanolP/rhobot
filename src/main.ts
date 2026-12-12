@@ -43,6 +43,7 @@ import { GITHUB_SOURCE, GithubWatch, githubDebounce } from "./sources/github.ts"
 import { GithubReads } from "./github/reads.ts";
 import { GRANT_CHOICES, GithubGrants } from "./github/grants.ts";
 import { SHARED_WRITE_CHOICES, sharedWriteApprovals } from "./memory/shared-write-approvals.ts";
+import { claudeRuleCritic } from "./memory/rule-critic.ts";
 import { McpHub } from "./mcp/hub.ts";
 import { AgentCatalog, PromptStore } from "./agents/agents.ts";
 import { JiraAuth } from "./jira/auth.ts";
@@ -355,6 +356,7 @@ const activate = async () => {
   const reviewRounds = new Map<string, ReviewRound[]>();
   const reviewLog = new DeployReviewLog(`${dataDir}/deploy-reviews.jsonl`);
   const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
+  const ruleCritic = claudeRuleCritic({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "rule.critic", ...stats }) });
   const codeTasks = new CodeTasks({ dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
   const secretIntake = new SecretIntake({ store: keyringStore(), relayUrl: () => relay.url(), onStored: (threadId, name) => toThread(threadId, "secret.stored", { name }) });
@@ -418,7 +420,7 @@ const activate = async () => {
       : claudeBatch({ model: settings.router.model, oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", ...stats }) });
   // The intent guard (src/guard/intent.ts): every Jira write is checked against the thread's conversation by that model first.
   const intent = createIntentGuard({ classify: batchClassify, transcript, logFile: `${dataDir}/intent-guard.jsonl` });
-  const toolDeps = { memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}) };
+  const toolDeps = { memory, ruleCritic, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}) };
   // Codex agents (a gpt-*/o-series model): their own working directory, the only place Codex may write; the hub is attached as for Claude.
   const codex = await codexBackend({ cwd: `${dataDir}/codex-cwd`, systemPromptFile: settings.prompts.agentThread, hub: hubServer.config, deps: toolDeps });
   // The Gemini app's native protocol over Google OAuth (opencode-gemini-app); the credential is in the keychain.

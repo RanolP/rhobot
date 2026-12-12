@@ -18,6 +18,7 @@ import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
 import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
 import { untrustedInputs } from "../supervisor/tier.ts";
+import { CRITIC_MAX_ROUNDS, type RuleCritic, type RuleEdit } from "../memory/rule-critic.ts";
 import { SHARED_WRITE_CHOICES, SharedWriteApprovals, sharedWriteApprovals, sharedWriteQuestion } from "../memory/shared-write-approvals.ts";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -52,6 +53,8 @@ export type NeutralTool = {
 export type ToolDeps = {
   /** The shared memory (src/memory/okf.ts): every thread reads and writes it, whatever its agent's tool groups. */
   memory?: OkfMemory;
+  /** Reviews every skill and memory-block edit before it lands (src/memory/rule-critic.ts); absent: edits land unreviewed. */
+  ruleCritic?: RuleCritic;
   /** The conversation archive (src/memory/transcript.ts): recall searches it. */
   transcript?: Pick<Transcript, "search"> & Partial<Pick<Transcript, "incomingTypes">>;
   /** Initiative (src/drive/drive.ts): the agenda, the intervention gate and the ledger of how the user took each initiative. */
@@ -245,7 +248,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
   const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
   return [
     ...coreTools(tools, deps.memory, threadId),
-    ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id) : []),
+    ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic) : []),
     ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs)] : []),
     ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
@@ -529,7 +532,7 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
  * its numbers, source names and message ids in the body, and one more sentence on top each time, so the rules grow long and
  * narrow. The guide sits in the write tools' descriptions so it is read at the moment of writing.
  */
-const RULE_TEXT_GUIDE = "Write it as a general rule, short: the mechanism (what goes wrong) and the action, in words that fit every case of that kind. Keep the case out of the body: source names, figures, message or event ids, model names and dates go in evidence (or a memory note), not the rule. Before adding a sentence, look for one it can replace or merge with, so the text does not only grow; if the new rule is longer than one sentence, it is probably still about the one case. Bad: \"focus gets Vercel's three questions (2026-04): …, as the Feb report caught 6.6→2.0\". Good: \"focus also asks what tests cannot show: behaviour after rollout, blast radius and rollback.\"";
+const RULE_TEXT_GUIDE = "Write it as a general rule, short: the mechanism (what goes wrong) and the action, in words that fit every case of that kind. Keep the case out of the body: source names, figures, message or event ids, model names and dates go to memory (a note via memory_write, pointed at by evidence), not the rule. Before adding a sentence, look for one it can replace or merge with, so the text does not only grow; if the new rule is longer than one sentence, it is probably still about the one case. Bad: \"focus gets Vercel's three questions (2026-04): …, as the Feb report caught 6.6→2.0\". Good: \"focus also asks what tests cannot show: behaviour after rollout, blast radius and rollback.\"";
 
 /** Writes that land in every later session's prompt: the memory blocks and the skills. */
 export const SHARED_PROMPT_WRITES: ReadonlySet<string> = new Set(["memory_block_append", "memory_block_replace", "memory_block_rethink", "skill_write", "skill_patch"]);
@@ -567,9 +570,53 @@ export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => str
   } } : t));
 }
 
-function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string): NeutralTool[] {
+/** What a shared-prompt write changes, for the critic: the target and the text it lands in, and the proposed edit. */
+function ruleEditOf(memory: OkfMemory, tool: string, args: Record<string, unknown>): RuleEdit | undefined {
+  const s = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : "");
+  const evidence = s("evidence") || undefined;
+  const skill = (name: string) => { try { return memory.skillRead(name, { track: false }); } catch { return ""; } };
+  const block = (label: string) => memory.blocks().find((b) => b.label === label)?.value ?? "";
+  switch (tool) {
+    case "skill_patch": return { tool, target: `skill ${s("name")}`, current: skill(s("name")), proposed: `replace:\n${s("old_text")}\nwith:\n${s("new_text")}`, ...(evidence ? { evidence } : {}) };
+    case "skill_write": return { tool, target: `skill ${s("name")}`, current: skill(s("name")), proposed: `description: ${s("description")}\n\n${s("body")}` };
+    case "memory_block_append": return { tool, target: `block ${s("label")}`, current: block(s("label")), proposed: `append line:\n${s("content")}` };
+    case "memory_block_replace": return { tool, target: `block ${s("label")}`, current: block(s("label")), proposed: `replace:\n${s("old_content")}\nwith:\n${s("new_content")}` };
+    case "memory_block_rethink": return { tool, target: `block ${s("label")}`, current: block(s("label")), proposed: `rewrite whole block as:\n${s("new_value")}` };
+    default: return undefined;
+  }
+}
+
+/**
+ * The critic's side of the editor-critic loop (rule-critic.ts): a shared-prompt write runs only after a separate reviewer
+ * accepts it; a rejection goes back to the agent as findings and a suggested rewrite, to revise and call again. After
+ * CRITIC_MAX_ROUNDS rejections of one target in a row the agent's version goes through, findings attached. A deletion is
+ * never reviewed: removing text is the cure the critic would prescribe anyway.
+ */
+export function critiqueSharedPromptWrites(tools: NeutralTool[], critic: RuleCritic, describe: (tool: string, args: Record<string, unknown>) => RuleEdit | undefined, rounds: Map<string, number> = new Map()): NeutralTool[] {
+  // An edit already accepted is not reviewed again when it is retried as is (after the user's approval, say).
+  const accepted = new Set<string>();
+  return tools.map((t) => (SHARED_PROMPT_WRITES.has(t.name) ? { ...t, run: async (raw: unknown) => {
+    const { intent: _intent, ...args } = (raw ?? {}) as Record<string, unknown>;
+    const deletion = (t.name === "skill_patch" && args["new_text"] === "") || (t.name === "memory_block_replace" && args["new_content"] === "");
+    const edit = deletion ? undefined : describe(t.name, args);
+    const key = SharedWriteApprovals.key(t.name, args);
+    if (edit === undefined || accepted.has(key)) return t.run(raw);
+    const verdict = await critic(edit);
+    if (verdict.accept) accepted.add(key);
+    const n = rounds.get(edit.target) ?? 0;
+    if (!verdict.accept && n + 1 < CRITIC_MAX_ROUNDS) {
+      rounds.set(edit.target, n + 1);
+      throw new Error(`${t.name} rejected by the rule critic (round ${n + 1}/${CRITIC_MAX_ROUNDS}): ${verdict.findings.join(" / ") || "no reason given"}${verdict.suggestion ? `\nSuggested text: ${verdict.suggestion}` : ""}\nRevise (take the suggestion or answer the findings in your own better version) and call ${t.name} again; move any case detail into a memory note.`);
+    }
+    rounds.delete(edit.target);
+    const out = await t.run(raw);
+    return verdict.accept ? out : { result: out, critic: `went through after ${CRITIC_MAX_ROUNDS} rounds without agreement: ${verdict.findings.join(" / ")}` };
+  } } : t));
+}
+
+function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string, critic?: RuleCritic): NeutralTool[] {
   const thread = threadId === undefined ? {} : { threadId };
-  return guardSharedPromptWrites([
+  const guarded = guardSharedPromptWrites([
     def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept.", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, basis, source, body }) => {
       memory.write(path, { type, ...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
       return `Saved ${path}.`;
@@ -586,6 +633,7 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
     def("correction_resolve", "Mark a correction kind as structurally fixed: ref is the deploy sha, skill name or config path of the fix. A correction of the same kind after this counts as the fix not holding. note: what this fix changed and, when it replaces a fix that did not hold, why that one missed; the next attempt starts from it.", { kind: STR, ref: STR, note: STR.optional() }, ({ kind, ref, note }) => memory.correctionResolve(kind, ref, note)),
     def("correction_stats", "The correction ledger per kind, most open first: corrections, fixes, openSinceFix, recurredAfterFix, the last fix and the latest rules. Read it before correction_log to reuse a kind, and in dreaming / self-review to find corrections still waiting for a structural fix.", {}, () => JSON.stringify(memory.correctionStats(), null, 1)),
   ], tainted, ask);
+  return critic === undefined ? guarded : critiqueSharedPromptWrites(guarded, critic, (tool, args) => ruleEditOf(memory, tool, args));
 }
 
 /** Every tool name offered to any run since start, so the tools review can list registered tools nobody called. */

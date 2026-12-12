@@ -55,7 +55,8 @@ import { McpHub, IDLE_MS } from "../src/mcp/hub.ts";
 import { serveHub } from "../src/mcp/hub-server.ts";
 import { parseMcpServers, parseSources } from "../src/config/settings.ts";
 import { createTelegramDm, telegramStickers } from "../src/interfaces/telegram-dm.ts";
-import { guardSharedPromptWrites, ToolImage, toolCatalog, toolResult } from "../src/threads/tools.ts";
+import { parseRuleVerdict } from "../src/memory/rule-critic.ts";
+import { critiqueSharedPromptWrites, guardSharedPromptWrites, ToolImage, toolCatalog, toolResult } from "../src/threads/tools.ts";
 import { sharedWriteApprovals } from "../src/memory/shared-write-approvals.ts";
 import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../src/threads/agent-thread.ts";
 import { Transcript, eventText } from "../src/memory/transcript.ts";
@@ -3438,6 +3439,24 @@ try {
       assert.throws(() => guarded!.run({ name: "x", new_text: "a" }), /request sw-3/);
       assert.equal(sharedWriteApprovals.resolve("sw-3", false), true);
       assert.throws(() => guarded!.run({ name: "x", new_text: "a" }), /request sw-4/);
+    }
+    // Editor-critic loop: a rejected rule edit comes back with findings; the third rejection lets it through; deletions skip review.
+    {
+      let calls = 0;
+      const critic = async () => { calls++; return { accept: false, findings: ["사례 수치가 본문에 있음"], suggestion: "짧은 규칙" }; };
+      const [c] = critiqueSharedPromptWrites([probe("skill_patch")], critic, (tool) => ({ tool, target: "skill x", current: "", proposed: "p" }));
+      await assert.rejects(async () => c!.run({ name: "x", new_text: "a" }), /rejected by the rule critic \(round 1\/3\).*사례 수치[\s\S]*짧은 규칙/);
+      await assert.rejects(async () => c!.run({ name: "x", new_text: "b" }), /round 2\/3/);
+      const through = await c!.run({ name: "x", new_text: "c" }) as { critic?: string };
+      assert.match(through.critic ?? "", /without agreement/);
+      assert.equal(await c!.run({ name: "x", new_text: "" }), "ran");
+      assert.equal(calls, 3);
+      const ok = critiqueSharedPromptWrites([probe("skill_patch")], async () => { calls++; return { accept: true, findings: [] }; }, (tool) => ({ tool, target: "skill y", current: "", proposed: "p" }))[0]!;
+      assert.equal(await ok.run({ name: "y", new_text: "a" }), "ran");
+      assert.equal(await ok.run({ name: "y", new_text: "a", intent: "다른 말" }), "ran");
+      assert.equal(calls, 4);
+      assert.deepEqual(parseRuleVerdict('x {"accept": false, "findings": ["f"], "suggestion": "s"}'), { accept: false, findings: ["f"], suggestion: "s" });
+      assert.equal(parseRuleVerdict("nope"), undefined);
     }
     assert.equal(areaOf("src/drive/drive.ts"), "src/drive");
     assert.equal(areaOf("relay/src/index.ts"), "relay");
