@@ -55,10 +55,31 @@ export function callbackResult(query: URLSearchParams, state: string): { code?: 
 }
 
 /** The default callback: a local HTTP server on 127.0.0.1 (the redirect names localhost), reachable only from the host's own browser. */
+const pendingLocal = new Map<string, (result: { code?: string; error?: string }) => void>();
+
+/**
+ * Finishes a loopback login from the redirect URL the user copied out of a browser on another device
+ * (the localhost page does not open there, but its address carries code and state).
+ */
+export function pasteCallback(redirectUrl: string): { ok: boolean; error?: string } {
+  let query: URLSearchParams;
+  try {
+    query = new URL(redirectUrl.trim()).searchParams;
+  } catch {
+    return { ok: false, error: "not a URL" };
+  }
+  const finish = pendingLocal.get(query.get("state") ?? "");
+  if (finish === undefined) return { ok: false, error: "no login waiting for this state (expired or already finished)" };
+  finish(callbackResult(query, query.get("state") ?? ""));
+  return { ok: true };
+}
+
 export function localCallback(port = CALLBACK_PORT): OAuthCallbackFactory {
   return async (state) => {
-    let finish: (result: { code?: string; error?: string }) => void = () => undefined;
-    const arrived = new Promise<{ code?: string; error?: string }>((resolve) => (finish = resolve));
+    let resolveArrived: (result: { code?: string; error?: string }) => void = () => undefined;
+    const arrived = new Promise<{ code?: string; error?: string }>((resolve) => (resolveArrived = resolve));
+    const finish = (result: { code?: string; error?: string }) => { pendingLocal.delete(state); resolveArrived(result); };
+    pendingLocal.set(state, finish);
     const server = createServer((req, res) => {
       const result = callbackResult(new URL(req.url ?? "/", "http://127.0.0.1").searchParams, state);
       res.writeHead(result.error ? 400 : 200, { "Content-Type": "text/plain; charset=utf-8" }).end(result.error ?? "Authorized. You can close this tab.");
@@ -68,7 +89,7 @@ export function localCallback(port = CALLBACK_PORT): OAuthCallbackFactory {
     return {
       redirect: `http://localhost:${(server.address() as AddressInfo).port}/callback`,
       arrived,
-      close: () => { server.close(); server.closeAllConnections(); },
+      close: () => { pendingLocal.delete(state); server.close(); server.closeAllConnections(); },
     };
   };
 }

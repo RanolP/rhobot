@@ -21,6 +21,7 @@ import { OUTBOUND_GATED, OUTSIDE_WORK, currentPrivateTerms, outboundOffenders, o
 import { untrustedInputs } from "../supervisor/tier.ts";
 import { CRITIC_MAX_ROUNDS, type RuleCritic, type RuleEdit } from "../memory/rule-critic.ts";
 import { SHARED_WRITE_CHOICES, SharedWriteApprovals, sharedWriteApprovals, sharedWriteQuestion } from "../memory/shared-write-approvals.ts";
+import { pasteCallback } from "../mcp/oauth.ts";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 
@@ -825,7 +826,10 @@ function driveTools(drive: NonNullable<ToolDeps["drive"]>, threadId: string): Ne
 /** Through the relay: things the user finishes in their own browser, on any device, with the result coming back as an event. */
 function relayTools(relay: NonNullable<ToolDeps["relay"]>, threadId: string): NeutralTool[] {
   return [
-    def("mcp_login", "Start the OAuth login of an MCP server configured with oauth: true (settings.json mcpServers), with its callback through the relay, so the user can approve on any device. Returns {url}: send it to the user as is. When the server refuses the relay redirect it falls back to a loopback callback and adds hostOnly: then tell the user the link opens only in a browser on the rhobot host. The outcome arrives in this thread as an mcp.login event (server, ok, error?). One login at a time; it expires after 5 minutes.", { server: STR }, ({ server }) => relay.mcpLogin(threadId, server)),
+    def("mcp_login", "Start the OAuth login of an MCP server configured with oauth: true (settings.json mcpServers), with its callback through the relay, so the user can approve on any device. Returns {url}: send it to the user as is. When the server refuses the relay redirect it falls back to a loopback callback and adds hostOnly: then the user may open it on any device anyway: after approving, the browser lands on a localhost page that does not load; ask them to copy that whole address and send it, then call mcp_login again with pasted (the address) to finish. The outcome arrives in this thread as an mcp.login event (server, ok, error?). One login at a time; it expires after 5 minutes.", { server: STR, pasted: z.string().optional() }, ({ server, pasted }) => {
+      if (typeof pasted === "string" && pasted !== "") return pasteCallback(pasted);
+      return relay.mcpLogin(threadId, server as string);
+    }),
     ...(relay.mcpAdd === undefined ? [] : [def("mcp_server_add", "Add (or replace) an http MCP server in rhobot's own settings.json mcpServers, so its tools join rhobot-hub as <name>__<tool> on the next call without a restart. url: the server's MCP endpoint; oauth: true when it logs in through the browser (then call mcp_login). Only url servers; a stdio (command) server stays a hand edit by the user. Use it instead of asking the user to edit settings.json.", { name: STR, url: STR, oauth: z.boolean().optional() }, ({ name, url, oauth }) => relay.mcpAdd!(name, url, oauth === true))]),
     def("secret_request", "Ask the user for a secret value without it ever reaching you: returns {url, expiresAt}, a one-time page (15 minutes) where the user pastes it. Their browser encrypts it for the host, which stores it in the OS keychain (service rhobot) under name. Send the url to the user as a send_message button with web_app: true (it opens inside Telegram); a secret.stored event (name only) arrives in this thread when it is saved. Reference it in settings.json as {\"secret\": name}. Never ask the user to paste a secret in chat.", { name: STR }, ({ name }) => relay.secretRequest(threadId, name)),
     ...(relay.widget === undefined ? [] : [widgetTool(relay.widget)]),

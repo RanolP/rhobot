@@ -408,7 +408,7 @@ const activate = async () => {
       } catch (error) {
         // Some authorization servers register only loopback redirects (RFC 8252); then the login comes back to this host alone.
         if (!/redirect/i.test(error instanceof Error ? error.message : String(error))) throw error;
-        return { url: await mcpLogin.startRemote(server, localCallback(), done), hostOnly: "the server refused the relay redirect: this link works only in a browser on the rhobot host" };
+        return { url: await mcpLogin.startRemote(server, localCallback(), done), hostOnly: "the server refused the relay redirect: on another device the final localhost page will not load; have the user paste that address back and call mcp_login with pasted" };
       }
     },
     mcpAdd: (name: string, url: string, oauth: boolean) => addMcpServer(configDir, name, { url, oauth }),
