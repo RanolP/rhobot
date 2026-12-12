@@ -419,6 +419,18 @@ export function createDiscordDm(options: DiscordDmOptions): {
       ownerId = owner;
       // The app's commands are only rhobot's, so a bulk overwrite keeps them exactly this list.
       if (typeof app["id"] === "string") {
+        // A command's integration_types only count where the app itself supports that install context, and new apps
+        // support only guild install: without USER_INSTALL ("1") here, /rqq never shows in servers or group DMs the bot
+        // is not in. The keys of integration_types_config are the supported contexts, so add "1" when it is missing.
+        const config = isRecord(app["integration_types_config"]) ? app["integration_types_config"] : {};
+        options.log(`discord: app install contexts ${JSON.stringify(Object.keys(config))}, user installs ${String(app["approximate_user_install_count"] ?? "?")}`);
+        if (!("1" in config)) {
+          await rest("PATCH", "/applications/@me", {
+            integration_types_config: { ...config, "0": config["0"] ?? {}, "1": { oauth2_install_params: { scopes: ["applications.commands"], permissions: "0" } } },
+          })
+            .then(() => options.log("discord: enabled user install for the app"))
+            .catch((e: unknown) => options.log(`discord: enabling user install failed: ${e instanceof Error ? e.message : String(e)}`));
+        }
         // A user install (no shared server needed) for the slash commands: the owner opens this link once.
         options.log(`discord: user install link https://discord.com/oauth2/authorize?client_id=${app["id"]}&integration_type=1&scope=applications.commands`);
         await rest("PUT", `/applications/${app["id"]}/commands`, [RQQ])
