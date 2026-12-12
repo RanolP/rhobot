@@ -319,8 +319,16 @@ export class McpHub {
     };
     // Google Workspace MCP servers speak stateless 2026-07-28 and answer approvals in that version's shape only when the header says so
     // (https://developers.google.com/workspace/guides/mcp-elicitation, "Transport and stateless protocol requirements").
-    const google: Record<string, string> = new URL(config.url).hostname.endsWith(".googleapis.com") ? { "MCP-Protocol-Version": STATELESS_VERSION } : {};
-    return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers: { ...headers, ...google } }, fetch: authed as typeof fetch });
+    // Only on tools/call: the SDK still opens with a legacy initialize, which these servers reject under the 2026-07-28 header
+    // ("Unsupported protocol version", so tools/list never ran), while tools/call carries the stateless _meta (#callStateless).
+    const google = new URL(config.url).hostname.endsWith(".googleapis.com");
+    const versioned = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      if (!google || typeof init?.body !== "string" || !/"method"\s*:\s*"tools\/call"/.test(init.body)) return authed(input, init);
+      const merged = new Headers(init.headers);
+      merged.set("MCP-Protocol-Version", STATELESS_VERSION);
+      return authed(input, { ...init, headers: merged });
+    };
+    return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers }, fetch: versioned as typeof fetch });
   }
 
   async #close(server: string): Promise<void> {

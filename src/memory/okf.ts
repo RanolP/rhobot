@@ -189,9 +189,22 @@ export class OkfMemory {
     return block;
   }
 
+  /** Set while blockCheck runs an edit through every validation without writing it. */
+  #dry = false;
+
+  /**
+   * Runs a block edit's validations (label, old text found once, size limit) without saving; throws what the real write
+   * would throw. A guarded write calls it before asking the user, so an approval is never spent on an edit that cannot land.
+   */
+  blockCheck(edit: () => string): void {
+    this.#dry = true;
+    try { edit(); } finally { this.#dry = false; }
+  }
+
   #save(block: MemoryBlock, value: string): string {
     const v = value.trim();
     if (v.length > block.limit) throw new Error(`memory block ${block.label} would hold ${v.length} chars, over its limit of ${block.limit}: condense it with memory_block_rethink, or move details to a memory concept (memory_write) and keep a pointer`);
+    if (this.#dry) return "";
     this.#putBlock({ ...block, value: v });
     return `Saved block ${block.label} (${v.length}/${block.limit} chars). It shows in the system prompt from the next turn.`;
   }
