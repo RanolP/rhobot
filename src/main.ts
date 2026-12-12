@@ -784,7 +784,8 @@ const activate = async () => {
   };
   const submit =(source: string, input: Parameters<typeof orchestrator.submit>[1]) => {
     const accepted = requests.accept(input);
-    if (!accepted) return;
+    // false tells an interface its answer went to no open request (answered or closed elsewhere), so it need not show it as taken.
+    if (!accepted) return false;
     // A user's chat message moves the work boundary (drive.boundary) past the end of this conversation.
     if (accepted.type === "telegram.message" || accepted.type === "webchat.message" || accepted.type === "discord.message") drive.userActive();
     // The user's answer to a self-deploy approval releases (or drops) the staged deploy; the agent still sees the answer.

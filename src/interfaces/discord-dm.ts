@@ -229,8 +229,11 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       const choice = request !== undefined && index !== undefined ? request.options[Number(index)] : undefined;
       if (request === undefined || choice === undefined) return void reply("이미 답했거나 지난 질문이야.", true);
       forget(messageId);
-      submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } });
       const content = typeof message["content"] === "string" ? message["content"] : "";
+      // Answered or closed elsewhere (panel, Telegram, a superseded deploy layer): say so and drop the buttons, never show it as picked.
+      if (submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } }) === false) {
+        return void callback({ type: 7, data: { content: `${content}\n→ (이미 닫힌 질문이라 반영 안 됐어)`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
+      }
       return void callback({ type: 7, data: { content: `${content}\n→ **${choice}**`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
     }
     if (data["name"] !== RQQ.name) return void reply("모르는 명령이야.", true);
