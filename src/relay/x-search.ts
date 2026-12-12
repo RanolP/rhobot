@@ -67,7 +67,8 @@ export class XSearch {
     const id = `x-${now}-${randomBytes(4).toString("hex")}`;
     const token = randomBytes(24).toString("base64url");
     const q: Record<string, unknown> = { q: query, max_results: Math.max(10, Math.min(25, options.max ?? 20)), sort_order: options.sort ?? "recency" };
-    if (options.since) q.start_time = toTime(options.since);
+    // Without start_time the routine searches only the last month and an older post comes back as an empty result.
+    q.start_time = options.since ? toTime(options.since) : "2006-03-21T20:00:00Z";
     if (options.until) q.end_time = toTime(options.until);
     const body = { type: "x_search", req_id: id, expires_at: iso(now + EXPIRES_MS), queries: [q], callback_url: `${base}/x/done?req=${encodeURIComponent(id)}&token=${token}` };
     const arrived = new Promise<unknown>((resolve) => this.#pending.set(id, { tokenHash: sha(token), at: now, resolve }));
