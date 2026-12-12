@@ -99,7 +99,6 @@ const FRONT_EVENTS: readonly string[] = ["telegram.message", "webchat.message", 
 const CHAT_SETTLE_MAX_MS = 6_000;
 /** A front slower than this is skipped: the message goes to the worker as if there were no front. */
 const FRONT_TIMEOUT_MS = 20_000;
-/** The user's rewrite of a bot message, marked "정답:" / "정답 :" at the start: feedback data for the worker, never answered by the front. */
 /** The user's message as the front reads it: a reply carries the message it points at, which is often its whole subject. */
 function withReplyContext(event: Event, text: string): string {
   const replyTo = payloadOf(event)["replyTo"];
@@ -107,6 +106,7 @@ function withReplyContext(event: Event, text: string): string {
   return typeof quoted === "string" && quoted.trim() !== "" ? `(답장 대상 메시지: ${quoted.slice(0, 600)})\n${text}` : text;
 }
 
+/** The user's rewrite of a bot message, marked "정답:" / "정답 :" at the start: feedback data for the worker, never answered by the front. */
 export function isRewriteFeedback(text: string): boolean {
   return /^\s*(?:\(답장 대상:[^)]*\)\s*)?정답\s*[:：]/.test(text);
 }
@@ -186,6 +186,8 @@ export class Orchestrator {
   readonly #front: Front | undefined;
   /** Per thread: when the last user message the front saw arrived (burst detection). */
   readonly #frontArrivals = new Map<string, number>();
+  /** Per thread: the tail of messages waiting on the front, so the worker gets them in arrival order. */
+  readonly #frontChains = new Map<string, Promise<void>>();
   /** Per thread with a turn running: what it is doing (src/front). */
   readonly #activity = new Map<string, Activity>();
   /** Per thread with a turn running: how to interrupt it (the main session's stop). */
@@ -955,8 +957,24 @@ export class Orchestrator {
         // A "정답:" message is the user's rewrite of a bot message (training data, not conversation): no quick answer, the worker takes it.
         // Idle threads too: the user gets an answer in seconds instead of waiting for a worker turn to start and think.
         if (this.#front && !this.#settling.has(threadId) && FRONT_EVENTS.includes(delivered.type) && typeof text === "string" && text.trim() !== "" && !isRewriteFeedback(text)) {
-          const fronted = this.#fronted(threadId, label, delivered, attempt, text).finally(() => this.#drains.delete(fronted));
+          // Per thread in arrival order: a later message never reaches the worker before an earlier one still with the front.
+          const before = this.#frontChains.get(threadId) ?? Promise.resolve();
+          const fronted: Promise<void> = before.then(() => this.#fronted(threadId, label, delivered, attempt, text)).finally(() => {
+            this.#drains.delete(fronted);
+            if (this.#frontChains.get(threadId) === fronted) this.#frontChains.delete(threadId);
+          });
+          this.#frontChains.set(threadId, fronted);
           this.#drains.add(fronted);
+          return true;
+        }
+        const pending = this.#frontChains.get(threadId);
+        if (pending) {
+          const queued: Promise<void> = pending.then(() => this.#enqueueForThread(threadId, label, delivered, attempt)).finally(() => {
+            this.#drains.delete(queued);
+            if (this.#frontChains.get(threadId) === queued) this.#frontChains.delete(threadId);
+          });
+          this.#frontChains.set(threadId, queued);
+          this.#drains.add(queued);
           return true;
         }
         this.#enqueueForThread(threadId, label, delivered, attempt);
