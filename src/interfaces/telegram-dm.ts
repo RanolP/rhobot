@@ -48,11 +48,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Waits before each retry of a Bot API call whose request failed at the network level. */
 export const CALL_RETRY_DELAYS_MS = [500, 2000, 5000];
+/** The longest a Bot API call other than the long poll may take, retries included. */
+const CALL_TIMEOUT_MS = 60_000;
 
 /** Calls a Bot API method. The URL carries the token, so errors report only the method, status and body. */
 async function call(options: Pick<TelegramDmOptions, "token" | "fetch">, method: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
   // A dropped connection ("fetch failed") used to lose the message for good, e.g. a deploy approval nobody ever saw;
   // retry network errors a few times before giving up. Aborts (long-poll cancel) are not retried.
+  // A connection that stalls without closing (seen right after a restart) left the poll loop awaiting forever: no error,
+  // no log, and the user's messages waited until the next restart. Every call now ends: a long poll a little after its
+  // own timeout, anything else after CALL_TIMEOUT_MS. The poll loop logs the timeout and polls again.
+  const pollSeconds = isRecord(body) && typeof body["timeout"] === "number" ? body["timeout"] : 0;
+  const limit = method === "getUpdates" ? (pollSeconds + 15) * 1000 : CALL_TIMEOUT_MS;
+  const deadline = AbortSignal.timeout(limit);
+  const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let response: Response | undefined;
   for (let attempt = 0; response === undefined; attempt++) {
     try {
@@ -60,14 +69,18 @@ async function call(options: Pick<TelegramDmOptions, "token" | "fetch">, method:
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-        ...(signal ? { signal } : {}),
+        signal: bounded,
       });
     } catch (error) {
+      if (deadline.aborted && !signal?.aborted) throw new Error(`telegram ${method} gave no answer in ${limit / 1000}s`);
       if (signal?.aborted || attempt >= CALL_RETRY_DELAYS_MS.length || !(error instanceof TypeError)) throw error;
       await new Promise((resolve) => setTimeout(resolve, CALL_RETRY_DELAYS_MS[attempt]));
     }
   }
-  const text = await response.text();
+  const text = await response.text().catch((error: unknown) => {
+    if (deadline.aborted && !signal?.aborted) throw new Error(`telegram ${method} gave no answer in ${limit / 1000}s`);
+    throw error;
+  });
   if (!response.ok) throw Object.assign(new Error(`telegram ${method} -> ${response.status} ${response.statusText}: ${text}`), { status: response.status });
   const json: unknown = JSON.parse(text);
   return isRecord(json) ? json["result"] : undefined;
