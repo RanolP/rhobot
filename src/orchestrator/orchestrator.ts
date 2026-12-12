@@ -186,8 +186,6 @@ export class Orchestrator {
   readonly #front: Front | undefined;
   /** Per thread: when the last user message the front saw arrived (burst detection). */
   readonly #frontArrivals = new Map<string, number>();
-  /** Per thread: the tail of messages waiting on the front, so the worker gets them in arrival order. */
-  readonly #frontChains = new Map<string, Promise<void>>();
   /** Per thread with a turn running: what it is doing (src/front). */
   readonly #activity = new Map<string, Activity>();
   /** Per thread with a turn running: how to interrupt it (the main session's stop). */
@@ -957,24 +955,11 @@ export class Orchestrator {
         // A "정답:" message is the user's rewrite of a bot message (training data, not conversation): no quick answer, the worker takes it.
         // Idle threads too: the user gets an answer in seconds instead of waiting for a worker turn to start and think.
         if (this.#front && !this.#settling.has(threadId) && FRONT_EVENTS.includes(delivered.type) && typeof text === "string" && text.trim() !== "" && !isRewriteFeedback(text)) {
-          // Per thread in arrival order: a later message never reaches the worker before an earlier one still with the front.
-          const before = this.#frontChains.get(threadId) ?? Promise.resolve();
-          const fronted: Promise<void> = before.then(() => this.#fronted(threadId, label, delivered, attempt, text)).finally(() => {
-            this.#drains.delete(fronted);
-            if (this.#frontChains.get(threadId) === fronted) this.#frontChains.delete(threadId);
-          });
-          this.#frontChains.set(threadId, fronted);
+          // No dependency either way: the worker gets the message now, the front answers alongside and only annotates (or
+          // withdraws) the message if it is still waiting in the inbox.
+          this.#enqueueForThread(threadId, label, delivered, attempt);
+          const fronted = this.#fronted(threadId, label, delivered, text).finally(() => this.#drains.delete(fronted));
           this.#drains.add(fronted);
-          return true;
-        }
-        const pending = this.#frontChains.get(threadId);
-        if (pending) {
-          const queued: Promise<void> = pending.then(() => this.#enqueueForThread(threadId, label, delivered, attempt)).finally(() => {
-            this.#drains.delete(queued);
-            if (this.#frontChains.get(threadId) === queued) this.#frontChains.delete(threadId);
-          });
-          this.#frontChains.set(threadId, queued);
-          this.#drains.add(queued);
           return true;
         }
         this.#enqueueForThread(threadId, label, delivered, attempt);
@@ -1015,7 +1000,7 @@ export class Orchestrator {
    * at once; the message then goes to the worker's inbox (steered into the running turn, or the next) carrying payload.front,
    * unless the answer settled it. A failing or slow front forwards the message untouched.
    */
-  async #fronted(threadId: string, label: string, event: Event, attempt: number, text: string): Promise<void> {
+  async #fronted(threadId: string, label: string, event: Event, text: string): Promise<void> {
     // A burst (forwarded links, pasted news, one after another) gets no per-message reaction: a 👌 on each of them is noise.
     const arrived = Date.now();
     const previous = this.#frontArrivals.get(threadId);
@@ -1067,13 +1052,21 @@ export class Orchestrator {
       }
     }
     this.#traceRoute(event, "front", `thread:${threadId}`, answer === undefined ? "front skipped" : interrupt ? "front stopped the worker; forwarded" : answer.forward ? "front answered; forwarded to worker" : "front settled it");
-    if (answer === undefined || answer.forward) {
-      const said = answer !== undefined && (answer.reply !== "" || answer.react !== "" || interrupt !== undefined);
-      const forwarded: Event = said ? { ...event, payload: { ...payloadOf(event), front: { ...(answer?.reply ? { reply: answer.reply } : {}), ...(answer?.react ? { react: answer.react } : {}), ...(interrupt ? { stopped: true } : {}) } } } : event;
-      this.#enqueueForThread(threadId, label, forwarded, attempt);
+    // The worker already has the message. While it still waits in the inbox, the front's answer rides on it (or, settled,
+    // withdraws it); once the worker took it, the front's reply simply stands beside the worker's.
+    const items = this.#inboxes.get(threadId)?.items;
+    const index = items?.findIndex((i) => i.event.id === event.id) ?? -1;
+    if (answer === undefined || items === undefined || index < 0) return;
+    if (answer.forward) {
+      const said = answer.reply !== "" || answer.react !== "" || interrupt !== undefined;
+      if (said) {
+        const item = items[index]!;
+        items[index] = { ...item, event: { ...item.event, payload: { ...payloadOf(item.event), front: { ...(answer.reply ? { reply: answer.reply } : {}), ...(answer.react ? { react: answer.react } : {}), ...(interrupt ? { stopped: true } : {}) } } } };
+      }
       return;
     }
-    // Settled by the main session: done for the thread's journal, never a worker turn.
+    // Settled by the main session before the worker took it: done for the thread's journal, never a worker turn.
+    items.splice(index, 1);
     this.deliveries.attempt(label, event.id);
     this.deliveries.done(label, event.id);
     this.#threadOf.delete(event.id);
