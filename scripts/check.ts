@@ -3792,6 +3792,19 @@ try {
     const hit = fresh.search({ query: "배포 키워드" });
     assert.deepEqual(hit.map((e) => e.text), ["배포 키워드 기억해"]);
     assert.deepEqual(fresh.search({ query: "알았어 답", threadId: ihThread.id }).map((e) => e.direction), ["out"]);
+
+    // Regression caught: latency only timed the first reply (often an acknowledgement), so how long a task took to finish was not recorded.
+    const lat = new Transcript(join(tmp, "latency-transcripts"));
+    const at = (s: number) => new Date(Date.UTC(2030, 0, 1, 0, 0, s)).toISOString();
+    const ev = (id: string, type: string, s: number) => ({ id, type, source: "t", payload: { text: id }, createdAt: at(s) }) as unknown as Event;
+    lat.record("lt", "in", ev("u1", "telegram.message", 0));
+    lat.record("lt", "out", ev("a1", "message", 10)); // acknowledgement
+    lat.record("lt", "out", ev("a2", "message", 100)); // the result
+    lat.record("lt", "in", ev("u2", "telegram.message", 200));
+    lat.record("lt", "out", ev("a3", "message", 230));
+    const latency = lat.latency(at(0)) as { replySec: { n: number; max?: number }; doneSec: { n: number; max?: number; p50?: number } };
+    assert.deepEqual([latency.replySec.n, latency.replySec.max], [2, 30]);
+    assert.deepEqual([latency.doneSec.n, latency.doneSec.max], [2, 100]);
     assert.deepEqual(fresh.search({ query: "없는말" }), []);
     assert.deepEqual(fresh.search({ around: hit[0]?.eventId ?? "", radius: 1 }).map((e) => e.text), ["배포 키워드 기억해", "답: 알았어"]);
     assert.deepEqual(fresh.search({ query: "키워드", threadId: "../x" }), []);

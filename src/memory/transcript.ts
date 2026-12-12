@@ -186,12 +186,20 @@ export class Transcript {
   latency(since: string): unknown {
     const ack: number[] = [];
     const reply: number[] = [];
+    const done: number[] = [];
     let messages = 0;
     let unanswered = 0;
     const slowest: { threadId: string; at: string; replySec: number }[] = [];
     for (const id of this.#threads()) {
       const all = this.#read(id).filter((e) => e.at >= since).sort((a, b) => a.at.localeCompare(b.at));
       let open: { at: number; iso: string; acked: boolean } | undefined;
+      // The task a burst asked for runs until the last message back before the user speaks again: the first reply is often
+      // only an acknowledgement, and the result (or a deploy outcome) comes later.
+      let task: { at: number; last?: number } | undefined;
+      const finish = () => {
+        if (task?.last !== undefined) done.push((task.last - task.at) / 1000);
+        task = undefined;
+      };
       const close = () => {
         if (open !== undefined) unanswered++;
         open = undefined;
@@ -200,9 +208,14 @@ export class Transcript {
         const t = Date.parse(e.at);
         if (e.direction === "in" && USER_MESSAGE_TYPES.has(e.type)) {
           messages++;
-          if (open === undefined) open = { at: t, iso: e.at, acked: false };
+          if (open === undefined) {
+            finish();
+            task = { at: t };
+            open = { at: t, iso: e.at, acked: false };
+          }
           continue;
         }
+        if (e.direction === "out" && e.type === "message" && task !== undefined) task.last = t;
         if (e.direction !== "out" || open === undefined) continue;
         if (!open.acked) {
           ack.push((t - open.at) / 1000);
@@ -216,9 +229,10 @@ export class Transcript {
         }
       }
       close();
+      finish();
     }
     slowest.sort((a, b) => b.replySec - a.replySec);
-    return { userMessages: messages, conversations: reply.length + unanswered, unanswered, ackSec: percentiles(ack), replySec: percentiles(reply), slowest: slowest.slice(0, 5) };
+    return { userMessages: messages, conversations: reply.length + unanswered, unanswered, ackSec: percentiles(ack), replySec: percentiles(reply), doneSec: percentiles(done), slowest: slowest.slice(0, 5) };
   }
 }
 
