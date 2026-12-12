@@ -243,6 +243,19 @@ export function createDiscordDm(options: DiscordDmOptions): {
         await rest("PUT", `/channels/${channel}/messages/${String(id)}/reactions/${encodeURIComponent(emoji)}/@me`);
         return { where: `discord DM ${channel}` };
       }
+      // A file (send_file) is uploaded as an attachment, with its caption as the message text; without this the user saw only "[파일 name]".
+      if (event.type === "file" && isRecord(p)) {
+        const name = typeof p["fileName"] === "string" ? p["fileName"] : typeof p["path"] === "string" ? (p["path"].split("/").pop() ?? "file") : "file";
+        const data = typeof p["content"] === "string" ? Buffer.from(p["content"], "utf8") : typeof p["path"] === "string" ? readFileSync(p["path"]) : undefined;
+        if (data === undefined) throw new Error("discord: a file without content or path");
+        const form = new FormData();
+        const caption = typeof p["caption"] === "string" ? htmlToDiscord(p["caption"]).slice(0, MAX_LEN) : "";
+        form.append("payload_json", JSON.stringify({ content: caption, allowed_mentions: { parse: [] }, attachments: [{ id: 0, filename: name }] }));
+        form.append("files[0]", new Blob([new Uint8Array(data)]), name);
+        const res = await fetch(`${API}/channels/${channel}/messages`, { method: "POST", headers: { Authorization: headers.Authorization }, body: form });
+        if (!res.ok) throw new Error(`discord file upload: ${res.status} ${(await res.text()).slice(0, 200)}`);
+        return { where: `discord DM ${channel} (file ${name})` };
+      }
       const text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
       const request = isRecord(p) && isRecord(p["request"]) && typeof p["request"]["id"] === "string" ? p["request"] : undefined;
       const opts = request && Array.isArray(request["options"]) ? request["options"].map(String) : [];
