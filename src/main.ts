@@ -41,7 +41,15 @@ import { FILE_SOURCE, FileWatcher, fileDebounce } from "./sources/files.ts";
 import { WATCH_SOURCE, Watch, rssDebounce } from "./sources/watch.ts";
 import { JIRA_SOURCE, JiraWatch, jiraDebounce } from "./sources/jira.ts";
 import { GITHUB_SOURCE, GithubWatch, githubDebounce } from "./sources/github.ts";
-import { FASTMAIL_SOURCE, FastmailWatch } from "./sources/fastmail.ts";
+import { FASTMAIL_SOURCE, FastmailWatch, type FastmailSource } from "./sources/fastmail.ts";
+import type { McpServers } from "./mcp/hub.ts";
+
+/** New-mail events follow the Fastmail OAuth MCP server unless sources.fastmail says otherwise: one login turns on tools and events. */
+function fastmailSource(configured: FastmailSource | undefined, servers: McpServers): FastmailSource | undefined {
+  if (configured !== undefined) return configured;
+  const server = servers["fastmail"];
+  return server !== undefined && "oauth" in server && server.oauth === true ? { everyMin: 2, server: "fastmail" } : undefined;
+}
 import { GithubReads } from "./github/reads.ts";
 import { GRANT_CHOICES, GithubGrants } from "./github/grants.ts";
 import { SHARED_WRITE_CHOICES, sharedWriteApprovals } from "./memory/shared-write-approvals.ts";
@@ -227,7 +235,7 @@ const activate = async () => {
     const failed = (what: string) => (error: unknown) => console.error(`${what} not reloaded: ${error instanceof Error ? error.message : String(error)}`);
     reloadTimer = setTimeout(() => {
       readMcpServers(configDir).then((servers) => hub.configure(servers), failed("mcpServers"));
-      readSources(configDir).then((sources) => { fileWatcher.configure(sources.files); watcher.configure(sources.watch); jiraWatch.configure(sources.jira); githubWatch.configure(sources.github); fastmailWatch.configure(sources.fastmail); }, failed("sources"));
+      Promise.all([readSources(configDir), readMcpServers(configDir)]).then(([sources, servers]) => { fileWatcher.configure(sources.files); watcher.configure(sources.watch); jiraWatch.configure(sources.jira); githubWatch.configure(sources.github); fastmailWatch.configure(fastmailSource(sources.fastmail, servers)); }, failed("sources"));
       readDrive(configDir).then((config) => drive.configure(config), failed("drive"));
       readAnnotate(configDir).then((config) => { annotateConfig = config; }, failed("annotate"));
     }, 200);
@@ -771,7 +779,7 @@ const activate = async () => {
   watcher.configure(settings.sources.watch);
   jiraWatch.configure(settings.sources.jira);
   githubWatch.configure(settings.sources.github);
-  fastmailWatch.configure(settings.sources.fastmail);
+  fastmailWatch.configure(fastmailSource(settings.sources.fastmail, settings.mcpServers));
   // Answers to user requests get their thread from the request registry; unknown or repeated answers are dropped there.
   // closeDeployApproval: a stack layer's approval ends without the user's answer (included in a deploy above, stale or lost in
   // a restack): its staged deploy is dropped, the request closed and its Telegram buttons retired.
