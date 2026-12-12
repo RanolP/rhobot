@@ -42,6 +42,7 @@ import { JIRA_SOURCE, JiraWatch, jiraDebounce } from "./sources/jira.ts";
 import { GITHUB_SOURCE, GithubWatch, githubDebounce } from "./sources/github.ts";
 import { GithubReads } from "./github/reads.ts";
 import { GRANT_CHOICES, GithubGrants } from "./github/grants.ts";
+import { SHARED_WRITE_CHOICES, sharedWriteApprovals } from "./memory/shared-write-approvals.ts";
 import { McpHub } from "./mcp/hub.ts";
 import { AgentCatalog, PromptStore } from "./agents/agents.ts";
 import { JiraAuth } from "./jira/auth.ts";
@@ -762,6 +763,8 @@ const activate = async () => {
       githubGrants.resolve(answer.requestId, answer.choice === GRANT_CHOICES[0]);
       codeGrants.resolve(answer.requestId, answer.choice === GRANT_CHOICES[0]);
       codeNetwork.resolve(answer.requestId, answer.choice === NETWORK_CHOICES[0]);
+      // A shared-prompt write (block, skill) from a thread that read third-party text runs only once the user approved that exact write.
+      sharedWriteApprovals.resolve(answer.requestId, answer.choice === SHARED_WRITE_CHOICES[0]);
       // A PR approval pushes and opens it here, from the user's answer, never from the model; the outcome follows as code.shipped.
       codeTasks.resolveShip(answer.requestId, answer.choice === SHIP_CHOICES[0], (threadId, shipped) => toThread(threadId, CODE_SHIPPED_EVENT, shipped));
       // A cleanup approval removes the worktrees here, from the user's answer; the agent hears the answer as usual.

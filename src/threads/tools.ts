@@ -18,6 +18,7 @@ import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
 import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
 import { untrustedInputs } from "../supervisor/tier.ts";
+import { SHARED_WRITE_CHOICES, SharedWriteApprovals, sharedWriteApprovals, sharedWriteQuestion } from "../memory/shared-write-approvals.ts";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 
@@ -244,7 +245,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
   const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
   return [
     ...coreTools(tools, deps.memory, threadId),
-    ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId)))) : []),
+    ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id) : []),
     ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs)] : []),
     ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
@@ -529,17 +530,26 @@ export const SHARED_PROMPT_WRITES: ReadonlySet<string> = new Set(["memory_block_
 /**
  * Clinejection (2026-02) went from an injected issue title to the release secrets through a store the low-trust workflow
  * shared with the trusted one (the Actions cache). Blocks and skills are rhobot's shared store: a thread that read a third
- * party's text could plant an instruction every later thread follows. Such a thread proposes instead (a note, an agenda item).
+ * party's text could plant an instruction every later thread follows. Such a thread asks the user to approve that exact
+ * write (ask; the approval binds to the arguments and runs once), or, with no way to ask, proposes instead (a note, an agenda item).
  */
-export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => string[]): NeutralTool[] {
+export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => string[], ask?: (question: string, options: string[]) => string): NeutralTool[] {
   return tools.map((t) => (SHARED_PROMPT_WRITES.has(t.name) ? { ...t, run: (args: unknown) => {
     const seen = tainted();
-    if (seen.length > 0) throw new Error(`${t.name} refused: this thread read third-party text (${seen.join(", ")}), and blocks and skills reach every later session's prompt, so an injected instruction would spread. Write the proposed change as a memory note (memory_write, with its source) and an agenda item; a thread with the user in it applies it.`);
-    return t.run(args);
+    if (seen.length === 0) return t.run(args);
+    const key = SharedWriteApprovals.key(t.name, args);
+    if (sharedWriteApprovals.consume(key)) return t.run(args);
+    if (ask === undefined) throw new Error(`${t.name} refused: this thread read third-party text (${seen.join(", ")}), and blocks and skills reach every later session's prompt, so an injected instruction would spread. Write the proposed change as a memory note (memory_write, with its source) and an agenda item; a thread with the user in it applies it.`);
+    let id = sharedWriteApprovals.pendingFor(key);
+    if (id === undefined) {
+      id = ask(sharedWriteQuestion(t.name, (args ?? {}) as Record<string, unknown>, seen), [...SHARED_WRITE_CHOICES]);
+      sharedWriteApprovals.stage(id, key);
+    }
+    throw new Error(`${t.name} waits for the user: this thread read third-party text (${seen.join(", ")}), so the user was asked to approve this exact change (request ${id}). End the turn or go on with other work; after the user.decision with that requestId says "${SHARED_WRITE_CHOICES[0]}", call ${t.name} again with the same arguments.`);
   } } : t));
 }
 
-function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: () => string[] = () => []): NeutralTool[] {
+function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string): NeutralTool[] {
   const thread = threadId === undefined ? {} : { threadId };
   return guardSharedPromptWrites([
     def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept.", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, basis, source, body }) => {
@@ -557,7 +567,7 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
     def("correction_log", "Record a correction the user made to how rhobot works (tone, length, format, asking instead of doing, a wrong habit), in the turn it happens, next to the block edit. kind: a short stable lowercase-with-dashes name reused for the same kind (check correction_stats first, e.g. message-tone); what: what the user corrected (quote briefly); rule: the general rule it implies; evidence: the eventId or messageId. Returns the kind's history, escalate and advice: escalate true (seen twice without a structural fix, or back after one) means fix it structurally now (config prompt, skill or code, then self_deploy and correction_resolve).", { kind: STR, what: STR, rule: STR, evidence: STR.optional() }, ({ kind, what, rule, evidence }) => memory.correctionLog({ kind, what, rule, ...(evidence === undefined ? {} : { evidence }), ...thread })),
     def("correction_resolve", "Mark a correction kind as structurally fixed: ref is the deploy sha, skill name or config path of the fix. A correction of the same kind after this counts as the fix not holding. note: what this fix changed and, when it replaces a fix that did not hold, why that one missed; the next attempt starts from it.", { kind: STR, ref: STR, note: STR.optional() }, ({ kind, ref, note }) => memory.correctionResolve(kind, ref, note)),
     def("correction_stats", "The correction ledger per kind, most open first: corrections, fixes, openSinceFix, recurredAfterFix, the last fix and the latest rules. Read it before correction_log to reuse a kind, and in dreaming / self-review to find corrections still waiting for a structural fix.", {}, () => JSON.stringify(memory.correctionStats(), null, 1)),
-  ], tainted);
+  ], tainted, ask);
 }
 
 /** Every tool name offered to any run since start, so the tools review can list registered tools nobody called. */

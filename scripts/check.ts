@@ -56,6 +56,7 @@ import { serveHub } from "../src/mcp/hub-server.ts";
 import { parseMcpServers, parseSources } from "../src/config/settings.ts";
 import { createTelegramDm, telegramStickers } from "../src/interfaces/telegram-dm.ts";
 import { guardSharedPromptWrites, ToolImage, toolCatalog, toolResult } from "../src/threads/tools.ts";
+import { sharedWriteApprovals } from "../src/memory/shared-write-approvals.ts";
 import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../src/threads/agent-thread.ts";
 import { Transcript, eventText } from "../src/memory/transcript.ts";
 import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, modelNote, parseAgent } from "../src/agents/agents.ts";
@@ -3421,6 +3422,21 @@ try {
     assert.throws(() => block!.run({}), /skill_patch refused: this thread read third-party text \(github\.notification, rss\.item\)/);
     assert.equal(note!.run({}), "ran");
     assert.equal(guardSharedPromptWrites([probe("memory_block_append")], () => [])[0]!.run({}), "ran");
+    // With a way to ask, a tainted thread's write asks the user once and runs only the exact approved arguments, once.
+    {
+      const asked: string[] = [];
+      const [guarded] = guardSharedPromptWrites([probe("skill_patch")], () => tainted, (q) => { asked.push(q); return `sw-${asked.length}`; });
+      assert.throws(() => guarded!.run({ name: "x", new_text: "a" }), /waits for the user: .*request sw-1/);
+      assert.throws(() => guarded!.run({ name: "x", new_text: "a" }), /request sw-1/);
+      assert.equal(asked.length, 1);
+      assert.match(asked[0]!, /\[new_text\]\na/);
+      assert.equal(sharedWriteApprovals.resolve("sw-1", true), true);
+      assert.throws(() => guarded!.run({ name: "x", new_text: "b" }), /request sw-2/);
+      assert.equal(guarded!.run({ name: "x", new_text: "a" }), "ran");
+      assert.throws(() => guarded!.run({ name: "x", new_text: "a" }), /request sw-3/);
+      assert.equal(sharedWriteApprovals.resolve("sw-3", false), true);
+      assert.throws(() => guarded!.run({ name: "x", new_text: "a" }), /request sw-4/);
+    }
     assert.equal(areaOf("src/drive/drive.ts"), "src/drive");
     assert.equal(areaOf("relay/src/index.ts"), "relay");
     assert.equal(await changedLines(runCommand, wt, next.sha, docsLayer.sha), 1);
