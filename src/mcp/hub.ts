@@ -4,7 +4,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { SecretStore } from "../config/secrets.ts";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 import type { ElicitGate } from "./elicit.ts";
+
+/** A tools/call result kept whole: the SDK's typed schema would strip the stateless round-trip fields (resultType, inputRequests). */
+const LooseResult = z.looseObject({});
 import { McpOAuth, parseStaticClient } from "./oauth.ts";
 
 /** A value that is a plain string or a reference to a keychain secret ({"secret": "<name>"}, stored with scripts/set-secret.ts). */
@@ -161,7 +165,7 @@ export class McpHub {
     try {
       let result: unknown;
       try {
-        result = await live.client.callTool({ name: name.slice(at + SEPARATOR.length), arguments: args ?? {} });
+        result = this.#gate ? await this.#callStateless(server, live.client, name.slice(at + SEPARATOR.length), args ?? {}) : await live.client.callTool({ name: name.slice(at + SEPARATOR.length), arguments: args ?? {} });
       } catch (error) {
         if (this.#declined.has(server)) throw new Error(`${error instanceof Error ? error.message : String(error)}\n${this.#confirmHint(server)}`);
         throw error;
@@ -176,6 +180,33 @@ export class McpHub {
       live.inflight--;
       live.lastUsed = this.#now();
     }
+  }
+
+  /**
+   * tools/call with the stateless (2026-07-28) multi round-trip elicitation Google Workspace servers use: the capability
+   * goes in params._meta on every call, and an input_required result is answered (through the gate) by replaying the call
+   * with requestState and inputResponses. Servers that answer normally just return their result on the first round.
+   */
+  async #callStateless(server: string, client: Client, tool: string, args: Record<string, unknown>): Promise<unknown> {
+    const gate = this.#gate!;
+    const meta = { "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } } };
+    let params: Record<string, unknown> = { name: tool, arguments: args, _meta: meta };
+    const responses: Record<string, unknown> = {};
+    for (let round = 0; round < 4; round++) {
+      const result = (await client.request({ method: "tools/call", params }, LooseResult)) as Record<string, unknown>;
+      if (result["resultType"] !== "input_required") return result;
+      const requests = (result["inputRequests"] ?? {}) as Record<string, { method?: string; params?: { message?: string; requestedSchema?: Record<string, unknown> } }>;
+      for (const [key, request] of Object.entries(requests)) {
+        const answer = gate.handle({ server, message: request.params?.message ?? "", schema: request.params?.requestedSchema ?? {} });
+        if (answer.action !== "accept") {
+          this.#declined.add(server);
+          return { isError: true, content: [{ type: "text", text: `declined: ${request.params?.message ?? key}` }] };
+        }
+        responses[key] = answer;
+      }
+      params = { name: tool, arguments: args, _meta: meta, requestState: result["requestState"], inputResponses: responses };
+    }
+    throw new Error(`${server} kept asking for input after 4 rounds`);
   }
 
   #confirmHint(server: string): string {

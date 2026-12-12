@@ -56,7 +56,11 @@ function fill(schema: Record<string, unknown>): Record<string, unknown> {
   for (const [name, field] of Object.entries(properties)) {
     if (field["default"] !== undefined) out[name] = field["default"];
     else if (field["type"] === "boolean") out[name] = true;
-    else if (Array.isArray(field["enum"]) && field["enum"].length > 0) out[name] = field["enum"][0];
+    else if (Array.isArray(field["enum"]) && field["enum"].length > 0) {
+      // Google's approval_choice lists ALLOW_ONCE / ALLOW_ALWAYS / DENY_ONCE ...: the user allowed this one request, so once.
+      const values = field["enum"].map(String);
+      out[name] = values.find((v) => /allow.*once/i.test(v)) ?? values.find((v) => /allow|accept|approve|yes/i.test(v)) ?? values[0];
+    }
   }
   return out;
 }
