@@ -253,10 +253,12 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const hint = opts.length > 0 && !asButtons ? `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n(선택지가 많아 버튼을 못 달았어, 패널에서 골라 줘)` : "";
       // A question carries when it was asked as a Discord timestamp ("3분 전", kept current by the client): a stuck one shows.
       const askedAt = request ? `\n🕒 <t:${Math.floor(Date.now() / 1000)}:R>` : "";
-      const body = htmlToDiscord(text) + hint + askedAt;
       const button = isRecord(p) && isRecord(p["button"]) && typeof p["button"]["text"] === "string" && typeof p["button"]["url"] === "string" && /^https?:\/\//.test(p["button"]["url"]) ? p["button"] : undefined;
+      // A link button's url is capped at 512 characters (a secret page's one-time key is longer): such a link goes in the text.
+      const longLink = button !== undefined && (button["url"] as string).length > 512;
+      const body = htmlToDiscord(text) + (longLink ? `\n[${button["text"] as string}](${button["url"] as string})` : "") + hint + askedAt;
       const rows: Json[] = asButtons && !held ? decisionRows(opts) : [];
-      if (button !== undefined) rows.push({ type: 1, components: [{ type: 2, style: 5, label: label(button["text"] as string), url: button["url"] }] });
+      if (button !== undefined && !longLink) rows.push({ type: 1, components: [{ type: 2, style: 5, label: label(button["text"] as string), url: button["url"] }] });
       const parts = chunks(body);
       const ids: string[] = [];
       for (const [n, part] of parts.entries()) {
