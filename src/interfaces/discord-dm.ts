@@ -24,17 +24,24 @@ const RQQ = {
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Discord takes Markdown; the agent writes Telegram HTML, so the few tags it uses are mapped and the rest stripped. */
+/**
+ * Discord takes Markdown; the agent writes Telegram HTML (or Discord Markdown directly), so HTML tags are mapped and the rest
+ * stripped. Only tag-shaped <...> go: Discord's own <t:unix:R> timestamps, <@id> mentions and <https://...> links stay.
+ */
 export function htmlToDiscord(html: string): string {
   return html
     .replace(/<a\s+href="([^"]*)"[^>]*>(.*?)<\/a>/gis, (_m, href: string, text: string) => (text === href ? href : `[${text}](${href})`))
+    .replace(/<pre>\s*<code\s+class="language-([\w+-]+)">(.*?)<\/code>\s*<\/pre>/gis, (_m, lang: string, body: string) => `\`\`\`${lang}\n${body}\n\`\`\``)
     .replace(/<\/?(b|strong)>/gi, "**")
     .replace(/<\/?(i|em)>/gi, "*")
+    .replace(/<\/?(u|ins)>/gi, "__")
+    .replace(/<\/?(s|strike|del)>/gi, "~~")
     .replace(/<\/?code>/gi, "`")
     .replace(/<\/?pre>/gi, "```")
     .replace(/<tg-spoiler>(.*?)<\/tg-spoiler>/gis, "||$1||")
-    .replace(/<blockquote>(.*?)<\/blockquote>/gis, (_m, body: string) => body.split("\n").map((l) => `> ${l}`).join("\n"))
-    .replace(/<[^>]+>/g, "")
+    .replace(/<span\s+class="tg-spoiler">(.*?)<\/span>/gis, "||$1||")
+    .replace(/<blockquote[^>]*>(.*?)<\/blockquote>/gis, (_m, body: string) => body.split("\n").map((l) => `> ${l}`).join("\n"))
+    .replace(/<\/?[a-zA-Z][\w-]*(\s[^>]*)?\/?>/g, "")
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&amp;/g, "&");
 }
 
