@@ -34,6 +34,9 @@ export function htmlToDiscord(html: string): string {
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&amp;/g, "&");
 }
 
+/** A button label: Discord caps it at 80 characters. */
+const label = (s: string): string => (s.length > 80 ? `${s.slice(0, 79)}…` : s);
+
 function chunks(text: string): string[] {
   const out: string[] = [];
   let rest = text;
@@ -121,10 +124,25 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       const text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
       const request = isRecord(p) && isRecord(p["request"]) && typeof p["request"]["id"] === "string" ? p["request"] : undefined;
       const opts = request && Array.isArray(request["options"]) ? request["options"].map(String) : [];
-      const body = htmlToDiscord(text) + (opts.length > 0 ? `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n(이 메시지에 답장으로 번호나 선택지를 보내 줘)` : request ? "\n(이 메시지에 답장으로 답해 줘)" : "");
+      // A decision's options become buttons (Discord allows 5 rows of 5); past that they stay a numbered list answered by reply.
+      const asButtons = opts.length > 0 && opts.length <= 25;
+      const hint = opts.length > 0
+        ? (asButtons ? "" : `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n(이 메시지에 답장으로 번호나 선택지를 보내 줘)`)
+        : request ? "\n(이 메시지에 답장으로 답해 줘)" : "";
+      const body = htmlToDiscord(text) + hint;
+      const button = isRecord(p) && isRecord(p["button"]) && typeof p["button"]["text"] === "string" && typeof p["button"]["url"] === "string" && /^https?:\/\//.test(p["button"]["url"]) ? p["button"] : undefined;
+      const rows: Json[] = [];
+      if (asButtons) {
+        for (let r = 0; r < opts.length; r += 5) {
+          rows.push({ type: 1, components: opts.slice(r, r + 5).map((o, k) => ({ type: 2, style: r + k === 0 ? 1 : 2, label: label(o), custom_id: `decision:${r + k}` })) });
+        }
+      }
+      if (button !== undefined) rows.push({ type: 1, components: [{ type: 2, style: 5, label: label(button["text"] as string), url: button["url"] }] });
+      const parts = chunks(body);
       const ids: string[] = [];
-      for (const part of chunks(body)) {
-        const sent = (await rest("POST", `/channels/${channel}/messages`, { content: part, allowed_mentions: { parse: [] } })) as Json;
+      for (const [n, part] of parts.entries()) {
+        const components = n === parts.length - 1 && rows.length > 0 ? { components: rows } : {};
+        const sent = (await rest("POST", `/channels/${channel}/messages`, { content: part, allowed_mentions: { parse: [] }, ...components })) as Json;
         if (typeof sent["id"] === "string") ids.push(sent["id"]);
       }
       const last = ids.at(-1);
@@ -164,14 +182,28 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
 
   /** A slash command (only /rqq): the owner's becomes a one-shot discord.message; anyone else's is refused, seen only by them. */
   const onInteraction = (submit: Submit, i: Json) => {
-    if (i["type"] !== 2 || typeof i["id"] !== "string" || typeof i["token"] !== "string") return;
+    if ((i["type"] !== 2 && i["type"] !== 3) || typeof i["id"] !== "string" || typeof i["token"] !== "string") return;
     const user = isRecord(i["user"]) ? i["user"] : isRecord(i["member"]) && isRecord(i["member"]["user"]) ? i["member"]["user"] : undefined;
     const data = isRecord(i["data"]) ? i["data"] : {};
-    const reply = (content: string, ephemeral: boolean) =>
-      rest("POST", `/interactions/${i["id"]}/${i["token"]}/callback`, { type: 4, data: { content, allowed_mentions: { parse: [] }, ...(ephemeral ? { flags: 64 } : {}) } })
+    const callback = (body: Json) =>
+      rest("POST", `/interactions/${i["id"]}/${i["token"]}/callback`, body)
         .catch((e: unknown) => options.log(`discord: interaction reply failed: ${e instanceof Error ? e.message : String(e)}`));
+    const reply = (content: string, ephemeral: boolean) => callback({ type: 4, data: { content, allowed_mentions: { parse: [] }, ...(ephemeral ? { flags: 64 } : {}) } });
     const channelId = typeof i["channel_id"] === "string" ? i["channel_id"] : isRecord(i["channel"]) && typeof i["channel"]["id"] === "string" ? i["channel"]["id"] : undefined;
     if (user?.["id"] !== ownerId || i["guild_id"] !== undefined || channelId === undefined) return void reply("이 봇은 주인만 쓸 수 있어.", true);
+    // A decision button: answers the request its message asked, then the message shows the pick and loses its buttons.
+    if (i["type"] === 3) {
+      const message = isRecord(i["message"]) ? i["message"] : {};
+      const messageId = typeof message["id"] === "string" ? message["id"] : "";
+      const request = asked.get(messageId);
+      const index = /^decision:(\d+)$/.exec(String(data["custom_id"] ?? ""))?.[1];
+      const choice = request !== undefined && index !== undefined ? request.options[Number(index)] : undefined;
+      if (request === undefined || choice === undefined) return void reply("이미 답했거나 지난 질문이야.", true);
+      asked.delete(messageId);
+      submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } });
+      const content = typeof message["content"] === "string" ? message["content"] : "";
+      return void callback({ type: 7, data: { content: `${content}\n→ **${choice}**`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
+    }
     if (data["name"] !== RQQ.name) return void reply("모르는 명령이야.", true);
     const option = Array.isArray(data["options"]) ? data["options"].filter(isRecord).find((o) => o["name"] === "prompt") : undefined;
     const text = typeof option?.["value"] === "string" ? option["value"] : "";
