@@ -9,7 +9,8 @@ export type RelayRequest =
   | { id: string; type: "secret"; envelope: unknown }
   | { id: string; type: "app"; initData: string }
   | { id: string; type: "widget"; initData: string; widget: string }
-  | { id: string; type: "remote"; query: string; body: unknown };
+  | { id: string; type: "remote"; query: string; body: unknown }
+  | { id: string; type: "xsearch"; query: string; body: unknown };
 export type RelayReply = { ok: boolean; message?: string };
 
 type Socket = Pick<WebSocket, "send" | "close" | "readyState"> & {
@@ -28,6 +29,8 @@ export type RelayClientOptions = {
   onWidget?: (initData: string, id: string) => RelayReply | Promise<RelayReply>;
   /** A cloud session's report (/remote/done, src/relay/remote.ts): its query (task id and key) and JSON body. */
   onRemote?: (query: string, body: unknown) => RelayReply | Promise<RelayReply>;
+  /** A Grok Bot routine's X search result (/x/done, src/relay/x-search.ts): its query (request id and token) and JSON body. */
+  onXSearch?: (query: string, body: unknown) => RelayReply | Promise<RelayReply>;
   /** The relay became reachable at url (each connection). */
   onReady?: (url: string) => void;
   log?: (message: string) => void;
@@ -111,6 +114,7 @@ export class RelayClient {
     if (request.type === "app") return this.#options.onApp && typeof request.initData === "string" ? this.#options.onApp(request.initData) : { ok: false, message: "앱을 열 수 없어." };
     if (request.type === "widget") return this.#options.onWidget && typeof request.initData === "string" && typeof request.widget === "string" ? this.#options.onWidget(request.initData, request.widget) : { ok: false, message: "위젯을 열 수 없어." };
     if (request.type === "remote") return this.#options.onRemote && typeof request.query === "string" ? this.#options.onRemote(request.query, request.body) : { ok: false, message: "remote tasks are off" };
+    if (request.type === "xsearch") return this.#options.onXSearch && typeof request.query === "string" ? this.#options.onXSearch(request.query, request.body) : { ok: false, message: "x search is off" };
     return { ok: false, message: "unknown request" };
   }
 

@@ -5,6 +5,7 @@
 // - /secret/submit   the encrypted envelope, relayed as is; only the host holds the private key.
 // - /w, /w/data      a generative UI widget (show_widget) as a Mini App; the host checks initData and hands the page over.
 // - /remote/done    a Claude Code cloud session's task report (POST JSON); the host checks its one-time key.
+// - /x/done         a Grok Bot routine's X search result (POST JSON); the host checks its one-time token.
 // The relay stores nothing and sees no plaintext secret.
 import { DurableObject } from "cloudflare:workers";
 
@@ -67,6 +68,20 @@ export class Relay extends DurableObject {
       }
       const reply = await this.ask({ type: "remote", query: url.search, body });
       return Response.json({ ok: reply.ok === true, message: reply.message ?? "" }, { status: reply.ok ? 200 : 400 });
+    }
+    if (url.pathname === "/x/done") {
+      // A Grok Bot routine's X search result (src/relay/x-search.ts); the host checks the one-time token in the query.
+      if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
+      const text = await request.text();
+      if (text.length > 4 * MAX_BODY) return Response.json({ ok: false, message: "too large" }, { status: 413 });
+      let body;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        return Response.json({ ok: false, message: "the body is not JSON" }, { status: 400 });
+      }
+      const reply = await this.ask({ type: "xsearch", query: url.search, body });
+      return Response.json({ ok: reply.ok === true, message: reply.message ?? "" }, { status: reply.ok ? 200 : 403 });
     }
     if (url.pathname === "/app/data") {
       // The Mini App's initData goes to the host, which checks its signature with the bot token and answers with the board.

@@ -71,6 +71,7 @@ import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
+import { XSearch } from "./relay/x-search.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
 import { NETWORK_CHOICES, RepoNetwork } from "./code/network.ts";
@@ -400,6 +401,8 @@ const activate = async () => {
   const ruleCritic = claudeRuleCritic({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "rule.critic", ...stats }) });
   const codeTasks = new CodeTasks({ dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
+  // X search through the user's Grok Bot (src/relay/x-search.ts): a routine webhook out, its result back through the relay's /x/done.
+  const xSearch = new XSearch({ store: keyringStore(), relayUrl: () => relay.url() });
   const secretIntake = new SecretIntake({ store: keyringStore(), relayUrl: () => relay.url(), onStored: (threadId, name) => toThread(threadId, "secret.stored", { name }) });
   // Generative UI widgets (show_widget): self-contained HTML pages the relay's /w opens as a Mini App for the allowed user.
   const widgets = new WidgetStore({ dir: `${dataDir}/widgets`, relayUrl: () => relay.url(), verify: (initData) => telegram?.verifyInitData(initData) });
@@ -410,6 +413,7 @@ const activate = async () => {
     },
     onSecret: (envelope) => secretIntake.receive(envelope),
     onRemote: (query, body) => remoteTasks.receive(query, body),
+    onXSearch: (query, body) => xSearch.receive(query, body),
     // The Telegram menu button opens the relay's /app (a Mini App): the status board, for the allowed user only.
     onApp: async (initData) => {
       if (telegram === undefined) return { ok: false, message: "텔레그램이 꺼져 있어." };
@@ -442,6 +446,10 @@ const activate = async () => {
       start: (threadId: string, title: string, instructions: string) => remoteTasks.start(threadId, title, instructions),
       send: (id: string, text: string) => remoteTasks.send(id, text),
       list: (threadId: string) => remoteTasks.list(threadId),
+    },
+    xSearch: {
+      setup: () => xSearch.setupPrompt(),
+      search: (query: string, options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }) => xSearch.search(query, options),
     },
   };
   const watchTools = {
