@@ -186,7 +186,9 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const channel = one?.[2] ?? address;
       // /rqq: the answer is the command's own response (its "생각 중…" becomes the answer, more parts follow it).
       const interaction = one?.[1] === undefined ? undefined : rqqs.get(one[1]);
-      if (interaction !== undefined && Date.now() - interaction.at < INTERACTION_TTL_MS) {
+      // A question (request_input/decision) or a link button goes to the DM channel below, where buttons and `asked` work.
+      const plain = !(isRecord(p) && (isRecord(p["request"]) || isRecord(p["button"])));
+      if (interaction !== undefined && plain && Date.now() - interaction.at < INTERACTION_TTL_MS) {
         if (event.type === "reaction") return { where: `discord /rqq ${one?.[1]}` };
         const text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
         for (const part of chunks(htmlToDiscord(text))) {
