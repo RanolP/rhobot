@@ -53,6 +53,8 @@ export type AgentTools = {
   /** Raises the text to the origin interface as a message and ends the composing state; replyTo (a user's messageId) makes it a reply on Telegram. */
   /** topic: open a DM topic with this title for the thread (Telegram), when it has none yet; the message and the rest of the thread go there. */
   sendMessage(text: string, replyTo?: number, button?: MessageButton, initiative?: string, pin?: boolean, topic?: string): Sent;
+  /** True when the origin renders Markdown (Discord), so send_message's Telegram-only Markdown lint does not apply. */
+  markdown?: boolean;
   /** Pins (or with unpin, unpins) a message of the conversation by its messageId on the origin (Telegram); other interfaces ignore it. */
   pin?(messageId: number | undefined, unpin?: boolean): Sent;
   /** Renames, closes or reopens this thread's DM topic on the origin (Telegram); other interfaces ignore it. */
@@ -1144,6 +1146,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               return send({ type: "widget", threadId, target: thread.origin, payload: { html, caption, text: caption, ...(replyTo === undefined ? {} : { replyTo }) } });
             },
             // With a button, payload.text carries the link too (for interfaces without buttons); Telegram sends payload.body with the button.
+            markdown: thread.origin.interface === "DiscordDM",
             sendMessage: (text, replyTo, button, initiative, pin, topic) => {
               composing = false;
               const withButton = button === undefined ? {} : { text: `${text}\n${button.url}`, body: text, button };

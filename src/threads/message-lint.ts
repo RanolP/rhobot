@@ -25,9 +25,11 @@ const scoped = (text: string, scope: Rule["scope"]): string => {
   return t;
 };
 
-export const lintMessage = (text: string): LintHit[] => {
+/** markdown: the destination renders Markdown (Discord), so the Markdown rules, which only guard Telegram's HTML, are skipped. */
+export const lintMessage = (text: string, markdown = false): LintHit[] => {
   const hits: LintHit[] = [];
   for (const rule of RULES) {
+    if (markdown && rule.id.startsWith("markdown-")) continue;
     const m = rule.pattern.exec(scoped(text, rule.scope));
     if (m) hits.push({ rule: rule.id, match: (m[1] ?? m[0]).trim(), message: rule.message });
   }
@@ -40,8 +42,8 @@ const blockedByThread = new Map<string, string>();
 
 /** Remembers the last blocked text per thread so an identical resend goes through. */
 export const createMessageLintGate = (threadId: string = "") => {
-  return (text: string): void => {
-    const hits = lintMessage(text);
+  return (text: string, markdown = false): void => {
+    const hits = lintMessage(text, markdown);
     if (hits.length === 0 || blockedByThread.get(threadId) === text) {
       blockedByThread.delete(threadId);
       return;
