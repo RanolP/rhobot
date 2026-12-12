@@ -42,6 +42,11 @@ export function supervisorCoreEnv(): SupervisorCoreEnv {
   return { core: process.env["RHOBOT_SUPERVISOR_CORE"] === "1", repo: process.env["RHOBOT_REPO"], coreSha: process.env["RHOBOT_CORE_SHA"] };
 }
 
+/** The environment a user-installed CLI (ego-browser) runs with: this process's own plus ~/.local/bin, where such installers put commands. */
+export function userCliEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, PATH: `${join(homedir(), ".local", "bin")}:${process.env["PATH"] ?? ""}` };
+}
+
 /** The environment a supervisor core is spawned with: this process's own plus the launcher's wiring. */
 export function supervisorCoreSpawnEnv(repo: string, sha: string | undefined): NodeJS.ProcessEnv {
   return { ...process.env, RHOBOT_SUPERVISOR_CORE: "1", RHOBOT_REPO: repo, ...(sha === undefined ? {} : { RHOBOT_CORE_SHA: sha }) };
