@@ -121,13 +121,17 @@ const makeRouter = async (instructions: string) =>
     ? new JevRouter({ baseUrl: settings.router.baseUrl, apiKey: await secrets.require(SECRET_NAMES.routerApiKey), model: settings.router.model, instructions })
     : new ClaudeRouter({ model: settings.router.model, instructions, oauthToken });
 /** The agent picker (agent.choose): router.agentModel over the Claude subscription, whatever the placement backend. */
-const makeAgentRouter = (instructions: string) => new ClaudeRouter({ model: settings.router.agentModel, instructions, oauthToken });
-const liveRouter = await makeRouter(await readFile(settings.prompts.routing, "utf8"));
+const makeAgentRouter = (instructions: string, warm = false) => new ClaudeRouter({ model: settings.router.agentModel, instructions, oauthToken, warm });
+// The live routers keep a started process parked: every user message waits on them, and the spawn was most of their time.
+const liveRouter =
+  settings.router.backend === "jev"
+    ? await makeRouter(await readFile(settings.prompts.routing, "utf8"))
+    : new ClaudeRouter({ model: settings.router.model, instructions: await readFile(settings.prompts.routing, "utf8"), oauthToken, warm: true });
 // Route record and replay (src/router/recording.ts): every choice and dispatch to <data>/routes/<day>.jsonl, for route_log / route_replay.
 const routeLog = new RouteLog(`${dataDir}/routes`);
 const router = new RecordingRouter(liveRouter, routeLog);
 // Reads the routing prompt per choice, so the picker follows prompt edits like the live router's replays do.
-const agentRouter = new RecordingRouter({ choose: async (request) => makeAgentRouter(await readFile(settings.prompts.routing, "utf8")).choose(request) }, routeLog);
+const agentRouter = new RecordingRouter({ choose: async (request) => makeAgentRouter(await readFile(settings.prompts.routing, "utf8"), true).choose(request) }, routeLog);
 const routing = {
   records: () => routeLog.read(),
   promptFile: settings.prompts.routing,
