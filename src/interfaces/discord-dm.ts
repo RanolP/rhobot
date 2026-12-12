@@ -77,7 +77,9 @@ export function discordMainRule(main: () => string | undefined, unclaimed: (even
 /** stateFile keeps the open questions across restarts: a deploy restarts rhobot while its own approval question waits. */
 export type DiscordDmOptions = { token: string; log: (message: string) => void; stateFile?: string };
 
-type Asked = { id: string; kind: string; options: string[] };
+type Asked = { id: string; kind: string; options: string[]; at?: number };
+/** How long a free-text question waits for the next plain message to be its answer. */
+const INPUT_TTL_MS = 30 * 60_000;
 
 function loadAsked(file: string | undefined): Map<string, Asked> {
   if (file === undefined || !existsSync(file)) return new Map();
@@ -152,9 +154,9 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       const text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
       const request = isRecord(p) && isRecord(p["request"]) && typeof p["request"]["id"] === "string" ? p["request"] : undefined;
       const opts = request && Array.isArray(request["options"]) ? request["options"].map(String) : [];
-      // A decision's options become buttons (Discord allows 5 rows of 5); past that they stay a numbered list answered by number.
+      // A decision's options become buttons (Discord allows 5 rows of 5); past that it is answered in the panel, not by text.
       const asButtons = opts.length > 0 && opts.length <= 25;
-      const hint = opts.length > 0 && !asButtons ? `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n(번호를 보내 줘)` : "";
+      const hint = opts.length > 0 && !asButtons ? `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n(선택지가 많아 버튼을 못 달았어, 패널에서 골라 줘)` : "";
       const body = htmlToDiscord(text) + hint;
       const button = isRecord(p) && isRecord(p["button"]) && typeof p["button"]["text"] === "string" && typeof p["button"]["url"] === "string" && /^https?:\/\//.test(p["button"]["url"]) ? p["button"] : undefined;
       const rows: Json[] = [];
@@ -173,7 +175,7 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       }
       const last = ids.at(-1);
       if (request && last !== undefined) {
-        asked.set(last, { id: request["id"] as string, kind: String(request["kind"] ?? "input"), options: opts });
+        asked.set(last, { id: request["id"] as string, kind: String(request["kind"] ?? "input"), options: opts, at: Date.now() });
         for (const old of [...asked.keys()].slice(0, Math.max(0, asked.size - 50))) asked.delete(old);
         saveAsked();
       }
@@ -195,23 +197,13 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
     if (m["guild_id"] !== undefined || author === undefined || author["bot"] === true || author["id"] !== ownerId) return;
     const channelId = String(m["channel_id"]);
     const text = typeof m["content"] === "string" ? m["content"] : "";
-    // No reply-to-answer: only the last question asked is answered by a plain message. An open free-text question takes the
-    // next message; a decision (normally answered by its buttons) takes a bare number or exact option text, else the
-    // message is ordinary chat. Older questions may have been answered elsewhere, so they are not guessed at.
+    // A decision (approvals among them) is answered only by pressing its button, never by text. A free-text question is
+    // answered by the next plain message, only while it is the last question asked and fresh: an older one may have been
+    // answered elsewhere (panel, Telegram), and a stale guess would swallow ordinary chat.
     const last = [...asked.entries()].at(-1);
-    if (last !== undefined) {
-      const [key, request] = last;
-      const t = text.trim();
-      const n = /^\d+$/.test(t) ? Number(t) : NaN;
-      const choice = n >= 1 && n <= request.options.length ? request.options[n - 1] : request.options.find((o) => o === t);
-      if (request.kind === "decision" && choice !== undefined) {
-        forget(key);
-        return submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } });
-      }
-      if (request.kind !== "decision" && t !== "") {
-        forget(key);
-        return submit(DISCORD, { type: "user.input", payload: { requestId: request.id, text } });
-      }
+    if (last !== undefined && last[1].kind !== "decision" && text.trim() !== "" && Date.now() - (last[1].at ?? 0) < INPUT_TTL_MS) {
+      forget(last[0]);
+      return submit(DISCORD, { type: "user.input", payload: { requestId: last[1].id, text } });
     }
     const attachments = Array.isArray(m["attachments"]) ? m["attachments"].filter(isRecord).map((a) => ({ url: a["url"], fileName: a["filename"], mimeType: a["content_type"] })) : [];
     submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, messageId: m["id"], text, ...(attachments.length > 0 ? { attachments } : {}) } });
