@@ -165,6 +165,10 @@ const telegram = settings.telegram.enabled
 // Discord DM: on when the discord-bot-token secret is stored (the panel's secret page); its owner is the only user.
 const discordToken = await keyringStore().get("discord-bot-token");
 const discord = discordToken ? createDiscordDm({ token: discordToken, stateFile: `${dataDir}/discord-dm.json`, log: (message) => console.error(message) }) : undefined;
+/** A request answered or closed without its buttons: every chat interface that showed it retires them (never throws). */
+const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
+/** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */
+const releaseRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.release(id, note), discord?.release(id, note)]);
 const jiraAuth = new JiraAuth({ store: keyringStore() });
 const jiraMcp = new JiraMcp({ auth: jiraAuth });
 const jira = new JiraReads(jiraMcp);
@@ -576,7 +580,7 @@ const activate = async () => {
       if (tier !== undefined) recordDeploy(dataDir, approvalRequest, { step: "tiered", tier: tier.tier, areas: [...new Set(tier.files.map(areaOf))], ...(tier.adaptive ? { adaptive: true as const } : {}) });
       // An auto-tier stack approves itself the way a user's press does; the request stays on record with its buttons retired.
       if (tier?.tier === "auto") {
-        void telegram?.retire(approvalRequest, "자동 승인됨(문서만 바뀜)");
+        void retireRequest(approvalRequest, "자동 승인됨(문서만 바뀜)");
         requests.close(approvalRequest);
         holdDeployApproval(threadId, approvalRequest);
         return { sha, committed, approvalRequest, autoApproved: true, ...(layers.length === 0 ? {} : { stackedOn: layers.map((layer) => layer.reason) }) };
@@ -598,7 +602,7 @@ const activate = async () => {
           if (reviewApproves(verdict)) {
             logRound("approved");
             reviewRounds.delete(threadId);
-            void telegram?.retire(approvalRequest, `✅ AI 리뷰 통과, 자동 승인됐어(확신 ${verdict.confidence}/10${round > 1 ? `, ${round}라운드` : ""}): ${verdict.summary}`);
+            void retireRequest(approvalRequest, `✅ AI 리뷰 통과, 자동 승인됐어(확신 ${verdict.confidence}/10${round > 1 ? `, ${round}라운드` : ""}): ${verdict.summary}`);
             requests.close(approvalRequest);
             holdDeployApproval(threadId, approvalRequest);
             return;
@@ -612,7 +616,7 @@ const activate = async () => {
             reviewRounds.delete(threadId);
             const dispute = round > 1 ? `rhobot과 ${round}라운드 핑퐁했는데 합의 못 했어. ` : "";
             requests.release(approvalRequest);
-            void telegram?.release(approvalRequest, nothingToAnswer
+            void releaseRequest(approvalRequest, nothingToAnswer
               ? `⚠️ AI 리뷰는 지적 없이 safe인데 확신이 ${verdict.confidence}/10이라 직접 승인해 줘: ${verdict.summary}`
               : `⚠️ ${dispute}AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}\n${verdict.findings.map((f) => `• ${f}`).join("\n")}`);
             toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: true, ...verdict });
@@ -626,7 +630,7 @@ const activate = async () => {
           reviewRounds.delete(threadId);
           if (waiting()) {
             requests.release(approvalRequest);
-            void telegram?.release(approvalRequest, "⚠️ AI 리뷰가 실패해서 직접 승인이 필요해");
+            void releaseRequest(approvalRequest, "⚠️ AI 리뷰가 실패해서 직접 승인이 필요해");
           }
         });
       }
@@ -669,7 +673,7 @@ const activate = async () => {
         worktrees.delete(threadId);
         void ready.catch(() => undefined).then(() => removeThreadWorktree(runCommand, root, dataDir, threadId)).catch((error: unknown) => console.error(`archive: worktree of ${threadId} not removed: ${error instanceof Error ? error.message : String(error)}`));
       }
-      for (const request of requests.all()) if (request.threadId === threadId && !deploys.has(request.id)) { requests.close(request.id); void telegram?.retire(request.id, "스레드가 닫혀 취소됨"); } },
+      for (const request of requests.all()) if (request.threadId === threadId && !deploys.has(request.id)) { requests.close(request.id); void retireRequest(request.id, "스레드가 닫혀 취소됨"); } },
   });
   live.orchestrator = orchestrator;
   // --probe (the supervisor's deploy gate): settings, prompts, secrets and the full wiring load, then exit before anything runs.
@@ -753,7 +757,7 @@ const activate = async () => {
   // a restack): its staged deploy is dropped, the request closed and its Telegram buttons retired.
   function closeDeployApproval(id: string, why: "superseded" | "discarded", note: string): void {
     if (resolvePendingDeploy(dataDir, id, false, why) === undefined) return;
-    void telegram?.retire(id, note);
+    void retireRequest(id, note);
     requests.close(id);
   }
   // Approved stack layers held per thread until DEPLOY_SETTLE_MS pass with no further approval there; then the highest one
@@ -895,12 +899,12 @@ const activate = async () => {
             if (!request || !input) return false;
             if (request.kind === "decision" && !request.options?.includes(String((input.payload as { choice?: unknown }).choice))) return false;
             submit("Panel", input);
-            void telegram?.retire(id, `패널에서 답함: ${String((input.payload as { choice?: unknown; text?: unknown }).choice ?? "")}`.trim());
+            void retireRequest(id, `패널에서 답함: ${String((input.payload as { choice?: unknown; text?: unknown }).choice ?? "")}`.trim());
             return true;
           },
           close: (id) => {
             const closed = requests.close(id);
-            void telegram?.retire(id, "패널에서 닫음");
+            void retireRequest(id, "패널에서 닫음");
             resolvePendingDeploy(dataDir, id, false, "closed");
             return closed;
           },
@@ -1021,7 +1025,7 @@ const activate = async () => {
               if (resolvePendingDeploy(dataDir, id, true) === undefined) return false;
               void coalesceQueue(runCommand, process.cwd(), dataDir, (message) => console.error(message));
             }
-            void telegram?.retire(id, `패널에서 답함: ${choice}`);
+            void retireRequest(id, `패널에서 답함: ${choice}`);
             return true;
           },
           mcpLogin,

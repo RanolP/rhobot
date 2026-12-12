@@ -38,6 +38,15 @@ export function htmlToDiscord(html: string): string {
 /** A button label: Discord caps it at 80 characters. */
 const label = (s: string): string => (s.length > 80 ? `${s.slice(0, 79)}…` : s);
 
+/** A decision's options as button rows (Discord allows 5 rows of 5), the first one primary. */
+function decisionRows(opts: string[]): Json[] {
+  const rows: Json[] = [];
+  for (let r = 0; r < opts.length; r += 5) {
+    rows.push({ type: 1, components: opts.slice(r, r + 5).map((o, k) => ({ type: 2, style: r + k === 0 ? 1 : 2, label: label(o), custom_id: `decision:${r + k}` })) });
+  }
+  return rows;
+}
+
 function chunks(text: string): string[] {
   const out: string[] = [];
   let rest = text;
@@ -77,7 +86,8 @@ export function discordMainRule(main: () => string | undefined, unclaimed: (even
 /** stateFile keeps the open questions across restarts: a deploy restarts rhobot while its own approval question waits. */
 export type DiscordDmOptions = { token: string; log: (message: string) => void; stateFile?: string };
 
-type Asked = { id: string; kind: string; options: string[]; at?: number };
+/** channel and content: where the question's last message is and what it says, so retire/release can edit it in place. held: buttons not shown yet. */
+type Asked = { id: string; kind: string; options: string[]; at?: number; channel?: string; content?: string; held?: boolean };
 /** How long a free-text question waits for the next plain message to be its answer. */
 const INPUT_TTL_MS = 30 * 60_000;
 
@@ -95,7 +105,13 @@ function loadAsked(file: string | undefined): Map<string, Asked> {
  * Discord DM chat with the application's owner over the Gateway (no library): only the owner's DMs become discord.message
  * events, and what a thread sends goes to the DM channel in its address. A decision is answered by its buttons.
  */
-export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void } {
+export function createDiscordDm(options: DiscordDmOptions): {
+  iface: Interface;
+  start(submit: Submit): Promise<void>;
+  stop(): void;
+  retire(requestId: string, note: string): Promise<void>;
+  release(requestId: string, note: string): Promise<void>;
+} {
   const headers = { Authorization: `Bot ${options.token}`, "Content-Type": "application/json" };
   const rest = async (method: string, path: string, body?: unknown): Promise<unknown> => {
     const res = await fetch(`${API}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -156,15 +172,14 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       const opts = request && Array.isArray(request["options"]) ? request["options"].map(String) : [];
       // A decision's options become buttons (Discord allows 5 rows of 5); past that it is answered in the panel, not by text.
       const asButtons = opts.length > 0 && opts.length <= 25;
+      // request.held: someone else answers first (the AI deploy review); the buttons come later with release().
+      const held = request?.["held"] === true;
       const hint = opts.length > 0 && !asButtons ? `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n(선택지가 많아 버튼을 못 달았어, 패널에서 골라 줘)` : "";
-      const body = htmlToDiscord(text) + hint;
+      // A question carries when it was asked as a Discord timestamp ("3분 전", kept current by the client): a stuck one shows.
+      const askedAt = request ? `\n🕒 <t:${Math.floor(Date.now() / 1000)}:R>` : "";
+      const body = htmlToDiscord(text) + hint + askedAt;
       const button = isRecord(p) && isRecord(p["button"]) && typeof p["button"]["text"] === "string" && typeof p["button"]["url"] === "string" && /^https?:\/\//.test(p["button"]["url"]) ? p["button"] : undefined;
-      const rows: Json[] = [];
-      if (asButtons) {
-        for (let r = 0; r < opts.length; r += 5) {
-          rows.push({ type: 1, components: opts.slice(r, r + 5).map((o, k) => ({ type: 2, style: r + k === 0 ? 1 : 2, label: label(o), custom_id: `decision:${r + k}` })) });
-        }
-      }
+      const rows: Json[] = asButtons && !held ? decisionRows(opts) : [];
       if (button !== undefined) rows.push({ type: 1, components: [{ type: 2, style: 5, label: label(button["text"] as string), url: button["url"] }] });
       const parts = chunks(body);
       const ids: string[] = [];
@@ -175,7 +190,7 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       }
       const last = ids.at(-1);
       if (request && last !== undefined) {
-        asked.set(last, { id: request["id"] as string, kind: String(request["kind"] ?? "input"), options: opts, at: Date.now() });
+        asked.set(last, { id: request["id"] as string, kind: String(request["kind"] ?? "input"), options: opts, at: Date.now(), channel, content: parts.at(-1) ?? "", ...(held && asButtons ? { held: true } : {}) });
         for (const old of [...asked.keys()].slice(0, Math.max(0, asked.size - 50))) asked.delete(old);
         saveAsked();
       }
@@ -273,8 +288,33 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
     });
   };
 
+  const findAsked = (requestId: string): [string, Asked] | undefined => [...asked.entries()].find(([, a]) => a.id === requestId);
+  const edit = (messageId: string, at: Asked, content: string, components: Json[]) =>
+    rest("PATCH", `/channels/${at.channel}/messages/${messageId}`, { content: content.slice(0, MAX_LEN), components, allowed_mentions: { parse: [] } });
+
   return {
     iface,
+    /** A request answered or closed elsewhere (AI review approved it, the panel, a superseded layer): the note joins the message and its buttons go. Never throws. */
+    async retire(requestId, note) {
+      const found = findAsked(requestId);
+      if (found === undefined) return;
+      const [messageId, at] = found;
+      forget(messageId);
+      if (at.channel === undefined || at.content === undefined) return;
+      await edit(messageId, at, `${at.content}\n⏭ ${note}`, []).catch((e: unknown) => options.log(`discord: retiring ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
+    },
+    /** A held decision now needs the user: the note joins the message and its buttons appear. Never throws. */
+    async release(requestId, note) {
+      const found = findAsked(requestId);
+      if (found === undefined) return;
+      const [messageId, at] = found;
+      if (at.channel === undefined || at.content === undefined || at.held !== true) return;
+      const content = `${at.content}\n${htmlToDiscord(note)}`.slice(0, MAX_LEN);
+      const { held: _held, ...kept } = at;
+      asked.set(messageId, { ...kept, content });
+      saveAsked();
+      await edit(messageId, at, content, decisionRows(at.options)).catch((e: unknown) => options.log(`discord: releasing ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
+    },
     async start(submit) {
       const app = (await rest("GET", "/oauth2/applications/@me")) as Json;
       const owner = isRecord(app["owner"]) ? app["owner"]["id"] : undefined;
