@@ -7,6 +7,15 @@ const API = "https://discord.com/api/v10";
 /** DIRECT_MESSAGES (1 << 12) | MESSAGE_CONTENT (1 << 15): the owner's DMs with their text. */
 const INTENTS = (1 << 12) | (1 << 15);
 const MAX_LEN = 2000;
+/** /rqq: a quick question answered in its own one-shot thread. contexts [1]: only in DMs with the bot; integration_types [0]: guild install. */
+const RQQ = {
+  name: "rqq",
+  description: "메인 대화와 따로, 한 번 답하고 끝나는 새 세션에 묻기",
+  type: 1,
+  options: [{ type: 3, name: "prompt", description: "물을 것", required: true }],
+  contexts: [1],
+  integration_types: [0],
+};
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -46,6 +55,11 @@ export function discordMainRule(main: () => string | undefined, unclaimed: (even
     name: "discord-main",
     evaluate(event) {
       if (event.source !== DISCORD || event.type !== "discord.message" || event.threadId !== undefined || !isRecord(event.payload)) return "pass";
+      // /rqq: a one-shot question in a fresh thread at the same DM channel, apart from the main conversation.
+      if (event.payload["oneShot"] === true) {
+        const channelId = event.payload["channelId"];
+        return typeof channelId === "string" ? { route: { newThread: { interface: DISCORD, address: channelId } } } : "pass";
+      }
       const thread = main();
       if (thread !== undefined) return { route: { thread } };
       const channelId = event.payload["channelId"];
@@ -148,6 +162,23 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
     submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, messageId: m["id"], text, ...(attachments.length > 0 ? { attachments } : {}) } });
   };
 
+  /** A slash command (only /rqq): the owner's becomes a one-shot discord.message; anyone else's is refused, seen only by them. */
+  const onInteraction = (submit: Submit, i: Json) => {
+    if (i["type"] !== 2 || typeof i["id"] !== "string" || typeof i["token"] !== "string") return;
+    const user = isRecord(i["user"]) ? i["user"] : isRecord(i["member"]) && isRecord(i["member"]["user"]) ? i["member"]["user"] : undefined;
+    const data = isRecord(i["data"]) ? i["data"] : {};
+    const reply = (content: string, ephemeral: boolean) =>
+      rest("POST", `/interactions/${i["id"]}/${i["token"]}/callback`, { type: 4, data: { content, allowed_mentions: { parse: [] }, ...(ephemeral ? { flags: 64 } : {}) } })
+        .catch((e: unknown) => options.log(`discord: interaction reply failed: ${e instanceof Error ? e.message : String(e)}`));
+    const channelId = typeof i["channel_id"] === "string" ? i["channel_id"] : isRecord(i["channel"]) && typeof i["channel"]["id"] === "string" ? i["channel"]["id"] : undefined;
+    if (user?.["id"] !== ownerId || i["guild_id"] !== undefined || channelId === undefined) return void reply("이 봇은 주인만 쓸 수 있어.", true);
+    if (data["name"] !== RQQ.name) return void reply("모르는 명령이야.", true);
+    const option = Array.isArray(data["options"]) ? data["options"].filter(isRecord).find((o) => o["name"] === "prompt") : undefined;
+    const text = typeof option?.["value"] === "string" ? option["value"] : "";
+    void reply(`> ${text.split("\n").join("\n> ")}`, false);
+    submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, text, oneShot: true } });
+  };
+
   const connect = (submit: Submit, url: string) => {
     const ws = new WebSocket(`${url}?v=10&encoding=json`);
     socket = ws;
@@ -162,6 +193,7 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       else if ((frame.op === 7 || frame.op === 9) && !stopped) ws.close();
       else if (frame.op === 0 && frame.t === "READY") options.log("discord: connected");
       else if (frame.op === 0 && frame.t === "MESSAGE_CREATE" && isRecord(frame.d)) onMessage(submit, frame.d);
+      else if (frame.op === 0 && frame.t === "INTERACTION_CREATE" && isRecord(frame.d)) onInteraction(submit, frame.d);
     });
     ws.addEventListener("close", (e) => {
       clearInterval(heartbeat);
@@ -183,6 +215,11 @@ export function createDiscordDm(options: DiscordDmOptions): { iface: Interface; 
       const owner = isRecord(app["owner"]) ? app["owner"]["id"] : undefined;
       if (typeof owner !== "string") throw new Error("discord: the application has no owner");
       ownerId = owner;
+      // The app's commands are only rhobot's, so a bulk overwrite keeps them exactly this list.
+      if (typeof app["id"] === "string") {
+        await rest("PUT", `/applications/${app["id"]}/commands`, [RQQ])
+          .catch((e: unknown) => options.log(`discord: registering commands failed: ${e instanceof Error ? e.message : String(e)}`));
+      }
       const gateway = (await rest("GET", "/gateway/bot")) as Json;
       connect(submit, String(gateway["url"]));
     },
