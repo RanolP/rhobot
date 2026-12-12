@@ -17,7 +17,7 @@ import { createUnspecified, markUnspecified, nullSink, readUnspecified, type Par
 import { FALLBACK_AGENT, ORCHESTRATOR, ThreadRegistry, type ThreadCause, type ThreadSession } from "./threads.ts";
 
 /** What the user typed in a chat: the router may not park these in Unspecified (see #route). */
-const CHAT_MESSAGES: ReadonlySet<string> = new Set(["telegram.message", "webchat.message"]);
+const CHAT_MESSAGES: ReadonlySet<string> = new Set(["telegram.message", "webchat.message", "discord.message"]);
 /** How long after a thread ends a user message can still be routed back into it (offered to the router, which judges). */
 const RECENTLY_ENDED_MS = 30 * 60_000;
 
@@ -94,7 +94,7 @@ export type OrchestratorOptions = {
 };
 
 /** User messages the main session answers while the thread's worker turn is busy. */
-const FRONT_EVENTS: readonly string[] = ["telegram.message", "webchat.message"];
+const FRONT_EVENTS: readonly string[] = ["telegram.message", "webchat.message", "discord.message"];
 /** Cap on how long a turn waits for the user's follow-up messages (debounced read; options.chatSettleMs is the quiet gap). */
 const CHAT_SETTLE_MAX_MS = 6_000;
 /** A front slower than this is skipped: the message goes to the worker as if there were no front. */

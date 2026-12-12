@@ -8,6 +8,7 @@ import { BACKEND, CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, cl
 import { toolCatalog } from "./threads/tools.ts";
 import { toolEntry } from "./panel/storybook.ts";
 import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
+import { createDiscordDm, discordMainRule } from "./interfaces/discord-dm.ts";
 import { checkTelegramToken, createTelegramDm, telegramMainRule, telegramNewThreadRule, type FeedbackOutcome } from "./interfaces/telegram-dm.ts";
 import { createTokenUsageObserver } from "./observers/token-usage.ts";
 import { createBudget } from "./observers/budget.ts";
@@ -161,6 +162,9 @@ const telegram = settings.telegram.enabled
       reviveThread: (threadId) => live.orchestrator?.reviveThread(threadId) ?? false,
     })
   : undefined;
+// Discord DM: on when the discord-bot-token secret is stored (the panel's secret page); its owner is the only user.
+const discordToken = await keyringStore().get("discord-bot-token");
+const discord = discordToken ? createDiscordDm({ token: discordToken, log: (message) => console.error(message) }) : undefined;
 const jiraAuth = new JiraAuth({ store: keyringStore() });
 const jiraMcp = new JiraMcp({ auth: jiraAuth });
 const jira = new JiraReads(jiraMcp);
@@ -459,6 +463,27 @@ const activate = async () => {
       console.error(`main thread:${error instanceof Error ? error.message : String(error)}`);
     }
   };
+  // The Discord main conversation (discordMainRule): apart from Telegram's, learned the same way and kept across restarts.
+  const discordThreadFile = `${dataDir}/discord-main-thread.json`;
+  let discordThreadId: string | undefined = (() => {
+    try {
+      const id = (JSON.parse(readFileSync(discordThreadFile, "utf8")) as { threadId?: unknown }).threadId;
+      return typeof id === "string" ? id : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  let discordPending: string | undefined;
+  const discordThread = (): string | undefined => (discordThreadId !== undefined && orchestrator.threads.has(discordThreadId) ? discordThreadId : undefined);
+  const setDiscordThread = (threadId: string): void => {
+    discordThreadId = threadId;
+    try {
+      writeFileSync(`${discordThreadFile}.tmp`, JSON.stringify({ threadId }));
+      renameSync(`${discordThreadFile}.tmp`, discordThreadFile);
+    } catch (error) {
+      console.error(`discord main thread: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
   // The thread handler's backend (every model's side), kept for what the panel reads of sessions.
   let agentBackend: ReturnType<typeof routedBackend> | undefined;
   statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), now: Date.now() });
@@ -507,9 +532,9 @@ const activate = async () => {
       return `이 스레드의 모델이 사용 한도에 걸려서 멈췄어. ${hhmm}쯤 리셋되면 이어서 할게.`;
     },
     interfaces: () => plugins.interfaces,
-    rules: () => [deployRoute(), driveRoute(driveOrigin, () => (idleThreadId !== undefined && orchestrator.threads.has(idleThreadId) ? idleThreadId : undefined)),telegramNewThreadRule(), telegramMainRule(mainThread, (event) => { mainPending = event.id; }), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
-    builtinInterfaces: [createConsole(), webChat.iface, ...(telegram ? [telegram.iface] : [])],
-    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, hub: hubServer.config, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, ...(telegram ? { telegram: telegram.stickers } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ onUsage: (report) => usageObserver.report(report), transcript,onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); return budget.line(sessionId ?? `new:${threadId}`, u !== undefined && u.sessionId === sessionId ? u.ratio : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, mainThread: () => mainThread(), idle: IDLE_COMPACTION, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, started: (threadId: string, task: { id: string; title: string; instructions: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => {
+    rules: () => [deployRoute(), driveRoute(driveOrigin, () => (idleThreadId !== undefined && orchestrator.threads.has(idleThreadId) ? idleThreadId : undefined)),telegramNewThreadRule(), telegramMainRule(mainThread, (event) => { mainPending = event.id; }), discordMainRule(discordThread, (event) => { discordPending = event.id; }), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
+    builtinInterfaces: [createConsole(), webChat.iface, ...(telegram ? [telegram.iface] : []), ...(discord ? [discord.iface] : [])],
+    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, hub: hubServer.config, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, ...(telegram ? { telegram: telegram.stickers } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ onUsage: (report) => usageObserver.report(report), transcript,onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); return budget.line(sessionId ?? `new:${threadId}`, u !== undefined && u.sessionId === sessionId ? u.ratio : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, mainThread: () => [mainThread(), discordThread()].filter((id): id is string => id !== undefined), idle: IDLE_COMPACTION, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, started: (threadId: string, task: { id: string; title: string; instructions: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => {
       const worktree = await self.ensure(threadId);
       const { sha, committed } = await selfCommit(runCommand, worktree, dataDir, message);
       // Stacking, like stacked PRs: this thread's approvals still waiting stay open as the lower layers; this one is a new layer
@@ -622,6 +647,10 @@ const activate = async () => {
       if (record.eventId === mainPending && record.destination.startsWith("thread:")) {
         mainPending = undefined;
         setMainThread(record.destination.slice("thread:".length));
+      }
+      if (record.eventId === discordPending && record.destination.startsWith("thread:")) {
+        discordPending = undefined;
+        setDiscordThread(record.destination.slice("thread:".length));
       }
       // The thread the latest drive.idle went to is the idle thread; the next drive.idle reuses it while it is open.
       if (record.type === DRIVE_IDLE && record.destination.startsWith("thread:")) {
@@ -757,7 +786,7 @@ const activate = async () => {
     const accepted = requests.accept(input);
     if (!accepted) return;
     // A user's chat message moves the work boundary (drive.boundary) past the end of this conversation.
-    if (accepted.type === "telegram.message" || accepted.type === "webchat.message") drive.userActive();
+    if (accepted.type === "telegram.message" || accepted.type === "webchat.message" || accepted.type === "discord.message") drive.userActive();
     // The user's answer to a self-deploy approval releases (or drops) the staged deploy; the agent still sees the answer.
     const answer = accepted.payload as { requestId?: unknown; choice?: unknown } | undefined;
     // The answer to a GitHub repo grant records it before the agent hears of it, so its retry already reads.
@@ -818,6 +847,7 @@ const activate = async () => {
     return orchestrator.submit(source, accepted);
   };
   telegram?.start(submit);
+  discord?.start(submit).catch((error: unknown) => console.error(`discord: ${error instanceof Error ? error.message : String(error)}`));
   scheduler.start();
   drive.start();
   relay.start();
@@ -1020,6 +1050,7 @@ const activate = async () => {
     stopBackups();
     lines.close();
     telegram?.stop();
+    discord?.stop();
     relay.stop();
     scheduler.stop();
     drive.stop();
@@ -1048,6 +1079,7 @@ const activate = async () => {
     stopBackups();
     lines.close();
     telegram?.stop();
+    discord?.stop();
     // The next process connects its own; the relay lets the newer connection replace this one anyway.
     relay.stop();
     scheduler.stop();
