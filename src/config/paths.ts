@@ -48,6 +48,14 @@ export function userCliEnv(): NodeJS.ProcessEnv {
 }
 
 /** The environment a supervisor core is spawned with: this process's own plus the launcher's wiring. */
+/** The rhobot child's env; discordViaSupervisor tells it the supervisor holds the Discord gateway (src/supervisor/discord-gateway.ts). */
+export function childSpawnEnv(discordViaSupervisor: boolean): NodeJS.ProcessEnv {
+  return discordViaSupervisor ? { ...process.env, RHOBOT_DISCORD_GATEWAY: "supervisor" } : process.env;
+}
+
+/** Whether this child was told the supervisor holds the Discord gateway. */
+export const discordViaSupervisor = (): boolean => process.env["RHOBOT_DISCORD_GATEWAY"] === "supervisor";
+
 export function supervisorCoreSpawnEnv(repo: string, sha: string | undefined): NodeJS.ProcessEnv {
   return { ...process.env, RHOBOT_SUPERVISOR_CORE: "1", RHOBOT_REPO: repo, ...(sha === undefined ? {} : { RHOBOT_CORE_SHA: sha }) };
 }

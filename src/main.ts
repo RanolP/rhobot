@@ -20,7 +20,7 @@ import { ClaudeRouter } from "./router/claude.ts";
 import { claudeFront } from "./front/front.ts";
 import { JevRouter } from "./router/jev.ts";
 import { evaluate as evaluateRouting, RecordingRouter, RouteLog, replay, type ChooseRecord } from "./router/recording.ts";
-import { backupEnv, defaultPaths } from "./config/paths.ts";
+import { backupEnv, defaultPaths, discordViaSupervisor } from "./config/paths.ts";
 import { addMcpServer, loadSettings, readAnnotate, readDrive, readMcpServers, readSources } from "./config/settings.ts";
 import { claudeAnnotatorRun, createAnnotator, prefetchAnnotatorRun, summarizeAnnotations } from "./annotator/annotator.ts";
 import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
@@ -176,7 +176,7 @@ const telegram = settings.telegram.enabled
   : undefined;
 // Discord DM: on when the discord-bot-token secret is stored (the panel's secret page); its owner is the only user.
 const discordToken = await keyringStore().get("discord-bot-token");
-const discord = discordToken ? createDiscordDm({ token: discordToken, stateFile: `${dataDir}/discord-dm.json`, log: (message) => console.error(message) }) : undefined;
+const discord = discordToken ? createDiscordDm({ token: discordToken, stateFile: `${dataDir}/discord-dm.json`, external: discordViaSupervisor(), log: (message) => console.error(message) }) : undefined;
 /** A request answered or closed without its buttons: every chat interface that showed it retires them (never throws). */
 const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
 /** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */
@@ -1149,8 +1149,10 @@ const activate = async () => {
 let drainNow: (() => Promise<void>) | undefined;
 let activating: Promise<void> | undefined;
 if (supervised) {
-  process.on("message", (message: { type?: string }) => {
-    if (message.type === "exit") exitRequested?.();
+  process.on("message", (message: { type?: string; t?: unknown; d?: unknown; ack?: unknown }) => {
+    // A Discord gateway dispatch from the supervisor, which holds the connection across deploys.
+    if (message.type === "discord" && typeof message.t === "string") discord?.dispatch(message.t, message.d, message.ack === 5 || message.ack === 6 ? message.ack : undefined);
+    else if (message.type === "exit") exitRequested?.();
     else if (message.type === "activate") activating ??= activate();
     else if (message.type === "drain") void (activating ?? Promise.resolve()).then(() => drainNow?.());
   });

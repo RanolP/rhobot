@@ -118,7 +118,8 @@ export function discordMainRule(main: () => string | undefined, unclaimed: (even
 }
 
 /** stateFile keeps the open questions across restarts: a deploy restarts rhobot while its own approval question waits. */
-export type DiscordDmOptions = { token: string; log: (message: string) => void; stateFile?: string };
+/** external: the supervisor holds the gateway (src/supervisor/discord-gateway.ts) and hands its dispatches to dispatch(). */
+export type DiscordDmOptions = { token: string; log: (message: string) => void; stateFile?: string; external?: boolean };
 
 /** channel and content: where the question's last message is and what it says, so retire/release can edit it in place. held: buttons not shown yet. */
 type Asked = { id: string; kind: string; options: string[]; at?: number; channel?: string; content?: string; held?: boolean };
@@ -147,6 +148,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
   stop(): void;
   retire(requestId: string, note: string): Promise<void>;
   release(requestId: string, note: string): Promise<void>;
+  dispatch(t: string, d: unknown, ack?: 5 | 6): void;
 } {
   const headers = { Authorization: `Bot ${options.token}`, "Content-Type": "application/json" };
   const rest = async (method: string, path: string, body?: unknown): Promise<unknown> => {
@@ -304,13 +306,23 @@ export function createDiscordDm(options: DiscordDmOptions): {
   };
 
   /** A slash command (only /rqq): the owner's becomes a one-shot discord.message; anyone else's is refused, seen only by them. */
-  const onInteraction = (submit: Submit, i: Json) => {
+  const onInteraction = (submit: Submit, i: Json, ack?: 5 | 6) => {
     if ((i["type"] !== 2 && i["type"] !== 3) || typeof i["id"] !== "string" || typeof i["token"] !== "string") return;
     const user = isRecord(i["user"]) ? i["user"] : isRecord(i["member"]) && isRecord(i["member"]["user"]) ? i["member"]["user"] : undefined;
     const data = isRecord(i["data"]) ? i["data"] : {};
+    const hookOf = `/webhooks/${String(i["application_id"])}/${i["token"]}`;
+    // Acknowledged already by the supervisor (deferred): the same answer goes through the interaction webhook instead.
+    // 5/6 (defer) need nothing more; 7 (update the message) and a reply after a deferred reply edit the original; a reply
+    // after a deferred update is a follow-up.
+    const send = (body: Json): Promise<unknown> => {
+      if (ack === undefined) return rest("POST", `/interactions/${i["id"]}/${i["token"]}/callback`, body);
+      const payload = isRecord(body["data"]) ? body["data"] : {};
+      if (body["type"] === 5 || body["type"] === 6) return Promise.resolve();
+      if (body["type"] === 7 || (body["type"] === 4 && ack === 5)) return rest("PATCH", `${hookOf}/messages/@original`, payload);
+      return rest("POST", hookOf, payload);
+    };
     const callback = (body: Json) =>
-      rest("POST", `/interactions/${i["id"]}/${i["token"]}/callback`, body)
-        .catch((e: unknown) => options.log(`discord: interaction reply failed: ${e instanceof Error ? e.message : String(e)}`));
+      send(body).catch((e: unknown) => options.log(`discord: interaction reply failed: ${e instanceof Error ? e.message : String(e)}`));
     const reply = (content: string, ephemeral: boolean) => callback({ type: 4, data: { content, allowed_mentions: { parse: [] }, ...(ephemeral ? { flags: 64 } : {}) } });
     const channelId = typeof i["channel_id"] === "string" ? i["channel_id"] : isRecord(i["channel"]) && typeof i["channel"]["id"] === "string" ? i["channel"]["id"] : undefined;
     if (user?.["id"] !== ownerId || channelId === undefined) return void reply("이 봇은 주인만 쓸 수 있어.", true);
@@ -385,7 +397,18 @@ export function createDiscordDm(options: DiscordDmOptions): {
     });
   };
 
-  const findAsked = (requestId: string): [string, Asked] | undefined => [...asked.entries()].find(([, a]) => a.id === requestId);
+  /** Set once start() knows the owner: dispatches before that wait in early. */
+  let started: Submit | undefined;
+  const early: [string, unknown, 5 | 6 | undefined][] = [];
+  /** One gateway dispatch, from this process's own gateway or the supervisor's (external). */
+  function dispatch(t: string, d: unknown, ack?: 5 | 6): void {
+    if (started === undefined) return void early.push([t, d, ack]);
+    if (!isRecord(d)) return;
+    if (t === "MESSAGE_CREATE") onMessage(started, d);
+    else if (t === "INTERACTION_CREATE") onInteraction(started, d, ack);
+  }
+
+  const findAsked =(requestId: string): [string, Asked] | undefined => [...asked.entries()].find(([, a]) => a.id === requestId);
   const edit = (messageId: string, at: Asked, content: string, components: Json[]) =>
     rest("PATCH", `/channels/${at.channel}/messages/${messageId}`, { content: content.slice(0, MAX_LEN), components, allowed_mentions: { parse: [] } });
 
@@ -441,9 +464,13 @@ export function createDiscordDm(options: DiscordDmOptions): {
           })
           .catch((e: unknown) => options.log(`discord: registering commands failed: ${e instanceof Error ? e.message : String(e)}`));
       }
+      started = submit;
+      for (const [t, d, ack] of early.splice(0)) dispatch(t, d, ack);
+      if (options.external) return void options.log("discord: gateway held by the supervisor");
       const gateway = (await rest("GET", "/gateway/bot")) as Json;
       connect(submit, String(gateway["url"]));
     },
+    dispatch,
     stop() {
       stopped = true;
       clearInterval(heartbeat);

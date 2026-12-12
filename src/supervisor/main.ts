@@ -2,11 +2,13 @@ import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultPaths, supervisorCoreEnv, supervisorCoreSpawnEnv } from "../config/paths.ts";
+import { childSpawnEnv, defaultPaths, supervisorCoreEnv, supervisorCoreSpawnEnv } from "../config/paths.ts";
 import { loadSettings } from "../config/settings.ts";
 import { prepareRelease, publishGood, releaseDir, releaseLog, runCommand } from "./releases.ts";
 import { readState, recordNotice, writeOutcome } from "./state.ts";
 import { startProxy } from "./proxy.ts";
+import { keyringStore } from "../config/secrets.ts";
+import { startDiscordGateway, type DiscordFrame } from "./discord-gateway.ts";
 import { Supervisor, type Child, type ChildMessage } from "./supervisor.ts";
 
 // launchd runs this from the repo; the code it runs lives in <dataDir>/releases/<sha>, so an edit to the repo never
@@ -45,18 +47,52 @@ const parseChildMessage = (value: unknown): ChildMessage | undefined => {
   return undefined;
 };
 
+/**
+ * The Discord gateway lives here, across deploys (src/supervisor/discord-gateway.ts): its dispatches go to the active child,
+ * and wait in this queue while none is (a handover, a crash restart). A child launched with RHOBOT_DISCORD_GATEWAY=supervisor
+ * opens no gateway of its own.
+ */
+const discordToken = await keyringStore().get("discord-bot-token").catch((error: unknown) => {
+  log(`supervisor: reading the Discord token failed: ${error instanceof Error ? error.message : String(error)}`);
+  return undefined;
+});
+const discordQueue: DiscordFrame[] = [];
+let discordTo: ((frame: DiscordFrame) => void) | undefined;
+const discordEmit = (frame: DiscordFrame) => {
+  if (discordTo !== undefined) return discordTo(frame);
+  discordQueue.push(frame);
+  if (discordQueue.length > 500) discordQueue.shift();
+};
+const discordGateway = discordToken ? startDiscordGateway({ token: discordToken, stateFile: join(dataDir, "supervisor-discord.json"), log, emit: discordEmit }) : undefined;
+
 const launch = (dir: string, logFile: string): Child => {
   mkdirSync(dirname(logFile), { recursive: true });
   const fd = openSync(logFile, "a");
-  const child = spawn(process.execPath, ["src/main.ts", "--supervised", "--standby"], { cwd: dir, stdio: ["ignore", fd, fd, "ipc"] });
+  const env = childSpawnEnv(discordGateway !== undefined);
+  const child = spawn(process.execPath, ["src/main.ts", "--supervised", "--standby"], { cwd: dir, stdio: ["ignore", fd, fd, "ipc"], env });
   closeSync(fd);
   const seen: ChildMessage[] = [];
   const listeners = new Set<() => void>();
+  const toChild = (frame: DiscordFrame) => {
+    if (child.connected) child.send(frame);
+    else {
+      discordTo = undefined;
+      discordEmit(frame);
+    }
+  };
   child.on("message", (message) => {
     const parsed = parseChildMessage(message);
     if (parsed === undefined) return;
+    // Active: this child takes the gateway's dispatches, the queued ones first. Drained: it takes no more.
+    if (parsed.type === "active") {
+      discordTo = toChild;
+      for (const frame of discordQueue.splice(0)) toChild(frame);
+    } else if (parsed.type === "drained" && discordTo === toChild) discordTo = undefined;
     seen.push(parsed);
     for (const listener of [...listeners]) listener();
+  });
+  child.once("exit", () => {
+    if (discordTo === toChild) discordTo = undefined;
   });
   const exited = new Promise<number | null>((resolve) => {
     child.once("exit", (code, signal) => resolve(code ?? (signal ? 128 : null)));
@@ -161,7 +197,7 @@ function publish(sha: string): void {
  * core itself runs count: rhobot-side code that merely lives in src/supervisor (self.ts, batch.ts, deploy-route.ts) or
  * src/config (secrets.ts) and package.json changes run in the child, which the deploy already switched.
  */
-const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/releases.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/config/paths.ts", "src/config/settings.ts"];
+const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/releases.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/supervisor/discord-gateway.ts", "src/config/secrets.ts", "src/config/paths.ts", "src/config/settings.ts"];
 let reload = false;
 async function supervisorChanged(sha: string): Promise<boolean> {
   if (!coreEnv.core || coreSha === undefined) return false;
@@ -196,6 +232,7 @@ async function shutdown(code = 0): Promise<void> {
   // A reload drains the child like a deploy's handover does, so running turns finish instead of being cut by SIGTERM; the
   // new core then starts it again from the good release (2026-12-07, "supervisor를 만든 의미가 없잖음").
   await supervisor.stop({ drain: code === RELOAD });
+  discordGateway?.stop();
   await proxy?.close();
   process.exit(code);
 }
