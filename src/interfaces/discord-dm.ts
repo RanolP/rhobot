@@ -101,6 +101,18 @@ type Asked = { id: string; kind: string; options: string[]; at?: number; channel
 /** How long a free-text question waits for the next plain message to be its answer. */
 const INPUT_TTL_MS = 30 * 60_000;
 
+type Closed = { messageId: string; channel: string; content: string };
+
+function loadClosed(file: string | undefined): Map<string, Closed> {
+  if (file === undefined || !existsSync(file)) return new Map();
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return new Map(isRecord(raw) ? Object.entries(raw).filter((e): e is [string, Closed] => isRecord(e[1]) && typeof e[1]["messageId"] === "string" && typeof e[1]["channel"] === "string" && typeof e[1]["content"] === "string") : []);
+  } catch {
+    return new Map();
+  }
+}
+
 function loadAsked(file: string | undefined): Map<string, Asked> {
   if (file === undefined || !existsSync(file)) return new Map();
   try {
@@ -120,6 +132,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
   start(submit: Submit): Promise<void>;
   stop(): void;
   retire(requestId: string, note: string): Promise<void>;
+  annotate(requestId: string, note: string): Promise<void>;
   release(requestId: string, note: string): Promise<void>;
 } {
   const headers = { Authorization: `Bot ${options.token}`, "Content-Type": "application/json" };
@@ -153,6 +166,21 @@ export function createDiscordDm(options: DiscordDmOptions): {
   const forget = (messageId: string) => {
     asked.delete(messageId);
     saveAsked();
+  };
+  /** Request id → its message once answered or retired (latest 50), so a later outcome (a deploy's result) still joins that message. */
+  const closedFile = options.stateFile === undefined ? undefined : `${options.stateFile.replace(/\.json$/, "")}-closed.json`;
+  const closed = loadClosed(closedFile);
+  const keepClosed = (requestId: string, at: Closed) => {
+    closed.delete(requestId);
+    closed.set(requestId, at);
+    for (const old of [...closed.keys()].slice(0, Math.max(0, closed.size - 50))) closed.delete(old);
+    if (closedFile === undefined) return;
+    try {
+      writeFileSync(`${closedFile}.tmp`, JSON.stringify(Object.fromEntries(closed)));
+      renameSync(`${closedFile}.tmp`, closedFile);
+    } catch (error) {
+      options.log(`discord: saving closed questions failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   };
   const typing = new Map<string, ReturnType<typeof setInterval>>();
 
@@ -263,7 +291,9 @@ export function createDiscordDm(options: DiscordDmOptions): {
       if (submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } }) === false) {
         return void callback({ type: 7, data: { content: `${content}\n→ (이미 닫힌 질문이라 반영 안 됐어)`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
       }
-      return void callback({ type: 7, data: { content: `${content}\n→ **${choice}**`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
+      const picked = `${content}\n→ **${choice}**`.slice(0, MAX_LEN);
+      if (request.channel !== undefined) keepClosed(request.id, { messageId, channel: request.channel, content: picked });
+      return void callback({ type: 7, data: { content: picked, components: [], allowed_mentions: { parse: [] } } });
     }
     if (data["name"] !== RQQ.name) return void reply("모르는 명령이야.", true);
     const option = Array.isArray(data["options"]) ? data["options"].filter(isRecord).find((o) => o["name"] === "prompt") : undefined;
@@ -314,7 +344,18 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const [messageId, at] = found;
       forget(messageId);
       if (at.channel === undefined || at.content === undefined) return;
-      await edit(messageId, at, `${at.content}\n⏭ ${note}`, []).catch((e: unknown) => options.log(`discord: retiring ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
+      const content = `${at.content}\n⏭ ${note}`.slice(0, MAX_LEN);
+      keepClosed(requestId, { messageId, channel: at.channel, content });
+      await edit(messageId, at, content, []).catch((e: unknown) => options.log(`discord: retiring ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
+    },
+    /** What became of a closed request (a deploy's result) joins its own message, so the message answers for itself. Never throws. */
+    async annotate(requestId, note) {
+      const at = closed.get(requestId);
+      if (at === undefined) return;
+      const content = `${at.content}\n${note}`.slice(0, MAX_LEN);
+      keepClosed(requestId, { ...at, content });
+      await rest("PATCH", `/channels/${at.channel}/messages/${at.messageId}`, { content, allowed_mentions: { parse: [] } })
+        .catch((e: unknown) => options.log(`discord: annotating ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
     },
     /** A held decision now needs the user: the note joins the message and its buttons appear. Never throws. */
     async release(requestId, note) {
