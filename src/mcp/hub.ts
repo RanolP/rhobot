@@ -9,6 +9,8 @@ import type { ElicitGate } from "./elicit.ts";
 
 /** A tools/call result kept whole: the SDK's typed schema would strip the stateless round-trip fields (resultType, inputRequests). */
 const LooseResult = z.looseObject({});
+/** The stateless MCP revision whose tools/call carries capabilities in _meta and returns input_required (multi round-trip). */
+const STATELESS_VERSION = "2026-07-28";
 import { McpOAuth, parseStaticClient } from "./oauth.ts";
 
 /** A value that is a plain string or a reference to a keychain secret ({"secret": "<name>"}, stored with scripts/set-secret.ts). */
@@ -189,7 +191,11 @@ export class McpHub {
    */
   async #callStateless(server: string, client: Client, tool: string, args: Record<string, unknown>): Promise<unknown> {
     const gate = this.#gate!;
-    const meta = { "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } } };
+    const meta = {
+      "io.modelcontextprotocol/protocolVersion": STATELESS_VERSION,
+      "io.modelcontextprotocol/clientInfo": { name: "rhobot", version: "1.0.0" },
+      "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } },
+    };
     let params: Record<string, unknown> = { name: tool, arguments: args, _meta: meta };
     const responses: Record<string, unknown> = {};
     for (let round = 0; round < 4; round++) {
@@ -311,7 +317,10 @@ export class McpHub {
       const refreshed = await oauth.refresh();
       return send(input, init, refreshed.access_token as string);
     };
-    return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers }, fetch: authed as typeof fetch });
+    // Google Workspace MCP servers speak stateless 2026-07-28 and answer approvals in that version's shape only when the header says so
+    // (https://developers.google.com/workspace/guides/mcp-elicitation, "Transport and stateless protocol requirements").
+    const google: Record<string, string> = new URL(config.url).hostname.endsWith(".googleapis.com") ? { "MCP-Protocol-Version": STATELESS_VERSION } : {};
+    return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers: { ...headers, ...google } }, fetch: authed as typeof fetch });
   }
 
   async #close(server: string): Promise<void> {
