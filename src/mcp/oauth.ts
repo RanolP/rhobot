@@ -234,6 +234,8 @@ export class McpOAuth<C extends McpCredentials = McpCredentials> {
           grant_types: ["authorization_code", "refresh_token"],
           response_types: ["code"],
           token_endpoint_auth_method: "none",
+          // Some servers (Fastmail) refuse a registration without the scopes it will ask for.
+          ...(endpoints.scopes ? { scope: endpoints.scopes } : {}),
         });
         const id = asRecord(json)["client_id"];
         if (![200, 201].includes(status) || typeof id !== "string") throw new McpOAuthError(`client registration failed: HTTP ${status}\n${text.slice(0, 400)}`);
