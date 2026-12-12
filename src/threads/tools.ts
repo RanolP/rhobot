@@ -550,7 +550,7 @@ const SKILL_WRITES: ReadonlySet<string> = new Set(["skill_write", "skill_patch"]
  * write (ask; the approval binds to the arguments and runs once), or, with no way to ask, proposes instead (a note, an agenda item).
  */
 export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => string[], ask?: (question: string, options: string[]) => string, exempt: ReadonlySet<string> = new Set()): NeutralTool[] {
-  return tools.map((t) => (SHARED_PROMPT_WRITES.has(t.name) && !exempt.has(t.name) ? { ...t, description: `${t.description} intent: one line in the user's language saying the direction of the change (what rhobot will do differently), not the text; a thread that read third-party text asks the user to confirm that line.`, shape: { ...t.shape, intent: z.string().optional() }, run: (raw: unknown) => {
+  return tools.map((t) => (SHARED_PROMPT_WRITES.has(t.name) && !exempt.has(t.name) ? { ...t, description: `${t.description} intent: one line in the user's language saying the direction of the change (what rhobot will do differently), not the text; a thread that read third-party text asks the user to confirm that line, so it must read on its own to someone who has not seen this thread: no internal labels, ids or shorthand ("검증용", "그 세 줄"). Bad: "검증용". Good: "리뷰 체크리스트 문구에서 출처 이름을 빼고 일반 규칙으로 줄인다".`, shape: { ...t.shape, intent: z.string().optional() }, run: (raw: unknown) => {
     const { intent, ...args } = (raw ?? {}) as Record<string, unknown>;
     const seen = tainted();
     if (seen.length === 0) return t.run(args);
