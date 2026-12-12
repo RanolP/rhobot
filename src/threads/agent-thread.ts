@@ -62,7 +62,7 @@ export type AgentTools = {
   /** Sends a file (a local path, or text content with a file name) to the origin; Telegram gets a document or (asPhoto) a photo, other interfaces a placeholder. */
   sendFile(file: { path?: string; content?: string; fileName?: string; caption?: string; asPhoto?: boolean; replyTo?: number }): Sent;
   /** Marks the user's message (its messageId, from the event payload) with an emoji reaction; counts as answering the user. */
-  react(messageId: number, emoji: string): Sent;
+  react(messageId: number | string, emoji: string): Sent;
   /** Sends a Telegram sticker (its fileId) to the origin; other interfaces show a text placeholder. Counts as answering the user. */
   sendSticker(fileId: string, emoji?: string, replyTo?: number): Sent;
   /** Sends a Telegram widget (Bot API 10.4: a sandboxed HTML block inside the message); caption is the fallback text. Other interfaces show the caption. */

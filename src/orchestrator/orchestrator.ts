@@ -1021,7 +1021,7 @@ export class Orchestrator {
       this.#transcribe(threadId, "out", out);
     };
     try {
-      if (answer !== undefined && answer.react !== "" && typeof messageId === "number") {
+      if (answer !== undefined && answer.react !== "" && (typeof messageId === "number" || typeof messageId === "string")) {
         say("front-react", { type: "reaction", threadId, target: origin, payload: { messageId, emoji: answer.react, front: true } });
       }
       if (answer !== undefined && answer.reply !== "") {

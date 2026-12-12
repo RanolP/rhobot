@@ -470,7 +470,7 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
       const sent = await tools.sendFile({ ...(a.path === undefined ? {} : { path: a.path }), ...(a.content === undefined ? {} : { content: a.content }), ...(a.file_name === undefined ? {} : { fileName: a.file_name }), ...(a.caption === undefined ? {} : { caption: a.caption }), ...(a.as_photo === undefined ? {} : { asPhoto: a.as_photo }), ...(a.reply_to === undefined ? {} : { replyTo: a.reply_to }) });
       return `File sent.${idsNote(sent)}`;
     }),
-    def("react", "React to the user's message with an emoji (Telegram: one reaction per message for a non-Premium bot). Use the messageId from the event payload. A reaction alone can answer the user without a text reply; it also acknowledges a request before work that takes several tool calls.", { message_id: z.number().int(), emoji: STR }, async ({ message_id, emoji }) => {
+    def("react", "React to the user's message with an emoji (Telegram: one reaction per message for a non-Premium bot). Use the messageId from the event payload as it is (a number on Telegram, a string on Discord). A reaction alone can answer the user without a text reply; it also acknowledges a request before work that takes several tool calls.", { message_id: z.union([z.number().int(), z.string()]), emoji: STR }, async ({ message_id, emoji }) => {
       await tools.react(message_id, emoji);
       return "Reaction sent.";
     }),
