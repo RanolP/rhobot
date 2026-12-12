@@ -3,39 +3,47 @@ import { dirname } from "node:path";
 import type { EventInput } from "../orchestrator/event.ts";
 import type { SourceStatus } from "./status.ts";
 
-/** server: the mcpServers entry (oauth: true) whose browser login also opens Fastmail's JMAP API; no separate token is issued. */
+/** server: the mcpServers entry (oauth: true) of Fastmail's MCP server; its search_email tool is the mailbox reader. */
 export type FastmailSource = { everyMin: number; server: string };
 export const FASTMAIL_SOURCE = "Fastmail";
 export const MAIL_EVENT = "mail.received";
-const SESSION_URL = "https://api.fastmail.com/jmap/session";
 const PAGE = 50;
 const KEEP_SEEN = 500;
-const USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"];
 
 type State = { lastSeen: string; seen: string[] };
-type Inbox = { token: string; apiUrl: string; accountId: string; mailboxId: string };
 type Address = { name?: string | null; email?: string };
-type Email = { id?: string; threadId?: string; from?: Address[] | null; subject?: string | null; preview?: string; receivedAt?: string; keywords?: Record<string, boolean> };
+type Email = { id?: string; threadId?: string; from?: Address[] | Address | string | null; subject?: string | null; preview?: string; receivedAt?: string; isRead?: boolean };
 
-function sender(from: Address[] | null | undefined): string {
-  const a = from?.[0];
+function sender(from: Email["from"]): string {
+  if (typeof from === "string") return from;
+  const a = Array.isArray(from) ? from[0] : from;
   if (!a) return "";
   return a.name ? `${a.name} <${a.email ?? ""}>` : (a.email ?? "");
 }
 
+/** The results array of a search_email MCP call result (structuredContent or JSON text content). */
+export function searchResults(result: unknown): Email[] {
+  const r = (typeof result === "object" && result !== null ? result : {}) as { isError?: boolean; structuredContent?: unknown; content?: { type?: string; text?: string }[] };
+  const text = r.content?.find((c) => c.type === "text")?.text;
+  if (r.isError) throw new Error(`search_email failed: ${(text ?? "").slice(0, 200)}`);
+  let body: unknown = r.structuredContent;
+  if (body === undefined && text !== undefined) body = JSON.parse(text);
+  const results = (body as { results?: unknown } | undefined)?.results;
+  if (!Array.isArray(results)) throw new Error("search_email returned no results array");
+  return results as Email[];
+}
+
 /**
- * Event source: every everyMin minutes asks Fastmail over JMAP for the inbox's newest mail and emits mail.received
- * { id, threadId, from, subject, preview, receivedAt } oldest first for each unread message received since the last poll.
- * The first poll only records the baseline; state is saved after emitting, so a crash repeats an event rather than losing it.
- * The access token is the OAuth login of the Fastmail MCP server (one login for tools and events); a missing login or failed
- * poll leaves the state as it was and shows in status.
+ * Event source: every everyMin minutes lists the inbox's newest unread mail through the Fastmail MCP server's search_email tool
+ * (the MCP login's token does not open JMAP directly) and emits mail.received { id, threadId, from, subject, preview, receivedAt }
+ * oldest first for each message not seen before. The first poll only records the baseline; state is saved after emitting, so a
+ * crash repeats an event rather than losing it. A missing login or failed poll leaves the state as it was and shows in status.
  */
 export class FastmailWatch {
   readonly #file: string;
   readonly #emit: (input: EventInput) => void;
   readonly #log: (message: string) => void;
-  readonly #accessToken: (server: string) => Promise<string>;
-  readonly #fetch: typeof fetch;
+  readonly #search: (server: string, args: Record<string, unknown>) => Promise<unknown>;
   readonly #now: () => Date;
   #state: State | undefined;
   #timer: ReturnType<typeof setInterval> | undefined;
@@ -43,15 +51,13 @@ export class FastmailWatch {
   #source: FastmailSource | undefined;
   #polling = false;
   #stopped = false;
-  #inbox: Inbox | undefined;
   #last: { at: string; error?: string } | undefined;
 
-  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; accessToken: (server: string) => Promise<string>; fetch?: typeof fetch; now?: () => Date }) {
+  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; search: (server: string, args: Record<string, unknown>) => Promise<unknown>; now?: () => Date }) {
     this.#file = options.stateFile;
     this.#emit = options.emit;
     this.#log = options.log;
-    this.#accessToken = options.accessToken;
-    this.#fetch = options.fetch ?? fetch;
+    this.#search = options.search;
     this.#now = options.now ?? (() => new Date());
     try {
       this.#state = JSON.parse(readFileSync(this.#file, "utf8")) as State;
@@ -67,7 +73,6 @@ export class FastmailWatch {
     this.#timer = undefined;
     this.#key = key;
     this.#source = source;
-    this.#inbox = undefined;
     if (!source) return;
     this.#timer = setInterval(() => void this.poll(source), source.everyMin * 60_000).unref();
     void this.poll(source);
@@ -83,58 +88,19 @@ export class FastmailWatch {
     return [{ source: FASTMAIL_SOURCE, target: "inbox", ...(this.#last ? { lastPollAt: this.#last.at } : {}), ...(this.#last?.error === undefined ? {} : { lastError: this.#last.error }) }];
   }
 
-  async #json(url: string, token: string, body?: unknown): Promise<Record<string, unknown>> {
-    const response = await this.#fetch(url, {
-      method: body === undefined ? "GET" : "POST",
-      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    const text = await response.text();
-    if (!response.ok) throw new Error(`HTTP ${response.status} from ${url}: ${text.slice(0, 200)}`);
-    return JSON.parse(text) as Record<string, unknown>;
-  }
-
-  async #call(token: string, apiUrl: string, methodCalls: unknown[]): Promise<unknown[][]> {
-    const res = await this.#json(apiUrl, token, { using: USING, methodCalls });
-    const responses = res["methodResponses"] as unknown[][] | undefined;
-    if (!Array.isArray(responses)) throw new Error("JMAP response has no methodResponses");
-    for (const r of responses) if (r[0] === "error") throw new Error(`JMAP error: ${JSON.stringify(r[1]).slice(0, 200)}`);
-    return responses;
-  }
-
-  async #resolveInbox(token: string): Promise<Inbox> {
-    if (this.#inbox?.token === token) return this.#inbox;
-    const session = await this.#json(SESSION_URL, token);
-    const apiUrl = session["apiUrl"];
-    const accountId = (session["primaryAccounts"] as Record<string, string> | undefined)?.["urn:ietf:params:jmap:mail"];
-    if (typeof apiUrl !== "string" || typeof accountId !== "string") throw new Error("JMAP session has no mail account (does the token have the mail scope?)");
-    const [query] = await this.#call(token, apiUrl, [["Mailbox/query", { accountId, filter: { role: "inbox" } }, "m"]]);
-    const mailboxId = ((query?.[1] as { ids?: string[] } | undefined)?.ids ?? [])[0];
-    if (!mailboxId) throw new Error("no inbox mailbox found");
-    this.#inbox = { token, apiUrl, accountId, mailboxId };
-    return this.#inbox;
-  }
-
   /** One poll; never throws, and overlapping polls are skipped. */
   async poll(source: FastmailSource): Promise<void> {
     if (this.#polling) return;
     this.#polling = true;
     try {
-      const token = await this.#accessToken(source.server);
-      const inbox = await this.#resolveInbox(token);
-      const after = this.#state?.lastSeen;
-      const responses = await this.#call(token, inbox.apiUrl, [
-        ["Email/query", { accountId: inbox.accountId, filter: { inMailbox: inbox.mailboxId, ...(after ? { after } : {}) }, sort: [{ property: "receivedAt", isAscending: false }], limit: PAGE }, "q"],
-        ["Email/get", { accountId: inbox.accountId, "#ids": { resultOf: "q", name: "Email/query", path: "/ids" }, properties: ["id", "threadId", "from", "subject", "preview", "receivedAt", "keywords"] }, "g"],
-      ]);
+      const list = searchResults(await this.#search(source.server, { query: "in:inbox is:unread", limit: PAGE }))
+        .filter((e): e is Email & { id: string; receivedAt: string } => typeof e.id === "string" && typeof e.receivedAt === "string");
       if (this.#stopped) return;
-      const list = ((responses[1]?.[1] as { list?: Email[] } | undefined)?.list ?? []).filter((e): e is Email & { id: string; receivedAt: string } => typeof e.id === "string" && typeof e.receivedAt === "string");
-      if (list.length >= PAGE) this.#log(`fastmail: ${list.length} messages in one page, the oldest may be missed`);
+      if (list.length >= PAGE) this.#log(`fastmail: ${list.length} unread messages in one page, older ones are not checked`);
       const seen = new Set(this.#state?.seen ?? []);
       const next: State = { lastSeen: this.#state?.lastSeen ?? this.#now().toISOString(), seen: [...seen] };
       if (this.#state) {
-        const fresh = list.filter((e) => !seen.has(e.id) && e.keywords?.["$seen"] !== true).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
+        const fresh = list.filter((e) => !seen.has(e.id) && e.isRead !== true && e.receivedAt > (this.#state?.lastSeen ?? "")).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
         for (const e of fresh) {
           this.#emit({ type: MAIL_EVENT, payload: { id: e.id, threadId: e.threadId ?? "", from: sender(e.from), subject: e.subject ?? "", preview: e.preview ?? "", receivedAt: e.receivedAt } });
         }
@@ -153,7 +119,6 @@ export class FastmailWatch {
       const message = error instanceof Error ? error.message : String(error);
       this.#log(`fastmail: ${message}`);
       this.#last = { at: new Date().toISOString(), error: message };
-      this.#inbox = undefined;
     } finally {
       this.#polling = false;
     }
