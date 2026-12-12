@@ -55,6 +55,7 @@ import { GRANT_CHOICES, GithubGrants } from "./github/grants.ts";
 import { SHARED_WRITE_CHOICES, sharedWriteApprovals } from "./memory/shared-write-approvals.ts";
 import { claudeRuleCritic } from "./memory/rule-critic.ts";
 import { McpHub } from "./mcp/hub.ts";
+import { CONFIRM_CHOICES, ElicitGate } from "./mcp/elicit.ts";
 import { AgentCatalog, PromptStore } from "./agents/agents.ts";
 import { JiraAuth } from "./jira/auth.ts";
 import { startPanel, titleOf } from "./panel/panel.ts";
@@ -182,7 +183,9 @@ const releaseRequest = (id: string, note: string): Promise<unknown> => Promise.a
 const jiraAuth = new JiraAuth({ store: keyringStore() });
 const jiraMcp = new JiraMcp({ auth: jiraAuth });
 const jira = new JiraReads(jiraMcp);
-const hub = new McpHub({ secret: (name) => keyringStore().get(name), store: keyringStore(), log: (message) => console.error(message) });
+// Servers' mid-call confirmations (Google Workspace): declined until the user allows that exact request (mcp_confirm).
+const elicitGate = new ElicitGate();
+const hub = new McpHub({ secret: (name) => keyringStore().get(name), store: keyringStore(), log: (message) => console.error(message), gate: elicitGate });
 await hub.configure(settings.mcpServers);
 hub.start();
 const hubServer = await serveHub(hub);
@@ -418,6 +421,7 @@ const activate = async () => {
       }
     },
     mcpAdd: (name: string, url: string, oauth: boolean) => addMcpServer(configDir, name, { url, oauth }),
+    mcpConfirm: elicitGate,
     secretRequest: (threadId: string, name: string) => secretIntake.request(threadId, name),
     widget: (title: string, html: string) => widgets.save(title, html),
     remote: {
@@ -825,6 +829,8 @@ const activate = async () => {
       githubGrants.resolve(answer.requestId, answer.choice === GRANT_CHOICES[0]);
       codeGrants.resolve(answer.requestId, answer.choice === GRANT_CHOICES[0]);
       codeNetwork.resolve(answer.requestId, answer.choice === NETWORK_CHOICES[0]);
+      // An MCP server's confirmation is allowed here, from the user's answer, never from the model.
+      elicitGate.resolve(answer.requestId, answer.choice === CONFIRM_CHOICES[0]);
       // A shared-prompt write (block, skill) from a thread that read third-party text runs only once the user approved that exact write.
       sharedWriteApprovals.resolve(answer.requestId, answer.choice === SHARED_WRITE_CHOICES[0]);
       // A PR approval pushes and opens it here, from the user's answer, never from the model; the outcome follows as code.shipped.

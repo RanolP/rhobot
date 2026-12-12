@@ -7,6 +7,7 @@ import type { JiraEdit } from "../jira/edit.ts";
 import { OPS } from "../jira/html-edit.ts";
 import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts";
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
+import { CONFIRM_CHOICES, type ElicitGate } from "../mcp/elicit.ts";
 import { MEMORY_BASES, type OkfMemory } from "../memory/okf.ts";
 import { evaluate as evaluateMemoryRanking } from "../memory/rank-eval.ts";
 import type { Transcript } from "../memory/transcript.ts";
@@ -107,6 +108,8 @@ export type ToolDeps = {
     mcpLogin(threadId: string, server: string): Promise<{ url: string; pasteUrl?: string; hostOnly?: string }>;
     /** Adds an http MCP server to settings.json mcpServers (hot-reloaded into the hub). */
     mcpAdd?(name: string, url: string, oauth: boolean): Promise<{ added: string; replaced: boolean }>;
+    /** Confirmations MCP servers asked for mid-call (src/mcp/elicit.ts): mcp_confirm asks the user about the pending one. */
+    mcpConfirm?: Pick<ElicitGate, "pendingFor" | "stage">;
     secretRequest(threadId: string, name: string): Promise<{ url: string; expiresAt: string }>;
     /** A generative UI widget (src/relay/widgets.ts): keeps the HTML page and returns the Mini App url that opens it. */
     widget?(title: string, html: string): { id: string; url: string };
@@ -232,7 +235,7 @@ const guarded = (t: NeutralTool, guard: IntentGuard, threadId: string, detailOf?
 /** Tools that act outside rhobot (the chat, Jira, a deploy, a login): a read-only turn (AgentTools.readOnly) keeps them listed but refuses them. */
 export const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
   "start_message", "send_message", "pin_message", "topic_manage", "progress", "send_file", "react", "send_sticker", "send_widget",
-  "request_input", "request_decision", "show_ui", "mcp_login", "mcp_server_add", "secret_request", "remote_task", "remote_send", "code_task", "code_send", "code_ship",
+  "request_input", "request_decision", "show_ui", "mcp_login", "mcp_server_add", "mcp_confirm", "secret_request", "remote_task", "remote_send", "code_task", "code_send", "code_ship",
   "jira_comment_add", "jira_move", "jira_edit_apply", "self_deploy", "inbox_resolve", "revng", "revng_file",
 ]);
 
@@ -268,6 +271,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
     ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs)] : []),
     ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
+    ...(deps.relay?.mcpConfirm ? [mcpConfirmTool(deps.relay.mcpConfirm, tools)] : []),
     ...(deps.telegram ? telegramTools(deps.telegram) : []),
     ...(deps.review ? [reviewTool(deps.review)] : []),
     ...(deps.watch ? watchTools(deps.watch) : []),
@@ -831,6 +835,22 @@ function driveTools(drive: NonNullable<ToolDeps["drive"]>, threadId: string): Ne
     ),
     def("drive_status", "The initiative state: open agenda (every thread), trust per category, muted categories, unsolicited count today against the daily cap, whether it is quiet hours, and the recent initiatives with outcomes.", {}, () => drive.status()),
   ];
+}
+
+/** An MCP server's mid-call confirmation goes to the user as a decision; their 허용 (recorded by the host) lets the retried call through once. */
+function mcpConfirmTool(gate: Pick<ElicitGate, "pendingFor" | "stage">, tools: AgentTools): NeutralTool {
+  return def(
+    "mcp_confirm",
+    "Ask the user to confirm the action an MCP server (e.g. drive) asked confirmation for in a call that came back declined. Opens a 허용/거절 decision with the server's own message; the answer arrives as a user.decision event. After 허용, call the same server tool again with the same arguments once; after 거절, do not retry it. Give why: one short Korean line saying what the action is for in the user's task.",
+    { server: STR, why: STR },
+    ({ server, why }) => {
+      const pending = gate.pendingFor(server);
+      if (pending === undefined) throw new Error(`${server} has no confirmation waiting: call its tool first`);
+      const id = tools.requestDecision(`${why}\n${server}가 확인을 요청해: ${pending.message}`, [...CONFIRM_CHOICES]).id;
+      gate.stage(id, pending);
+      return { id, message: pending.message };
+    },
+  );
 }
 
 /** Through the relay: things the user finishes in their own browser, on any device, with the result coming back as an event. */

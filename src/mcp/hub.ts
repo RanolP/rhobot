@@ -3,6 +3,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { SecretStore } from "../config/secrets.ts";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { ElicitGate } from "./elicit.ts";
 import { McpOAuth, parseStaticClient } from "./oauth.ts";
 
 /** A value that is a plain string or a reference to a keychain secret ({"secret": "<name>"}, stored with scripts/set-secret.ts). */
@@ -41,8 +43,13 @@ export class McpHub {
   readonly #fetch: typeof fetch | undefined;
   /** One OAuth client per server that logs in; dropped when the server's config changes. */
   readonly #oauth = new Map<string, McpOAuth>();
+  /** Answers servers' confirmation requests (src/mcp/elicit.ts); absent: the hub does not offer elicitation. */
+  readonly #gate: ElicitGate | undefined;
+  /** Servers whose current call had a confirmation declined, so its result tells the agent to ask the user. */
+  readonly #declined = new Set<string>();
 
-  constructor(options: { secret: (name: string) => Promise<string | undefined>; store?: SecretStore; fetch?: typeof fetch; now?: () => number; log?: (message: string) => void }) {
+  constructor(options: { secret: (name: string) => Promise<string | undefined>; store?: SecretStore; fetch?: typeof fetch; now?: () => number; log?: (message: string) => void; gate?: ElicitGate }) {
+    this.#gate = options.gate;
     this.#secret = options.secret;
     this.#store = options.store;
     this.#fetch = options.fetch;
@@ -150,12 +157,30 @@ export class McpHub {
     if (at <= 0 || !(server in this.#servers)) throw new Error(`unknown tool ${name}`);
     const live = await this.#connection(server);
     live.inflight++;
+    this.#declined.delete(server);
     try {
-      return await live.client.callTool({ name: name.slice(at + SEPARATOR.length), arguments: args ?? {} });
+      let result: unknown;
+      try {
+        result = await live.client.callTool({ name: name.slice(at + SEPARATOR.length), arguments: args ?? {} });
+      } catch (error) {
+        if (this.#declined.has(server)) throw new Error(`${error instanceof Error ? error.message : String(error)}\n${this.#confirmHint(server)}`);
+        throw error;
+      }
+      if (this.#declined.has(server)) {
+        const r = result as { content?: unknown[] };
+        return { ...r, isError: true, content: [...(Array.isArray(r.content) ? r.content : []), { type: "text", text: this.#confirmHint(server) }] };
+      }
+      return result;
     } finally {
+      this.#declined.delete(server);
       live.inflight--;
       live.lastUsed = this.#now();
     }
+  }
+
+  #confirmHint(server: string): string {
+    const pending = this.#gate?.pendingFor(server);
+    return `[rhobot] ${server} asked the user to confirm this action${pending?.message ? ` ("${pending.message}")` : ""} and it was declined because no one was asked yet. Call mcp_confirm with server "${server}" to ask the user; after they allow it, call the same tool again with the same arguments.`;
   }
 
   async #toolsOf(server: string): Promise<HubTool[]> {
@@ -196,7 +221,16 @@ export class McpHub {
   async #open(server: string): Promise<Live> {
     const config = this.#servers[server];
     if (!config) throw new Error(`no server ${server}`);
-    const client = new Client({ name: "rhobot-hub", version: "1.0.0" });
+    const gate = this.#gate;
+    const client = new Client({ name: "rhobot-hub", version: "1.0.0" }, gate ? { capabilities: { elicitation: { form: {} } } } : {});
+    if (gate) {
+      client.setRequestHandler(ElicitRequestSchema, async (request) => {
+        const params = request.params as { message?: string; requestedSchema?: Record<string, unknown> };
+        const result = gate.handle({ server, message: params.message ?? "", schema: params.requestedSchema ?? {} });
+        if (result.action !== "accept") this.#declined.add(server);
+        return result;
+      });
+    }
     const live: Live = { client, lastUsed: this.#now(), inflight: 0 };
     client.onclose = () => {
       if (this.#live.get(server) === live) this.#live.delete(server);
