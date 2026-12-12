@@ -349,6 +349,7 @@ const activate = async () => {
     : undefined;
   // The agent reads a GitHub repo only after the user allowed that repo once (asked on the first call).
   const githubGrants = new GithubGrants(`${dataDir}/github-grants.json`);
+  sharedWriteApprovals.persistTo(`${dataDir}/shared-write-approvals.json`);
   const githubReads = new GithubReads({ allowed: (repo) => githubGrants.allowed(repo) });
   // The Jira and GitHub backends the shared tools (src/threads/tools.ts) reach: the same objects for Claude and Codex agents.
   const jiraFlow = new JiraFlow({ mcp: jiraMcp, cacheFile: `${dataDir}/jira-workflow.json` });

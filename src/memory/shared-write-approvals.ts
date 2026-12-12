@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 /** The question's options; the first applies. */
 export const SHARED_WRITE_CHOICES = ["적용", "거부"] as const;
@@ -6,11 +8,32 @@ export const SHARED_WRITE_CHOICES = ["적용", "거부"] as const;
 /**
  * The user's approval for one exact shared-prompt write (a block or skill edit) from a thread that read third-party text.
  * The approval binds to the tool name and its exact arguments, so the thread cannot get one edit approved and run another.
- * Kept in memory only: a restart forgets pending and approved writes, and the next call asks again.
+ * Persisted (persistTo) so a restart between the question and the answer, such as a deploy, does not lose the request:
+ * a lost one made the user's "적용" bind to nothing and the next call ask the same thing again.
  */
 export class SharedWriteApprovals {
   readonly #pending = new Map<string, string>();
   readonly #approved = new Set<string>();
+  #file: string | undefined;
+
+  /** Load the saved state from file and save every change there (tmp+rename). */
+  persistTo(file: string): void {
+    this.#file = file;
+    try {
+      const saved = JSON.parse(readFileSync(file, "utf8")) as { pending?: [string, string][]; approved?: string[] };
+      for (const [id, key] of saved.pending ?? []) this.#pending.set(id, key);
+      for (const key of saved.approved ?? []) this.#approved.add(key);
+    } catch {
+      // No file yet (or unreadable): start empty.
+    }
+  }
+
+  #save(): void {
+    if (this.#file === undefined) return;
+    mkdirSync(dirname(this.#file), { recursive: true });
+    writeFileSync(`${this.#file}.tmp`, JSON.stringify({ pending: [...this.#pending], approved: [...this.#approved] }));
+    renameSync(`${this.#file}.tmp`, this.#file);
+  }
 
   static key(name: string, args: unknown): string {
     return createHash("sha256").update(`${name}\n${JSON.stringify(args)}`).digest("hex");
@@ -23,6 +46,7 @@ export class SharedWriteApprovals {
 
   stage(requestId: string, key: string): void {
     this.#pending.set(requestId, key);
+    this.#save();
   }
 
   /** The user's answer; returns whether requestId was a shared-write request. */
@@ -31,17 +55,21 @@ export class SharedWriteApprovals {
     if (key === undefined) return false;
     this.#pending.delete(requestId);
     if (allow) this.#approved.add(key);
+    this.#save();
     return true;
   }
 
   /** Put an approval back (the approved write failed and may be retried as is). */
   grant(key: string): void {
     this.#approved.add(key);
+    this.#save();
   }
 
   /** True once per approval: the approved write runs once. */
   consume(key: string): boolean {
-    return this.#approved.delete(key);
+    const had = this.#approved.delete(key);
+    if (had) this.#save();
+    return had;
   }
 }
 
