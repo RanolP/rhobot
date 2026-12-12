@@ -2,6 +2,8 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { Event } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
+import { SECRETS } from "../supervisor/tree-guard.ts";
+import { currentPrivateTerms } from "../guard/outbound.ts";
 
 export const DISCORD = "DiscordDM";
 const API = "https://discord.com/api/v10";
@@ -9,17 +11,29 @@ const API = "https://discord.com/api/v10";
 const INTENTS = (1 << 12) | (1 << 15);
 const MAX_LEN = 2000;
 /**
- * /rqq: a quick question answered in its own one-shot thread. contexts [1]: only in DMs with the bot. integration_types
- * [0, 1]: guild or user install; a guild install alone needs a server shared with the bot, user install works without one.
+ * /rqq: a quick question answered in its own one-shot thread, from anywhere the owner is. contexts [0, 1, 2]: servers, the
+ * DM with the bot, and other DMs and group DMs. integration_types [0, 1]: guild or user install; the user install is what
+ * makes it work in servers and DMs the bot is not in. Only the owner may use it (checked by user id on every interaction).
  */
 const RQQ = {
   name: "rqq",
   description: "메인 대화와 따로, 한 번 답하고 끝나는 새 세션에 묻기",
   type: 1,
   options: [{ type: 3, name: "prompt", description: "물을 것", required: true }],
-  contexts: [1],
+  contexts: [0, 1, 2],
   integration_types: [0, 1],
 };
+
+/**
+ * Outside the DM with the bot, a /rqq answer is read by everyone in that channel. What must never land there, even when the
+ * owner asks: credentials and the operator's work and private words (private/terms.md). Such an answer goes to the owner's
+ * DM instead and the public reply only says so. A code check, because a prompt rule alone is talked around.
+ */
+export function publicLeak(text: string, terms: readonly string[]): string | undefined {
+  for (const [pattern, what] of SECRETS) if (pattern.test(text)) return what;
+  const low = text.toLowerCase();
+  return terms.some((t) => low.includes(t.toLowerCase())) ? "private term" : undefined;
+}
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -168,7 +182,15 @@ export function createDiscordDm(options: DiscordDmOptions): {
   };
   const typing = new Map<string, ReturnType<typeof setInterval>>();
   /** Open /rqq interactions by id: where their answer goes (the interaction webhook) and whether it has a first part yet. */
-  const rqqs = new Map<string, { appId: string; token: string; at: number; answered: boolean }>();
+  const rqqs = new Map<string, { appId: string; token: string; at: number; answered: boolean; public: boolean }>();
+  /** The owner's DM channel with the bot: where a /rqq asked elsewhere falls back, and where a leaking answer goes instead. */
+  let ownerDm: string | undefined;
+  const dmChannel = async (): Promise<string | undefined> => {
+    if (ownerDm !== undefined || ownerId === undefined) return ownerDm;
+    const ch = (await rest("POST", "/users/@me/channels", { recipient_id: ownerId }).catch(() => undefined)) as Json | undefined;
+    if (ch !== undefined && typeof ch["id"] === "string") ownerDm = ch["id"];
+    return ownerDm;
+  };
 
   const sendTyping = (channel: string) => void rest("POST", `/channels/${channel}/typing`).catch(() => {});
 
@@ -191,8 +213,19 @@ export function createDiscordDm(options: DiscordDmOptions): {
       if (interaction !== undefined && plain && Date.now() - interaction.at < INTERACTION_TTL_MS) {
         if (event.type === "reaction") return { where: `discord /rqq ${one?.[1]}` };
         const text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
+        const hook = `/webhooks/${interaction.appId}/${interaction.token}`;
+        const leak = interaction.public ? publicLeak(text, currentPrivateTerms()) : undefined;
+        if (leak !== undefined) {
+          // Others can read this channel: the answer goes to the owner's DM, the public reply only points there.
+          for (const part of chunks(htmlToDiscord(text))) await rest("POST", `/channels/${channel}/messages`, { content: part, allowed_mentions: { parse: [] } });
+          const note = { content: "-# 답에 공개하면 안 되는 정보가 있어서 DM으로 보냈어.", allowed_mentions: { parse: [] } };
+          if (interaction.answered) await rest("POST", hook, note);
+          else await rest("PATCH", `${hook}/messages/@original`, note);
+          interaction.answered = true;
+          options.log(`discord: /rqq ${one?.[1]} answer held back from a public channel (${leak}), sent to DM`);
+          return { where: `discord DM ${channel} (held back from public /rqq: ${leak})` };
+        }
         for (const part of chunks(htmlToDiscord(text))) {
-          const hook = `/webhooks/${interaction.appId}/${interaction.token}`;
           if (interaction.answered) await rest("POST", hook, { content: part, allowed_mentions: { parse: [] } });
           else await rest("PATCH", `${hook}/messages/@original`, { content: part, allowed_mentions: { parse: [] } });
           interaction.answered = true;
@@ -280,7 +313,9 @@ export function createDiscordDm(options: DiscordDmOptions): {
         .catch((e: unknown) => options.log(`discord: interaction reply failed: ${e instanceof Error ? e.message : String(e)}`));
     const reply = (content: string, ephemeral: boolean) => callback({ type: 4, data: { content, allowed_mentions: { parse: [] }, ...(ephemeral ? { flags: 64 } : {}) } });
     const channelId = typeof i["channel_id"] === "string" ? i["channel_id"] : isRecord(i["channel"]) && typeof i["channel"]["id"] === "string" ? i["channel"]["id"] : undefined;
-    if (user?.["id"] !== ownerId || i["guild_id"] !== undefined || channelId === undefined) return void reply("이 봇은 주인만 쓸 수 있어.", true);
+    if (user?.["id"] !== ownerId || channelId === undefined) return void reply("이 봇은 주인만 쓸 수 있어.", true);
+    // Buttons live only on messages in the bot DM; a component from anywhere else is not ours to answer.
+    if (i["type"] === 3 && i["guild_id"] !== undefined) return void reply("지난 질문이야.", true);
     // A decision button: answers the request its message asked, then the message shows the pick and loses its buttons.
     if (i["type"] === 3) {
       const message = isRecord(i["message"]) ? i["message"] : {};
@@ -302,12 +337,23 @@ export function createDiscordDm(options: DiscordDmOptions): {
     const text = typeof option?.["value"] === "string" ? option["value"] : "";
     // Deferred: Discord shows "생각 중…" under the command (which already shows the question) until the answer replaces it.
     void callback({ type: 5 });
+    // context 1: the DM with the bot. Anywhere else (a server, another DM, a group DM) other people read the answer.
+    const isPublic = i["context"] !== 1;
     const appId = typeof i["application_id"] === "string" ? i["application_id"] : undefined;
+    const id = i["id"];
     if (appId !== undefined) {
-      rqqs.set(i["id"], { appId, token: i["token"], at: Date.now(), answered: false });
-      for (const [id, r] of rqqs) if (Date.now() - r.at > INTERACTION_TTL_MS) rqqs.delete(id);
+      rqqs.set(id, { appId, token: i["token"], at: Date.now(), answered: false, public: isPublic });
+      for (const [old, r] of rqqs) if (Date.now() - r.at > INTERACTION_TTL_MS) rqqs.delete(old);
     }
-    submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, text, oneShot: true, ...(appId !== undefined ? { rqq: i["id"] } : {}) } });
+    const go = (fallback: string) =>
+      submit(DISCORD, { type: "discord.message", payload: { channelId: fallback, userId: ownerId, text, oneShot: true, ...(isPublic ? { public: true } : {}), ...(appId !== undefined ? { rqq: id } : {}) } });
+    // The fallback channel (questions, buttons, past 15 minutes, a held-back answer) is always the owner's DM with the bot.
+    if (!isPublic) return void go(channelId);
+    void dmChannel().then((dm) => {
+      if (dm !== undefined) return void go(dm);
+      options.log(`discord: /rqq ${id} outside the bot DM, but the owner's DM channel could not be opened`);
+      void rest("PATCH", `/webhooks/${appId}/${i["token"]}/messages/@original`, { content: "DM 채널을 못 열어서 답할 수 없어." }).catch(() => {});
+    });
   };
 
   const connect = (submit: Submit, url: string) => {
