@@ -19,6 +19,8 @@ export type UnsubscribeInfo = {
   oneClickUrl?: string;
   /** Other targets from the header, for the user to open (https pages) or send to (mailto). */
   links: string[];
+  /** The List-Id header (RFC 2919) without angle brackets: the mailing list, steadier than the sender address. */
+  listId?: string;
   notFound?: true;
 };
 
@@ -72,7 +74,7 @@ function sender(from: unknown): string | undefined {
 /** The unsubscribe options of each email, by its Fastmail id. */
 export async function unsubscribeInfo(ids: string[], deps: Deps): Promise<UnsubscribeInfo[]> {
   const { call, accountId } = await jmap(deps);
-  const [response] = await call([["Email/get", { accountId, ids, properties: ["id", "subject", "from", "header:List-Unsubscribe:asURLs", "header:List-Unsubscribe-Post:asText"] }, "0"]]);
+  const [response] = await call([["Email/get", { accountId, ids, properties: ["id", "subject", "from", "header:List-Unsubscribe:asURLs", "header:List-Unsubscribe-Post:asText", "header:List-Id:asText"] }, "0"]]);
   const [name, result] = (response ?? []) as [string, { list?: Record<string, unknown>[]; notFound?: string[]; description?: string }];
   if (name === "error") throw new Error(`Fastmail Email/get error: ${JSON.stringify(result)}`);
   const out: UnsubscribeInfo[] = [];
@@ -83,7 +85,9 @@ export async function unsubscribeInfo(ids: string[], deps: Deps): Promise<Unsubs
     const oneClickUrl = oneClickHeader ? urls.map(safeOneClickUrl).find((u): u is string => u !== undefined) : undefined;
     const subject = typeof e["subject"] === "string" ? e["subject"] : undefined;
     const from = sender(e["from"]);
-    out.push({ id: String(e["id"]), ...(subject === undefined ? {} : { subject }), ...(from === undefined ? {} : { from }), oneClick: oneClickUrl !== undefined, ...(oneClickUrl === undefined ? {} : { oneClickUrl }), links: urls.filter((u) => u !== oneClickUrl) });
+    const rawListId = String(e["header:List-Id:asText"] ?? "").trim();
+    const listId = (/<([^>]+)>/.exec(rawListId)?.[1] ?? rawListId).trim() || undefined;
+    out.push({ id: String(e["id"]), ...(subject === undefined ? {} : { subject }), ...(from === undefined ? {} : { from }), oneClick: oneClickUrl !== undefined, ...(oneClickUrl === undefined ? {} : { oneClickUrl }), links: urls.filter((u) => u !== oneClickUrl), ...(listId === undefined ? {} : { listId }) });
   }
   for (const id of result.notFound ?? []) out.push({ id, oneClick: false, links: [], notFound: true });
   return out;

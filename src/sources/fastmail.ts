@@ -10,7 +10,9 @@ export const MAIL_EVENT = "mail.received";
 const PAGE = 50;
 const KEEP_SEEN = 500;
 
-type State = { lastSeen: string; seen: string[] };
+/** Header facts of one email read over JMAP (src/mail/unsubscribe.ts): its mailing list and whether one-click unsubscribe works. */
+export type MailHeaders = { id: string; listId?: string; oneClick: boolean };
+type State ={ lastSeen: string; seen: string[] };
 type Address = { name?: string | null; email?: string };
 type Email = { id?: string; threadId?: string; from?: Address[] | Address | string | null; subject?: string | null; preview?: string; receivedAt?: string; isRead?: boolean };
 
@@ -45,6 +47,7 @@ export class FastmailWatch {
   readonly #log: (message: string) => void;
   readonly #search: (server: string, args: Record<string, unknown>) => Promise<unknown>;
   readonly #now: () => Date;
+  readonly #headers: ((ids: string[]) => Promise<MailHeaders[]>) | undefined;
   #state: State | undefined;
   #timer: ReturnType<typeof setInterval> | undefined;
   #key = "";
@@ -53,7 +56,8 @@ export class FastmailWatch {
   #stopped = false;
   #last: { at: string; error?: string } | undefined;
 
-  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; search: (server: string, args: Record<string, unknown>) => Promise<unknown>; now?: () => Date }) {
+  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; search: (server: string, args: Record<string, unknown>) => Promise<unknown>; now?: () => Date; headers?: (ids: string[]) => Promise<MailHeaders[]> }) {
+    this.#headers = options.headers;
     this.#file = options.stateFile;
     this.#emit = options.emit;
     this.#log = options.log;
@@ -101,8 +105,19 @@ export class FastmailWatch {
       const next: State = { lastSeen: this.#state?.lastSeen ?? this.#now().toISOString(), seen: [...seen] };
       if (this.#state) {
         const fresh = list.filter((e) => !seen.has(e.id) && e.isRead !== true && e.receivedAt > (this.#state?.lastSeen ?? "")).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
+        const extra = new Map<string, MailHeaders>();
+        if (fresh.length > 0 && this.#headers) {
+          try {
+            for (const h of await this.#headers(fresh.map((e) => e.id))) extra.set(h.id, h);
+          } catch (error) {
+            // Headers only sharpen triage; without them (no API token, JMAP down) the event still goes out.
+            this.#log(`fastmail: headers skipped: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          if (this.#stopped) return;
+        }
         for (const e of fresh) {
-          this.#emit({ type: MAIL_EVENT, payload: { id: e.id, threadId: e.threadId ?? "", from: sender(e.from), subject: e.subject ?? "", preview: e.preview ?? "", receivedAt: e.receivedAt } });
+          const h = extra.get(e.id);
+          this.#emit({ type: MAIL_EVENT, payload: { id: e.id, threadId: e.threadId ?? "", from: sender(e.from), subject: e.subject ?? "", preview: e.preview ?? "", receivedAt: e.receivedAt, ...(h?.listId === undefined ? {} : { listId: h.listId }), ...(h === undefined ? {} : { oneClickUnsubscribe: h.oneClick }) } });
         }
       }
       for (const e of list) {

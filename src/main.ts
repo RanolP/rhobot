@@ -232,6 +232,12 @@ const activate = async () => {
     emit: (input) => orchestrator.submit(FASTMAIL_SOURCE, input),
     log: (message) => console.error(message),
     search: (server, args) => hub.callTool(`${server}__search_email`, args),
+    headers: async (ids) => {
+      const m = await import("./mail/unsubscribe.ts");
+      const token = async () => (await import("./config/secrets.ts")).keyringStore().get(m.FASTMAIL_TOKEN_SECRET);
+      if (!(await token())) return [];
+      return m.unsubscribeInfo(ids, { token });
+    },
   });
   // Edits of mcpServers apply to the next call without a restart; a broken edit is reported and the previous set stays.
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
