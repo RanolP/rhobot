@@ -324,8 +324,13 @@ export class McpHub {
     const google = new URL(config.url).hostname.endsWith(".googleapis.com");
     const versioned = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       if (!google || typeof init?.body !== "string" || !/"method"\s*:\s*"tools\/call"/.test(init.body)) return authed(input, init);
+      // 2026-07-28 Streamable HTTP mirrors body fields into headers and rejects a mismatch ("Header mismatch"):
+      // MCP-Protocol-Version = _meta protocolVersion, Mcp-Method = method, Mcp-Name = params.name (tool names are plain ASCII).
+      const body = JSON.parse(init.body) as { method?: string; params?: { name?: string } };
       const merged = new Headers(init.headers);
       merged.set("MCP-Protocol-Version", STATELESS_VERSION);
+      merged.set("Mcp-Method", body.method ?? "tools/call");
+      if (typeof body.params?.name === "string") merged.set("Mcp-Name", body.params.name);
       return authed(input, { ...init, headers: merged });
     };
     return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers }, fetch: versioned as typeof fetch });
