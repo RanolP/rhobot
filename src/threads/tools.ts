@@ -109,7 +109,7 @@ export type ToolDeps = {
     /** Adds an http MCP server to settings.json mcpServers (hot-reloaded into the hub). */
     mcpAdd?(name: string, url: string, oauth: boolean): Promise<{ added: string; replaced: boolean }>;
     /** Confirmations MCP servers asked for mid-call (src/mcp/elicit.ts): mcp_confirm asks the user about the pending one. */
-    mcpConfirm?: Pick<ElicitGate, "pendingFor" | "stage">;
+    mcpConfirm?: Pick<ElicitGate, "pendingFor" | "stage" | "choicesFor">;
     secretRequest(threadId: string, name: string): Promise<{ url: string; expiresAt: string }>;
     /** A generative UI widget (src/relay/widgets.ts): keeps the HTML page and returns the Mini App url that opens it. */
     widget?(title: string, html: string): { id: string; url: string };
@@ -849,7 +849,7 @@ function driveTools(drive: NonNullable<ToolDeps["drive"]>, threadId: string): Ne
 }
 
 /** An MCP server's mid-call confirmation goes to the user as a decision; their 허용 (recorded by the host) lets the retried call through once. */
-function mcpConfirmTool(gate: Pick<ElicitGate, "pendingFor" | "stage">, tools: AgentTools): NeutralTool {
+function mcpConfirmTool(gate: Pick<ElicitGate, "pendingFor" | "stage" | "choicesFor">, tools: AgentTools): NeutralTool {
   return def(
     "mcp_confirm",
     "Ask the user to confirm the action an MCP server (e.g. drive) asked confirmation for in a call that came back declined. Opens a 허용/거절 decision with the server's own message; the answer arrives as a user.decision event. After 허용, call the same server tool again with the same arguments once; after 거절, do not retry it. Give why: one short Korean line saying what the action is for in the user's task.",
@@ -857,7 +857,10 @@ function mcpConfirmTool(gate: Pick<ElicitGate, "pendingFor" | "stage">, tools: A
     ({ server, why }) => {
       const pending = gate.pendingFor(server);
       if (pending === undefined) throw new Error(`${server} has no confirmation waiting: call its tool first`);
-      const id = tools.requestDecision(`${why}\n${server}가 확인을 요청해: ${pending.message}`, [...CONFIRM_CHOICES]).id;
+      // The user must see at a glance what they are allowing: the purpose first in bold, the server's own (English) wording below as detail.
+      const choices = gate.choicesFor(pending);
+      const always = choices.length > 2 ? `\n'항상 허용'이면 같은 소유자·파일은 다시 묻지 않아.` : "";
+      const id = tools.requestDecision(`<b>${server} 허용 요청</b>: ${why}${always}\n<i>${pending.message.replace(/\*\*/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</i>`, choices).id;
       gate.stage(id, pending);
       return { id, message: pending.message };
     },

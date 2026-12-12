@@ -831,7 +831,7 @@ const activate = async () => {
       codeGrants.resolve(answer.requestId, answer.choice === GRANT_CHOICES[0]);
       codeNetwork.resolve(answer.requestId, answer.choice === NETWORK_CHOICES[0]);
       // An MCP server's confirmation is allowed here, from the user's answer, never from the model.
-      elicitGate.resolve(answer.requestId, answer.choice === CONFIRM_CHOICES[0]);
+      elicitGate.resolve(answer.requestId, String(answer.choice));
       // A shared-prompt write (block, skill) from a thread that read third-party text runs only once the user approved that exact write.
       sharedWriteApprovals.resolve(answer.requestId, answer.choice === SHARED_WRITE_CHOICES[0]);
       // A PR approval pushes and opens it here, from the user's answer, never from the model; the outcome follows as code.shipped.
