@@ -45,7 +45,7 @@ const CONVERSATION_IDS: [RegExp, string][] = [
   [/\b(?:event|eventId|thread)\s+#?[0-9a-f]{8}\b/i, "conversation event/thread id"],
   [/(?<=^|[\s(])[0-9a-f]{8}\s+["“]/,"conversation id with a quote"],
 ];
-const SECRETS: [RegExp, string][] = [
+export const SECRETS: [RegExp, string][] = [
   [/\b\d{8,10}:AA[A-Za-z0-9_-]{30,}/, "Telegram bot token"],
   [/\bsk-(?:ant-)?[A-Za-z0-9_-]{32,}/, "API key"],
   [/\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,})/, "GitHub token"],

@@ -17,6 +17,7 @@ import { GUARDED_TOOLS, intentRefusal, type IntentGuard } from "../guard/intent.
 import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
 import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
+import { OUTBOUND_GATED, outboundOffenders, outboundRefusal } from "../guard/outbound.ts";
 import { untrustedInputs } from "../supervisor/tier.ts";
 import { CRITIC_MAX_ROUNDS, type RuleCritic, type RuleEdit } from "../memory/rule-critic.ts";
 import { SHARED_WRITE_CHOICES, SharedWriteApprovals, sharedWriteApprovals, sharedWriteQuestion } from "../memory/shared-write-approvals.ts";
@@ -154,7 +155,7 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
   const base = baseCatalog(run);
   const record = run.deps.review?.calls;
   for (const name of [...base.map((t) => t.name), "code_run"]) catalogNames.add(name);
-  const all = [...base, codeRunTool(base)].map((t) => (record === undefined ? t : timed(t, record, run.threadId)));
+  const all = [...base, codeRunTool(base)].map((t) => (record === undefined ? t : timed(t, record, run.threadId))).map((t) => (OUTBOUND_GATED.has(t.name) ? credentialGated(t) : t));
   const reason = run.tools.readOnly;
   if (reason !== undefined) return all.map((t) => (OUTWARD_TOOLS.has(t.name) ? refuse(t, reason) : t));
   const guard = run.deps.intent, threadId = run.threadId;
@@ -200,6 +201,16 @@ const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"
       note(false, { error: (error instanceof Error ? error.message : String(error)).slice(0, 300) });
       throw error;
     }
+  },
+});
+
+/** Refuses a call whose arguments carry a credential (src/guard/outbound.ts); send_file's path is read only by the interface, so its content is not seen here. */
+const credentialGated = (t: NeutralTool): NeutralTool => ({
+  ...t,
+  run: (args) => {
+    const offenders = outboundOffenders(t.name, args);
+    if (offenders.length > 0) throw new Error(outboundRefusal(t.name, offenders));
+    return t.run(args);
   },
 });
 
