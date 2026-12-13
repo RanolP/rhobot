@@ -21,6 +21,7 @@ import { parseClaudeChoice } from "../src/router/claude.ts";
 import { createTokenUsageObserver } from "../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../src/observers/budget.ts";
 import { summarizeToolCalls } from "../src/observers/tool-calls.ts";
+import { parseAt } from "../src/scheduler/scheduler.ts";
 import { limitResumeAt, RESUME_LEAD, resumeChain } from "../src/observers/limit-resume.ts";
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
 import { continuationDelta, shrinkOld, trim as trimTranscript, type Message } from "../src/threads/gemini-app-backend.ts";
@@ -1009,6 +1010,9 @@ try {
     assert.equal(s.tools.find((t) => t.tool === "x")?.retriesAfterError, 1);
     assert.equal(s.tools.find((t) => t.tool === "y")?.retriesAfterError, undefined);
   }
+  // A bare date (agents often give agenda expires as a day) is 09:00 KST, not an error.
+  assert.equal(parseAt("2027-03-31"), Date.parse("2027-03-31T09:00+09:00"));
+  assert.throws(() => parseAt("next week"));
   assert.equal(bandOf(49.9), 0);
   assert.equal(bandOf(75), 75);
   const budPrompts: string[] = [];

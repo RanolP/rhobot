@@ -29,7 +29,9 @@ export function parseDuration(text: string): number {
   return total;
 }
 
-export function parseAt(text: string): number {
+export function parseAt(input: string): number {
+  // A bare date (agenda due/expires are often just a day) means 09:00 KST that day.
+  const text = /^\d{4}-\d{2}-\d{2}$/.test(input) ? `${input}T09:00` : input;
   const zoned = /(Z|[+-]\d{2}:?\d{2})$/.test(text);
   if (!zoned && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text)) throw new Error(`at: "${text}" is not an ISO datetime like 2026-12-01T09:00`);
   const ms = Date.parse(zoned ? text : `${text}+09:00`);
