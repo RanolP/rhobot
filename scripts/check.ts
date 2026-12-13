@@ -60,7 +60,7 @@ import { createTelegramDm, telegramStickers } from "../src/interfaces/telegram-d
 import { parseRuleVerdict } from "../src/memory/rule-critic.ts";
 import { critiqueSharedPromptWrites, gateMemoryWrites, guardSharedPromptWrites,ToolImage, toolCatalog, toolResult } from "../src/threads/tools.ts";
 import { sharedWriteApprovals } from "../src/memory/shared-write-approvals.ts";
-import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../src/threads/agent-thread.ts";
+import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REDELIVERY_NOTE, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../src/threads/agent-thread.ts";
 import { Transcript, eventText } from "../src/memory/transcript.ts";
 import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, modelNote, parseAgent } from "../src/agents/agents.ts";
 import { RelayClient } from "../src/relay/client.ts";
@@ -500,6 +500,23 @@ try {
   );
   assert.equal(runsForS, 0);
   assert.deepEqual(emittedForS, []);
+
+  // s2. Regression caught: a redelivered event cut mid-turn runs again with no word that its earlier attempt may have acted,
+  // so the agent repeats side effects (a second message, a duplicate comment); a first delivery must not carry the note.
+  const redeliveryPrompts: string[] = [];
+  const redelivering = createAgentThread({
+    async run({ prompt }) { redeliveryPrompts.push(prompt); return { sessionId: "s10", text: "ok", usage: {} }; },
+    async finishedTurn() { return false; },
+  });
+  for (const attempt of [2, 1]) {
+    await redelivering.receive(
+      { id: `ev-r${attempt}`, type: "thread-follow", source: "check", payload: "x", threadId: "t1", createdAt: "" },
+      { attempt, emit() {}, composing() {}, endThread() {}, thread: { origin: { interface: "Orchestrator" }, session: () => ({ backend: BACKEND, sessionId: "s10" }), recordSession() {}, recordUi() {} } },
+    );
+  }
+  assert.equal(redeliveryPrompts.length, 2);
+  assert.ok(redeliveryPrompts[0]!.includes(REDELIVERY_NOTE));
+  assert.ok(!redeliveryPrompts[1]!.includes(REDELIVERY_NOTE));
 
   // t. Regression caught: an incoming event is offered an interface (or a message a new thread), so the router can bypass the origin rule.
   for (const request of agentRouter.requests) {

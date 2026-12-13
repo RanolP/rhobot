@@ -751,6 +751,9 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
   };
 }
 
+/** Rides on an event redelivered after its earlier attempt was cut mid-turn. */
+export const REDELIVERY_NOTE = "[재전달] 이 이벤트를 처리하던 이전 시도가 rhobot 재시작으로 도중에 끊겼다. 그 시도에서 도구가 이미 효과를 냈을 수 있다(보낸 메시지, 단 반응, 쓴 댓글·파일, 건 예약). 되풀이하기 전에 recall(이 스레드의 최근 out)과 해당 도구의 읽기로 이미 된 것을 확인하고, 남은 것만 한다. 읽기 전용 일은 다시 해도 된다.";
+
 /** How long a suspend waits for running tool calls before it stops the run regardless. */
 const SUSPEND_GRACE_MS = 30_000;
 
@@ -1155,6 +1158,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       // The idle judge decides from what it remembers, and a self_deploy approved minutes ago is easy to forget: hand it the
       // facts of what still points at this thread, so the judgement stays the agent's but is not made blind.
       if (idleWake) prompt = `${prompt}\n${idleHoldsLine(threadId, options.scheduler, options.requests)}`;
+      // A redelivery that got past finishedTurn was cut mid-turn (crash or kill): tools may already have acted (a message sent,
+      // a comment posted) before their results were recorded. Say so, so the agent reconciles instead of repeating effects.
+      if (!idleWake && ctx.attempt > 1) prompt = `${prompt}\n\n${REDELIVERY_NOTE}`;
       // The annotator's guess at the hidden context rides under the message (inject mode); in shadow mode it is only logged.
       // It never fails the turn: a failure or a late answer leaves the message as it came.
       if (!idleWake && options.annotator) {
