@@ -10,6 +10,7 @@ import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts"
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
 import { CONFIRM_CHOICES, type ElicitGate } from "../mcp/elicit.ts";
 import { MEMORY_BASES, SKILL_MAX, type OkfMemory } from "../memory/okf.ts";
+import { MemoryRepos } from "../memory/repos.ts";
 import { evaluate as evaluateMemoryRanking } from "../memory/rank-eval.ts";
 import type { Transcript } from "../memory/transcript.ts";
 import { fetchImage, listFigures, readPaper, renderPdfPage } from "../papers/papers.ts";
@@ -277,6 +278,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
   return [
     ...coreTools(tools, deps.memory, threadId),
     ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic) : []),
+    ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root))] : []),
     ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs)] : []),
     ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
@@ -675,6 +677,24 @@ export function critiqueSharedPromptWrites(tools: NeutralTool[], critic: RuleCri
     const out = await t.run(raw);
     return verdict.accept ? out : { result: out, critic: `went through after ${CRITIC_MAX_ROUNDS} rounds without agreement: ${verdict.findings.join(" / ")}` };
   } } : t));
+}
+
+/** One memory folder kept as its own private GitHub repository (src/memory/repos.ts). */
+function memoryRepoTool(repos: MemoryRepos): NeutralTool {
+  return def(
+    "memory_repo",
+    "Keep one top-level folder of the shared memory as its own GitHub repository, so that part (e.g. a taste library) lives and is shared on its own while search and memory_write still see it. action link: create repo (owner/name) as private when it does not exist and clone it into the memory folder prefix (must be absent or empty; move notes in after with memory_write). action status: uncommitted changes and unpushed commits. action push: commit every change under prefix with message and push. Push publishes to GitHub: call it only after the user approved that push (request_decision listing what changes), or under a standing approval the user gave for that repository.",
+    { action: z.enum(["link", "status", "push"]), prefix: STR, repo: STR.optional(), message: STR.optional() },
+    ({ action, prefix, repo, message }) => {
+      if (action === "link") {
+        if (repo === undefined) throw new Error("link needs repo (owner/name)");
+        return repos.link(prefix, repo);
+      }
+      if (action === "status") return repos.status(prefix);
+      if (message === undefined) throw new Error("push needs message");
+      return repos.push(prefix, message);
+    },
+  );
 }
 
 function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string, critic?: RuleCritic): NeutralTool[] {

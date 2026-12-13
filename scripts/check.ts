@@ -10,7 +10,7 @@ import type { Interface } from "../src/interfaces/interface.ts";
 import type { ThreadHandler } from "../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../src/router/scripted.ts";
 import { isoWeek } from "../src/durable/journal.ts";
-import { existsSync, lstatSync, readdirSync as listDir } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { readdir } from "node:fs/promises";
 import { resolvePaths } from "../src/config/paths.ts";
@@ -4648,6 +4648,27 @@ try {
     // Tools: the drive tools are offered with a drive and a thread, and a gate call reaches it.
     const names = toolCatalog({ tools: {} as AgentTools, deps: { drive: make() }, threadId: "t9" }).map((t) => t.name);
     for (const n of ["agenda_add", "agenda_assess", "agenda_list", "agenda_close", "initiative_gate", "initiative_log", "initiative_feedback", "drive_status"]) assert.ok(names.includes(n), n);
+  }
+
+  // mr. A memory folder linked to its own repository: search still finds its concepts but never walks into .git, and
+  // memory_repo refuses a prefix that is not one plain folder or that already holds notes (a clone would clobber them).
+  {
+    const { OkfMemory } = await import("../src/memory/okf.ts");
+    const { MemoryRepos } = await import("../src/memory/repos.ts");
+    const mem = new OkfMemory(join(tmp, "mr-memory"));
+    mem.write("taste/device/mouse.md", { type: "device", title: "마우스" }, "휠 step");
+    mkdirSync(join(tmp, "mr-memory", "taste", ".git"), { recursive: true });
+    writeFileSync(join(tmp, "mr-memory", "taste", ".git", "trap.md"), "---\ntype: note\n---\n휠 step");
+    assert.deepEqual(mem.search("휠").map((h) => h.path), ["taste/device/mouse.md"]);
+    const calls: string[][] = [];
+    const repos = new MemoryRepos(mem.root, { gh: async (a) => (calls.push(a), { code: 0, stdout: "", stderr: "" }), git: async () => ({ code: 0, stdout: "", stderr: "" }) });
+    await assert.rejects(repos.link("../out", "me/x"), /one lowercase folder/);
+    await assert.rejects(repos.link("a/b", "me/x"), /one lowercase folder/);
+    mkdirSync(join(tmp, "mr-memory", "full"), { recursive: true });
+    writeFileSync(join(tmp, "mr-memory", "full", "n.md"), "x");
+    await assert.rejects(repos.link("full", "me/x"), /already has files/);
+    assert.equal(calls.length, 0);
+    await assert.rejects(repos.push("nolink", "m"), /not linked/);
   }
 
   // mb. Regression caught: the default memory blocks are missing, an edit goes over the char limit or hits an ambiguous/absent

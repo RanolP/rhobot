@@ -28,6 +28,11 @@ export class OkfMemory {
     mkdirSync(this.#root, { recursive: true });
   }
 
+  /** The bundle's directory (absolute). */
+  get root(): string {
+    return this.#root;
+  }
+
   #file(path: string): string {
     const full = resolve(this.#root, path);
     if (!full.startsWith(this.#root + sep) || !full.endsWith(".md")) throw new Error(`memory path must be a .md file inside the memory: ${path}`);
@@ -38,7 +43,10 @@ export class OkfMemory {
   #all(dir = this.#root, out: string[] = []): string[] {
     for (const name of readdirSync(dir).sort()) {
       const full = join(dir, name);
-      if (statSync(full).isDirectory()) this.#all(full, out);
+      // A dot folder (.git of a linked memory repo) holds no concepts.
+      if (statSync(full).isDirectory()) {
+        if (!name.startsWith(".")) this.#all(full, out);
+      }
       else if (name.endsWith(".md")) out.push(relative(this.#root, full));
     }
     return out;
