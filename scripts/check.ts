@@ -4552,6 +4552,20 @@ try {
       b.rateLimit({ rateLimitType: "seven_day", utilization: 0.01, resetsAt: (reset + 7 * 86_400_000) / 1000 });
       assert.equal(b.forecast("seven_day"), undefined);
     }
+    {
+      // youtube_read: only public video urls go to the Gemini app, with native_youtube on and the url in the prompt.
+      const { isYouTubeUrl, youtubeRead } = await import("../src/research/youtube.ts");
+      assert.ok(isYouTubeUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ") && isYouTubeUrl("https://youtu.be/dQw4w9WgXcQ") && isYouTubeUrl("https://youtube.com/shorts/dQw4w9WgXcQ"));
+      assert.ok(!isYouTubeUrl("https://example.com/watch?v=x") && !isYouTubeUrl("https://www.youtube.com/@channel"));
+      let sent: Record<string, unknown> | undefined;
+      const fake = (async (_u: unknown, init?: { body?: string }) => { sent = JSON.parse(init?.body ?? "{}"); return new Response(JSON.stringify({ choices: [{ message: { content: "요약" } }] })); }) as unknown as typeof fetch;
+      const r = await youtubeRead(fake, "https://youtu.be/dQw4w9WgXcQ");
+      assert.equal(r.answer, "요약");
+      assert.equal(sent?.["native_youtube"], true);
+      assert.match(JSON.stringify(sent?.["messages"]), /youtu\.be\/dQw4w9WgXcQ/);
+      await assert.rejects(youtubeRead(fake, "https://example.com/v"), /not a public YouTube/);
+      await assert.rejects(youtubeRead(undefined, "https://youtu.be/dQw4w9WgXcQ"), /logged out/);
+    }
     // Prepare: fires inside quiet hours (that is its point), never stale, never when mayTick says no, never when turned off.
     clock = Date.parse("2026-12-08T05:00:00+09:00");
     const prepares: Digest[] = [];
