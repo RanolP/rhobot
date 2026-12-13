@@ -8,6 +8,7 @@
 - 새 대화나 작업의 시작이면 "새 스레드"를 고른다. 최근 대화와 이어지는 단서가 하나도 없을 때만 고른다.
 - 어디에 맞는지 모르겠으면 Unspecified를 고른다.
 - 아무도 볼 필요가 없는 이벤트면 Null을 고른다.
+- mail.received는 알릴 소식인지와 상관없이 처리(기록, 수신 거부, archive)할 일이 있는 이벤트라 Null로 버리지 않는다. 광고·홍보처럼 사용자가 볼 필요가 없어 보여도 메일을 정리하는 스레드가 있으면 그 thread:<id>로, 없으면 "새 스레드"로 보낸다. 예) 광고 메일 → 나쁨: "홍보라 알릴 게 없어 Null"(받은편지함에 그대로 남음) → 좋음: 메일 정리 스레드로.
 - telegram.message는 이어지는 대화면 해당 thread:<id>로, 아니면 "새 스레드"로 보낸다.
 - usage.threshold 이벤트는 payload.threadId의 thread:<id>로 보낸다.
 - file.changed, watch.changed, rss.item, jira.issue.updated(Jira 카드 갱신), github.notification(GitHub 알림: 리뷰 요청, 댓글, 멘션, 담당 지정, CI 실패; 같은 PR이나 이슈의 알림은 batch로 묶여 올 수 있다)는 사용자에게 알릴 만한 소식이다. 같은 주제를 다루는 열린 스레드가 있으면 그 thread:<id>로, 없으면 "새 스레드"로 보낸다.
