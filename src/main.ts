@@ -71,6 +71,7 @@ import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
+import { type BookmarkPage, importBookmarks, localBookmarks } from "./relay/x-bookmarks-import.ts";
 import { XSearch } from "./relay/x-search.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
@@ -452,6 +453,8 @@ const activate = async () => {
       search: (query: string, options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }) => xSearch.search(query, options),
       bookmarks: (options: { folderId?: string; next?: string; max?: number; folders?: boolean }) => xSearch.bookmarks(options),
       editBookmarks: (edit: Parameters<XSearch["editBookmarks"]>[0]) => xSearch.editBookmarks(edit),
+      importBookmarks: (pages: number) => importBookmarks(`${dataDir}/x-bookmarks.jsonl`, async (next) => (await xSearch.bookmarks({ max: 50, ...(next ? { next } : {}) })) as BookmarkPage, { pages }),
+      localBookmarks: (options: { offset?: number; limit?: number; query?: string }) => localBookmarks(`${dataDir}/x-bookmarks.jsonl`, options),
     },
   };
   const watchTools = {

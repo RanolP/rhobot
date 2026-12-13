@@ -69,7 +69,8 @@ export class XSearch {
    * folders: true lists the bookmark folders instead ({folders: [{id, name}]}).
    */
   async bookmarks(options: { folderId?: string; next?: string; max?: number; folders?: boolean } = {}): Promise<{ posts: XPost[]; next?: string } | { folders: { id?: string; name?: string }[]; next?: string }> {
-    const body: Record<string, unknown> = { type: "x_bookmarks", max_results: Math.max(1, Math.min(100, options.max ?? 100)) };
+    // Above 50, X's bookmarks endpoint drops next_token, so a page that looks complete silently ends the walk.
+    const body: Record<string, unknown> = { type: "x_bookmarks", max_results: Math.max(1, Math.min(50, options.max ?? 50)) };
     if (options.folders) body.list_folders = true;
     else if (options.folderId) body.folder_id = options.folderId;
     if (options.next) body.pagination_token = options.next;
