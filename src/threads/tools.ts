@@ -72,7 +72,7 @@ export type ToolDeps = {
     file(fileId: string): Promise<{ kind: "image"; data: string; mimeType: string } | { kind: "text"; text: string }>;
   };
   /** Present only where a run may commit and deploy rhobot's own source (the worktree it names). */
-  deploy?: { worktree: string; ensure?(): Promise<unknown>; run(message: string, reviewReply?: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; check?(): Promise<unknown> };
+  deploy?: { worktree: string; ensure?(): Promise<unknown>; run(message: string, reviewReply?: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; check?(): Promise<unknown>; withdraw?(requestId: string, why: string): Promise<{ withdrawn: boolean }> };
   /** Self-review data the host keeps outside the agent's reach: model usage and cost, deploys, the feedback classifier's verdicts. */
   review?: {
     usage(days: number): unknown;
@@ -243,7 +243,7 @@ const guarded = (t: NeutralTool, guard: IntentGuard, threadId: string, detailOf?
 export const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
   "start_message", "send_message", "pin_message", "topic_manage", "progress", "send_file", "react", "send_sticker", "send_widget",
   "request_input", "request_decision", "show_ui", "mcp_login", "mcp_server_add", "mcp_confirm", "secret_request", "remote_task", "remote_send", "code_task", "code_send", "code_ship",
-  "jira_comment_add", "jira_move", "jira_edit_apply", "self_deploy", "inbox_resolve", "revng", "revng_file", "mail_unsubscribe",
+  "jira_comment_add", "jira_move", "jira_edit_apply", "self_deploy", "self_deploy_withdraw", "inbox_resolve", "revng", "revng_file", "mail_unsubscribe",
 ]);
 
 const refuse = (t: NeutralTool, reason: string): NeutralTool => ({ ...t, run: () => { throw new Error(`${t.name} refused: ${reason}`); } });
@@ -980,6 +980,7 @@ function selfTools(deploy: NonNullable<ToolDeps["deploy"]>): NeutralTool[] {
   return [
     ...(check ? [def("self_check", `Run the deploy gate's typecheck (tsc --noEmit -p .) and check script (scripts/check.ts) in your worktree as it stands, uncommitted edits included. Returns {ok:true, stages} or {ok:false, stage, reason} with the log tail. Takes a while; run it before self_deploy and fix what fails.`, {}, () => check())] : []),
     selfDeployTool(deploy),
+    ...(deploy.withdraw ? [selfWithdrawTool(deploy.withdraw)] : []),
     selfRemoveTool(deploy),
   ];
 }
@@ -1019,6 +1020,15 @@ function selfRemoveTool({ worktree, ensure }: { worktree: string; ensure?(): Pro
     for (const t of targets) await rm(t.abs);
     return { removed: targets.map((t) => t.rel) };
   });
+}
+
+function selfWithdrawTool(withdraw: NonNullable<NonNullable<ToolDeps["deploy"]>["withdraw"]>): NeutralTool {
+  return def(
+    "self_deploy_withdraw",
+    "Withdraw one of your own self-deploy layers that still waits for approval, when it no longer matches what the user wants (they corrected the direction after you sent it) or a newer layer replaces it. request_id: the approvalRequest self_deploy returned; why: one line the user sees on the retired approval. It is the same as the user pressing discard: the layer's commits leave your worktree, the layers above are replayed onto the one below and keep their approvals, and a user.decision with choice discard follows in this thread. Withdraw before you stack the corrected change, so the user is not asked to approve a direction they already rejected.",
+    { request_id: STR, why: STR },
+    async ({ request_id, why }) => withdraw(request_id.trim(), why.trim()),
+  );
 }
 
 function selfDeployTool(deploy: NonNullable<ToolDeps["deploy"]>): NeutralTool {

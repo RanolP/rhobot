@@ -107,6 +107,8 @@ export type AgentTools = {
   /** The backend registers how to interrupt the running turn (undefined once it ends). */
   interruptible?(interrupt: (() => void) | undefined): void;
   /** Present when self-editing is on: commits the self worktree and asks the supervisor to deploy it; the result returns later as a deploy.* event. */
+  /** Withdraw one of this thread's own self-deploy layers still waiting for approval (the same as the user pressing discard). */
+  selfWithdraw?(requestId: string, why: string): Promise<{ withdrawn: boolean }>;
   selfDeploy?(message: string, reviewReply?: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>;
 };
 
@@ -361,7 +363,7 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   "exit", "handoff", "schedule",
   "memory_write", "memory_block_append", "memory_block_replace", "recall",
   "agenda_add", "agenda_assess", "agenda_close", "agenda_list",
-  "skill_read", "self_check", "self_deploy", "git",
+  "skill_read", "self_check", "self_deploy", "self_deploy_withdraw", "git",
 ]);
 /** The built-in that loads a deferred tool's schema: offered and allowed explicitly, since `tools` narrows the built-ins and dontAsk denies the rest. */
 const SEARCH_TOOL = "ToolSearch";
@@ -497,7 +499,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           ...(options.intent ? { intent: options.intent } : {}),
           ...(options.code ? { code: options.code } : {}),
           ...(options.hubCall ? { hub: options.hubCall } : {}),
-          ...(self && worktree && deploy ? { deploy: { worktree, run: deploy, ensure: () => self.ensure(threadId), ...(check ? { check: () => check(threadId) } : {}) } } : {}),
+          ...(self && worktree && deploy ? { deploy: { worktree, run: deploy, ensure: () => self.ensure(threadId), ...(tools.selfWithdraw ? { withdraw: tools.selfWithdraw } : {}),...(check ? { check: () => check(threadId) } : {}) } } : {}),
         },
       });
       // Core tools in process (always in the prompt); the rest on this run's HTTP route, which the SDK defers behind ToolSearch.
@@ -962,8 +964,9 @@ export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: Promp
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
+  const selfWithdraw = options.selfWithdraw;
   let taskSeq = 0;
   const runningTasks = new Map<string, number>();
   // Live dispatches by id: how to suspend each, and when it has settled. suspending: suspendAll was called (a restart drains),
@@ -1316,6 +1319,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string) => delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions) } : {}),
             requestInput: (question) => ask("input", question),
             requestDecision: (question, choices) => ask("decision", question, choices),
+            ...(selfWithdraw && !retiring ? { selfWithdraw: (requestId: string, why: string) => selfWithdraw(threadId, requestId, why) } : {}),
             ...(selfDeploy && !retiring ? { selfDeploy: (message: string, reviewReply?: string) => selfDeploy(threadId, message, (question, held) => ask("decision", question, [...DEPLOY_CHOICES], held).id, reviewReply) } : {}),
             // Idle work is housekeeping: the user is not part of it. exit stays: the idle prompts let the agent end a thread that is over.
             ...(idleWake ? { startMessage: () => {}, sendMessage: quiet, progress: quiet, sendFile: quiet, react: quiet, pin: quiet, topic: quiet, sendSticker: quiet, requestInput: quiet, requestDecision: quiet, showUi: quiet } : {}),
