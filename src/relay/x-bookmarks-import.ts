@@ -57,10 +57,13 @@ export async function importBookmarks(
       older.push({ ...post, id });
     }
     next = page.next;
-    if (!next) { finished = true; break; }
+    finished = !next;
+    // Saved after every page: a caller that gives up on a long call (tool timeout) keeps what was already pulled.
+    const sofar = [...all, ...older];
+    writeAtomic(file, sofar.map((b) => JSON.stringify(b)).join("\n") + (sofar.length ? "\n" : ""));
+    writeAtomic(stateFile, JSON.stringify({ next, done: finished, updatedAt: new Date((options.now ?? Date.now)()).toISOString() }));
+    if (finished) break;
   }
   const merged = [...all, ...older];
-  writeAtomic(file, merged.map((b) => JSON.stringify(b)).join("\n") + (merged.length ? "\n" : ""));
-  writeAtomic(stateFile, JSON.stringify({ next, done: finished, updatedAt: new Date((options.now ?? Date.now)()).toISOString() }));
   return { added: older.length, total: merged.length, pages, finished, oldest: merged.at(-1)?.date };
 }
