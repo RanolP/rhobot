@@ -84,7 +84,8 @@ export class MemoryRepos {
     if (message.trim() === "") throw new Error("message must not be empty");
     await this.#run(["add", "-A"], dir);
     const staged = (await this.#run(["diff", "--cached", "--name-status"], dir)).trim();
-    if (staged !== "") await this.#run(["commit", "-m", message.trim()], dir);
+    // The user's global git config may sign commits with a gpg this process cannot reach; memory commits are unsigned.
+    if (staged !== "") await this.#run(["-c", "commit.gpgsign=false", "commit", "-m", message.trim()], dir);
     await this.#run(["push", "-u", "origin", "HEAD"], dir);
     return staged === "" ? "Nothing new to commit; pushed any earlier commits." : `Pushed:\n${staged}`;
   }
