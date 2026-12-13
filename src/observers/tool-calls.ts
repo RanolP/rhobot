@@ -5,18 +5,29 @@ export type ToolCallRow = { at: string; threadId?: string; tool: string; ms: num
 
 const pct = (sorted: number[], p: number) => (sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))]!);
 
-/** Per tool since a time: calls, errors, p50/p95/max ms, result size (total and p95/max chars, from rows that recorded it) and the latest error heads; code_run's sandbox usage summed; the slowest calls; the tools whose results fill the context most. */
+/** Per tool since a time: calls, errors, retriesAfterError (same thread called it again right after it failed), p50/p95/max ms, result size (total and p95/max chars, from rows that recorded it) and the latest error heads; code_run's sandbox usage summed; the slowest calls; the tools whose results fill the context most. */
 export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
   const recent = rows.filter((r) => Date.parse(r.at) >= sinceMs);
   const by = new Map<string, ToolCallRow[]>();
   for (const r of recent) by.set(r.tool, [...(by.get(r.tool) ?? []), r]);
+  // Retry after error: the thread's previous call was this same tool and it failed. A high count means
+  // the schema or error message confuses the agent (it calls again instead of switching approach).
+  const retries = new Map<string, number>();
+  const lastByThread = new Map<string, ToolCallRow>();
+  for (const r of recent) {
+    if (r.threadId === undefined) continue;
+    const prev = lastByThread.get(r.threadId);
+    if (prev !== undefined && prev.tool === r.tool && !prev.ok) retries.set(r.tool, (retries.get(r.tool) ?? 0) + 1);
+    lastByThread.set(r.threadId, r);
+  }
   const tools = [...by.entries()]
     .map(([tool, list]) => {
       const ms = list.map((r) => r.ms).sort((a, b) => a - b);
       const errors = list.filter((r) => !r.ok);
       const chars = list.flatMap((r) => (typeof r.chars === "number" ? [r.chars] : [])).sort((a, b) => a - b);
       const size: { totalChars?: number; p95Chars?: number; maxChars?: number } = chars.length === 0 ? {} : { totalChars: chars.reduce((a, b) => a + b, 0), p95Chars: pct(chars, 0.95), maxChars: chars[chars.length - 1]! };
-      return { tool, calls: list.length, errors: errors.length, p50Ms: pct(ms, 0.5), p95Ms: pct(ms, 0.95), maxMs: ms[ms.length - 1] ?? 0, ...size, ...(errors.length === 0 ? {} : { lastErrors: errors.slice(-3).map((r) => ({ at: r.at, threadId: r.threadId, error: r.error })) }) };
+      const retriesAfterError = retries.get(tool) ?? 0;
+      return { tool, calls: list.length, errors: errors.length, ...(retriesAfterError === 0 ? {} : { retriesAfterError }), p50Ms: pct(ms, 0.5), p95Ms: pct(ms, 0.95), maxMs: ms[ms.length - 1] ?? 0, ...size, ...(errors.length === 0 ? {} : { lastErrors: errors.slice(-3).map((r) => ({ at: r.at, threadId: r.threadId, error: r.error })) }) };
     })
     .sort((a, b) => b.calls - a.calls);
   // Which tools put the most text into context (the field-mask / output-capping question).

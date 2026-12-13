@@ -20,6 +20,7 @@ import { createConsole } from "../src/interfaces/console.ts";
 import { parseClaudeChoice } from "../src/router/claude.ts";
 import { createTokenUsageObserver } from "../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../src/observers/budget.ts";
+import { summarizeToolCalls } from "../src/observers/tool-calls.ts";
 import { limitResumeAt, RESUME_LEAD, resumeChain } from "../src/observers/limit-resume.ts";
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
 import { continuationDelta, shrinkOld, trim as trimTranscript, type Message } from "../src/threads/gemini-app-backend.ts";
@@ -992,6 +993,21 @@ try {
     assert.equal(kept[0]!.role, "user");
     assert.equal(kept[0]!.content, "now");
     assert.equal(kept.length, longTurn.length - 2);
+  }
+  {
+    const t0 = Date.parse("2026-12-13T00:00:00Z");
+    const at = (s: number) => new Date(t0 + s * 1000).toISOString();
+    const s = summarizeToolCalls(
+      [
+        { at: at(1), threadId: "a", tool: "x", ms: 1, ok: false },
+        { at: at(2), threadId: "b", tool: "y", ms: 1, ok: true },
+        { at: at(3), threadId: "a", tool: "x", ms: 1, ok: true },
+        { at: at(4), threadId: "b", tool: "y", ms: 1, ok: true },
+      ],
+      t0,
+    );
+    assert.equal(s.tools.find((t) => t.tool === "x")?.retriesAfterError, 1);
+    assert.equal(s.tools.find((t) => t.tool === "y")?.retriesAfterError, undefined);
   }
   assert.equal(bandOf(49.9), 0);
   assert.equal(bandOf(75), 75);
