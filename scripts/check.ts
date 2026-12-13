@@ -4536,6 +4536,22 @@ try {
       t += 10 * 86_400_000;
       assert.equal(Math.round(b.slack("seven_day", 7 * 86_400_000) ?? NaN), 70);
     }
+    {
+      // Trend forecast: 1%p per hour over the last readings, 10h to reset → about 10%p more; uneven past days do not matter.
+      let t = Date.parse("2026-12-08T00:00:00Z");
+      const reset = t + 13 * 3_600_000;
+      const b = createBudget({ now: () => t });
+      assert.equal(b.forecast("seven_day"), undefined);
+      for (let h = 0; h <= 3; h++) {
+        b.rateLimit({ rateLimitType: "seven_day", utilization: 0.5 + h / 100, resetsAt: reset / 1000 });
+        if (h < 3) t += 3_600_000;
+      }
+      assert.equal(Math.round(b.forecast("seven_day") ?? NaN), 63);
+      assert.match(b.line("s", undefined) ?? "", /trend → 63% at reset/);
+      // A new window clears the history.
+      b.rateLimit({ rateLimitType: "seven_day", utilization: 0.01, resetsAt: (reset + 7 * 86_400_000) / 1000 });
+      assert.equal(b.forecast("seven_day"), undefined);
+    }
     // Prepare: fires inside quiet hours (that is its point), never stale, never when mayTick says no, never when turned off.
     clock = Date.parse("2026-12-08T05:00:00+09:00");
     const prepares: Digest[] = [];

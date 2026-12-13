@@ -24,7 +24,35 @@ const toMillis = (value: number): number => (value < 1e12 ? value * 1000 : value
 
 const LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d", seven_day_opus: "7d-opus", seven_day_sonnet: "7d-sonnet" };
 
-type Limit = { percent: number; resetsAt?: number; status?: string; at?: number };
+/** history: [at ms, percent] readings in the current window (cleared when it rolls over), for the trend forecast. */
+type Limit = { percent: number; resetsAt?: number; status?: string; at?: number; history?: [number, number][] };
+
+const WINDOW_MS: Record<string, number> = { five_hour: 5 * 3_600_000, seven_day: 7 * 86_400_000, seven_day_opus: 7 * 86_400_000, seven_day_sonnet: 7 * 86_400_000 };
+/** One reading per this share of the window at most, so the history stays small (7d: one per ~17 min). */
+const SAMPLE_SHARE = 1 / 600;
+const MAX_SAMPLES = 700;
+/** The trend is fitted on the last this share of the window (7d: 2 days), so it follows the recent pace rather than the week's average. */
+const TREND_SHARE = 2 / 7;
+
+/**
+ * Least-squares line through the readings (percent over time), evaluated at `at`. undefined with fewer than three readings or
+ * when they span under a minute (no trend to read). Never below the last reading (use does not go back within a window).
+ */
+export function trendAt(history: readonly (readonly [number, number])[], at: number): number | undefined {
+  if (history.length < 3) return undefined;
+  const t0 = history[0]![0];
+  const xs = history.map(([t]) => (t - t0) / 3_600_000);
+  const ys = history.map(([, p]) => p);
+  const n = xs.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  const sxx = xs.reduce((a, x) => a + (x - mx) ** 2, 0);
+  if (sxx < (1 / 60) ** 2) return undefined;
+  const slope = Math.max(xs.reduce((a, x, i) => a + (x - mx) * (ys[i]! - my), 0) / sxx, 0);
+  const last = ys[n - 1]!;
+  const fitted = my + slope * ((at - t0) / 3_600_000 - mx);
+  return Math.max(fitted, last);
+}
 
 /** The windows a state file kept; a broken or missing file is an empty start. */
 function loadLimits(file: string | undefined): Map<string, Limit> {
@@ -55,6 +83,14 @@ export function createBudget(options: { timeZone?: string; now?: () => number; s
     } catch {
       // Keeping the reading is best effort: the next probe refills it.
     }
+  };
+  const forecastOf = (type: string): number | undefined => {
+    const l = limits.get(type);
+    const windowMs = WINDOW_MS[type];
+    if (l?.resetsAt === undefined || l.history === undefined || windowMs === undefined) return undefined;
+    const from = now() - windowMs * TREND_SHARE;
+    const f = trendAt(l.history.filter(([t]) => t >= from), l.resetsAt);
+    return f === undefined ? undefined : Math.min(f, 100);
   };
   const seen = new Map<string, Map<string, number>>(); // session key -> the band of each share in the last line shown
   const clock = (ms: number): string => {
@@ -88,14 +124,33 @@ export function createBudget(options: { timeZone?: string; now?: () => number; s
       const left = Math.min(Math.max(l.resetsAt - (options.now?.() ?? Date.now()), 0), windowMs);
       return (1 - left / windowMs) * 100 - l.percent;
     },
+    /**
+     * Forecast use (0-100, capped at 100) of a window at its reset: a linear trend fitted on the recent readings, so an uneven
+     * daily pace is read from what was actually used rather than a flat share of the week. undefined without a reset time or
+     * enough readings.
+     */
+    forecast: (type: string): number | undefined => forecastOf(type),
     /** Records the latest rate-limit window the backend saw. */
     rateLimit(info: RateLimitInfo): void {
       if (typeof info.rateLimitType !== "string" || typeof info.utilization !== "number" || !Number.isFinite(info.utilization)) return;
+      const percent = toPercent(info.utilization);
+      const resetsAt = typeof info.resetsAt === "number" && Number.isFinite(info.resetsAt) ? toMillis(info.resetsAt) : undefined;
+      const prev = limits.get(info.rateLimitType);
+      const at = now();
+      // A new window (reset moved by over an hour, or use went down) starts a new history.
+      const rolled = prev === undefined || percent < prev.percent - 0.5 || (resetsAt !== undefined && prev.resetsAt !== undefined && Math.abs(resetsAt - prev.resetsAt) > 3_600_000);
+      let history = rolled ? [] : [...(prev.history ?? [])];
+      const gap = (WINDOW_MS[info.rateLimitType] ?? 86_400_000) * SAMPLE_SHARE;
+      const lastAt = history.at(-1)?.[0];
+      if (lastAt === undefined || at - lastAt >= gap) history.push([at, percent]);
+      else history[history.length - 1] = [lastAt, percent];
+      if (history.length > MAX_SAMPLES) history = history.slice(-MAX_SAMPLES);
       limits.set(info.rateLimitType, {
-        percent: toPercent(info.utilization),
-        ...(typeof info.resetsAt === "number" && Number.isFinite(info.resetsAt) ? { resetsAt: toMillis(info.resetsAt) } : {}),
+        percent,
+        ...(resetsAt === undefined ? {} : { resetsAt }),
         ...(typeof info.status === "string" ? { status: info.status } : {}),
-        at: now(),
+        at,
+        history,
       });
       save();
     },
@@ -108,7 +163,8 @@ export function createBudget(options: { timeZone?: string; now?: () => number; s
       if (contextRatio !== undefined && Number.isFinite(contextRatio)) parts.push({ label: "ctx", percent: contextRatio * 100, text: `ctx ${Math.round(contextRatio * 100)}%` });
       for (const [type, limit] of [...limits.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
         const label = LABELS[type] ?? type;
-        const extra = [limit.resetsAt === undefined ? "" : `resets ${clock(limit.resetsAt)}`, limit.status === undefined || limit.status === "allowed" ? "" : limit.status].filter((s) => s !== "").join(", ");
+        const forecast = forecastOf(type);
+        const extra = [limit.resetsAt === undefined ? "" : `resets ${clock(limit.resetsAt)}`, forecast === undefined ? "" : `trend → ${Math.round(forecast)}% at reset`, limit.status === undefined || limit.status === "allowed" ? "" : limit.status].filter((s) => s !== "").join(", ");
         parts.push({ label, percent: limit.percent, text: `${label} ${Math.round(limit.percent)}%${extra === "" ? "" : ` (${extra})`}` });
       }
       // A share not shown before counts as band 0, so a new low share alone adds no line.
