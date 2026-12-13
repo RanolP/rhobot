@@ -450,6 +450,7 @@ const activate = async () => {
     xSearch: {
       setup: () => xSearch.setupPrompt(),
       search: (query: string, options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }) => xSearch.search(query, options),
+      bookmarks: (options: { folderId?: string; next?: string; max?: number; folders?: boolean }) => xSearch.bookmarks(options),
     },
   };
   const watchTools = {
