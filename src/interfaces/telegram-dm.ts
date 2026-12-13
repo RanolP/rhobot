@@ -23,7 +23,7 @@ export type TelegramDmOptions = {
   typingIntervalMs?: number;
   /** A press on an initiative's feedback buttons (payload.initiative of a message): records how the user took it. Throws when the id is unknown. */
   onFeedback?: (initiativeId: string, outcome: FeedbackOutcome) => void;
-  /** DM topics: one forum topic per thread in the private chat (default on; false keeps one flat chat). */
+  /** DM topics: one forum topic per thread in the private chat (opt-in with true; default one flat chat, topic mode off at Telegram). */
   topics?: boolean;
   /** /status: the tracking board (Telegram HTML), answered by the interface itself without a model turn. */
   status?: () => string;
@@ -588,7 +588,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
           // A message in a DM topic: a topic bound to a thread goes straight to it; a topic the user opened starts a new thread.
           const topicId = typeof message["message_thread_id"] === "number" ? message["message_thread_id"] : undefined;
           // A message written in a topic proves topic mode is on, whatever getMe said at start.
-          if (topicId !== undefined && options.topics !== false) topicsOn = true;
+          if (topicId !== undefined && options.topics === true) topicsOn = true;
           const owner = topicId === undefined ? undefined : Object.entries(state.topics).find(([, t]) => t.chatId === chat["id"] && t.topicId === topicId)?.[0];
           if (owner !== undefined && topicId !== undefined) {
             places.set(owner, topicId);
@@ -744,7 +744,13 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
     return work;
   };
   const enableTopics = async (): Promise<void> => {
-    if (options.topics === false) return;
+    if (options.topics !== true) {
+      // Topics are opt-in: with them enabled the Telegram app treats the DM as topic-capable even when no topic is used,
+      // so turn the bot's topic mode off at Telegram too, not only in rhobot.
+      await call(options, "setMySettings", { has_topics_enabled: false, has_topic_sidebar: false, allows_users_to_create_topics: false }).catch((error: unknown) => options.log(`telegram: setMySettings (topics off) failed: ${error instanceof Error ? error.message : String(error)}`));
+      options.log("telegram: DM topics off");
+      return;
+    }
     let settingsOk = false;
     try {
       // allows_users_to_create_topics false: with it on, Telegram clients turn every main-chat message into a new topic
@@ -834,7 +840,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
       const topicId = await topicFor(event, chatId);
       if (event.threadId !== undefined && topicsOn) places.set(event.threadId, topicId ?? 0);
       const inTopic = topicId === undefined ? {} : { message_thread_id: topicId };
-      const where = !topicsOn && topicId === undefined && options.topics === false ? undefined : topicId !== undefined ? `Telegram topic ${topicId}` : `Telegram main chat: ${(event.threadId === undefined ? undefined : mainWhy.get(event.threadId)) ?? "not sent by a thread"}`;
+      const where = !topicsOn && topicId === undefined && options.topics !== true ? undefined : topicId !== undefined ? `Telegram topic ${topicId}` : `Telegram main chat: ${(event.threadId === undefined ? undefined : mainWhy.get(event.threadId)) ?? "not sent by a thread"}`;
       const stamp = (receipt: { messageIds: number[] } | undefined) => (where === undefined ? receipt : { ...(receipt ?? {}), where });
       // payload.replyTo (a message id) makes the message a reply to it; a vanished message still lets it go out unattached.
       // A message from another topic is not attached (a reply across topics would pull the answer out of its topic).
