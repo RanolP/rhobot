@@ -4832,6 +4832,11 @@ try {
     assert.equal(mem.search("zebra nosuchword")[0]?.path, "rank/a.md", "a stray word does not empty the search; title hits rank higher");
     const hit = mem.search("zebra quokka")[0];
     assert.ok(hit !== undefined && hit.tokens > 0 && hit.tokens === Math.ceil(Buffer.byteLength(mem.read("rank/a.md"), "utf8") / 4), "a hit shows the rough cost of reading it");
+    // A hit says how much of the query it holds and shows the matching lines, so it can be judged without opening it.
+    const near = mem.search("zebra nosuchword").find((h) => h.path === "rank/b.md");
+    assert.equal(near?.matched, "1/2", "a near match says it is one");
+    assert.deepEqual(near?.lines.map((l) => l.text), ["mentions zebra once"]);
+    assert.ok((near?.lines[0]?.line ?? 0) > 1, "line numbers count the frontmatter");
     const prompt = withBlocks("BASE", mem);
     assert.ok(prompt.startsWith("BASE\n\n# Memory blocks"));
     assert.ok(prompt.includes("<human>") && prompt.includes("반말, 아주 짧게") && prompt.includes("<projects>"));
