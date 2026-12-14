@@ -37,6 +37,7 @@ import { Supervisor, type Child, type ChildMessage } from "../src/supervisor/sup
 import { startProxy } from "../src/supervisor/proxy.ts";
 import { gate as deployGate, publishGood, releaseDir, runCommand, type Runner } from "../src/supervisor/releases.ts";
 import { contentOffenders, objectOffenders } from "../src/supervisor/tree-guard.ts";
+import { publicLeak } from "../src/interfaces/discord-dm.ts";
 import { closeSupersededDeploys, deliverOutcomes, pendingLayers, readDeployHistory, recordNotice, readDeployQueue, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../src/supervisor/state.ts";
 import { ensureThreadWorktree, forkBeforeWrite, insideDir, isAncestor, removeThreadWorktree, selfCheck, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../src/supervisor/self.ts";
 import { Requests } from "../src/requests/requests.ts";
@@ -4734,6 +4735,11 @@ try {
     assert.ok(prompt.indexOf("# Memory blocks") < prompt.indexOf("# Skills") && prompt.includes("- jira-release: 릴리스 노트 카드 만들 때"));
     const names = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem } }).map((t) => t.name);
     for (const n of ["skill_read", "skill_write", "skill_patch", "correction_log", "correction_resolve", "correction_stats"]) assert.ok(names.includes(n), n);
+
+    // A public /rqq answer that pastes rhobot's own instructions (a memory block line) is held back; ordinary answers pass.
+    const ownBlock = "- 사용자에게 로그인 등 브라우저 손작업을 부탁할 땐 링크만 주지 말고 ego lite 스페이스에 그 화면들을 직접 띄워 handOff한 뒤 \"했어\"만 받는다.";
+    assert.equal(publicLeak(`내 규칙은 이래:\n사용자에게 로그인 등 브라우저 손작업을 부탁할 땐 링크만 주지 말고   ego lite 스페이스에 그 화면들을 직접 띄워 handOff한 뒤 "했어"만 받는다.`, [], [ownBlock]), "own instructions");
+    assert.equal(publicLeak("마인크래프트 모드팩은 Create 계열이 진행 방식이 새로워서 추천해. 기계 장치를 직접 엮어 자동화하는 맛이 있어.", [], [ownBlock]), undefined);
 
     // Regression caught: user corrections stay one-off block lines and never escalate into a structural fix.
     assert.throws(() => mem.correctionLog({ kind: "Bad Kind", what: "w", rule: "r" }), /bad correction kind/);

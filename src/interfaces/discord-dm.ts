@@ -1,4 +1,7 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { defaultPaths } from "../config/paths.ts";
 import type { Event } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
@@ -29,10 +32,46 @@ const RQQ = {
  * owner asks: credentials and the operator's work and private words (private/terms.md). Such an answer goes to the owner's
  * DM instead and the public reply only says so. A code check, because a prompt rule alone is talked around.
  */
-export function publicLeak(text: string, terms: readonly string[]): string | undefined {
+export function publicLeak(text: string, terms: readonly string[], own: readonly string[] = []): string | undefined {
   for (const [pattern, what] of SECRETS) if (pattern.test(text)) return what;
   const low = text.toLowerCase();
-  return terms.some((t) => low.includes(t.toLowerCase())) ? "private term" : undefined;
+  if (terms.some((t) => low.includes(t.toLowerCase()))) return "private term";
+  return quotesOwn(text, own) ? "own instructions" : undefined;
+}
+
+const OWN_SPAN = 60;
+const squash = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+/**
+ * Whether text carries a verbatim run of OWN_SPAN chars from rhobot's own instructions (memory blocks, the thread prompt).
+ * Catches an answer that pastes them, not a determined extraction (rewording beats it); the prompt rule covers the rest.
+ */
+export function quotesOwn(text: string, own: readonly string[]): boolean {
+  const t = squash(text);
+  if (t.length < OWN_SPAN) return false;
+  const spans = new Set<string>();
+  for (let i = 0; i + OWN_SPAN <= t.length; i += 8) spans.add(t.slice(i, i + OWN_SPAN));
+  return own.some((src) => {
+    const s = squash(src);
+    for (const span of spans) if (s.includes(span)) return true;
+    return false;
+  });
+}
+
+let ownCache: { at: number; texts: string[] } | undefined;
+/** Memory block bodies and the agent thread prompt, re-read at most every 60 s. */
+function currentOwnInstructions(): string[] {
+  const now = Date.now();
+  if (ownCache !== undefined && now - ownCache.at < 60_000) return ownCache.texts;
+  const texts: string[] = [];
+  try {
+    const dir = join(defaultPaths().dataDir, "memory", "blocks");
+    if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.endsWith(".md")) texts.push(readFileSync(join(dir, f), "utf8").replace(/^---\n[\s\S]*?\n---\n?/, ""));
+  } catch { /* no blocks: nothing to compare */ }
+  try {
+    texts.push(readFileSync(fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), "utf8"));
+  } catch { /* prompt file missing: blocks alone */ }
+  ownCache = { at: now, texts };
+  return texts;
 }
 
 type Json = Record<string, unknown>;
@@ -216,7 +255,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
         if (event.type === "reaction") return { where: `discord /rqq ${one?.[1]}` };
         const text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
         const hook = `/webhooks/${interaction.appId}/${interaction.token}`;
-        const leak = interaction.public ? publicLeak(text, currentPrivateTerms()) : undefined;
+        const leak = interaction.public ? publicLeak(text, currentPrivateTerms(), currentOwnInstructions()) : undefined;
         if (leak !== undefined) {
           // Others can read this channel: the answer goes to the owner's DM, the public reply only points there.
           for (const part of chunks(htmlToDiscord(text))) await rest("POST", `/channels/${channel}/messages`, { content: part, allowed_mentions: { parse: [] } });
