@@ -18,6 +18,15 @@ import { FALLBACK_AGENT, ORCHESTRATOR, ThreadRegistry, type ThreadCause, type Th
 
 /** What the user typed in a chat: the router may not park these in Unspecified (see #route). */
 const CHAT_MESSAGES: ReadonlySet<string> = new Set(["telegram.message", "webchat.message", "discord.message"]);
+/** Every way the user speaks in a chat (Slack's owner DMs too), for keeping other events out of a main conversation. */
+const USER_SPEECH: ReadonlySet<string> = new Set([...CHAT_MESSAGES, "slack.message", "slack.mention"]);
+
+/** The user speaking: a chat message, or a batch of them. */
+export function isChat(event: { type: string; payload?: unknown }): boolean {
+  if (USER_SPEECH.has(event.type)) return true;
+  const events = event.type === "batch" ? (event.payload as { events?: unknown } | undefined)?.events : undefined;
+  return Array.isArray(events) && events.some((e) => typeof e === "object" && e !== null && USER_SPEECH.has(String((e as { type?: unknown }).type)));
+}
 /** How long after a thread ends a user message can still be routed back into it (offered to the router, which judges). */
 const RECENTLY_ENDED_MS = 30 * 60_000;
 
@@ -84,6 +93,12 @@ export type OrchestratorOptions = {
    * and goes on to the worker turn unless that answer settled it. Without it the message only waits for the turn (steering).
    */
   front?: Front;
+  /**
+   * The user's main conversations (one per chat platform). A main conversation is where the user talks: each of its turns
+   * answers them, and it never exits. The router is not offered one for anything but a chat message, so a feed item or a
+   * notice cannot land in a turn that has no way to end other than speaking to the user.
+   */
+  mainThreads?: () => string[];
   /** Debounced read: a user message starting a turn waits this long (ms) for follow-ups, which join the same turn. 0 or absent: no wait. */
   chatSettleMs?: number;
   /** A thread turn that threw (its events are settled and not retried): the host may bring the work back later, e.g. after a usage limit resets. request: the turn's events as one line. A returned
@@ -202,11 +217,13 @@ export class Orchestrator {
   #pending = 0;
   #idlers: (() => void)[] = [];
   #loop: Promise<void> | undefined;
+  #mainThreads: () => string[];
   /** The interface the user last spoke through; persisted so a restart keeps it. Undefined until the user first speaks. */
   #userInterface: string | undefined;
 
   constructor(options: OrchestratorOptions) {
     this.#chatSettleMs = options.chatSettleMs ?? 0;
+    this.#mainThreads = options.mainThreads ?? (() => []);
     this.#router = options.router;
     this.#agentRouter = options.agentRouter ?? options.router;
     this.#limits = options.limits;
@@ -635,6 +652,12 @@ export class Orchestrator {
     const byLabel = new Map(built.byLabel);
     const criteria: Record<string, string | null> = { ...built.criteria };
     const ended = new Set<string>();
+    if (!isChat(event)) {
+      for (const id of this.#mainThreads()) {
+        byLabel.delete(`thread:${id}`);
+        delete criteria[`thread:${id}`];
+      }
+    }
     if (CHAT_MESSAGES.has(event.type)) {
       const since = Date.now() - RECENTLY_ENDED_MS;
       for (const t of this.endedThreads(3)) {

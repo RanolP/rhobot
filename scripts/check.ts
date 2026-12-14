@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Orchestrator, quotaPool } from "../src/orchestrator/orchestrator.ts";
+import { isChat, Orchestrator, quotaPool } from "../src/orchestrator/orchestrator.ts";
 import { ResourceBroker } from "../src/orchestrator/resources.ts";
 import type { Event } from "../src/orchestrator/event.ts";
 import { PluginDirectory } from "../src/plugins/loader.ts";
@@ -734,6 +734,37 @@ try {
   assert.deepEqual(e2eSessions, [undefined, "e2e-s1"]);
   assert.equal(e2eRouter.requests.length, 2);
   await e2e.stop();
+
+  // ab2. Regression caught: a feed item was routed into the user's main conversation (it had talked about feeds), where a turn
+  // cannot exit and the only way to end it was a message to the user ("."). The router is never offered a main conversation
+  // for anything but the user's own chat message.
+  const mainRouter = new ScriptedRouter(({ criteria }) => Object.keys(criteria).find((l) => l.startsWith("thread:")) ?? "새 스레드");
+  const dirMain = join(tmp, "main-guard");
+  let mainId: string | undefined;
+  const guarded = new Orchestrator({ router: mainRouter, mainThreads: () => (mainId === undefined ? [] : [mainId]), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(e2eBackend), unspecifiedFile: join(dirMain, "u.jsonl"), dataDir: dirMain, log: (m) => logs.push(m) });
+  guarded.start();
+  guarded.submit("Console", { type: "stdin", payload: "hello" });
+  await guarded.idle();
+  mainId = guarded.threads.list()[0]?.id;
+  assert.ok(mainId);
+  guarded.submit("Watch", { type: "rss.item", payload: { url: "https://example.com/rss", title: "t", link: "https://example.com/a" } });
+  await guarded.idle();
+  const lastCriteria = mainRouter.requests.at(-1)?.criteria ?? {};
+  assert.ok(!(`thread:${mainId}` in lastCriteria), "a feed item must not be offered the main conversation");
+  assert.equal(guarded.threads.list().length, 2);
+  await guarded.stop();
+  assert.equal(isChat({ type: "batch", payload: { events: [{ type: "discord.message" }] } }), true);
+  assert.equal(isChat({ type: "batch", payload: { events: [{ type: "rss.item" }] } }), false);
+
+  // ab3. Ratchet: patched-on exception rules pile up in the prompts and break the state machine they describe. A prompt may not
+  // grow past its budget (adding a rule means deleting or merging another, or raising the budget visibly in the diff), and a
+  // budget may not sit far above the text (what a refactor removed cannot quietly come back).
+  const budget = JSON.parse(await readFile(new URL("../config/prompt-budget.json", import.meta.url), "utf8")) as { slack: number; files: Record<string, number> };
+  for (const [file, max] of Object.entries(budget.files)) {
+    const size = [...(await readFile(new URL(`../${file}`, import.meta.url), "utf8"))].length;
+    assert.ok(size <= max, `${file} is ${size} chars, over its budget ${max}: delete or merge a rule (refactor) before adding one, or raise the budget in config/prompt-budget.json`);
+    assert.ok(max - size <= budget.slack, `${file} is ${size} chars, ${max - size} under its budget ${max}: lower the budget in config/prompt-budget.json to ${size}`);
+  }
 
   // ac. Regression caught: a label the router invented is accepted and the event is sent to a destination that does not exist.
   assert.equal(parseClaudeChoice({ choice: "Console" }, ["Console", "Null"]), "Console");
