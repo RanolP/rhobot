@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { getJson, href, navigate, on, post, refresh, route } from "./api.ts";
+import { debug, getJson, href, navigate, on, post, refresh, route, setDebug } from "./api.ts";
 
 type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
 type Row = { node: Node; depth: number };
@@ -83,26 +83,39 @@ export function Sidebar() {
       else if (g.some((r) => d.busy.includes(r.node.id))) running.push(...items);
       else rest.push(...items);
     }
+    // Outside debug mode the user talks only in the main conversations; the short-lived threads behind them are debug views.
     return [
       { label: "💬 메인 대화", items: main },
-      { label: "답 기다림", items: need },
-      { label: "작업 중", items: running },
-      { label: "열린 스레드", items: rest },
+      ...(debug()
+        ? [
+            { label: "답 기다림", items: need },
+            { label: "작업 중", items: running },
+            { label: "열린 스레드", items: rest },
+          ]
+        : []),
     ].filter((s) => s.items.length > 0);
   });
+  // The web main conversation, where "+ New chat" leads outside debug mode (the chat page starts it while there is none).
+  const webMain = createMemo(() => data().live.find((r) => r.depth === 0 && data().main?.includes(r.node.id) && r.node.origin.interface === "WebChat")?.node.id);
   const toggleFold = (id: string) => setUnfolded((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   return (
     <nav id="side">
       <p class="links">
-        <a href={href("/news")} class={{ current: route() === "/news" }}>What's New</a> · <a href={href("/status")} class={{ current: route() === "/status" }}>Status</a> · <a href={href("/settings")} class={{ current: route() === "/settings" }}>Settings</a> · <a href={href("/storybook")} class={{ current: route() === "/storybook" }}>Storybook</a>      </p>
+        <a href={href("/news")} class={{ current: route() === "/news" }}>What's New</a> · <a href={href("/status")} class={{ current: route() === "/status" }}>Status</a> · <a href={href("/settings")} class={{ current: route() === "/settings" }}>Settings</a> · <a href={href("/storybook")} class={{ current: route() === "/storybook" }}>Storybook</a> ·{" "}
+        <label title="모든 스레드(이벤트·파견·끝난 것)를 보고, + New chat이 새 스레드를 연다">
+          <input type="checkbox" checked={debug()} onChange={(e) => setDebug(e.currentTarget.checked)} /> 디버그
+        </label>
+      </p>
       <ul class="tree">
         <li>
-          <a href={href("/")} class={{ current: route() === "/" }}>+ New chat</a>
+          <Show when={debug() || webMain() === undefined} fallback={<a href={href(`/threads/${encodeURIComponent(webMain()!)}`)} class={{ current: current() === webMain() }}>💬 웹 대화</a>}>
+            <a href={href("/")} class={{ current: route() === "/" }}>{debug() ? "+ New chat" : "💬 웹 대화 시작"}</a>
+          </Show>
         </li>
       </ul>
       <Show when={(data().main ?? []).length === 0}>
         <p class="side-section">💬 메인 대화</p>
-        <p class="meta">텔레그램 메인 채팅이나 디스코드 DM에 말을 걸면 여기 생겨.</p>
+        <p class="meta">웹에서 말을 걸거나, 텔레그램 메인 채팅·디스코드 DM에 말을 걸면 여기 생겨.</p>
       </Show>
       <For each={sections()} keyed={(s: { label: string }) => s.label}>
         {(s) => (
@@ -127,7 +140,7 @@ export function Sidebar() {
           </>
         )}
       </For>
-      <details>
+      <details hidden={!debug()}>
         <summary>끝난 스레드</summary>
         <Show when={data().ended.length > 0} fallback={<p class="meta">None.</p>}>
           <ul class="tree">

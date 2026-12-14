@@ -548,6 +548,28 @@ const activate = async () => {
       console.error(`discord main thread: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
+  // The web main conversation: the one panel chat whose history stays, as Telegram's and Discord's do. The panel's chat sends
+  // reach it unless debug mode asks for a fresh thread; the first send while none is open starts it. Kept across restarts.
+  const webMainFile = `${dataDir}/web-main-thread.json`;
+  let webMainId: string | undefined = (() => {
+    try {
+      const id = (JSON.parse(readFileSync(webMainFile, "utf8")) as { threadId?: unknown }).threadId;
+      return typeof id === "string" ? id : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  const webMainThread = (): string | undefined => (webMainId !== undefined && orchestrator.threads.has(webMainId) ? webMainId : undefined);
+  const setWebMainThread = (threadId: string): void => {
+    webMainId = threadId;
+    try {
+      writeFileSync(`${webMainFile}.tmp`, JSON.stringify({ threadId }));
+      renameSync(`${webMainFile}.tmp`, webMainFile);
+    } catch (error) {
+      console.error(`web main thread: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const mainThreads = (): string[] => [mainThread(), discordThread(), webMainThread()].filter((id): id is string => id !== undefined);
   // The thread handler's backend (every model's side), kept for what the panel reads of sessions.
   let agentBackend: ReturnType<typeof routedBackend> | undefined;
   statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), now: Date.now() });
@@ -598,7 +620,7 @@ const activate = async () => {
     interfaces: () => plugins.interfaces,
     rules: () => [deployRoute(), driveRoute(driveOrigin, () => (idleThreadId !== undefined && orchestrator.threads.has(idleThreadId) ? idleThreadId : undefined)),telegramNewThreadRule(), telegramMainRule(mainThread, (event) => { mainPending = event.id; }), discordMainRule(discordThread, (event) => { discordPending = event.id; }), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
     builtinInterfaces: [createConsole(), webChat.iface, ...(telegram ? [telegram.iface] : []), ...(discord ? [discord.iface] : [])],
-    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, accountToken, hub: hubServer.config, hubCall: toolDeps.hub, geminiFetch: toolDeps.geminiFetch, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, ...(telegram ? { telegram: telegram.stickers } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ onUsage: (report) => usageObserver.report(report), transcript,onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); return budget.line(sessionId ?? `new:${threadId}`, u !== undefined && u.sessionId === sessionId ? u.ratio : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, mainThread: () => [mainThread(), discordThread()].filter((id): id is string => id !== undefined), withdrawRequest: (threadId: string, id: string, why: string) => { const r = requests.get(id); if (r === undefined || r.question.startsWith("rhobot self-deploy")) return false; if (r.threadId !== threadId) console.error(`request ${id} of thread ${r.threadId} withdrawn by ${threadId}: ${why}`); requests.close(id); void retireRequest(id, why); return true; }, chatOrigin: (chat: "telegram" | "discord") => { const id = chat === "discord" ? discordThread() : mainThread(); return id === undefined ? undefined : orchestrator.threads.origin(id); }, idle: IDLE_COMPACTION, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, control: (c: TaskControl) => { taskControl = c; }, session: (id: string, sessionId: string) => dispatches.session(id, sessionId), suspended: (_threadId: string, task: { id: string; sessionId: string }) => { runningTasks.delete(task.id); dispatches.suspend(task.id, task.sessionId); }, started: (threadId: string, task: { id: string; title: string; instructions: string; agentId?: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfWithdraw: async (threadId: string, requestId: string, why: string) => {
+    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, accountToken, hub: hubServer.config, hubCall: toolDeps.hub, geminiFetch: toolDeps.geminiFetch, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, ...(telegram ? { telegram: telegram.stickers } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ onUsage: (report) => usageObserver.report(report), transcript,onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); return budget.line(sessionId ?? `new:${threadId}`, u !== undefined && u.sessionId === sessionId ? u.ratio : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, mainThread: mainThreads, withdrawRequest: (threadId: string, id: string, why: string) => { const r = requests.get(id); if (r === undefined || r.question.startsWith("rhobot self-deploy")) return false; if (r.threadId !== threadId) console.error(`request ${id} of thread ${r.threadId} withdrawn by ${threadId}: ${why}`); requests.close(id); void retireRequest(id, why); return true; }, chatOrigin: (chat: "telegram" | "discord") => { const id = chat === "discord" ? discordThread() : mainThread(); return id === undefined ? undefined : orchestrator.threads.origin(id); }, idle: IDLE_COMPACTION, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, control: (c: TaskControl) => { taskControl = c; }, session: (id: string, sessionId: string) => dispatches.session(id, sessionId), suspended: (_threadId: string, task: { id: string; sessionId: string }) => { runningTasks.delete(task.id); dispatches.suspend(task.id, task.sessionId); }, started: (threadId: string, task: { id: string; title: string; instructions: string; agentId?: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfWithdraw: async (threadId: string, requestId: string, why: string) => {
       // The agent withdrawing its own waiting layer goes down the user's discard path (worktree reset, restack), only for this thread's layers.
       const item = readDeployQueue(dataDir).find((entry) => entry.box === "pending" && entry.id === requestId);
       if (item === undefined || item.threadId !== threadId) throw new Error(`no self-deploy of this thread is waiting under ${requestId}; nothing was withdrawn`);
@@ -1049,7 +1071,7 @@ const activate = async () => {
             return merged;
           },
           dispatches: () => dispatches.list(),
-          mainThread: () => [mainThread(), discordThread()].filter((id): id is string => id !== undefined),
+          mainThread: mainThreads,
           dispatchCalls: async (id) => {
             const d = dispatches.get(id);
             if (d?.sessionId === undefined) return [];
@@ -1071,7 +1093,11 @@ const activate = async () => {
             const opening = { id: `chat-${chatId}`, type: "webchat.message", source: WEB_CHAT, payload: { chatId, text, ...extra }, createdAt: new Date().toISOString() };
             // Writing into an ended thread reopens it: the same thread and session pick up where they left off.
             const reopened = "threadId" in to && !orchestrator.threads.has(to.threadId) && orchestrator.reviveThread(to.threadId);
-            const threadId = "threadId" in to && orchestrator.threads.has(to.threadId) ? to.threadId : (await orchestrator.openThread({ interface: WEB_CHAT, address: chatId }, opening)).id;
+            // A plain new chat is the web main conversation: it goes there while one is open, and otherwise becomes it.
+            // An ended web main conversation is revived rather than replaced, so its history carries on.
+            const webMain = "newThread" in to && to.fresh !== true ? (webMainThread() ?? (webMainId !== undefined && orchestrator.reviveThread(webMainId) ? webMainId : undefined)) : undefined;
+            const threadId = webMain ?? ("threadId" in to && orchestrator.threads.has(to.threadId) ? to.threadId : (await orchestrator.openThread({ interface: WEB_CHAT, address: chatId }, opening)).id);
+            if ("newThread" in to && to.fresh !== true && webMain === undefined) setWebMainThread(threadId);
             // Reopened on another agent: the next event hands the old session off (compacted) and goes on in a new one on that agent.
             if (reopened && agent !== undefined && agent !== orchestrator.threads.agent(threadId) && agents.list().some((a) => a.id === agent)) orchestrator.threads.setAgent(threadId, agent);
             const origin = orchestrator.threads.origin(threadId);

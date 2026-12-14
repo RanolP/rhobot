@@ -95,7 +95,8 @@ export type PanelDeps = {
   busy: () => Set<string>;
   /** Sends text typed on the chat page to an open thread, or to a new chat thread (also when the named one ended); returns the thread id. */
   /** agent: reopen an ended thread on this agent (another one continues from a compacted handoff); ignored otherwise. */
-  chatSend: (to: { threadId: string } | { newThread: true }, text: string, agent?: string) => string | Promise<string>;
+  /** newThread goes to the web main conversation while one is open (opening it otherwise); fresh (debug mode) always opens a thread of its own. */
+  chatSend: (to: { threadId: string } | { newThread: true; fresh?: boolean }, text: string, agent?: string) => string | Promise<string>;
   /** owner/repo names offered when @-mentioning a repo on the chat page; absent means no candidates. */
   githubRepos?: () => Promise<string[]>;
   /** The supervisor's deploy state; absent when rhobot runs without one. */
@@ -1609,7 +1610,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             const images = (Array.isArray(body["images"]) ? body["images"] : []).slice(0, 6).filter((x): x is string => typeof x === "string").map((x) => saveUpload(dir, x)).filter((p): p is string => p !== undefined);
             const text = [typed, ...images.map((p) => `[이미지: ${p}]`)].filter((s) => s !== "").join("\n");
             if (!text) return void send(res, 400, "text/plain", "text is required");
-            const to = body["newThread"] === true ? { newThread: true as const } : typeof body["threadId"] === "string" ? { threadId: body["threadId"] } : undefined;
+            const to = body["newThread"] === true ? { newThread: true as const, ...(body["fresh"] === true ? { fresh: true } : {}) } :typeof body["threadId"] === "string" ? { threadId: body["threadId"] } : undefined;
             if (!to) return void send(res, 400, "text/plain", "threadId or newThread is required");
             const agent = typeof body["agent"] === "string" && body["agent"] !== "" ? body["agent"] : undefined;
             return void ok({ threadId: await options.deps.chatSend(to, text, agent) });
