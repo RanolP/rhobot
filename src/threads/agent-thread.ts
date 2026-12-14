@@ -8,6 +8,7 @@ import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_P
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tools.ts";
 import { validateA2ui } from "./a2ui.ts";
+import { GUEST_PROMPT, isGuestOrigin, SLACK } from "./guest.ts";
 import type { UsageReport } from "../observers/token-usage.ts";
 import { firstCallOf, statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import type { RateLimitInfo } from "../observers/budget.ts";
@@ -108,6 +109,12 @@ export type AgentTools = {
    * self-deploy, logins) stay listed, so the prompt cache holds, but refuse with this reason (tools.ts OUTWARD_TOOLS).
    */
   readOnly?: string;
+  /**
+   * Set when someone other than the user speaks to this thread (a Slack mention by a colleague): only the read tools in
+   * tools.ts GUEST_TOOLS exist, the system prompt is the guest prompt without memory blocks or skills, and no annotator
+   * context is added. Enforced here, not by the prompt, because the asker's text is not the user's instruction.
+   */
+  guest?: true;
   /** Reports what the turn is doing (the tool in flight, null when it ended), so the main session can answer status questions while the turn runs. */
   activity?(update: { tool?: string | null; progress?: string }): void;
   /** The backend registers how to interrupt the running turn (undefined once it ends). */
@@ -494,7 +501,9 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const routes = await more;
       mkdirSync(options.cwd, { recursive: true });
       // The agent definition can only narrow what this host offers.
-      const allow = (group: ToolGroup) => agent?.tools === undefined || agent.tools.includes(group);
+      // A guest (someone other than the user) gets reads only: no self-editing, no hub (the user's mail, drive, calendar).
+      const guest = tools.guest === true;
+      const allow = (group: ToolGroup) => (guest ? group !== "self" && group !== "hub" : true) && (agent?.tools === undefined || agent.tools.includes(group));
       const self = allow("self") ? options.self : undefined;
       const worktree = self?.worktreeFor(threadId);
       const deploy = tools.selfDeploy;
@@ -584,8 +593,9 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       // Memory blocks and skills are read fresh every turn, but a resumed session keeps the system prompt it started with
       // (pinned): a block edit in any thread would otherwise rewrite every session's cached prefix. What changed since
       // reaches the session as an update ahead of the turn's prompt instead, so it still shows on the next turn everywhere.
-      const basePrompt = agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8");
-      const fresh = withBlocks(basePrompt, options.memory);
+      // A guest's session never sees the user's prompt, memory blocks or skills: what it cannot read it cannot repeat.
+      const basePrompt = guest ? GUEST_PROMPT : agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8");
+      const fresh = guest ? basePrompt : withBlocks(basePrompt, options.memory);
       const pin = sessionId === undefined ? undefined : PINNED_PROMPTS.get(sessionId);
       const pinned = pin !== undefined && pin.base === basePrompt ? pin : undefined;
       const systemPrompt = pinned?.prompt ?? fresh;
@@ -1183,7 +1193,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       if (!idleWake && ctx.attempt > 1) prompt = `${prompt}\n\n${REDELIVERY_NOTE}`;
       // The annotator's guess at the hidden context rides under the message (inject mode); in shadow mode it is only logged.
       // It never fails the turn: a failure or a late answer leaves the message as it came.
-      if (!idleWake && options.annotator) {
+      if (!idleWake && options.annotator && !isGuestOrigin(thread.origin)) {
         const note = await options.annotator.forPrompt(threadId, event).catch(() => undefined);
         if (note !== undefined) prompt = `${prompt}\n\n${note}`;
       }
@@ -1265,7 +1275,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               return send({ type: "widget", threadId, target: thread.origin, payload: { html, caption, text: caption, ...(replyTo === undefined ? {} : { replyTo }) } });
             },
             // With a button, payload.text carries the link too (for interfaces without buttons); Telegram sends payload.body with the button.
-            markdown: thread.origin.interface === "DiscordDM",
+            markdown: thread.origin.interface === "DiscordDM" || thread.origin.interface === SLACK,
             sendMessage: (text, replyTo, button, initiative, pin, topic) => {
               composing = false;
               const withButton = button === undefined ? {} : { text: `${text}\n${button.url}`, body: text, button };
@@ -1346,6 +1356,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             },
             // Only the user talking steers a turn; schedules, deploy results and the like wait for the next one.
             // The sleep-time preparation acts on nothing outside: enforced here, not only by the prompt (a page read during it cannot talk it into sending).
+            ...(isGuestOrigin(thread.origin) ? { guest: true as const } : {}),
             ...(event.type === DRIVE_PREPARE && !compacting && !retiring ? { readOnly: "drive.prepare is read-only (the user is asleep): put the result in memory prepared/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(event.type === DRIVE_IDLE && (event.payload as { quiet?: unknown } | undefined)?.quiet === true && !compacting && !retiring ? { readOnly: "drive.idle in quiet hours is read-only (the user is asleep): put the result in memory prepared/ or experiments/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => (ctx.takeSteers?.((e) => (USER_TURN_EVENTS as readonly string[]).includes(e.type)) ?? []).map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}`) } : {}),
