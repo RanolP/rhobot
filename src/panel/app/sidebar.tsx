@@ -92,28 +92,45 @@ export function Sidebar() {
   });
   // The web main conversation, where "+ New chat" leads outside debug mode (the chat page starts it while there is none).
   const webMain = createMemo(() => data().live.find((r) => r.depth === 0 && data().main?.includes(r.node.id) && r.node.origin.interface === "WebChat")?.node.id);
+  // The other platforms' main conversations (Telegram, Discord, Slack), each shown as its platform, not as a thread.
+  const channels = createMemo(() => data().live.filter((r) => r.depth === 0 && data().main?.includes(r.node.id) && r.node.origin.interface !== "WebChat"));
   return (
     <nav id="side">
       <p class="links">
-        <a href={href("/news")} class={{ current: route() === "/news" }}>What's New</a> · <a href={href("/status")} class={{ current: route() === "/status" }}>Status</a> · <a href={href("/settings")} class={{ current: route() === "/settings" }}>Settings</a> · <a href={href("/storybook")} class={{ current: route() === "/storybook" }}>Storybook</a> ·{" "}
-        <Show when={!debug()} fallback={<span class="meta" title="이 탭은 모든 스레드(이벤트·파견·끝난 것)를 보고, + New chat이 새 스레드를 연다">🛠 디버그 탭</span>}>
-          <a href={debugHref()} target="_blank" rel="noopener" title="모든 스레드(이벤트·파견·끝난 것)를 보는 디버그 화면을 새 탭으로 연다">
+        <a href={href("/news")} class={{ current: route() === "/news" }}>What's New</a> · <a href={href("/status")} class={{ current: route() === "/status" }}>Status</a> · <a href={href("/settings")} class={{ current: route() === "/settings" }}>Settings</a> · <a href={href("/storybook")} class={{ current: route() === "/storybook" }}>Storybook</a>
+        <Show when={!debug()} fallback={<span class="meta debug" title="이 탭은 모든 스레드(이벤트·파견·끝난 것)를 보고, + New chat이 새 스레드를 연다">🛠 디버그 탭</span>}>
+          <a class="debug" href={debugHref()} target="_blank" rel="noopener" title="모든 스레드(이벤트·파견·끝난 것)를 보는 디버그 화면을 새 탭으로 연다">
             디버그로 열기 ↗
           </a>
         </Show>
       </p>
-      <ul class="tree">
-        <li>
-          <Show when={debug() || webMain() === undefined} fallback={<a href={href(`/threads/${encodeURIComponent(webMain()!)}`)} class={{ current: current() === webMain() }}>💬 웹 대화</a>}>
-            <a href={href("/")} class={{ current: route() === "/" }}>{debug() ? "+ New chat" : "💬 웹 대화 시작"}</a>
-          </Show>
-        </li>
-      </ul>
-      <Show when={(data().main ?? []).length === 0}>
-        <p class="side-section">💬 메인 대화</p>
-        <p class="meta">웹에서 말을 걸거나, 텔레그램 메인 채팅·디스코드 DM에 말을 걸면 여기 생겨.</p>
+      {/* Outside debug mode there are no threads, only the conversations: one row per chat platform, like a messenger's chat list. */}
+      <Show when={!debug()}>
+        <ul class="tree channels">
+          <li>
+            <a href={href(webMain() === undefined ? "/" : `/threads/${encodeURIComponent(webMain()!)}`)} class={{ current: webMain() === undefined ? route() === "/" : current() === webMain() }}>
+              <ChannelName iface="WebChat" busy={webMain() !== undefined && data().busy.includes(webMain()!)} waiting={webMain() === undefined ? undefined : data().waiting[webMain()!]} />
+            </a>
+          </li>
+          <For each={channels()} keyed={(r: Row) => r.node.id}>
+            {(r) => (
+              <li>
+                <a href={href(`/threads/${encodeURIComponent(r().node.id)}`)} class={{ current: current() === r().node.id }} title={r().node.title ?? r().node.id}>
+                  <ChannelName iface={r().node.origin.interface} busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} />
+                </a>
+              </li>
+            )}
+          </For>
+        </ul>
       </Show>
-      <For each={sections()} keyed={(s: { label: string }) => s.label}>
+      <Show when={debug()}>
+        <ul class="tree">
+          <li>
+            <a href={href("/")} class={{ current: route() === "/" }}>+ New chat</a>
+          </li>
+        </ul>
+      </Show>
+      <For each={debug() ? sections() : []} keyed={(s: { label: string }) => s.label}>
         {(s) => (
           <>
             <Show when={sections().length > 1 || s().items === sections()[0]?.items && (data().main ?? []).length > 0}>
@@ -136,6 +153,28 @@ export function Sidebar() {
         </Show>
       </details>
     </nav>
+  );
+}
+
+/** A conversation in the channel list: the platform's mark and name, with what it asks of the user. */
+const CHANNEL_LABEL: Record<string, string> = { WebChat: "웹", TelegramDM: "텔레그램", DiscordDM: "디스코드", Slack: "슬랙" };
+function ChannelName(props: { iface: string; busy: boolean; waiting: number | undefined }) {
+  const p = () => PLATFORM[props.iface];
+  return (
+    <span class="tt">
+      <Show when={props.busy}>
+        <span class="busy" title="thinking...">●</span>{" "}
+      </Show>
+      <Show when={props.waiting}>
+        <span class="badge" title={`답 대기 ${props.waiting}건`}>{props.waiting}</span>{" "}
+      </Show>
+      <Show when={p()} fallback={<>💬 </>}>
+        <svg class="platform" viewBox={p()?.viewBox ?? "0 0 24 24"} width="13" height="13" role="img" aria-label={p()?.name} style={{ "vertical-align": "-2px", "margin-right": "0.3em", "flex-shrink": "0" }}>
+          <path d={p()?.path} fill={p()?.stroke ? "none" : p()?.color} stroke={p()?.stroke ? p()?.color : "none"} stroke-width={p()?.stroke ? "2" : undefined} stroke-linejoin="round" />
+        </svg>
+      </Show>
+      {CHANNEL_LABEL[props.iface] ?? props.iface}
+    </span>
   );
 }
 

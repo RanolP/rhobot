@@ -1339,7 +1339,7 @@ main{padding:.5rem 1.25rem 1.5rem}main h2{margin:1.5rem 0 .5rem}
 #mention-pop{background:var(--surface);border-color:var(--border);box-shadow:0 8px 24px rgba(0,0,0,.12)}#mention-pop div.on,#mention-pop div:hover{background:var(--accent-soft)}
 nav li>details{flex:1;min-width:0;margin-top:.35rem}
 nav details>summary{font-size:11.5px;letter-spacing:.03em;padding:.3rem .55rem;border-radius:var(--radius-sm);user-select:none}nav details>summary:hover{background:var(--sunken)}nav details>summary .meta{display:inline-block;min-width:1.3em;padding:0 .4em;border-radius:1em;background:var(--sunken);text-align:center;font-size:11px}
-nav .links{font-size:0;gap:.2rem;margin-bottom:.6rem;padding-bottom:.6rem;border-bottom:1px solid var(--border)}nav .links a{font-size:13px}nav .links a:hover{background:var(--sunken);text-decoration:none}
+nav .links{font-size:0;gap:.2rem;margin-bottom:.6rem;padding-bottom:.6rem;border-bottom:1px solid var(--border)}nav .links a{font-size:13px}nav .links a:hover{background:var(--sunken);text-decoration:none}nav .links .debug{margin-left:auto;font-size:13px;padding:.2rem .5rem}
 .msg{box-shadow:none;max-width:min(85%,46rem)}.msg>.meta{font-size:11px;margin-top:.15rem;text-align:right;opacity:.75}
 details.msg.sys{max-width:100%;margin:.3rem auto;padding:0;border:0;text-align:center;font-size:12px;opacity:1}
 details.msg.sys>summary{display:inline-block;cursor:pointer;list-style:none;padding:.1rem .7rem;border-radius:999px;background:var(--sunken);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:top}details.msg.sys>summary::-webkit-details-marker{display:none}details.msg.sys>summary:hover{color:var(--text)}
