@@ -13,6 +13,7 @@ type Status = {
   originOnly: Commit[];
   fetchError?: string;
   error?: string;
+  safety?: { dropped: number; guard?: { ok: true } | { ok: false; reason: string }; files: number; insertions: number; deletions: number };
 };
 type Diff = { sha: string; ok: boolean; text: string; truncated: boolean };
 
@@ -158,8 +159,43 @@ export function GitCard() {
               <Show when={output()}>
                 <pre class={{ "git-out": true, bad: output()?.ok === false }}>{output()?.text}</pre>
               </Show>
-              <Show when={s().ahead > 0}>{table("In main, not in origin", s().mainOnly, s().ahead)}</Show>
-              <Show when={s().behind > 0}>{table("In origin, not in main", s().originOnly, s().behind)}</Show>
+              <Show when={s().safety}>
+                {(() => {
+                  const safety = () => s().safety as NonNullable<Status["safety"]>;
+                  const guard = () => safety().guard;
+                  const blocked = () => guard()?.ok === false;
+                  const verdict = () => (blocked() ? ["bad", "Not safe: the push would be refused"] : safety().dropped > 0 ? ["wait", "Safe to push, but origin loses commits"] : guard() === undefined ? ["wait", "Not checked"] : ["ok", "Safe to push"]);
+                  const reason = () => { const g = guard(); return g !== undefined && !g.ok ? g.reason : ""; };
+                  return (
+                    <div class="git-safety">
+                      <p>
+                        <span class={`pill ${verdict()[0]}`}>{verdict()[1]}</span>
+                      </p>
+                      <ul>
+                        <li>
+                          {guard() === undefined ? "· Private data and large files: not checked" : blocked() ? "✗ Private data or large files found" : "✓ No private data, secrets, node_modules or large files"}
+                          <Show when={blocked()}>
+                            <pre class="git-out bad">{reason()}</pre>
+                          </Show>
+                        </li>
+                        <li>{safety().dropped > 0 ? `⚠ Force push: origin loses ${safety().dropped} commit(s) not in main` : "✓ Fast-forward: origin loses nothing"}</li>
+                        <li>
+                          · Origin main would change by {safety().files} file(s) +{safety().insertions} −{safety().deletions}
+                        </li>
+                      </ul>
+                    </div>
+                  );
+                })()}
+              </Show>
+              <Show when={s().ahead > 0 || s().behind > 0}>
+                <details>
+                  <summary>
+                    Commits (↑{s().ahead} ↓{s().behind})
+                  </summary>
+                  <Show when={s().ahead > 0}>{table("In main, not in origin", s().mainOnly, s().ahead)}</Show>
+                  <Show when={s().behind > 0}>{table("In origin, not in main", s().originOnly, s().behind)}</Show>
+                </details>
+              </Show>
               <Show when={diff()}>
                 <h3>
                   Diff of {diff()?.sha.slice(0, 8)} <button type="button" onClick={() => setDiff(undefined)}>close</button>

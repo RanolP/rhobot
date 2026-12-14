@@ -24,6 +24,12 @@ export type GitStatus = {
   /** The output of the `git fetch origin` this status ran after, when it failed; the refs shown are then the last fetched. */
   fetchError?: string;
   error?: string;
+  /**
+   * Whether pushing main now is safe, so the user judges the push without reading the commit log: what origin would lose
+   * (dropped: its commits a force push removes), the tree guard's verdict on what main brings in (only when a node to run
+   * it was given), and the size of the change origin main would take (origin..main).
+   */
+  safety?: { dropped: number; guard?: { ok: true } | { ok: false; reason: string }; files: number; insertions: number; deletions: number };
 };
 
 const MAX_COMMITS = 100;
@@ -46,8 +52,8 @@ async function commits(run: Runner, repo: string, range: string): Promise<GitCom
   });
 }
 
-/** Fetches origin (fetch: false skips it), then compares local main with origin/main. */
-export async function gitStatus(run: Runner, repo: string, options: { fetch?: boolean } = {}): Promise<GitStatus> {
+/** Fetches origin (fetch: false skips it), then compares local main with origin/main; with node, also runs the tree guard a push would. */
+export async function gitStatus(run: Runner, repo: string, options: { fetch?: boolean; node?: string } = {}): Promise<GitStatus> {
   const status: GitStatus = { ahead: 0, behind: 0, mainOnly: [], originOnly: [] };
   if (options.fetch !== false) {
     const fetched = await run("git", ["-C", repo, ...BATCH_SSH, "fetch", "--quiet", "origin"], repo);
@@ -70,6 +76,12 @@ export async function gitStatus(run: Runner, repo: string, options: { fetch?: bo
   status.relation = relationOf(ahead, behind);
   if (ahead > 0) status.mainOnly = await commits(run, repo, `${status.origin}..${status.main}`);
   if (behind > 0) status.originOnly = await commits(run, repo, `${status.main}..${status.origin}`);
+  if (ahead > 0 || behind > 0) {
+    const stat = await run("git", ["-C", repo, "diff", "--shortstat", status.origin, status.main], repo);
+    const n = (re: RegExp) => Number(re.exec(stat.output)?.[1] ?? 0);
+    const guard = options.node === undefined ? undefined : await treeCheck(run, options.node, repo, status.main);
+    status.safety = { dropped: behind, ...(guard === undefined ? {} : { guard }), files: n(/(\d+) files? changed/), insertions: n(/(\d+) insertions?/), deletions: n(/(\d+) deletions?/) };
+  }
   return status;
 }
 
