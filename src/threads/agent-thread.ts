@@ -23,7 +23,7 @@ import type { OkfMemory } from "../memory/okf.ts";
 import { selfToolPermission } from "../supervisor/self.ts";
 import type { GithubReads } from "../github/reads.ts";
 import type { GithubGrants } from "../github/grants.ts";
-import { sameSnapshot, type AgentSnapshot, type PromptStore, type ResolvedAgent, type ToolGroup } from "../agents/agents.ts";
+import { accountSecret, sameSnapshot, type AgentSnapshot, type PromptStore, type ResolvedAgent, type ToolGroup } from "../agents/agents.ts";
 import type { Annotator } from "../annotator/annotator.ts";
 import { DRIVE_IDLE, DRIVE_PREPARE } from "../drive/drive.ts";
 
@@ -220,6 +220,8 @@ export type ClaudeAgentSdkOptions = {
   code?: ToolDeps["code"];
   /** Claude OAuth token from the secret store. */
   oauthToken: string;
+  /** The token of a named Claude account (an agent definition's account); undefined when none is stored. */
+  accountToken?: (account: string) => string | undefined;
   /**
    * Self-editing: the built-in file tools are offered, limited to the thread's own worktree of rhobot's own source, plus self_deploy.
    * The worktree is created lazily: ensure runs (memoized per thread) before the thread's first file tool. forkBefore / forkAfter
@@ -386,6 +388,17 @@ const SEARCH_TOOL = "ToolSearch";
  * the static (global-scope) block, so no two sessions share a cache prefix (capture 2026-12-07: the static blocks hashed
  * alike across sessions, only that block differed). Static first, dynamic later: drop it.
  */
+/**
+ * The token a run uses: the default one, or its agent's account's. A missing account token throws rather than falling back,
+ * so work meant for one account never runs on another.
+ */
+export function tokenFor(options: { oauthToken: string; accountToken?: (account: string) => string | undefined }, account: string | undefined): string {
+  if (account === undefined) return options.oauthToken;
+  const token = options.accountToken?.(account);
+  if (token === undefined || token === "") throw new Error(`Claude account "${account}" has no token (secret ${accountSecret(account)}): store one with secret_request`);
+  return token;
+}
+
 export const sdkEnv = (oauthToken: string) => ({ DISABLE_TELEMETRY: "1", CLAUDE_CODE_ATTRIBUTION_HEADER: "0", ...process.env, CLAUDE_CODE_OAUTH_TOKEN: oauthToken });
 
 /**
@@ -654,7 +667,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           permissionMode: self ? "default" : "dontAsk",
           settingSources: [],
           cwd: options.cwd,
-          env: threadEnv(options.oauthToken, defaultPaths().dataDir),
+          env: threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir),
         },
       });
       } catch (error) {
@@ -690,7 +703,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         // A suspension point: the tool results are in the session and no call is running.
         if (suspendAsked && message.type === "user" && message.parent_tool_use_id === null && toolsInFlight === 0) abort.abort();
         if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; }
-        if (message.type === "rate_limit_event") options.onRateLimit?.(message.rate_limit_info);
+        // The usage windows rhobot tracks are the default account's; another account's would read as that plan's.
+        if (message.type === "rate_limit_event" && agent?.account === undefined) options.onRateLimit?.(message.rate_limit_info);
         // The tool list and MCP status the session starts with: a new thread can only share the cached prefix when these match too.
         if (message.type === "system" && message.subtype === "init") {
           toolsHash = createHash("sha1").update(JSON.stringify([message.tools, message.mcp_servers.map((s) => `${s.name}:${s.status}`)])).digest("hex").slice(0, 12);

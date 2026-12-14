@@ -64,7 +64,7 @@ export type OrchestratorOptions = {
    * Agent definitions a new thread can run with. With them the router picks one (agent.choose) whenever a thread opens
    * without a given agent; without them every thread gets the fallback agent and the router is not asked.
    */
-  agents?: { list(): readonly { id: string; model: string; description: string }[]; readonly default: string; modelNote?(model: string): string | undefined };
+  agents?: { list(): readonly { id: string; model: string; description: string; account?: string }[]; readonly default: string; modelNote?(model: string): string | undefined };
   /** Picks the agent (agent.choose) instead of router, e.g. a stronger model for this weightier call. router when absent. */
   agentRouter?: Router;
   /** The subscription's usage windows as last reported, put in agent.choose's payload (limits) so the pick weighs the quota. */
@@ -129,10 +129,11 @@ const describeEvent = (event: Event): string => {
 };
 
 /** Which usage quota an agent's model draws on (as routedBackend splits them): the Gemini app, OpenAI (Codex) or Claude's plan. */
-export function quotaPool(model: string): "gemini-app" | "openai" | "claude" {
+export function quotaPool(model: string, account?: string): string {
   if (/^gemini-app\b/i.test(model)) return "gemini-app";
   if (/^(gpt|codex|o\d)/i.test(model)) return "openai";
-  return "claude";
+  // Each Claude account is its own plan.
+  return account === undefined ? "claude" : `claude:${account}`;
 }
 
 /** The pseudo-event the router sees when it picks a new thread's agent; payload.event is the event that opens the thread. */
@@ -395,15 +396,15 @@ export class Orchestrator {
   }
 
   /** Whether an agent's quota pool is known exhausted right now. */
-  #limited(model: string, now = Date.now()): boolean {
-    const until = this.#limitedPools.get(quotaPool(model));
+  #limited(model: string, account?: string, now = Date.now()): boolean {
+    const until = this.#limitedPools.get(quotaPool(model, account));
     return until !== undefined && until > now;
   }
 
   /** The agents whose quota is not known exhausted; all of them when every pool is. */
   #available() {
     const list = this.#agents?.list() ?? [];
-    const free = list.filter((a) => !this.#limited(a.model));
+    const free = list.filter((a) => !this.#limited(a.model, a.account));
     return free.length > 0 ? free : list;
   }
 
@@ -416,10 +417,11 @@ export class Orchestrator {
     const current = this.threads.agent(threadId);
     if (!agents || current === undefined) return undefined;
     const list = agents.list();
-    const model = list.find((a) => a.id === current)?.model;
-    if (model === undefined) return undefined;
-    this.#limitedPools.set(quotaPool(model), until);
-    const free = list.filter((a) => !this.#limited(a.model));
+    const def = list.find((a) => a.id === current);
+    if (def === undefined) return undefined;
+    this.#limitedPools.set(quotaPool(def.model, def.account), until);
+    // A thread on a named account stays on that account: its work must not spill onto another account's plan.
+    const free = list.filter((a) => !this.#limited(a.model, a.account) && a.account === def.account);
     const next = free.find((a) => a.id === agents.default) ?? free.find((a) => isFrontierModel(a.model)) ?? free[0];
     if (next === undefined) return undefined;
     this.threads.setAgent(threadId, next.id, true);

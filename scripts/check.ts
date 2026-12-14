@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Orchestrator } from "../src/orchestrator/orchestrator.ts";
+import { Orchestrator, quotaPool } from "../src/orchestrator/orchestrator.ts";
 import { ResourceBroker } from "../src/orchestrator/resources.ts";
 import type { Event } from "../src/orchestrator/event.ts";
 import { PluginDirectory } from "../src/plugins/loader.ts";
@@ -30,7 +30,7 @@ import { cadence, occurrences, renderDeploy, renderLog, renderMonth, renderSched
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
 import { validateA2ui } from "../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../src/threads/message-lint.ts";
-import { stopDecision } from "../src/threads/agent-thread.ts";
+import { stopDecision, tokenFor } from "../src/threads/agent-thread.ts";
 import { ANNOTATE_DEFAULTS, annotatable, createAnnotator, parseAnnotate, renderAnnotation } from "../src/annotator/annotator.ts";
 import { ThreadRegistry } from "../src/orchestrator/threads.ts";
 import { Supervisor, type Child, type ChildMessage } from "../src/supervisor/supervisor.ts";
@@ -3865,6 +3865,24 @@ try {
     assert.ok(recall);
     assert.deepEqual(await recall.run({ query: "배포" }), []);
     assert.equal((await recall.run({ query: "배포", all_threads: true }) as unknown[]).length, 1);
+  }
+
+  // ag-acct. Regression caught: an agent on another Claude account is offered before its token exists, a thread already on it
+  // falls back to the default account when the token goes, a missing token silently runs on the default token, or the
+  // accounts share one quota pool.
+  {
+    let ready = false;
+    const acct = new AgentCatalog({ dir: join(tmp, "agents-acct-none"), accountReady: (a) => a === "work" && ready });
+    assert.equal(acct.list().some((a) => a.id === "work"), false, "work agent hidden without a token");
+    assert.equal(acct.get("work")?.account, "work", "a thread on work still resolves to it");
+    ready = true;
+    assert.equal(acct.list().some((a) => a.id === "work"), true, "work agent offered once the token is stored");
+    assert.equal(parseAgent("w2", "---\naccount: work\n---\n").account, "work");
+    assert.throws(() => parseAgent("w3", "---\naccount: ../x\n---\n"));
+    assert.equal(tokenFor({ oauthToken: "me" }, undefined), "me");
+    assert.equal(tokenFor({ oauthToken: "me", accountToken: (a) => (a === "work" ? "corp" : undefined) }, "work"), "corp");
+    assert.throws(() => tokenFor({ oauthToken: "me", accountToken: () => undefined }, "work"), /no token/);
+    assert.notEqual(quotaPool("opus", "work"), quotaPool("opus"));
   }
 
   // ag-a. Regression caught: an agent folder is not read (or a built-in override loses its model), a broken folder hides the others

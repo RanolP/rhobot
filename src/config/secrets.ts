@@ -30,6 +30,26 @@ export function keyringStore(): SecretStore {
   };
 }
 
+/**
+ * A keyring secret read synchronously, cached for ttlMs (a value stored with secret_request shows up within that time).
+ * For lookups on hot synchronous paths (the agent list); undefined when missing or unreadable.
+ */
+export function cachedKeyringGet(ttlMs = 60_000): (name: string) => string | undefined {
+  const cache = new Map<string, { at: number; value: string | undefined }>();
+  return (name) => {
+    const hit = cache.get(name);
+    if (hit !== undefined && Date.now() - hit.at < ttlMs) return hit.value;
+    let value: string | undefined;
+    try {
+      value = new Entry(SERVICE, name).getPassword() ?? undefined;
+    } catch {
+      value = undefined;
+    }
+    cache.set(name, { at: Date.now(), value });
+    return value;
+  };
+}
+
 export type AskSecret = (name: string) => Promise<string>;
 
 /** Runs task, retrying when it throws: waits 1s, 3s, 9s between tries, then rethrows the last error. */
