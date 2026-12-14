@@ -1256,7 +1256,7 @@ body,form{background:var(--bg);color:var(--text)}
 @media (max-width:600px){.cal-ev{font-size:10.5px;padding:1px 3px}.cal-month .cal-ev span{display:none}.cal-week{grid-template-columns:2.2rem repeat(7,minmax(0,1fr))}.cal-week>div,.cal-month>div{padding:.15rem}}
 .pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);border-color:transparent;color:var(--ok)}.pill.bad{background:color-mix(in srgb,var(--danger) 14%,transparent);border-color:transparent;color:var(--danger)}.pill.wait{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
 main h2:first-child,.panel-card>h2{margin-top:0}
-#side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}#side .tt .marks{float:right;margin-left:.4em;display:inline-flex;gap:.3em;align-items:center}
+#side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}#side .tt .marks{float:right;margin-left:.4em;display:inline-flex;gap:.3em;align-items:center;height:1lh}#side .tt .marks .dot{display:block;width:.5em;height:.5em;border-radius:50%;background:var(--ok)}
 #side .side-section{margin:.75rem .5rem .25rem;font-size:11.5px;font-weight:600;letter-spacing:.02em;color:var(--muted)}
 #side .fold{background:none;border:0;padding:.15rem .25rem;font:inherit;font-size:12.5px;color:var(--muted);opacity:1;cursor:pointer}#side .fold:hover{color:var(--text)}
 body{font:14.5px/1.55 ui-sans-serif,system-ui,-apple-system,"Apple SD Gothic Neo","Pretendard",sans-serif;-webkit-font-smoothing:antialiased}
