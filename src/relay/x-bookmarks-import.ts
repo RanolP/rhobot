@@ -17,14 +17,24 @@ export function readBookmarks(file: string): (XPost & { id: string })[] {
   return readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as XPost & { id: string });
 }
 
-/** Compact rows of the imported copy for an agent to read in slices. */
-export function localBookmarks(file: string, options: { offset?: number; limit?: number; query?: string }): { total: number; matched: number; rows: { i: number; id: string; url: string; author?: string; date?: string; text: string }[] } {
+/**
+ * Compact rows of the imported copy for an agent to read in slices. `chars` below 280 is the skim mode for reading the whole
+ * copy in one context (grouping): rows drop url and date (the url is x.com/<author>/status/<id>) and the text is
+ * whitespace-collapsed and cut to that many characters, so 1,000+ rows fit where full rows overflow the tool result.
+ */
+export function localBookmarks(file: string, options: { offset?: number; limit?: number; query?: string; chars?: number }): { total: number; matched: number; rows: { i: number; id: string; url?: string; author?: string; date?: string; text: string }[] } {
   const all = readBookmarks(file);
   const words = (options.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   const hits = all.map((b, i) => ({ b, i })).filter(({ b }) => words.every((w) => `${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""}`.toLowerCase().includes(w)));
   const offset = Math.max(0, options.offset ?? 0);
   const limit = Math.max(1, Math.min(200, options.limit ?? 50));
-  return { total: all.length, matched: hits.length, rows: hits.slice(offset, offset + limit).map(({ b, i }) => ({ i, id: b.id, url: b.url, author: b.author, date: b.date, text: (b.text ?? "").slice(0, 280) })) };
+  const chars = Math.max(20, Math.min(280, options.chars ?? 280));
+  const skim = chars < 280;
+  const rows = hits.slice(offset, offset + limit).map(({ b, i }) => {
+    const text = skim ? (b.text ?? "").replace(/\s+/g, " ").trim().slice(0, chars) : (b.text ?? "").slice(0, 280);
+    return skim ? { i, id: b.id, author: b.author, text } : { i, id: b.id, url: b.url, author: b.author, date: b.date, text };
+  });
+  return { total: all.length, matched: hits.length, rows };
 }
 
 function writeAtomic(file: string, text: string): void {
