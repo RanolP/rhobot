@@ -601,6 +601,7 @@ const activate = async () => {
   statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), now: Date.now() });
   const orchestrator = new Orchestrator({
     router,
+    mainThreads,
     agentRouter,
     limits: () => budget.snapshot(),
     resources,
