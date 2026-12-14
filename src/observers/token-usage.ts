@@ -30,7 +30,8 @@ export function createTokenUsageObserver(options: {
       latest.set(threadId, { ratio, sessionId });
       if (ratio < options.threshold || reported.has(sessionId)) return;
       reported.add(sessionId);
-      options.submit(SOURCE, { type: "usage.threshold", payload: { threadId, sessionId, ratio } });
+      // Named by threadId, so the orchestrator delivers it to that thread without asking the router.
+      options.submit(SOURCE, { type: "usage.threshold", threadId, payload: { threadId, sessionId, ratio } });
     },
   };
 }

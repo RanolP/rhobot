@@ -933,18 +933,19 @@ try {
       },
     };
     const router = new ScriptedRouter(({ state }) => {
-      const payload = state.payload as { threadId?: string } | undefined;
-      if (state.type === "usage.threshold") return `thread:${payload?.threadId}`;
+      // usage.threshold names its thread, so it must reach it without the router (a prompt rule did this before).
+      assert.notEqual(state.type, "usage.threshold", "usage.threshold went to the router");
       const [open] = orch.threads.list();
       return open === undefined ? "새 스레드" : `thread:${open.id}`;
     });
     const dir = join(tmp, `usage-${name}`);
-    const observer = createTokenUsageObserver({ threshold: 0.7, submit: (s, i) => orch.submit(s, i), log: (m) => logs.push(m) });
+    const raised: { state: { type: string; payload?: unknown } }[] = [];
+    const observer = createTokenUsageObserver({ threshold: 0.7, submit: (s, i) => { if (i.type === "usage.threshold") raised.push({ state: i }); orch.submit(s, i); }, log: (m) => logs.push(m) });
     const orch: Orchestrator = new Orchestrator({ router, interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(backend, { onUsage: (r) => observer.report(r) }), unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m) });
     orch.start();
     orch.submit("Console", { type: "stdin", payload: "hello" });
     await orch.idle();
-    const usageRequests = () => router.requests.filter((r) => r.state.type === "usage.threshold");
+    const usageRequests = () => raised;
     return { orch, sessions, usageRequests };
   };
 
