@@ -3,7 +3,7 @@ import { debug, getJson, href, navigate, on, post, refresh, route, setDebug } fr
 
 type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
 type Row = { node: Node; depth: number };
-type Item = { row?: Row; fold?: { parent: string; count: number; depth: number } };
+type Item = { row: Row };
 type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[] };
 
 /**
@@ -60,8 +60,7 @@ export function Sidebar() {
   // An archived row shows as ended at once (dimmed, no ×) until the server's list catches up.
   const row = (r: () => Row) => <ThreadRow row={archived().has(r().node.id) && r().node.open ? { ...r(), node: { ...r().node, open: false } } : r()}current={r().node.id === current()} busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} onArchive={archive} />;
   // Live threads by what they ask of the user (Amp's sidebar: what needs you, then what runs, then the rest).
-  // Ended dispatches fold into one line under their parent: they are history, not work in progress.
-  const [unfolded, setUnfolded] = createSignal<Set<string>>(new Set());
+  // Ended dispatches are not listed as a group: the server keeps only those that ended a short while ago, shown inline.
   const sections = createMemo(() => {
     const d = data();
     const groups: Row[][] = [];
@@ -71,14 +70,8 @@ export function Sidebar() {
     }
     const main: Item[] = [], need: Item[] = [], running: Item[] = [], rest: Item[] = [];
     for (const g of groups) {
-      const items: Item[] = [];
-      const done = g.filter((r) => r.depth > 0 && r.node.kind === "dispatch" && !r.node.open && r.node.id !== current());
+      const items: Item[] = g.map((r) => ({ row: r }));
       const head = g[0]!.node.id;
-      for (const r of g) if (!done.includes(r)) items.push({ row: r });
-      if (done.length > 0) {
-        if (unfolded().has(head)) for (const r of done) items.push({ row: r });
-        else items.splice(1, 0, { fold: { parent: head, count: done.length, depth: done[0]!.depth } });
-      }
       // The main conversations (one per chat platform, Claude Duet's one ongoing thread) stay pinned on top whatever they are doing.
       if (d.main?.includes(head)) main.push(...items);
       else if (g.some((r) => d.waiting[r.node.id])) need.push(...items);
@@ -99,7 +92,6 @@ export function Sidebar() {
   });
   // The web main conversation, where "+ New chat" leads outside debug mode (the chat page starts it while there is none).
   const webMain = createMemo(() => data().live.find((r) => r.depth === 0 && data().main?.includes(r.node.id) && r.node.origin.interface === "WebChat")?.node.id);
-  const toggleFold = (id: string) => setUnfolded((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   return (
     <nav id="side">
       <p class="links">
@@ -126,17 +118,8 @@ export function Sidebar() {
               <p class="side-section">{s().label}</p>
             </Show>
             <ul class="tree">
-              <For each={s().items} keyed={(i: Item) => (i.row ? i.row.node.id : `fold:${i.fold!.parent}`)}>
-                {(i) => (
-                  <Show when={i().fold} fallback={row(() => i().row!)}>
-                    <li style={{ "padding-left": `${(i().fold!.depth * 0.9).toFixed(1)}rem` }}>
-                      <span class="twig">└</span>
-                      <button type="button" class="fold" onClick={() => toggleFold(i().fold!.parent)}>
-                        🚩 끝난 파견 {i().fold!.count}개
-                      </button>
-                    </li>
-                  </Show>
-                )}
+              <For each={s().items} keyed={(i: Item) => i.row.node.id}>
+                {(i) => row(() => i().row)}
               </For>
             </ul>
           </>
