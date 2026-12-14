@@ -31,12 +31,17 @@ export function parseRows(raw: unknown[]): AccessRow[] {
   return out.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
-export function trials(rows: AccessRow[], windowMs = 30 * 60_000): { trials: Trial[]; searches: number; unopened: number } {
+export function trials(rows: AccessRow[], windowMs = 30 * 60_000): { trials: Trial[]; searches: number; unopened: number; empty: number } {
   const out: Trial[] = [];
   let searches = 0;
   let unopened = 0;
+  let empty = 0;
   rows.forEach((row, i) => {
-    if (row.kind !== "search" || row.threadId === undefined || row.hits.length === 0) return;
+    if (row.kind !== "search" || row.threadId === undefined) return;
+    if (row.hits.length === 0) {
+      empty++;
+      return;
+    }
     searches++;
     const at = Date.parse(row.at);
     const paths = new Set(row.hits.map((h) => h.path));
@@ -54,7 +59,7 @@ export function trials(rows: AccessRow[], windowMs = 30 * 60_000): { trials: Tri
     if (target === undefined) unopened++;
     else out.push({ at, threadId: row.threadId, hits: row.hits, target });
   });
-  return { trials: out, searches, unopened };
+  return { trials: out, searches, unopened, empty };
 }
 
 /** What a ranker may know at search time: every row before it. */
@@ -101,7 +106,7 @@ export function rankOf(trial: Trial, ranker: Ranker, p: Past, weight: number): n
 export type RankerResult = { ranker: string; weight: number; n: number; mrr: number; hit1: number; hit3: number; better: number; worse: number };
 
 /** MRR, hit@1, hit@3 per ranker and weight, and how many trials moved the opened concept up or down against baseline. */
-export function evaluate(raw: unknown[], weights = [0.5, 1, 2]): { searches: number; unopened: number; trials: number; results: RankerResult[] } {
+export function evaluate(raw: unknown[], weights = [0.5, 1, 2]): { searches: number; unopened: number; empty: number; trials: number; results: RankerResult[] } {
   const rows = parseRows(raw);
   const t = trials(rows);
   const pasts = t.trials.map((tr) => past(rows, tr.at));
@@ -115,5 +120,5 @@ export function evaluate(raw: unknown[], weights = [0.5, 1, 2]): { searches: num
       results.push({ ranker: ranker.name, weight, n, mrr: avg((r) => 1 / r), hit1: avg((r) => (r === 1 ? 1 : 0)), hit3: avg((r) => (r <= 3 ? 1 : 0)), better: ranks.filter((r, i) => r < base[i]!).length, worse: ranks.filter((r, i) => r > base[i]!).length });
     }
   }
-  return { searches: t.searches, unopened: t.unopened, trials: t.trials.length, results };
+  return { searches: t.searches, unopened: t.unopened, empty: t.empty, trials: t.trials.length, results };
 }

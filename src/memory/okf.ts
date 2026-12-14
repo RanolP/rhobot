@@ -13,7 +13,29 @@ export const MEMORY_BASES = ["observed", "told", "inferred"] as const;
 export type MemoryBasis = (typeof MEMORY_BASES)[number];
 
 /** tokens: rough cost of reading the whole concept (UTF-8 bytes / 4), shown so the reader can weigh which hits to open (claude-mem's progressive disclosure: show what exists and what it costs). */
-export type MemoryHit = MemoryConcept & { path: string; tokens: number };
+/**
+ * matched: query words the concept holds, of all ("2/3" is a near match, not an answer). lines: the one or two lines holding
+ * the most query words, with their line numbers, so a hit can be judged without opening the whole concept (ReMe's
+ * path:line results, deja-vu's stated match quality): most searches ended with no concept opened.
+ */
+export type MemoryHit = MemoryConcept & { path: string; tokens: number; matched: string; lines: { line: number; text: string }[] };
+
+/** The lines of text holding the most query words (ties: earlier first), cut to about 200 chars around the first match. */
+export function matchLines(text: string, words: string[], max = 2): { line: number; text: string }[] {
+  const scored: { line: number; text: string; n: number; at: number }[] = [];
+  text.split("\n").forEach((raw, i) => {
+    const lower = raw.toLowerCase();
+    const hits = words.map((w) => lower.indexOf(w)).filter((at) => at !== -1);
+    if (hits.length > 0) scored.push({ line: i + 1, text: raw, n: hits.length, at: Math.min(...hits) });
+  });
+  scored.sort((a, b) => b.n - a.n || a.line - b.line);
+  return scored.slice(0, max).sort((a, b) => a.line - b.line).map(({ line, text: t, at }) => {
+    const chars = [...t.trim()];
+    if (chars.length <= 200) return { line, text: chars.join("") };
+    const start = Math.max(0, Math.min(at - 60, chars.length - 200));
+    return { line, text: (start > 0 ? "…" : "") + chars.slice(start, start + 200).join("") + (start + 200 < chars.length ? "…" : "") };
+  });
+}
 
 /**
  * The shared memory, kept as an OKF bundle (github.com/open-knowledge-format): one markdown file per concept, with YAML
@@ -88,7 +110,7 @@ export class OkfMemory {
     // The ranking experiment's data (src/memory/rank-eval.ts): each agent search with every hit's coverage, score and
     // write time, so other rankers can re-order the same candidates offline.
     if (track) this.#access({ kind: "search", query, ...track, hits: top.map(({ doc, covered, score }) => ({ path: doc.path, covered, score: Math.round(score * 1000) / 1000, ...(typeof fields(doc.text)["timestamp"] === "string" ? { ts: fields(doc.text)["timestamp"] } : {}) })) });
-    return top.map(({ doc }) => ({ path: doc.path, ...frontmatter(doc.text), tokens: Math.ceil(Buffer.byteLength(doc.text, "utf8") / 4) }));
+    return top.map(({ doc, covered }) => ({ path: doc.path, ...frontmatter(doc.text), tokens: Math.ceil(Buffer.byteLength(doc.text, "utf8") / 4), matched: `${covered}/${words.length}`, lines: matchLines(doc.text, words) }));
   }
 
   /** The full text of one concept file (frontmatter and body), as stored. track: log the read as an agent's open (rank-eval's label). */

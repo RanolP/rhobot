@@ -756,6 +756,23 @@ try {
   assert.equal(isChat({ type: "batch", payload: { events: [{ type: "discord.message" }] } }), true);
   assert.equal(isChat({ type: "batch", payload: { events: [{ type: "rss.item" }] } }), false);
 
+  // ab3. Ratchet: patched-on exception rules pile up in the prompts and break the state machine they describe. A prompt may not
+  // grow past its budget (adding a rule means deleting or merging another, or raising the budget visibly in the diff), and a
+  // budget may not sit far above the text (what a refactor removed cannot quietly come back).
+  // Raising a budget is allowed, but every raise since the last state-machine audit is debt: once the growth past the audited
+  // sizes passes maxDebt, no layer deploys until the audit (skill state-machine-audit) refactors and records the new audited sizes.
+  const budget = JSON.parse(await readFile(new URL("../config/prompt-budget.json", import.meta.url), "utf8")) as { slack: number; maxDebt: number; files: Record<string, number>; audited: Record<string, number> };
+  let debt = 0;
+  for (const [file, max] of Object.entries(budget.files)) {
+    const size = [...(await readFile(new URL(`../${file}`, import.meta.url), "utf8"))].length;
+    assert.ok(size <= max, `${file} is ${size} chars, over its budget ${max}: delete or merge a rule (refactor) before adding one, or raise the budget in config/prompt-budget.json`);
+    assert.ok(max - size <= budget.slack, `${file} is ${size} chars, ${max - size} under its budget ${max}: lower the budget in config/prompt-budget.json to ${size}`);
+    const audited = budget.audited[file];
+    assert.ok(audited !== undefined, `${file} has no audited size in config/prompt-budget.json`);
+    debt += Math.max(0, size - audited);
+  }
+  assert.ok(debt <= budget.maxDebt, `prompts grew ${debt} chars since the last state-machine audit (limit ${budget.maxDebt}): run the state-machine-audit skill, refactor the patched-on rules away, then set "audited" in config/prompt-budget.json to the new sizes`);
+
   // ac. Regression caught: a label the router invented is accepted and the event is sent to a destination that does not exist.
   assert.equal(parseClaudeChoice({ choice: "Console" }, ["Console", "Null"]), "Console");
   assert.equal(parseClaudeChoice(" Null \n", ["Console", "Null"]), "Null");
@@ -916,18 +933,19 @@ try {
       },
     };
     const router = new ScriptedRouter(({ state }) => {
-      const payload = state.payload as { threadId?: string } | undefined;
-      if (state.type === "usage.threshold") return `thread:${payload?.threadId}`;
+      // usage.threshold names its thread, so it must reach it without the router (a prompt rule did this before).
+      assert.notEqual(state.type, "usage.threshold", "usage.threshold went to the router");
       const [open] = orch.threads.list();
       return open === undefined ? "새 스레드" : `thread:${open.id}`;
     });
     const dir = join(tmp, `usage-${name}`);
-    const observer = createTokenUsageObserver({ threshold: 0.7, submit: (s, i) => orch.submit(s, i), log: (m) => logs.push(m) });
+    const raised: { state: { type: string; payload?: unknown } }[] = [];
+    const observer = createTokenUsageObserver({ threshold: 0.7, submit: (s, i) => { if (i.type === "usage.threshold") raised.push({ state: i }); orch.submit(s, i); }, log: (m) => logs.push(m) });
     const orch: Orchestrator = new Orchestrator({ router, interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(backend, { onUsage: (r) => observer.report(r) }), unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m) });
     orch.start();
     orch.submit("Console", { type: "stdin", payload: "hello" });
     await orch.idle();
-    const usageRequests = () => router.requests.filter((r) => r.state.type === "usage.threshold");
+    const usageRequests = () => raised;
     return { orch, sessions, usageRequests };
   };
 
@@ -4828,6 +4846,11 @@ try {
     assert.equal(mem.search("zebra nosuchword")[0]?.path, "rank/a.md", "a stray word does not empty the search; title hits rank higher");
     const hit = mem.search("zebra quokka")[0];
     assert.ok(hit !== undefined && hit.tokens > 0 && hit.tokens === Math.ceil(Buffer.byteLength(mem.read("rank/a.md"), "utf8") / 4), "a hit shows the rough cost of reading it");
+    // A hit says how much of the query it holds and shows the matching lines, so it can be judged without opening it.
+    const near = mem.search("zebra nosuchword").find((h) => h.path === "rank/b.md");
+    assert.equal(near?.matched, "1/2", "a near match says it is one");
+    assert.deepEqual(near?.lines.map((l) => l.text), ["mentions zebra once"]);
+    assert.ok((near?.lines[0]?.line ?? 0) > 1, "line numbers count the frontmatter");
     const prompt = withBlocks("BASE", mem);
     assert.ok(prompt.startsWith("BASE\n\n# Memory blocks"));
     assert.ok(prompt.includes("<human>") && prompt.includes("반말, 아주 짧게") && prompt.includes("<projects>"));

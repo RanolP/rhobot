@@ -1,0 +1,6 @@
+/**
+ * The one definition of "the owner speaks in a chat". Every place that treats the user's own message differently (never
+ * parked, main-session reply, owes a reply, user activity) reads this set: separate copies drifted apart before, and a new
+ * chat interface reached some of them but not others (its messages were not seen as user turns).
+ */
+export const OWNER_CHAT: ReadonlySet<string> = new Set(["telegram.message", "webchat.message", "discord.message", "slack.message"]);

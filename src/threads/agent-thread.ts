@@ -14,6 +14,7 @@ import { firstCallOf, statsOf, type RunStats } from "../observers/usage-ledger.t
 import type { RateLimitInfo } from "../observers/budget.ts";
 import type { Scheduler, ScheduleSpec } from "../scheduler/scheduler.ts";
 import type { InterfaceRef } from "../orchestrator/event.ts";
+import { OWNER_CHAT } from "../orchestrator/chat.ts";
 import type { DeliveryReceipt } from "../interfaces/interface.ts";
 import type { Rollovers, ThreadRegistry } from "../orchestrator/threads.ts";
 import type { Requests } from "../requests/requests.ts";
@@ -957,7 +958,7 @@ export function threadAsks(threadId: string, requests: Partial<Pick<Requests, "a
 }
 
 /** Events that are the user talking: the turns a background review follows. */
-export const USER_TURN_EVENTS = ["telegram.message", "webchat.message", "discord.message", "slack.message", "stdin", "user.input", "user.decision"] as const;
+export const USER_TURN_EVENTS = [...OWNER_CHAT, "stdin", "user.input", "user.decision"] as const;
 
 /**
  * Background review (after Hermes Agent): every `every`-th user turn of a thread, a fork of the session (same context,
