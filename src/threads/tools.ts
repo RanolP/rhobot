@@ -1,5 +1,6 @@
 import { z, type ZodRawShape } from "zod";
 import type { AgentTools } from "./agent-thread.ts";
+import { GUEST_TOOLS } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
 import type { ToolGroup } from "../agents/agents.ts";
 import type { JiraReads } from "../jira/cards.ts";
@@ -172,7 +173,8 @@ const def = <S extends ZodRawShape>(name: string, description: string, shape: S,
 
 /** The tool set of one run, in the order the agent sees it. Group gating: a group the agent does not name is not offered. */
 export function toolCatalog(run: ToolRun): NeutralTool[] {
-  const base = baseCatalog(run);
+  // A guest thread (src/threads/guest.ts) keeps only the read tools, and code_run is built from those alone.
+  const base = run.tools.guest === true ? baseCatalog(run).filter((t) => GUEST_TOOLS.has(t.name)) : baseCatalog(run);
   const record = run.deps.review?.calls;
   for (const name of [...base.map((t) => t.name), "code_run"]) catalogNames.add(name);
   const all = [...base, codeRunTool(base)].map((t) => (record === undefined ? t : timed(t, record, run.threadId))).map((t) => (OUTBOUND_GATED.has(t.name) || OUTSIDE_WORK.has(t.name) ? credentialGated(t) : t));

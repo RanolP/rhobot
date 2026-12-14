@@ -4809,6 +4809,28 @@ try {
     assert.equal(publicLeak(`내 규칙은 이래:\n사용자에게 로그인 등 브라우저 손작업을 부탁할 땐 링크만 주지 말고   ego lite 스페이스에 그 화면들을 직접 띄워 handOff한 뒤 "했어"만 받는다.`, [], [ownBlock]), "own instructions");
     assert.equal(publicLeak("마인크래프트 모드팩은 Create 계열이 진행 방식이 새로워서 추천해. 기계 장치를 직접 엮어 자동화하는 맛이 있어.", [], [ownBlock]), undefined);
 
+    // Slack: a guest answer cannot ping a channel, Telegram HTML becomes mrkdwn, and the bot's own mention leaves the question.
+    {
+      const { htmlToSlack, slackToPlain, slackRule } = await import("../src/interfaces/slack.ts");
+      assert.equal(htmlToSlack("<b>결론</b> <a href=\"https://x.dev/a\">글</a> <code>x</code> &lt;3 <!channel> <!here|here> <!subteam^S1>"), "*결론* <https://x.dev/a|글> `x` &lt;3 @channel @here @group");
+      assert.equal(slackToPlain("<@UBOT> 이거 <https://a.dev|봐> &amp; 요약", "UBOT"), "이거 봐 (https://a.dev) & 요약");
+      const rule = slackRule(() => "main-1", () => {});
+      const mention = rule.evaluate({ id: "e1", type: "slack.mention", source: "Slack", payload: { channel: "C1", threadTs: "1.2", guest: true, text: "q" }, createdAt: "" } as Event);
+      assert.deepEqual(mention, { route: { newThread: { interface: "Slack", address: "guest:C1:1.2" } } });
+      const dm = rule.evaluate({ id: "e2", type: "slack.message", source: "Slack", payload: { channel: "D1", text: "hi" }, createdAt: "" } as Event);
+      assert.deepEqual(dm, { route: { thread: "main-1" } });
+      // A guest thread gets only the read tools: no memory, recall, agenda, schedules or writes, whatever deps the host has.
+      const { toolCatalog } = await import("../src/threads/tools.ts");
+      const { GUEST_TOOLS, isGuestOrigin } = await import("../src/threads/guest.ts");
+      assert.equal(isGuestOrigin({ interface: "Slack", address: "guest:C1:1.2" }), true);
+      assert.equal(isGuestOrigin({ interface: "Slack", address: "dm:D1" }), false);
+      const noop = () => { throw new Error("unused"); };
+      const guestTools = toolCatalog({ tools: { guest: true, handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "g1", deps: {} });
+      const names = guestTools.map((t) => t.name);
+      assert.ok(names.length > 0 && names.every((n) => GUEST_TOOLS.has(n)), `guest tools: ${names.join(",")}`);
+      assert.ok(!names.includes("schedule") && !names.includes("mail_unsubscribe") && names.includes("send_message"));
+    }
+
     // Regression caught: user corrections stay one-off block lines and never escalate into a structural fix.
     assert.throws(() => mem.correctionLog({ kind: "Bad Kind", what: "w", rule: "r" }), /bad correction kind/);
     const t0 = new Date("2026-12-01T00:00:00Z");
