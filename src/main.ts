@@ -1047,7 +1047,7 @@ const activate = async () => {
             return merged;
           },
           dispatches: () => dispatches.list(),
-          mainThread: () => mainThread(),
+          mainThread: () => [mainThread(), discordThread()].filter((id): id is string => id !== undefined),
           dispatchCalls: async (id) => {
             const d = dispatches.get(id);
             if (d?.sessionId === undefined) return [];
