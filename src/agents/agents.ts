@@ -18,8 +18,16 @@ export type AgentDefinition = {
   readonly prompt: string;
   /** Absent: every group. */
   readonly tools?: readonly ToolGroup[];
+  /**
+   * The Claude account the definition runs on (frontmatter `account:`); absent: the default account. Its token is the secret
+   * `claude-code-oauth-token-<account>`; an agent whose account has no token is not offered (AgentCatalog accountReady).
+   */
+  readonly account?: string;
   readonly builtin: boolean;
 };
+
+/** The secret holding a named Claude account's token (from `claude setup-token` run while logged into that account). */
+export const accountSecret = (account: string): string => `claude-code-oauth-token-${account}`;
 
 export const DEFAULT_AGENT = "opus";
 
@@ -46,6 +54,15 @@ export const BUILTIN_AGENTS: readonly AgentDefinition[] = [
   // The Gemini app's native protocol (src/threads/gemini-app-backend.ts): model gemini-app* routes there.
   { id: "gemini-app", model: "gemini-app", description: GENERAL, prompt: "", builtin: true },
   { id: "gemini-hydrogen", model: "gemini-app-hydrogen", description: GENERAL, prompt: "", builtin: true },
+  // The work Claude account: offered only once its token is stored (accountSecret("work")).
+  {
+    id: "work",
+    model: "opus",
+    account: "work",
+    description: "업무 전용: 사용자의 회사 일(회사 Jira 카드, 회사 GitHub 레포·PR·코드 작업, 동료, 사내 정보)을 업무용 Claude 계정으로 처리한다. 회사 일이면 모델 선호보다 이것을 먼저 고르고, 개인 일(rhobot 자신, 취미, 개인 메일·일정)에는 고르지 않는다",
+    prompt: "이 스레드는 업무용 Claude 계정으로 돈다. 회사 일만 다루고, 개인 일(rhobot 자기 수정, 취미, 개인 일정)이 섞여 들어오면 처리하지 말고 메인 대화에서 다시 말해 달라고 한 줄로 알린다.",
+    builtin: true,
+  },
 ];
 
 /**
@@ -127,17 +144,19 @@ export function parseAgent(id: string, text: string, fallbackModel: string = DEF
   const rawTools = data["tools"];
   const tools = rawTools === undefined ? undefined : (typeof rawTools === "string" ? rawTools.split(",") : rawTools).map((t) => t.trim()).filter((t) => t !== "");
   for (const t of tools ?? []) if (!(TOOL_GROUPS as readonly string[]).includes(t)) throw new Error(`unknown tool group "${t}" (groups: ${TOOL_GROUPS.join(", ")})`);
-  return { id, model, description: str("description") ?? "", prompt: body, ...(tools === undefined ? {} : { tools: tools as ToolGroup[] }), builtin: false };
+  const account = str("account");
+  if (account !== undefined && !ID.test(account)) throw new Error(`"account" must be a plain name (letters, digits, - and _)`);
+  return { id, model, description: str("description") ?? "", prompt: body, ...(tools === undefined ? {} : { tools: tools as ToolGroup[] }), ...(account === undefined ? {} : { account }), builtin: false };
 }
 
-/** What a session runs with: the model, the tool groups and the full system prompt (base prompt + the definition's prompt). */
-export type ResolvedAgent = { readonly id: string; readonly model: string; readonly tools?: readonly ToolGroup[]; readonly systemPrompt: string };
+/** What a session runs with: the model, the tool groups, the Claude account and the full system prompt (base prompt + the definition's prompt). */
+export type ResolvedAgent = { readonly id: string; readonly model: string; readonly tools?: readonly ToolGroup[]; readonly account?: string; readonly systemPrompt: string };
 
 /** The settings a session started with, kept in its record; prompt is the sha256 of the system prompt, whose text is in the prompt store. */
-export type AgentSnapshot = { readonly id: string; readonly model: string; readonly tools?: readonly ToolGroup[]; readonly prompt: string };
+export type AgentSnapshot = { readonly id: string; readonly model: string; readonly tools?: readonly ToolGroup[]; readonly account?: string; readonly prompt: string };
 
 export const sameSnapshot = (a: AgentSnapshot, b: AgentSnapshot): boolean =>
-  a.id === b.id && a.model === b.model && a.prompt === b.prompt && JSON.stringify(a.tools ?? null) === JSON.stringify(b.tools ?? null);
+  a.id === b.id && a.model === b.model && a.prompt === b.prompt && a.account === b.account && JSON.stringify(a.tools ?? null) === JSON.stringify(b.tools ?? null);
 
 /**
  * Agent definitions: the built-ins plus <dir>/<id>/AGENT.md, read again on every call so edits apply without a restart.
@@ -150,10 +169,15 @@ export class AgentCatalog {
   readonly #reported = new Set<string>();
   readonly #notes: Readonly<Record<string, string>>;
   #cache: { key: string; list: AgentDefinition[] } | undefined;
+  readonly #accountReady: (account: string) => boolean;
 
-  /** models: settings.json "models", laid over the built-in model notes. */
-  constructor(options: { dir: string; defaultAgent?: string; models?: Readonly<Record<string, string>>; log?: (message: string) => void }) {
+  /**
+   * models: settings.json "models", laid over the built-in model notes. accountReady: whether a named Claude account has a
+   * token; agents on an account without one are left out of list() (absent: none of them are offered).
+   */
+  constructor(options: { dir: string; defaultAgent?: string; models?: Readonly<Record<string, string>>; accountReady?: (account: string) => boolean; log?: (message: string) => void }) {
     this.#dir = options.dir;
+    this.#accountReady = options.accountReady ?? (() => false);
     this.#defaultAgent = options.defaultAgent ?? DEFAULT_AGENT;
     this.#notes = { ...BUILTIN_MODEL_NOTES, ...options.models };
     this.#log = options.log ?? ((m) => console.error(m));
@@ -173,7 +197,13 @@ export class AgentCatalog {
     return this.get(this.#defaultAgent) ? this.#defaultAgent : DEFAULT_AGENT;
   }
 
+  /** The definitions that can be picked now: an agent on a named account only while that account has a token. */
   list(): AgentDefinition[] {
+    return this.#all().filter((a) => a.account === undefined || this.#accountReady(a.account));
+  }
+
+  /** Every definition, ready or not: a thread already on an account agent keeps resolving to it (never silently to another account). */
+  #all(): AgentDefinition[] {
     const folders = existsSync(this.#dir) ? readdirSync(this.#dir, { withFileTypes: true }).filter((d) => d.isDirectory() && ID.test(d.name)).map((d) => d.name).sort() : [];
     const files = folders.map((id) => join(this.#dir, id, "AGENT.md")).filter((f) => existsSync(f));
     // Re-parse only when a file was added, removed or touched.
@@ -196,7 +226,7 @@ export class AgentCatalog {
   }
 
   get(id: string): AgentDefinition | undefined {
-    return this.list().find((a) => a.id === id);
+    return this.#all().find((a) => a.id === id);
   }
 
   /** The definition of id (the default when id is gone) with the base prompt read now. */
@@ -204,7 +234,7 @@ export class AgentCatalog {
     const def = this.get(id) ?? (this.get(this.default) as AgentDefinition);
     const base = readFileSync(basePromptFile, "utf8");
     const systemPrompt = def.prompt === "" ? base : `${base.trimEnd()}\n\n# Agent: ${def.id}\n\n${def.prompt}\n`;
-    return { id: def.id, model: def.model, ...(def.tools === undefined ? {} : { tools: def.tools }), systemPrompt };
+    return { id: def.id, model: def.model, ...(def.tools === undefined ? {} : { tools: def.tools }), ...(def.account === undefined ? {} : { account: def.account }), systemPrompt };
   }
 }
 
@@ -223,13 +253,13 @@ export class PromptStore {
       mkdirSync(this.#dir, { recursive: true });
       writeFileSync(file, agent.systemPrompt);
     }
-    return { id: agent.id, model: agent.model, ...(agent.tools === undefined ? {} : { tools: agent.tools }), prompt };
+    return { id: agent.id, model: agent.model, ...(agent.tools === undefined ? {} : { tools: agent.tools }), ...(agent.account === undefined ? {} : { account: agent.account }), prompt };
   }
 
   /** The settings a snapshot names, or undefined when its prompt text is gone. */
   restore(snapshot: AgentSnapshot): ResolvedAgent | undefined {
     const file = join(this.#dir, `${snapshot.prompt}.md`);
     if (!/^[0-9a-f]{64}$/.test(snapshot.prompt) || !existsSync(file)) return undefined;
-    return { id: snapshot.id, model: snapshot.model, ...(snapshot.tools === undefined ? {} : { tools: snapshot.tools }), systemPrompt: readFileSync(file, "utf8") };
+    return { id: snapshot.id, model: snapshot.model, ...(snapshot.tools === undefined ? {} : { tools: snapshot.tools }), ...(snapshot.account === undefined ? {} : { account: snapshot.account }), systemPrompt: readFileSync(file, "utf8") };
   }
 }
