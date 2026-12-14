@@ -1085,7 +1085,7 @@ const activate = async () => {
           deploy: () => readState(dataDir),
           // The Git card works on the checkout this code runs from (a release worktree of the repo, sharing its refs), as
           // the self-deploys do; only under the supervisor, which owns pushing main.
-          git: self ? { status: () => gitStatus(runCommand, root), show: (sha) => gitShow(root, sha), push: (request) => gitPush(runCommand, process.execPath, root, request) } : undefined,
+          git: self ? { status: () => gitStatus(runCommand, root, { node: process.execPath }), show: (sha) => gitShow(root, sha), push: (request) => gitPush(runCommand, process.execPath, root, request) } : undefined,
           // A deploy.* event that went to the router names the thread it landed in, read back from the event journal.
           deployHistory: () => {
             const history = readDeployHistory(dataDir, 30);

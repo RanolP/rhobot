@@ -2838,6 +2838,9 @@ try {
     await git(repo, "commit", "-q", "-am", "two");
     const ahead = await gitStatus(runCommand, repo);
     assert.deepEqual([ahead.relation, ahead.ahead, ahead.behind, ahead.mainOnly.map((c) => c.subject)], ["ahead", 1, 0, ["two"]], JSON.stringify(ahead));
+    // The card's safety summary: the push's verdict without reading commits (guard run, nothing dropped, size of the change).
+    const judged = await gitStatus(runCommand, repo, { fetch: false, node: process.execPath });
+    assert.deepEqual(judged.safety, { dropped: 0, guard: { ok: true }, files: 1, insertions: 1, deletions: 1 }, JSON.stringify(judged.safety));
     const shown = await gitShow(repo, ahead.mainOnly[0]?.sha ?? "");
     assert.ok(shown.ok && /^-1$/m.test(shown.text) && /^\+2$/m.test(shown.text) && !shown.truncated, shown.text);
     assert.equal((await gitShow(repo, ahead.mainOnly[0]?.sha ?? "", 10)).truncated, true);
@@ -2852,6 +2855,7 @@ try {
     const three = await rev("HEAD");
     const diverged = await gitStatus(runCommand, repo);
     assert.deepEqual([diverged.relation, diverged.ahead, diverged.behind, diverged.originOnly.map((c) => c.subject), diverged.origin], ["diverged", 1, 1, ["elsewhere"], elsewhere], JSON.stringify(diverged));
+    assert.equal(diverged.safety?.dropped, 1, JSON.stringify(diverged.safety));
     const plain = await gitPush(runCommand, process.execPath, repo, { main: three });
     assert.equal(plain.ok, false, plain.output);
     assert.match(plain.output, /rejected|non-fast-forward/);
