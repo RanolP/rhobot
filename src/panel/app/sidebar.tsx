@@ -162,12 +162,7 @@ function ChannelName(props: { iface: string; busy: boolean; waiting: number | un
   const p = () => PLATFORM[props.iface];
   return (
     <span class="tt">
-      <Show when={props.busy}>
-        <span class="busy" title="thinking...">●</span>{" "}
-      </Show>
-      <Show when={props.waiting}>
-        <span class="badge" title={`답 대기 ${props.waiting}건`}>{props.waiting}</span>{" "}
-      </Show>
+      <Marks busy={props.busy} waiting={props.waiting} />
       <Show when={p()} fallback={<>💬 </>}>
         <svg class="platform" viewBox={p()?.viewBox ?? "0 0 24 24"} width="13" height="13" role="img" aria-label={p()?.name} style={{ "vertical-align": "-2px", "margin-right": "0.3em", "flex-shrink": "0" }}>
           <path d={p()?.path} fill={p()?.stroke ? "none" : p()?.color} stroke={p()?.stroke ? p()?.color : "none"} stroke-width={p()?.stroke ? "2" : undefined} stroke-linejoin="round" />
@@ -175,6 +170,22 @@ function ChannelName(props: { iface: string; busy: boolean; waiting: number | un
       </Show>
       {CHANNEL_LABEL[props.iface] ?? props.iface}
     </span>
+  );
+}
+
+/** The working dot and the waiting count, floated to the row's right end (first in the DOM so the title ellipsizes before them). */
+function Marks(props: { busy: boolean; waiting: number | undefined }) {
+  return (
+    <Show when={props.busy || props.waiting}>
+      <span class="marks">
+        <Show when={props.busy}>
+          <span class="busy" title="thinking...">●</span>
+        </Show>
+        <Show when={props.waiting}>
+          <span class="badge" title={`답 대기 ${props.waiting}건`}>{props.waiting}</span>
+        </Show>
+      </span>
+    </Show>
   );
 }
 
@@ -196,12 +207,7 @@ function ThreadRow(props: { row: Row; current: boolean; busy: boolean; waiting: 
       </Show>
       <a href={href(`/threads/${encodeURIComponent(n().id)}`)} class={{ ended: !n().open, current: props.current }} aria-current={props.current ? "page" : undefined} title={tip()}>
         <span class="tt">
-          <Show when={props.busy}>
-            <span class="busy" title="thinking...">●</span>{" "}
-          </Show>
-          <Show when={props.waiting}>
-            <span class="badge" title={`답 대기 ${props.waiting}건`}>{props.waiting}</span>{" "}
-          </Show>
+          <Marks busy={props.busy} waiting={props.waiting} />
           <Show when={dispatch()}>🚩 </Show>
           <Show when={platform()}>
             <svg class="platform" viewBox={platform()?.viewBox ?? "0 0 24 24"} width="13" height="13" role="img" aria-label={platform()?.name} style={{ "vertical-align": "-2px", "margin-right": "0.3em", "flex-shrink": "0" }}>
