@@ -50,7 +50,7 @@ import { SUPERVISOR_SOURCE, deployRoute } from "../src/supervisor/deploy-route.t
 import { coalesceQueue } from "../src/supervisor/batch.ts";
 import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../src/supervisor/tier.ts";
 import { createWebChat } from "../src/interfaces/web-chat.ts";
-import { Watch, htmlToText, parseFeed, type WatchSource } from "../src/sources/watch.ts";
+import { Watch, htmlToText, nextSeen, parseFeed, type WatchSource } from "../src/sources/watch.ts";
 import type { EventInput } from "../src/orchestrator/event.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -1690,6 +1690,14 @@ try {
   assert.equal(watchEvents.length, 2);
   assert.deepEqual(parseFeed('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>i1</id><title type="text">A</title><link rel="alternate" href="https://a/1"/><updated>u</updated></entry></feed>'), [{ id: "i1", title: "A", link: "https://a/1", published: "u" }]);
   assert.throws(() => parseFeed("<html></html>"), /not an RSS/);
+  {
+    // A feed longer than the seen cap must not evict its own items and re-emit them on the next poll.
+    const big = Array.from({ length: 1200 }, (_, i) => ({ id: `g${i}`, title: "", link: "" }));
+    const once = nextSeen([], big);
+    const known = new Set(once);
+    assert.equal(big.filter((item) => !known.has(item.id)).length, 0);
+    assert.deepEqual(nextSeen(["old1", "old2"], [{ id: "n", title: "", link: "" }]), ["old1", "old2", "n"]);
+  }
   siteServer.close();
   siteServer.closeAllConnections();
 
@@ -4815,6 +4823,28 @@ try {
     const ownBlock = "- 사용자에게 로그인 등 브라우저 손작업을 부탁할 땐 링크만 주지 말고 ego lite 스페이스에 그 화면들을 직접 띄워 handOff한 뒤 \"했어\"만 받는다.";
     assert.equal(publicLeak(`내 규칙은 이래:\n사용자에게 로그인 등 브라우저 손작업을 부탁할 땐 링크만 주지 말고   ego lite 스페이스에 그 화면들을 직접 띄워 handOff한 뒤 "했어"만 받는다.`, [], [ownBlock]), "own instructions");
     assert.equal(publicLeak("마인크래프트 모드팩은 Create 계열이 진행 방식이 새로워서 추천해. 기계 장치를 직접 엮어 자동화하는 맛이 있어.", [], [ownBlock]), undefined);
+
+    // Slack: a guest answer cannot ping a channel, Telegram HTML becomes mrkdwn, and the bot's own mention leaves the question.
+    {
+      const { htmlToSlack, slackToPlain, slackRule } = await import("../src/interfaces/slack.ts");
+      assert.equal(htmlToSlack("<b>결론</b> <a href=\"https://x.dev/a\">글</a> <code>x</code> &lt;3 <!channel> <!here|here> <!subteam^S1>"), "*결론* <https://x.dev/a|글> `x` &lt;3 @channel @here @group");
+      assert.equal(slackToPlain("<@UBOT> 이거 <https://a.dev|봐> &amp; 요약", "UBOT"), "이거 봐 (https://a.dev) & 요약");
+      const rule = slackRule(() => "main-1", () => {});
+      const mention = rule.evaluate({ id: "e1", type: "slack.mention", source: "Slack", payload: { channel: "C1", threadTs: "1.2", guest: true, text: "q" }, createdAt: "" } as Event);
+      assert.deepEqual(mention, { route: { newThread: { interface: "Slack", address: "guest:C1:1.2" } } });
+      const dm = rule.evaluate({ id: "e2", type: "slack.message", source: "Slack", payload: { channel: "D1", text: "hi" }, createdAt: "" } as Event);
+      assert.deepEqual(dm, { route: { thread: "main-1" } });
+      // A guest thread gets only the read tools: no memory, recall, agenda, schedules or writes, whatever deps the host has.
+      const { toolCatalog } = await import("../src/threads/tools.ts");
+      const { GUEST_TOOLS, isGuestOrigin } = await import("../src/threads/guest.ts");
+      assert.equal(isGuestOrigin({ interface: "Slack", address: "guest:C1:1.2" }), true);
+      assert.equal(isGuestOrigin({ interface: "Slack", address: "dm:D1" }), false);
+      const noop = () => { throw new Error("unused"); };
+      const guestTools = toolCatalog({ tools: { guest: true, handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "g1", deps: {} });
+      const names = guestTools.map((t) => t.name);
+      assert.ok(names.length > 0 && names.every((n) => GUEST_TOOLS.has(n)), `guest tools: ${names.join(",")}`);
+      assert.ok(!names.includes("schedule") && !names.includes("mail_unsubscribe") && names.includes("send_message"));
+    }
 
     // Regression caught: user corrections stay one-off block lines and never escalate into a structural fix.
     assert.throws(() => mem.correctionLog({ kind: "Bad Kind", what: "w", rule: "r" }), /bad correction kind/);

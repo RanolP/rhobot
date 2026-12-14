@@ -1,0 +1,263 @@
+import type { Event } from "../orchestrator/event.ts";
+import type { Rule } from "../orchestrator/pipeline.ts";
+import type { Interface, Submit } from "./interface.ts";
+import { publicLeak } from "./discord-dm.ts";
+import { SLACK } from "../threads/guest.ts";
+
+export { SLACK };
+const API = "https://slack.com/api";
+/** Slack cuts a message's text near 40k; parts stay well under it and on line breaks. */
+const MAX_LEN = 3500;
+/** How long a free-text question waits for the owner's next DM to be its answer. */
+const INPUT_TTL_MS = 30 * 60_000;
+/** How many earlier messages of a Slack thread a mention carries as its context. */
+const THREAD_CONTEXT = 20;
+
+type Json = Record<string, unknown>;
+const isRecord = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Slack takes mrkdwn; the agent writes Telegram HTML (or mrkdwn directly). Telegram's &lt; &gt; &amp; are what Slack wants
+ * too, so entities stay. Only tag-shaped <...> go: Slack's own <https://..|text>, <@U..> and <#C..> stay. A broadcast
+ * (<!channel>, <!here>, <!everyone>, a user group) is defused: what a guest's question talks the bot into must not ping a channel.
+ */
+export function htmlToSlack(html: string): string {
+  return html
+    .replace(/<a\s+href="([^"]*)"[^>]*>(.*?)<\/a>/gis, (_m, href: string, text: string) => (text === href ? `<${href}>` : `<${href}|${text.replace(/[|>]/g, "")}>`))
+    .replace(/<pre>\s*<code[^>]*>(.*?)<\/code>\s*<\/pre>/gis, (_m, body: string) => `\`\`\`${body}\`\`\``)
+    .replace(/<\/?pre>/gi, "```")
+    .replace(/<\/?(b|strong)>/gi, "*")
+    .replace(/<\/?(i|em)>/gi, "_")
+    .replace(/<\/?(s|strike|del)>/gi, "~")
+    .replace(/<\/?code>/gi, "`")
+    .replace(/<blockquote[^>]*>(.*?)<\/blockquote>/gis, (_m, body: string) => body.split("\n").map((l) => `> ${l}`).join("\n"))
+    .replace(/<\/?[a-zA-Z][\w-]*(\s[^>]*)?\/?>/g, "")
+    .replace(/\*\*(.+?)\*\*/g, "*$1*")
+    .replace(/<!(channel|here|everyone)(\|[^>]*)?>/gi, "@$1")
+    .replace(/<!subteam\^[^>]*>/gi, "@group");
+}
+
+/** Slack's text as the agent reads it: the bot's own mention gone, entities decoded, <url|text> as text (url). */
+export function slackToPlain(text: string, botId: string | undefined): string {
+  return (botId === undefined ? text : text.replaceAll(`<@${botId}>`, ""))
+    .replace(/<(https?:[^|>]+)\|([^>]+)>/g, "$2 ($1)")
+    .replace(/<(https?:[^>]+)>/g, "$1")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+    .trim();
+}
+
+function chunks(text: string): string[] {
+  const out: string[] = [];
+  let rest = text;
+  while (rest.length > MAX_LEN) {
+    const nl = rest.lastIndexOf("\n", MAX_LEN);
+    const cut = nl > MAX_LEN / 2 ? nl : MAX_LEN;
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^\n/, "");
+  }
+  if (rest !== "") out.push(rest);
+  return out;
+}
+
+/** A few emoji the agent reacts with, as Slack's reaction names; anything else is skipped (Slack takes names, not characters). */
+const REACTIONS: Record<string, string> = { "👌": "ok_hand", "👍": "+1", "👀": "eyes", "✅": "white_check_mark", "🙏": "pray", "❤️": "heart", "🎉": "tada", "🤔": "thinking_face", "😂": "joy", "🔥": "fire", "👏": "clap", "🫡": "saluting_face" };
+
+/**
+ * Addresses: "dm:<channel>" is the owner's DM with the bot (the Slack main conversation); "guest:<channel>:<thread ts>" is a
+ * mention in a channel, answered in that Slack thread by a one-shot guest thread (src/threads/guest.ts).
+ */
+function addressOf(payload: Json): string | undefined {
+  const channel = payload["channel"];
+  if (typeof channel !== "string") return undefined;
+  if (payload["guest"] === true && typeof payload["threadTs"] === "string") return `guest:${channel}:${payload["threadTs"]}`;
+  return `dm:${channel}`;
+}
+
+/**
+ * The owner's Slack DMs are one main conversation, apart from Telegram's and Discord's (as discordMainRule); a mention
+ * from anyone in a channel opens its own guest thread, never the main one.
+ */
+export function slackRule(main: () => string | undefined, unclaimed: (event: Event) => void): Rule {
+  return {
+    name: "slack",
+    evaluate(event) {
+      if (event.source !== SLACK || event.threadId !== undefined || !isRecord(event.payload)) return "pass";
+      const address = addressOf(event.payload);
+      if (address === undefined) return "pass";
+      if (event.type === "slack.mention") return { route: { newThread: { interface: SLACK, address } } };
+      if (event.type !== "slack.message") return "pass";
+      const thread = main();
+      if (thread !== undefined) return { route: { thread } };
+      unclaimed(event);
+      return { route: { newThread: { interface: SLACK, address } } };
+    },
+  };
+}
+
+/** botToken: xoxb- (chat:write and the read scopes); appToken: xapp- with connections:write, for Socket Mode; ownerId: the owner's Slack member id. */
+export type SlackOptions = { botToken: string; appToken: string; ownerId?: string; log: (message: string) => void };
+
+/**
+ * Slack over Socket Mode (a WebSocket the app opens, so no public URL): the owner's DMs become slack.message events, and a
+ * mention of the bot in a channel by anyone becomes a slack.mention (a guest question). What a thread sends goes back to
+ * the DM or into the Slack thread of the mention.
+ */
+export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void } {
+  const call = async (method: string, body: Json, token = options.botToken): Promise<Json> => {
+    const res = await fetch(`${API}/${method}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
+    if (res.status === 429) {
+      await new Promise((r) => setTimeout(r, Number(res.headers.get("retry-after") ?? 1) * 1000));
+      return call(method, body, token);
+    }
+    const json = (await res.json()) as Json;
+    if (json["ok"] !== true) throw new Error(`slack ${method}: ${String(json["error"] ?? res.status)}`);
+    return json;
+  };
+  let botId: string | undefined;
+  let socket: WebSocket | undefined;
+  let stopped = false;
+  /** The owner's last free-text question: their next DM answers it while fresh. */
+  let asking: { id: string; at: number } | undefined;
+  const names = new Map<string, string>();
+  const nameOf = async (user: string): Promise<string> => {
+    const known = names.get(user);
+    if (known !== undefined) return known;
+    const info = await call("users.info", { user }).catch(() => undefined);
+    const u = isRecord(info?.["user"]) ? info["user"] : {};
+    const profile = isRecord(u["profile"]) ? u["profile"] : {};
+    const name = String(profile["display_name"] || profile["real_name"] || u["name"] || user);
+    names.set(user, name);
+    return name;
+  };
+
+  const iface: Interface = {
+    name: SLACK,
+    describe: "Slack: 사용자와의 DM(텔레그램·디스코드와 별개인 메인 대화)과, 채널에서 누군가 봇을 멘션한 질문(손님 스레드, 읽기만)",
+    addressOf(event) {
+      return isRecord(event.payload) ? addressOf(event.payload) : undefined;
+    },
+    async deliver(event, ctx) {
+      const address = typeof ctx.address === "string" ? ctx.address : undefined;
+      const m = address === undefined ? null : /^(dm|guest):([^:]+)(?::(.+))?$/.exec(address);
+      if (m === null) throw new Error(`slack: bad address ${String(ctx.address)}`);
+      const guest = m[1] === "guest";
+      const channel = m[2] as string;
+      const where = guest ? { channel, thread_ts: m[3] } : { channel };
+      const p = event.payload;
+      if (event.type === "reaction") {
+        const ts = isRecord(p) ? p["messageId"] : undefined;
+        const name = isRecord(p) && typeof p["emoji"] === "string" ? REACTIONS[p["emoji"]] : undefined;
+        if (typeof ts !== "string" || name === undefined) return { where: "slack: reaction skipped (no message ts or no Slack name for the emoji)" };
+        await call("reactions.add", { channel, timestamp: ts, name }).catch((e: unknown) => options.log(`slack: reaction failed: ${e instanceof Error ? e.message : String(e)}`));
+        return { where: `slack ${channel}` };
+      }
+      if (isRecord(p) && isRecord(p["progress"])) return { where: "slack: progress not shown" };
+      let text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
+      if (event.type === "file" && isRecord(p)) {
+        const body = typeof p["content"] === "string" ? `\n\`\`\`${p["content"].slice(0, MAX_LEN * 2)}\`\`\`` : "";
+        text = `${typeof p["caption"] === "string" ? p["caption"] : ""}${body}` || text;
+      }
+      const request = isRecord(p) && isRecord(p["request"]) && typeof p["request"]["id"] === "string" ? p["request"] : undefined;
+      const opts = request && Array.isArray(request["options"]) ? request["options"].map(String) : [];
+      const button = isRecord(p) && isRecord(p["button"]) && typeof p["button"]["url"] === "string" && /^https?:\/\//.test(p["button"]["url"]) ? p["button"] : undefined;
+      let body = htmlToSlack(text);
+      if (button !== undefined) body += `\n<${button["url"] as string}|${String(button["text"] ?? "열기").replace(/[|>]/g, "")}>`;
+      if (opts.length > 0) body += `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n_(고르기는 패널에서 해 줘)_`;
+      // Read by the whole channel: a credential never lands there, whatever the answer says.
+      if (guest) {
+        const leak = publicLeak(body, []);
+        if (leak !== undefined) {
+          options.log(`slack: guest answer in ${channel} held back (${leak})`);
+          body = "답에 공개하면 안 되는 정보가 섞여서 보내지 않았어.";
+        }
+      }
+      for (const part of chunks(body)) await call("chat.postMessage", { ...where, text: part, unfurl_links: false, unfurl_media: false });
+      if (request !== undefined && opts.length === 0 && !guest) asking = { id: request["id"] as string, at: Date.now() };
+      return { where: guest ? `slack thread ${channel} ${m[3]}` : `slack DM ${channel}` };
+    },
+  };
+
+  /** A Slack thread's earlier messages, so "@rhobot 이거 요약해" in a thread knows what "이거" is. Needs channels:history; without it, none. */
+  const threadContext = async (channel: string, ts: string, upto: string): Promise<{ from: string; text: string }[]> => {
+    const r = await call("conversations.replies", { channel, ts, limit: THREAD_CONTEXT + 1 }).catch(() => undefined);
+    const msgs = Array.isArray(r?.["messages"]) ? r["messages"].filter(isRecord) : [];
+    const out: { from: string; text: string }[] = [];
+    for (const msg of msgs.filter((x) => String(x["ts"]) !== upto).slice(-THREAD_CONTEXT)) {
+      const from = typeof msg["user"] === "string" ? await nameOf(msg["user"]) : "bot";
+      out.push({ from, text: slackToPlain(String(msg["text"] ?? ""), botId).slice(0, 1500) });
+    }
+    return out;
+  };
+
+  const onEvent = async (submit: Submit, e: Json) => {
+    if (e["bot_id"] !== undefined || e["user"] === botId || typeof e["user"] !== "string" || typeof e["channel"] !== "string") return;
+    const user = e["user"];
+    const channel = e["channel"];
+    const ts = String(e["ts"]);
+    const text = slackToPlain(typeof e["text"] === "string" ? e["text"] : "", botId);
+    if (e["type"] === "app_mention") {
+      const threadTs = typeof e["thread_ts"] === "string" ? e["thread_ts"] : ts;
+      const context = typeof e["thread_ts"] === "string" ? await threadContext(channel, e["thread_ts"], ts) : [];
+      submit(SLACK, { type: "slack.mention", payload: { channel, threadTs, messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
+      return;
+    }
+    // A DM: only the owner's is a conversation; anyone else is told to mention the bot in a channel instead.
+    if (e["type"] !== "message" || e["channel_type"] !== "im" || e["subtype"] !== undefined) return;
+    if (user !== options.ownerId) {
+      options.log(`slack: DM from ${user} (not the owner${options.ownerId === undefined ? "; slack-owner-id is not set" : ""})`);
+      await call("chat.postMessage", { channel, text: "DM은 주인만 쓸 수 있어. 채널에서 나를 멘션해 물어봐 줘." }).catch(() => {});
+      return;
+    }
+    if (asking !== undefined && text !== "" && Date.now() - asking.at < INPUT_TTL_MS) {
+      const id = asking.id;
+      asking = undefined;
+      if (submit(SLACK, { type: "user.input", payload: { requestId: id, text } }) !== false) return;
+    }
+    submit(SLACK, { type: "slack.message", payload: { channel, userId: user, messageId: ts, text } });
+  };
+
+  const connect = async (submit: Submit): Promise<void> => {
+    const opened = await call("apps.connections.open", {}, options.appToken);
+    const ws = new WebSocket(String(opened["url"]));
+    socket = ws;
+    ws.addEventListener("message", (msg) => {
+      let frame: Json;
+      try {
+        frame = JSON.parse(String(msg.data)) as Json;
+      } catch {
+        return;
+      }
+      // Every envelope is acknowledged at once, or Slack retries it.
+      if (typeof frame["envelope_id"] === "string") ws.send(JSON.stringify({ envelope_id: frame["envelope_id"] }));
+      if (frame["type"] === "hello") options.log("slack: connected");
+      else if (frame["type"] === "disconnect" && !stopped) ws.close();
+      else if (frame["type"] === "events_api" && isRecord(frame["payload"]) && isRecord(frame["payload"]["event"])) {
+        void onEvent(submit, frame["payload"]["event"]).catch((e: unknown) => options.log(`slack: event failed: ${e instanceof Error ? e.message : String(e)}`));
+      }
+    });
+    ws.addEventListener("close", () => {
+      if (stopped) return;
+      options.log("slack: socket closed, reconnecting");
+      const retry = (wait: number) =>
+        setTimeout(() => void connect(submit).catch((e: unknown) => {
+          options.log(`slack: reconnect failed: ${e instanceof Error ? e.message : String(e)}`);
+          if (!stopped) retry(Math.min(wait * 2, 300_000));
+        }), wait);
+      retry(3_000);
+    });
+  };
+
+  return {
+    iface,
+    async start(submit) {
+      const auth = await call("auth.test", {});
+      botId = typeof auth["user_id"] === "string" ? auth["user_id"] : undefined;
+      options.log(`slack: bot ${String(auth["user"])} in ${String(auth["team"])}${options.ownerId === undefined ? "; slack-owner-id not set, so DMs are refused" : ""}`);
+      await connect(submit);
+    },
+    stop() {
+      stopped = true;
+      socket?.close();
+    },
+  };
+}

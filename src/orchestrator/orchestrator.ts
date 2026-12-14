@@ -94,7 +94,8 @@ export type OrchestratorOptions = {
 };
 
 /** User messages the main session answers while the thread's worker turn is busy. */
-const FRONT_EVENTS: readonly string[] = ["telegram.message", "webchat.message", "discord.message"];
+// slack.mention is not here: a guest's question gets no main-session reply (it sees the user's context), only its own read-only turn.
+const FRONT_EVENTS: readonly string[] = ["telegram.message", "webchat.message", "discord.message", "slack.message"];
 /** Cap on how long a turn waits for the user's follow-up messages (debounced read; options.chatSettleMs is the quiet gap). */
 const CHAT_SETTLE_MAX_MS = 6_000;
 /** A front slower than this is skipped: the message goes to the worker as if there were no front. */

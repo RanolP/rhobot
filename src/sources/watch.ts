@@ -88,7 +88,20 @@ const text = (value: unknown): string => {
 };
 const list = (value: unknown): unknown[] => (value === undefined ? [] : Array.isArray(value) ? value : [value]);
 
-export type FeedItem = { id: string; title: string; link: string; published?: string };
+/**
+ * The seen ids to keep after a poll. Every id the feed lists now is always kept, so a feed with more items
+ * than KEEP_SEEN cannot push its own items out and have them re-emitted next poll; older ids that left the
+ * feed fill the rest up to KEEP_SEEN.
+ */
+export function nextSeen(seen: readonly string[], items: readonly FeedItem[]): string[] {
+  const current = [...new Set(items.map((i) => i.id))];
+  const inFeed = new Set(current);
+  const gone = seen.filter((id) => !inFeed.has(id));
+  const room = Math.max(0, KEEP_SEEN - current.length);
+  return [...(room === 0 ? [] : gone.slice(-room)), ...current];
+}
+
+export type FeedItem ={ id: string; title: string; link: string; published?: string };
 
 /** RSS 2.0 (rss.channel.item) and Atom (feed.entry); throws when the document is neither. */
 export function parseFeed(xml: string): FeedItem[] {
@@ -324,7 +337,7 @@ export class Watch {
     const fresh = seen ? items.filter((item) => !known.has(item.id)) : [];
     // Feeds list the newest first; events go oldest first.
     for (const item of fresh.reverse()) this.#emit({ type: "rss.item", payload: { url, title: item.title, link: item.link, ...(item.published === undefined ? {} : { published: item.published }) } });
-    if (!seen || fresh.length > 0) this.#save(url, { seen: [...(seen ?? []), ...items.map((i) => i.id).filter((id) => !known.has(id))].slice(-KEEP_SEEN) });
+    if (!seen || fresh.length > 0) this.#save(url, { seen: nextSeen(seen ?? [], items) });
   }
 
   #save(url: string, entry: State[string]): void {
