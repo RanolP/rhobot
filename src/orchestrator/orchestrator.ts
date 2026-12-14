@@ -653,8 +653,12 @@ export class Orchestrator {
     const byLabel = new Map(built.byLabel);
     const criteria: Record<string, string | null> = { ...built.criteria };
     const ended = new Set<string>();
+    // A conversation (the main one, or any thread the user's speech opened) takes only the user's speech; notices go to
+    // event threads, which tell the user themselves when it matters.
     if (!isChat(event)) {
-      for (const id of this.#mainThreads()) {
+      const conversations = new Set(this.#mainThreads());
+      for (const t of this.threads.list()) if (t.cause !== undefined && isChat(t.cause)) conversations.add(t.id);
+      for (const id of conversations) {
         byLabel.delete(`thread:${id}`);
         delete criteria[`thread:${id}`];
       }

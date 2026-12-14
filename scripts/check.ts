@@ -753,6 +753,19 @@ try {
   assert.ok(!(`thread:${mainId}` in lastCriteria), "a feed item must not be offered the main conversation");
   assert.equal(guarded.threads.list().length, 2);
   await guarded.stop();
+  // Regression caught: a notice glued onto a non-main conversation the user's chat opened ("same topic").
+  const convRouter = new ScriptedRouter(({ state, criteria }) => (isChat(state) ? "새 스레드" : (Object.keys(criteria).find((l) => l.startsWith("thread:")) ?? "새 스레드")));
+  const dirConv = join(tmp, "conv-guard");
+  const convo = new Orchestrator({ router: convRouter, interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(e2eBackend), unspecifiedFile: join(dirConv, "u.jsonl"), dataDir: dirConv, log: (m) => logs.push(m) });
+  convo.start();
+  convo.submit("Console", { type: "webchat.message", payload: { text: "watch this feed" } });
+  await convo.idle();
+  const convId = convo.threads.list()[0]?.id;
+  assert.ok(convId);
+  convo.submit("Watch", { type: "rss.item", payload: { url: "https://example.com/rss", title: "t", link: "https://example.com/a" } });
+  await convo.idle();
+  assert.ok(!(`thread:${convId}` in (convRouter.requests.at(-1)?.criteria ?? {})), "a feed item must not be offered a user conversation");
+  await convo.stop();
   assert.equal(isChat({ type: "batch", payload: { events: [{ type: "discord.message" }] } }), true);
   assert.equal(isChat({ type: "batch", payload: { events: [{ type: "rss.item" }] } }), false);
 
