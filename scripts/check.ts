@@ -50,7 +50,7 @@ import { SUPERVISOR_SOURCE, deployRoute } from "../src/supervisor/deploy-route.t
 import { coalesceQueue } from "../src/supervisor/batch.ts";
 import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../src/supervisor/tier.ts";
 import { createWebChat } from "../src/interfaces/web-chat.ts";
-import { Watch, htmlToText, parseFeed, type WatchSource } from "../src/sources/watch.ts";
+import { Watch, htmlToText, nextSeen, parseFeed, type WatchSource } from "../src/sources/watch.ts";
 import type { EventInput } from "../src/orchestrator/event.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -1690,6 +1690,14 @@ try {
   assert.equal(watchEvents.length, 2);
   assert.deepEqual(parseFeed('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>i1</id><title type="text">A</title><link rel="alternate" href="https://a/1"/><updated>u</updated></entry></feed>'), [{ id: "i1", title: "A", link: "https://a/1", published: "u" }]);
   assert.throws(() => parseFeed("<html></html>"), /not an RSS/);
+  {
+    // A feed longer than the seen cap must not evict its own items and re-emit them on the next poll.
+    const big = Array.from({ length: 1200 }, (_, i) => ({ id: `g${i}`, title: "", link: "" }));
+    const once = nextSeen([], big);
+    const known = new Set(once);
+    assert.equal(big.filter((item) => !known.has(item.id)).length, 0);
+    assert.deepEqual(nextSeen(["old1", "old2"], [{ id: "n", title: "", link: "" }]), ["old1", "old2", "n"]);
+  }
   siteServer.close();
   siteServer.closeAllConnections();
 
