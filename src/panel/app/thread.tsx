@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { getJson, live, navigate, on, post, refresh, route } from "./api.ts";
+import { debug, getJson, live, navigate, on, post, refresh, route } from "./api.ts";
 import { type Composer, enhanceComposer } from "./composer.ts";
 
 type Req = { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] };
@@ -268,7 +268,7 @@ export function ThreadView(props: { id?: string }) {
       };
       let res: Response;
       try {
-        res = await post("/api/chat/send", from ? { threadId: from, text, images: pics, ...(agent === undefined ? {} : { agent }) } : { newThread: true, text, images: pics });
+        res = await post("/api/chat/send", from ? { threadId: from, text, images: pics, ...(agent === undefined ? {} : { agent }) } : { newThread: true, ...(debug() ? { fresh: true } : {}), text, images: pics });
       } catch (err) {
         return fail(String(err));
       }

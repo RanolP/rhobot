@@ -150,6 +150,17 @@ export const viewOf = (url: URL) => strip(url.pathname);
 const [route, setRoute] = createSignal(strip(location.pathname));
 export { route };
 
+/**
+ * Debug mode: the panel shows every thread (event threads, dispatches, ended ones) and "+ New chat" opens a fresh thread.
+ * Off, the user sees only the main conversations: one web chat with its history, like Telegram's and Discord's.
+ */
+const [debug, setDebugSignal] = createSignal(localStorage.getItem("rhobot.debug") === "1");
+export { debug };
+export function setDebug(on: boolean) {
+  localStorage.setItem("rhobot.debug", on ? "1" : "0");
+  setDebugSignal(on);
+}
+
 export function navigate(view: string) {
   if (view === strip(location.pathname)) return;
   history.pushState(null, "", href(view));
