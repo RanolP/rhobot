@@ -1222,7 +1222,8 @@ try {
   await axA.iface.deliver(ev({ text: "Deploy?", request: { id: "r1", kind: "decision", options: ["yes", "no"] } }), { attempt: 1, address: 9 });
   await axA.iface.deliver(ev({ text: "Name?", request: { id: "r2", kind: "input" } }), { attempt: 1, address: 9 });
   assert.deepEqual(axSent[0]?.reply_markup?.inline_keyboard, [[{ text: "yes", callback_data: "d:r1:0" }], [{ text: "no", callback_data: "d:r1:1" }]]);
-  assert.equal(axSent[1]?.reply_markup?.force_reply, true);
+  // An input carries no force_reply: clients keep an unanswered one as a sticky reply bar shown on every visit.
+  assert.equal(axSent[1]?.reply_markup?.force_reply, undefined);
   const axB = axTg(); // restart: the maps come from the state file
   axUpdates = [
     { update_id: 1, callback_query: { id: "cb0", from: { id: 99 }, data: "d:r1:0" } },

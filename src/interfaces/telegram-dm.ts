@@ -411,7 +411,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
    * Persisted: the getUpdates offset, and the open questions this bot asked. inputs maps the message_id of a force_reply question
    * to its requestId (a reply to that message answers it); decisions maps a requestId to its options (callback_data carries an index).
    */
-  type State = { offset: number; inputs: Record<string, string>; decisions: Record<string, string[]>; sent: Record<string, { chatId: number; messageId: number; text: string }>; topics: Record<string, { chatId: number; topicId: number; closedAt?: number }>; authors: Record<string, string> };
+  type State = { offset: number; inputs: Record<string, string>; decisions: Record<string, string[]>; sent: Record<string, { chatId: number; messageId: number; text: string }>; topics: Record<string, { chatId: number; topicId: number; closedAt?: number }>; authors: Record<string, string>; forceReplyCleared?: boolean };
   let loaded: State | undefined;
   const load = async (): Promise<State> => {
     if (loaded) return loaded;
@@ -437,6 +437,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
       topics: isRecord(s["topics"]) ? (s["topics"] as State["topics"]) : {},
       // authors: the thread that sent each bot message, so a reply to it goes back to that thread instead of the router's guess.
       authors: isRecord(s["authors"]) ? (s["authors"] as State["authors"]) : {},
+      ...(s["forceReplyCleared"] === true ? { forceReplyCleared: true } : {}),
     };
     return loaded;
   };
@@ -918,12 +919,17 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
       try {
         const parts = chunks(body);
         for (const [i, part] of parts.entries()) {
-          // The answer affordance rides on the last chunk: a force_reply for input, an inline keyboard for a decision, or the link button.
+          // The answer affordance rides on the last chunk: an inline keyboard for a decision, or the link button. An input question
+          // carries no force_reply: clients keep an unanswered force_reply as the chat's reply bar and re-attach it on every visit,
+          // so a question the user answered without Telegram's reply (or never) kept popping up. A reply to it still answers it.
+          // The first plain message after this change carries remove_keyboard once, to clear a force_reply bar left by older versions.
+          const isInput = requestId !== undefined && request?.["kind"] !== "decision";
+          const clearStale = i === parts.length - 1 && buttonMarkup === undefined && requestId === undefined && await (async () => { const s = await load(); return s.forceReplyCleared !== true && Object.keys(s.inputs).length > 0; })();
           const markup =
             i < parts.length - 1 ? undefined
-            : requestId === undefined ? buttonMarkup
+            : requestId === undefined ? buttonMarkup ?? (clearStale ? { remove_keyboard: true } : undefined)
             : request?.["kind"] === "decision" ? held ? undefined : { inline_keyboard: choices.map((text, index) => [{ text, callback_data: `d:${requestId}:${index}` }]) }
-            : { force_reply: true };
+            : undefined;
           // The reply rides on the first chunk.
           const base = { chat_id: chatId, text: part, ...(i === 0 ? reply : inTopic), ...(markup === undefined ? {} : { reply_markup: markup }) };
           // HTML rich text; invalid markup (a stray < or &, a tag split across chunks) makes Telegram answer 400, so retry as plain text.
@@ -938,7 +944,12 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
               options.log(`telegram: pinChatMessage ${sent["message_id"]} failed: ${error instanceof Error ? error.message : JSON.stringify(error)}`);
             });
           }
-          if ((markup !== undefined || (held && i === parts.length - 1)) && requestId !== undefined) {
+          if (clearStale && isRecord(sent)) {
+            const state = await load();
+            state.forceReplyCleared = true;
+            await save();
+          }
+          if ((markup !== undefined || (held && i === parts.length - 1) || (isInput && i === parts.length - 1)) && requestId !== undefined) {
             const state = await load();
             if (request?.["kind"] === "decision") {
               state.decisions[requestId] = choices;
