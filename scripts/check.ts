@@ -26,7 +26,7 @@ import { limitResumeAt, modelUnsupported, RESUME_LEAD, resumeChain } from "../sr
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
 import { continuationDelta, shrinkOld, trim as trimTranscript, type Message } from "../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
-import { cadence, occurrences, renderDeploy, renderLog, renderMonth, renderSchedules, renderWeek, scheduleHeadline, startPanel } from "../src/panel/panel.ts";
+import { cadence, occurrences, renderDeploy, renderLog, renderMonth, renderSchedules, renderWeek, scheduleHeadline, startPanel, threadForest } from "../src/panel/panel.ts";
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
 import { validateA2ui } from "../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../src/threads/message-lint.ts";
@@ -2574,6 +2574,13 @@ try {
     // Schedules read as words: cadence for common crons (others stay raw), a short headline, soonest first, runs as marks.
     assert.deepEqual([cadence("40 15 * * 1-5"), cadence("0 10 * * 1"), cadence("0 10,14 * * *"), cadence("*/5 * * * *"), cadence(undefined)], ["평일 15:40", "매주 월 10:00", "매일 10·14시", "*/5 * * * *", "한 번"]);
     assert.equal(scheduleHeadline("주간 셀프리뷰: (1) 길게 이어지는 절차"), "주간 셀프리뷰");
+    {
+      // A finished dispatch leaves the thread list once it has been over for a while; a running or just-ended one stays under its parent.
+      const now = Date.parse("2026-12-14T12:00:00Z");
+      const dsp = (id: string, finishedAt?: string) => ({ id, threadId: "P", title: id, instructions: "", startedAt: "2026-12-14T10:00:00Z", ...(finishedAt === undefined ? {} : { finishedAt }) });
+      const forest = threadForest([{ id: "P", origin: { interface: "WebChat" } }], [], new Map(), [dsp("run"), dsp("fresh", "2026-12-14T11:50:00Z"), dsp("old", "2026-12-14T10:30:00Z")], now);
+      assert.deepEqual(forest.live.map((r) => r.node.id), ["P", "run", "fresh"]);
+    }
     const schedNow = Date.parse("2026-12-10T12:00:00+09:00");
     const schedHtml = renderSchedules([
       { id: "s2", threadId: "T2", text: "later", next: "2026-12-14T10:00:00+09:00", cron: "0 10 * * 1" },
