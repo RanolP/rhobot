@@ -2,11 +2,11 @@
   "slack": 200,
   "maxDebt": 1500,
   "files": {
-    "config/agent-thread.md": 33763,
-    "config/routing-prompt.md": 4474
+    "config/agent-thread.md": 33741,
+    "config/routing-prompt.md": 4351
   },
   "audited": {
-    "config/agent-thread.md": 33763,
-    "config/routing-prompt.md": 4474
+    "config/agent-thread.md": 33741,
+    "config/routing-prompt.md": 4351
   }
 }
