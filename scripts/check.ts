@@ -4922,6 +4922,28 @@ try {
       const names = guestTools.map((t) => t.name);
       assert.ok(names.length > 0 && names.every((n) => GUEST_TOOLS.has(n)), `guest tools: ${names.join(",")}`);
       assert.ok(!names.includes("schedule") && !names.includes("mail_unsubscribe") && names.includes("send_message"));
+      // The user's company Slack DM is work-only: personal memory and other chats stay out, unless shared from another chat.
+      const { isWorkOrigin, isPersonalPath } = await import("../src/threads/guest.ts");
+      const { workRecall } = await import("../src/threads/tools.ts");
+      assert.equal(isWorkOrigin({ interface: "Slack", address: "dm:D1" }), true);
+      assert.equal(isWorkOrigin({ interface: "Slack", address: "guest:C1:1.2" }), false);
+      assert.equal(isWorkOrigin({ interface: "Telegram", address: "dm:D1" }), false);
+      const workNames = toolCatalog({ tools: { work: true, handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "w1", deps: {} }).map((t) => t.name);
+      assert.ok(!workNames.includes("mail_unsubscribe") && !workNames.includes("work_share") && workNames.includes("schedule"), `work tools: ${workNames.join(",")}`);
+      const plainNames = toolCatalog({ tools: { handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "t1", deps: {} }).map((t) => t.name);
+      assert.ok(plainNames.includes("work_share"));
+      const fakeRecall = { name: "recall", description: "", shape: {}, run: async () => [{ path: "finance/x.md" }, { path: "research/y.md" }, { path: "taste/vn/z.md" }] } as never;
+      const wr = workRecall(fakeRecall, "w1");
+      assert.deepEqual(await wr.run({ source: "memory", query: "q" }), [{ path: "research/y.md" }]);
+      assert.ok(/personal memory/.test(JSON.stringify(await wr.run({ source: "memory", path: "./finance/x.md" }))));
+      assert.ok(/only its own conversation/.test(JSON.stringify(await wr.run({ all_threads: true }))));
+      assert.ok(/only its own conversation/.test(JSON.stringify(await wr.run({ thread: "other" }))));
+      assert.ok(Array.isArray(await wr.run({ thread: "w1" })));
+      assert.equal(isPersonalPath("research/a.md"), false);
+      const share = toolCatalog({ tools: { handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "t1", deps: {} }).find((t) => t.name === "work_share")!;
+      await share.run({ path: "taste/vn/z.md" });
+      assert.equal(isPersonalPath("taste/vn/z.md"), false);
+      assert.equal(isPersonalPath("taste/vn/other.md"), true);
     }
 
     // Regression caught: user corrections stay one-off block lines and never escalate into a structural fix.

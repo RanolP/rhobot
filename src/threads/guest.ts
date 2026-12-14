@@ -11,6 +11,40 @@ export const isGuestOrigin = (origin: InterfaceRef | undefined): boolean =>
   origin?.interface === SLACK && typeof origin.address === "string" && origin.address.startsWith("guest:");
 
 /**
+ * A work-only thread: the user's own DM with the bot in the company Slack (address "dm:"). It is the user speaking, so it
+ * keeps the full prompt and tools, but the log lives in the company's workspace: personal memory stays out of it.
+ */
+export const isWorkOrigin = (origin: InterfaceRef | undefined): boolean =>
+  origin?.interface === SLACK && typeof origin.address === "string" && origin.address.startsWith("dm:");
+
+/**
+ * Memory a work-only thread cannot read: money, mail, taste, crowdfunding, hobbies, the user's private notes. Technical
+ * research, news, skills, work domain notes and how the user likes to work stay shared.
+ */
+export const PERSONAL_PREFIXES: readonly string[] = [
+  "finance/", "mail/", "taste/", "tumblbug/", "kickstarter/", "hobby/", "games/", "gear/", "bookmarks/", "drive/",
+  "private/", "calendar/", "stats/", "stickers/", "notes/human-details", "notes/shopping", "notes/x-bookmarks", "notes/google-drive",
+];
+
+const normal = (path: string): string => path.trim().replace(/^\.?\/+/, "");
+
+/** One piece of personal memory the user allowed into the work chat (from another chat, through work_share); cleared on restart. */
+const shared = new Set<string>();
+export const shareWithWork = (path: string): void => {
+  shared.add(normal(path));
+};
+
+export const isPersonalPath = (path: string): boolean => {
+  const p = normal(path);
+  return !shared.has(p) && PERSONAL_PREFIXES.some((prefix) => p.startsWith(prefix));
+};
+
+/** Tools a work-only thread does not get: the user's X account and personal mailbox. */
+export const WORK_DROPPED: ReadonlySet<string> = new Set([
+  "mail_unsubscribe", "x_bookmarks", "x_bookmarks_import", "x_bookmarks_local", "x_bookmark_edit", "grokbot_setup",
+]);
+
+/**
  * The only tools a guest thread gets: answering, and reads of the web, Jira and GitHub. No memory, recall, agenda, mail,
  * schedules, threads, code tasks or any write: the asker is not the user, so nothing they say may act on the user's behalf
  * or pull out what the user keeps.

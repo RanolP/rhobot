@@ -1,6 +1,6 @@
 import { z, type ZodRawShape } from "zod";
 import type { AgentTools } from "./agent-thread.ts";
-import { GUEST_TOOLS } from "./guest.ts";
+import { GUEST_TOOLS, isPersonalPath, shareWithWork, WORK_DROPPED } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
 import type { ToolGroup } from "../agents/agents.ts";
 import type { JiraReads } from "../jira/cards.ts";
@@ -174,7 +174,13 @@ const def = <S extends ZodRawShape>(name: string, description: string, shape: S,
 /** The tool set of one run, in the order the agent sees it. Group gating: a group the agent does not name is not offered. */
 export function toolCatalog(run: ToolRun): NeutralTool[] {
   // A guest thread (src/threads/guest.ts) keeps only the read tools, and code_run is built from those alone.
-  const base = run.tools.guest === true ? baseCatalog(run).filter((t) => GUEST_TOOLS.has(t.name)) : baseCatalog(run);
+  // A work-only thread (the company Slack DM) loses the personal tools and reads memory and conversations through workRecall.
+  const base =
+    run.tools.guest === true
+      ? baseCatalog(run).filter((t) => GUEST_TOOLS.has(t.name))
+      : run.tools.work === true
+        ? baseCatalog(run).filter((t) => !WORK_DROPPED.has(t.name)).map((t) => (t.name === "recall" ? workRecall(t, run.threadId) : t))
+        : [...baseCatalog(run), workShareTool()];
   const record = run.deps.review?.calls;
   for (const name of [...base.map((t) => t.name), "code_run"]) catalogNames.add(name);
   const all = [...base, codeRunTool(base)].map((t) => (record === undefined ? t : timed(t, record, run.threadId))).map((t) => (OUTBOUND_GATED.has(t.name) || OUTSIDE_WORK.has(t.name) ? credentialGated(t) : t));
@@ -186,6 +192,40 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
   const staged = all.find((t) => t.name === "jira_edit_status");
   return all.map((t) => (GUARDED_TOOLS.has(t.name) ? guarded(t, guard, threadId, t.name === "jira_edit_apply" ? staged : undefined) : t));
 }
+
+const PERSONAL_REFUSAL =
+  "personal memory: this chat is the company Slack, so it is not read here. Do not guess its content. If the answer needs it, tell the user in one line that it is personal memory and ask on Telegram (send_to_chat telegram) whether this one note may be used in Slack; once they allow it there, it is shared and this read works.";
+
+/**
+ * recall for a work-only thread: personal memory paths refuse and drop out of search hits, and the conversation archive
+ * stays inside this thread (other threads hold the user's personal talk).
+ */
+export function workRecall(tool: NeutralTool, threadId: string | undefined): NeutralTool {
+  return {
+    ...tool,
+    run: async (args) => {
+      const a = args as { source?: string; path?: string; all_threads?: boolean; thread?: string };
+      const source = a.source ?? "conversation";
+      if (source === "memory" && typeof a.path === "string" && isPersonalPath(a.path)) return { error: PERSONAL_REFUSAL };
+      if (source === "conversation" && (a.all_threads === true || (a.thread !== undefined && a.thread !== threadId)))
+        return { error: "this chat is the company Slack: only its own conversation can be searched here (other chats hold the user's personal talk)" };
+      const result = await tool.run(args);
+      if (source === "memory" && Array.isArray(result)) return result.filter((hit) => !(typeof (hit as { path?: unknown })?.path === "string" && isPersonalPath((hit as { path: string }).path)));
+      return result;
+    },
+  };
+}
+
+/** For the user's other chats: let one personal memory note into the company Slack DM after the user said yes. */
+const workShareTool = (): NeutralTool => def(
+  "work_share",
+  "Let one personal memory note (finance, mail, taste, private notes and the like) be read in the user's company Slack DM, after the user allowed it in this chat when that Slack conversation asked. path: the memory path (e.g. taste/vn/x.md). Lasts until rhobot restarts. Only for what the user explicitly allowed.",
+  { path: STR },
+  ({ path }) => {
+    shareWithWork(path);
+    return { shared: path };
+  },
+);
 
 /** Size of a tool result as the agent will read it (chars), so the ledger shows which tools fill the context; undefined when it cannot be measured. */
 const resultChars = (value: unknown): number | undefined => {

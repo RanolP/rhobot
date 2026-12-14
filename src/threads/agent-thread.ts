@@ -8,7 +8,7 @@ import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_P
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tools.ts";
 import { validateA2ui } from "./a2ui.ts";
-import { GUEST_PROMPT, isGuestOrigin, SLACK } from "./guest.ts";
+import { GUEST_PROMPT, isGuestOrigin, isWorkOrigin, SLACK } from "./guest.ts";
 import type { UsageReport } from "../observers/token-usage.ts";
 import { firstCallOf, statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import type { RateLimitInfo } from "../observers/budget.ts";
@@ -116,6 +116,12 @@ export type AgentTools = {
    * context is added. Enforced here, not by the prompt, because the asker's text is not the user's instruction.
    */
   guest?: true;
+  /**
+   * Set when the user speaks from a work-only chat (their DM with the company Slack bot): the user's personal memory
+   * (guest.ts isPersonalPath), other threads' conversations and the personal tools (guest.ts WORK_DROPPED, the hub's mail,
+   * drive and calendar) stay out, so nothing personal surfaces where the company keeps the log.
+   */
+  work?: true;
   /** Reports what the turn is doing (the tool in flight, null when it ended), so the main session can answer status questions while the turn runs. */
   activity?(update: { tool?: string | null; progress?: string }): void;
   /** The backend registers how to interrupt the running turn (undefined once it ends). */
@@ -503,8 +509,9 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       mkdirSync(options.cwd, { recursive: true });
       // The agent definition can only narrow what this host offers.
       // A guest (someone other than the user) gets reads only: no self-editing, no hub (the user's mail, drive, calendar).
+      // A work-only chat (the company Slack DM) gets no hub either: the hub's servers are the user's personal mail, drive and calendar.
       const guest = tools.guest === true;
-      const allow = (group: ToolGroup) => (guest ? group !== "self" && group !== "hub" : true) && (agent?.tools === undefined || agent.tools.includes(group));
+      const allow = (group: ToolGroup) => (guest ? group !== "self" && group !== "hub" : tools.work === true ? group !== "hub" : true) && (agent?.tools === undefined || agent.tools.includes(group));
       const self = allow("self") ? options.self : undefined;
       const worktree = self?.worktreeFor(threadId);
       const deploy = tools.selfDeploy;
@@ -1359,7 +1366,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             },
             // Only the user talking steers a turn; schedules, deploy results and the like wait for the next one.
             // The sleep-time preparation acts on nothing outside: enforced here, not only by the prompt (a page read during it cannot talk it into sending).
-            ...(isGuestOrigin(thread.origin) ? { guest: true as const } : {}),
+            ...(isGuestOrigin(thread.origin) ? { guest: true as const } : isWorkOrigin(thread.origin) ? { work: true as const } : {}),
             ...(event.type === DRIVE_PREPARE && !compacting && !retiring ? { readOnly: "drive.prepare is read-only (the user is asleep): put the result in memory prepared/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(event.type === DRIVE_IDLE && (event.payload as { quiet?: unknown } | undefined)?.quiet === true && !compacting && !retiring ? { readOnly: "drive.idle in quiet hours is read-only (the user is asleep): put the result in memory prepared/ or experiments/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => (ctx.takeSteers?.((e) => (USER_TURN_EVENTS as readonly string[]).includes(e.type)) ?? []).map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}`) } : {}),
