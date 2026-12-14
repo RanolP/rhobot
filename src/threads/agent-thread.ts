@@ -1091,6 +1091,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         sessionId,
         fork: true,
         prompt: REVIEW_PROMPT,
+        // A look back over a conversation already reasoned through: medium effort, since high made these forks cost several user turns each.
+        effort: "medium",
         ...(agent === undefined ? {} : { agent }),
         tools: { handoff: silent, exit: () => {}, startMessage: () => {}, sendMessage: silent, progress: silent, sendFile: silent, react: silent, sendSticker: silent, schedule: silent, listSchedules: silent, cancelSchedule: silent, listThreads: silent, requestInput: silent, requestDecision: silent, showUi: silent },
       })
