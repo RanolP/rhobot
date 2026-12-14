@@ -440,7 +440,7 @@ export class OkfMemory {
       // implementation missed, and carry that diagnosis into the next attempt instead of starting over.
       ? `The last fix (${stat.lastFix?.ref ?? "?"}${stat.lastFix?.note ? `: ${stat.lastFix.note}` : ""}) did not hold: this kind came back after it. Keep the same direction (the rule the user wants) and first diagnose why that fix missed this case (not loaded where the turn happened? stated too weakly? the wrong layer?). Then fix it with a different means that answers the diagnosis (a plainer prompt rule with an example, a check, or code), self_deploy, and correction_resolve with the diagnosis in note so the next attempt starts from it.`
       : escalate
-        ? `Seen ${stat.openSinceFix} times without a structural fix. Fix it now in config/agent-thread.md, a skill or code (one rule for the whole kind, not this case), self_deploy, then correction_resolve with the sha or skill.`
+        ? `Seen ${stat.openSinceFix} times without a structural fix. Fix it now for the whole kind, not this case, at the highest layer that works: make it impossible in code (a tool contract, a guard), else a check in scripts/check.ts that fails on this past case, and only for a judgment call a rule with an example in config/agent-thread.md or a skill. self_deploy, then correction_resolve with the sha or skill and, in note, which layer and why a higher one did not fit.`
         : "First time for this kind: the block line or skill patch is enough for now.") + skillNote;
     return { ...stat, escalate, advice, ...(skills.length === 0 ? {} : { skills }) };
   }

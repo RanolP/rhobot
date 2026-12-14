@@ -4741,7 +4741,7 @@ try {
     const first = mem.correctionLog({ kind: "message-tone", what: "너무 길어", rule: "결과 한 줄" }, t0);
     assert.ok(!first.escalate && first.openSinceFix === 1, JSON.stringify(first));
     const second = mem.correctionLog({ kind: "message-tone", what: "음슴체 싫어", rule: "끝맺는 반말" }, new Date("2026-12-02T00:00:00Z"));
-    assert.ok(second.escalate && second.openSinceFix === 2 && /Fix it now/.test(second.advice), JSON.stringify(second));
+    assert.ok(second.escalate && second.openSinceFix === 2 && /Fix it now/.test(second.advice) && /highest layer/.test(second.advice), JSON.stringify(second));
     assert.throws(() => mem.correctionResolve("nope", "abc"), /no correction/);
     mem.correctionResolve("message-tone", "fd4292c2", undefined, new Date("2026-12-03T00:00:00Z"));
     assert.ok(mem.correctionStats()[0]?.openSinceFix === 0 && mem.correctionStats()[0]?.recurredAfterFix === false);
