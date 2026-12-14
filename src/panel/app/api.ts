@@ -153,13 +153,22 @@ export { route };
 /**
  * Debug mode: the panel shows every thread (event threads, dispatches, ended ones) and "+ New chat" opens a fresh thread.
  * Off, the user sees only the main conversations: one web chat with its history, like Telegram's and Discord's.
+ * It belongs to one tab, not a stored preference: a ?debug=1 link (the sidebar's new-tab button) turns it on for that tab
+ * (kept in sessionStorage so the tab's own navigation and reloads keep it), and every other tab stays the plain view.
  */
-const [debug, setDebugSignal] = createSignal(localStorage.getItem("rhobot.debug") === "1");
-export { debug };
-export function setDebug(on: boolean) {
-  localStorage.setItem("rhobot.debug", on ? "1" : "0");
-  setDebugSignal(on);
+{
+  const q = new URLSearchParams(location.search);
+  if (q.get("debug") === "1") {
+    sessionStorage.setItem("rhobot.debug", "1");
+    q.delete("debug");
+    history.replaceState(null, "", location.pathname + (q.size > 0 ? `?${q}` : "") + location.hash);
+  }
 }
+localStorage.removeItem("rhobot.debug");
+const debug = () => sessionStorage.getItem("rhobot.debug") === "1";
+export { debug };
+/** The current page in a new tab with debug mode on. */
+export const debugHref = () => `${href(route())}?debug=1`;
 
 export function navigate(view: string) {
   if (view === strip(location.pathname)) return;
