@@ -3571,6 +3571,20 @@ try {
     assert.equal(classifyTier(["src/drive/drive.ts"], 10, undefined, tainted).tier, "human");
     assert.match(tierLine(classifyTier(["src/drive/drive.ts"], 10, undefined, tainted)), /외부 입력을 읽은 스레드: github\.notification, rss\.item/);
     assert.equal(classifyTier(["src/drive/drive.ts"], 10, undefined, []).tier, "review");
+    // The mark counts the current session only: a handoff starts from the document alone (the rewind), so an RSS item read
+    // before it no longer taints the thread; one read after it still does.
+    {
+      const tr = new Transcript(join(tmp, "taint-transcripts"));
+      const ev = (id: string, type: string, at: string) => ({ id, type, payload: { text: id }, createdAt: at, source: "x" }) as unknown as Parameters<Transcript["record"]>[2];
+      tr.record("tt", "in", ev("a", "rss.item", "2026-01-01T00:00:00.000Z"));
+      tr.record("tt", "in", ev("b", "telegram.message", "2026-01-02T00:00:00.000Z"));
+      assert.deepEqual(untrustedInputs(tr.incomingTypes("tt")), ["rss.item"]);
+      tr.sessionStartFrom((id) => (id === "tt" ? "2026-01-01T12:00:00.000Z" : undefined));
+      assert.deepEqual(untrustedInputs(tr.incomingTypes("tt")), []);
+      tr.record("tt", "in", ev("c", "github.notification", "2026-01-03T00:00:00.000Z"));
+      assert.deepEqual(untrustedInputs(tr.incomingTypes("tt")), ["github.notification"]);
+      assert.deepEqual(untrustedInputs(tr.incomingTypes("tt", "")), ["github.notification", "rss.item"]);
+    }
     // The same thread cannot plant into blocks or skills either (the shared store every later prompt reads).
     const probe = (name: string) => ({ name, description: "", shape: {}, run: () => "ran" });
     const [block, note] = guardSharedPromptWrites([probe("skill_patch"), probe("memory_write")], () => tainted);

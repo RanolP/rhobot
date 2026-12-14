@@ -819,6 +819,8 @@ const activate = async () => {
     console.error("probe: wiring ok");
     process.exit(0);
   }
+  // Untrusted-input marks (deploy tier, memory-block confirm) count only the current session: a handoff is the rewind.
+  transcript.sessionStartFrom((id) => orchestrator.threads.rollovers(id)?.last?.at);
   // Threads from before the archive existed: their history is rebuilt once from the event journals, so recall reaches it too.
   for (const t of orchestrator.threads.list()) {
     if (transcript.has(t.id)) continue;
