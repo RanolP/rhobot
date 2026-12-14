@@ -96,12 +96,26 @@ export class Transcript {
     return h;
   }
 
-  /** The event types the thread received, a batch counted by its members ("[type] …" lines). */
-  incomingTypes(threadId: string): Set<string> {
+  /**
+   * Where the thread's current session began (ISO; its latest handoff), set once the thread registry exists. A handoff starts
+   * a session from its document alone, so what earlier sessions read is no longer in context.
+   */
+  #sessionStart: (threadId: string) => string | undefined = () => undefined;
+
+  sessionStartFrom(lookup: (threadId: string) => string | undefined): void {
+    this.#sessionStart = lookup;
+  }
+
+  /**
+   * The event types the thread's current session received (since its latest handoff; since must be passed to override), a
+   * batch counted by its members ("[type] …" lines). Third-party text read before a handoff is out of the new session's context.
+   */
+  incomingTypes(threadId: string, since: string | undefined = this.#sessionStart(threadId)): Set<string> {
     const types = new Set<string>();
     if (!this.#valid(threadId) || !this.has(threadId)) return types;
     for (const e of this.#read(threadId)) {
       if (e.direction !== "in") continue;
+      if (since !== undefined && e.at < since) continue;
       if (e.type !== "batch") types.add(e.type);
       else for (const m of e.text.matchAll(/^\[([\w.]+)\] /gm)) if (m[1] !== undefined) types.add(m[1]);
     }
