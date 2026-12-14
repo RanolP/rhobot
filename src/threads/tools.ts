@@ -497,6 +497,10 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
       const sent = await tools.sendMessage(text, reply_to, button === undefined ? undefined : { text: button.text, url: button.url, ...(button.web_app === true ? { webApp: true } : {}) }, initiative, pin, topic);
       return `${pin === true ? "Message sent and pinned." : "Message sent."}${idsNote(sent)}`;
     }),
+    ...(tools.sendToChat === undefined ? [] : [def("send_to_chat", "Send text to the user's other chat instead of this thread's own: chat discord (their Discord DM) or telegram (their Telegram main chat). Use it when the user asks for something to go there (\"디스코드로 보내 줘\"). Discord takes markdown (headings, lists, code blocks; long text is split); Telegram takes the same HTML as send_message. Fails when the user has never written in that chat.", { chat: z.enum(["telegram", "discord"]), text: STR }, async ({ chat, text }) => {
+      const sent = await tools.sendToChat!(chat, text);
+      return `Sent to ${chat}.${idsNote(sent)}`;
+    })]),
     def("pin_message", "Pin a message of the Telegram chat (silently), or with unpin: true unpin it. message_id: a messageId from an event payload (the user's message, or payload.replyTo.messageId for a message they replied to, the bot's own included). With unpin and no message_id, the most recently pinned message is unpinned. To pin your own new message, use send_message's pin instead. Pin only what the user should keep in sight; unpin it once it is stale.", { message_id: z.number().int().optional(), unpin: z.boolean().optional() }, async ({ message_id, unpin }) => {
       if (!tools.pin) throw new Error("pin_message is not available here");
       if (message_id === undefined && unpin !== true) throw new Error("pinning needs a message_id");

@@ -53,6 +53,8 @@ export type AgentTools = {
   /** Raises the text to the origin interface as a message and ends the composing state; replyTo (a user's messageId) makes it a reply on Telegram. */
   /** topic: open a DM topic with this title for the thread (Telegram), when it has none yet; the message and the rest of the thread go there. */
   sendMessage(text: string, replyTo?: number, button?: MessageButton, initiative?: string, pin?: boolean, topic?: string): Sent;
+  /** Sends text to the user's other chat (their Telegram or Discord main conversation), not this thread's origin. */
+  sendToChat?(chat: "telegram" | "discord", text: string): Sent;
   /** True when the origin renders Markdown (Discord), so send_message's Telegram-only Markdown lint does not apply. */
   markdown?: boolean;
   /** Pins (or with unpin, unpins) a message of the conversation by its messageId on the origin (Telegram); other interfaces ignore it. */
@@ -970,7 +972,7 @@ export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: Promp
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord") => InterfaceRef | undefined; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   const selfWithdraw = options.selfWithdraw;
   let taskSeq = 0;
@@ -1251,6 +1253,12 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               const withButton = button === undefined ? {} : { text: `${text}\n${button.url}`, body: text, button };
               const openTopic = topic === undefined || topic.trim() === "" ? {} : { openTopic: topic.trim() };
               return send({ type: "message", threadId, target: thread.origin, payload: { text, ...withButton, ...(replyTo === undefined ? {} : { replyTo }), ...(initiative === undefined ? {} : { initiative }), ...(pin === true ? { pin: true } : {}), ...openTopic } });
+            },
+            // To the user's other chat: the target is that chat's main thread origin; the message stays in this thread's journal.
+            sendToChat: (chat, text) => {
+              const target = options.chatOrigin?.(chat);
+              if (target === undefined) throw new Error(`no ${chat} conversation is known yet (the user has not written there)`);
+              return send({ type: "message", threadId, target, payload: { text } });
             },
             // payload.text is the placeholder an interface without pinning shows instead.
             pin: (messageId, unpin) => {
