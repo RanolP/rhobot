@@ -370,7 +370,7 @@ export class OkfMemory {
     checkSkillName(name);
     if (description.trim() === "") throw new Error("a skill needs a description: when to use it, in one line");
     if (procedure.trim() === "") throw new Error("a skill needs a body: the procedure");
-    if (procedure.length > SKILL_MAX) throw new Error(`skill body is ${procedure.length} chars, over ${SKILL_MAX}: split it or keep only the steps`);
+    if (procedure.length > SKILL_MAX) throw new Error(skillTooBig(procedure.length));
     const existed = existsSync(join(this.#root, skillPath(name)));
     this.#put(skillPath(name), { type: "skill", title: name, description: description.trim() }, procedure, {}, now);
     if (!patching) this.#log({ kind: "write", skill: name, created: !existed, chars: procedure.length }, now);
@@ -390,7 +390,7 @@ export class OkfMemory {
     const f = fields(text);
     if (dryRun) {
       const size = b.length - old.length + replacement.length;
-      if (size > SKILL_MAX) throw new Error(`skill body would be ${size} chars, over ${SKILL_MAX}: trim other text in the same patch or split the skill`);
+      if (size > SKILL_MAX) throw new Error(skillTooBig(size, true));
       return "ok";
     }
     const result = this.skillWrite(name, typeof f["description"] === "string" ? f["description"] : name, b.slice(0, at) + replacement + b.slice(at + old.length), new Date(), true);
@@ -518,6 +518,12 @@ const checkKind = (kind: string) => {
 const SKILL_DIR = "skills";
 const SKILL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 export const SKILL_MAX = 8000;
+/**
+ * A skill that outgrew the limit holds more than one responsibility. Squeezing its wording to fit loses rules and
+ * keeps the mix, so the error points at a split by responsibility (a new skill the old one names) instead.
+ */
+export const skillTooBig = (size: number, patch = false): string =>
+  `skill body ${patch ? "would be" : "is"} ${size} chars, over ${SKILL_MAX}: a skill this big mixes responsibilities. Do not squeeze wording to fit; move one responsibility (e.g. a sub-procedure only one step uses) into its own skill with skill_write and leave a one-line pointer to it here`;
 const skillPath = (name: string) => `${SKILL_DIR}/${name}.md`;
 const isSkillPath = (path: string) => path.replace(/^\.?\//, "").startsWith(`${SKILL_DIR}/`);
 const checkSkillName = (name: string) => {
