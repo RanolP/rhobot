@@ -140,7 +140,7 @@ export async function forkAfterWrite(run: Runner, worktree: string, path: string
  * commit deployed meanwhile (the user's own) is kept, and returns the sha to deploy. A merge conflict stays in
  * the worktree as conflict markers for the agent to resolve; the next call commits the resolution.
  */
-export async function selfCommit(run: Runner, worktree: string, dataDir: string, message: string): Promise<{ sha: string; committed: boolean }> {
+export async function selfCommit(run: Runner, worktree: string, dataDir: string, message: string, opts: { squash?: boolean } = {}): Promise<{ sha: string; committed: boolean }> {
   // Ignore rules do not apply to tracked files: once node_modules got into a commit (72ffd2f, 2026-12-07) every later
   // add -A kept committing it and GitHub refused the 366 MB SDK binary. Untrack it on every commit, whatever the history says.
   await must(run, ["add", "-A"], worktree);
@@ -155,6 +155,14 @@ export async function selfCommit(run: Runner, worktree: string, dataDir: string,
     if (merged.code !== 0) {
       const files = await run("git", ["diff", "--name-only", "--diff-filter=U"], worktree);
       throw new Error(`merging the running version ${good} into your commit conflicts; nothing was deployed. These files now hold conflict markers (<<<<<<< yours, >>>>>>> running version): ${files.output.trim().split("\n").join(", ")}. Resolve each with Edit, keeping both sides' intent, then call self_deploy again.`);
+    }
+    // No layer of this thread waits: whatever the branch holds past the running version was never deployed (a failed or
+    // refused try), so it becomes one fresh commit on good. A commit the deploy gate refused (a private id, a huge blob)
+    // then leaves the history once the agent edits it out, without anyone rewriting git by hand.
+    if (opts.squash === true && (await must(run, ["rev-parse", "HEAD"], worktree)) !== (await must(run, ["rev-parse", good], worktree))) {
+      await must(run, ["reset", "-q", "--soft", good], worktree);
+      await must(run, [...BOT, "commit", "-q", "--allow-empty", "-m", message], worktree);
+      return { sha: await must(run, ["rev-parse", "HEAD"], worktree), committed: true };
     }
   }
   return { sha: await must(run, ["rev-parse", "HEAD"], worktree), committed };

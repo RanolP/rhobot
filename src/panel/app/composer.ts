@@ -4,7 +4,7 @@
 // div with the same box metrics sits under a transparent-text textarea and paints the same tokens as spans; there
 // tokens do not nest (the first that claims a span of text wins). Code spans win: the other tokens inside them are not highlighted.
 // Mentions: typing @ opens a list of the user's repos at the caret; picking one writes @owner/repo. A finished mention
-// (a known repo) is removed whole by Backspace.
+// (a known repo) is removed whole by Backspace. Typing # does the same for threads (id or title), writing #<thread id>.
 
 type Box = HTMLTextAreaElement & { createValueRange?: (s: number, e: number) => Range };
 
@@ -13,7 +13,23 @@ const HL: Record<string, RegExp> = {
   "hl-heading": /^#{1,6} .*$/gm,
   "hl-strong": /\*\*[^*\n]+\*\*/g,
   "hl-link": /\[[^\]\n]+\]\([^)\s]+\)|https?:\/\/[^\s)]+/g,
-  "hl-repo": /(?<![\w@./-])@[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[\w.-]*[\w-]/g,
+  "hl-repo": /(?<![\w@./-])@[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[\w.-]*[\w-]|(?<![\w&/#])#[0-9a-f]{8}(?![\w-])/g,
+};
+
+// Thread candidates for #-mentions: the sidebar's live then ended threads, re-read at most every 15 seconds.
+type Cand = { insert: string; label: string; hint?: string };
+let threads: { at: number; list: Cand[] } | null = null;
+const loadThreads = async (): Promise<Cand[]> => {
+  if (threads && Date.now() - threads.at < 15_000) return threads.list;
+  type Row = { node: { id: string; title?: string; open: boolean } };
+  type Side = { live?: Row[]; ended?: Row[] };
+  const d: Side = await fetch("/api/sidebar").then((r): Promise<Side> | Side => (r.ok ? (r.json() as Promise<Side>) : {})).catch((): Side => ({}));
+  const rows = [...(d.live ?? []), ...(d.ended ?? [])];
+  const here = /^\/threads\/([^/]+)/.exec(location.pathname)?.[1];
+  const list = rows.filter((r) => /^[0-9a-f]{8}$/.test(r.node.id) && r.node.id !== here)
+    .map((r) => ({ insert: `#${r.node.id}`, label: `#${r.node.id}`, hint: `${r.node.title ?? ""}${r.node.open ? "" : " (ended)"}`.trim() }));
+  threads = { at: Date.now(), list };
+  return list;
 };
 
 let repos: string[] | null = null;
@@ -131,15 +147,19 @@ export function enhanceComposer(box: Box): Composer {
   pop.id = "mention-pop";
   pop.hidden = true;
   document.body.append(pop);
-  let pick = { start: -1, items: [] as string[], on: 0 };
+  let pick = { start: -1, items: [] as Cand[], on: 0 };
   const closePop = () => {
     pop.hidden = true;
     pick = { start: -1, items: [], on: 0 };
   };
+  // @ opens repos; # opens threads (a # after a word, &, / or another # is a fragment, an entity or a heading, not a mention).
   const mentionAtCaret = () => {
     if (box.selectionStart !== box.selectionEnd) return null;
-    const m = /(?:^|[^\w@./-])@([\w.-]*(?:\/[\w.-]*)?)$/.exec(box.value.slice(0, box.selectionStart));
-    return m ? { start: box.selectionStart - (m[1] ?? "").length - 1, query: m[1] ?? "" } : null;
+    const before = box.value.slice(0, box.selectionStart);
+    const m = /(?:^|[^\w@./-])@([\w.-]*(?:\/[\w.-]*)?)$/.exec(before);
+    if (m) return { kind: "repo" as const, start: box.selectionStart - (m[1] ?? "").length - 1, query: m[1] ?? "" };
+    const t = /(?:^|[^\w&/#])#([^\s#]*)$/.exec(before);
+    return t ? { kind: "thread" as const, start: box.selectionStart - (t[1] ?? "").length - 1, query: t[1] ?? "" } : null;
   };
   const placePop = (start: number) => {
     let rect: DOMRect | null = null;
@@ -151,9 +171,16 @@ export function enhanceComposer(box: Box): Composer {
     pop.style.bottom = `${innerHeight - rect.top + 4}px`;
   };
   const renderPop = () => {
-    pop.replaceChildren(...pick.items.map((name, i) => {
+    pop.replaceChildren(...pick.items.map((c, i) => {
       const row = document.createElement("div");
-      row.textContent = `@${name}`;
+      row.textContent = c.label;
+      if (c.hint) {
+        const h = document.createElement("span");
+        h.className = "hint";
+        h.textContent = ` ${c.hint}`;
+        h.style.opacity = "0.6";
+        row.append(h);
+      }
       if (i === pick.on) row.className = "on";
       row.addEventListener("mousedown", (e) => { e.preventDefault(); choose(i); });
       return row;
@@ -162,14 +189,19 @@ export function enhanceComposer(box: Box): Composer {
   const updatePop = async () => {
     const at = mentionAtCaret();
     if (!at) return closePop();
-    const list = repos ?? (await loadRepos());
+    const repoList = at.kind === "repo" ? (repos ?? (await loadRepos())) : [];
+    const threadList = at.kind === "thread" ? await loadThreads() : [];
     const again = mentionAtCaret();
-    if (!again || again.start !== at.start) return;
+    if (!again || again.start !== at.start || again.kind !== at.kind) return;
     const q = again.query.toLowerCase();
     const starts = (s: string | undefined) => Number((s ?? "").toLowerCase().startsWith(q));
-    const items = list.filter((r) => r.toLowerCase().includes(q))
-      .sort((a, b) => starts(b) - starts(a) || starts(b.split("/")[1]) - starts(a.split("/")[1]))
-      .slice(0, 8);
+    // Threads match on id or title, in the sidebar's order (live first); repos on name, prefix matches first.
+    const items: Cand[] = at.kind === "thread"
+      ? threadList.filter((c) => c.insert.slice(1).startsWith(q) || (c.hint ?? "").toLowerCase().includes(q)).slice(0, 8)
+      : repoList.filter((r) => r.toLowerCase().includes(q))
+          .sort((a, b) => starts(b) - starts(a) || starts(b.split("/")[1]) - starts(a.split("/")[1]))
+          .slice(0, 8)
+          .map((r) => ({ insert: `@${r}`, label: `@${r}` }));
     if (items.length === 0) return closePop();
     pick = { start: again.start, items, on: Math.min(pick.start === again.start ? pick.on : 0, items.length - 1) };
     renderPop();
@@ -177,10 +209,10 @@ export function enhanceComposer(box: Box): Composer {
     placePop(again.start);
   };
   const choose = (i: number) => {
-    const name = pick.items[i];
+    const name = pick.items[i]?.insert;
     if (!name) return;
     const tail = box.value.slice(box.selectionStart);
-    box.setRangeText(`@${name}${/^\s/.test(tail) ? "" : " "}`, pick.start, box.selectionStart, "end");
+    box.setRangeText(`${name}${/^\s/.test(tail) ? "" : " "}`, pick.start, box.selectionStart, "end");
     closePop();
     highlight();
     box.dispatchEvent(new Event("input", { bubbles: true }));
@@ -224,6 +256,15 @@ export function enhanceComposer(box: Box): Composer {
           e.preventDefault();
           const end = box.selectionStart;
           box.setRangeText("", end - m[1].length - 1, end, "end");
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+          closePop();
+          return true;
+        }
+        const t = /(?:^|[^\w&/#])#([0-9a-f]{8})$/.exec(box.value.slice(0, box.selectionStart));
+        if (t?.[1] && threads?.list.some((c) => c.insert === `#${t[1]}`)) {
+          e.preventDefault();
+          const end = box.selectionStart;
+          box.setRangeText("", end - 9, end, "end");
           box.dispatchEvent(new Event("input", { bubbles: true }));
           closePop();
           return true;

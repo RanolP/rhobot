@@ -2702,6 +2702,11 @@ try {
         chipMentions("hi @a/b."),
         `hi <a class="mention" data-repo="a/b" href="https://github.com/a/b" target="_blank" rel="noopener noreferrer" title="GitHub repo a/b">@a/b</a>.`,
       );
+      // #<id> mentions of threads: found once each; not a heading, an HTML entity, a URL fragment, or a longer hex run.
+      const { threadMentions } = await import("../src/panel/mentions.ts");
+      assert.deepEqual(threadMentions("debug #0a1b2c3d, again #0a1b2c3d and (#abcdef01)"), [{ kind: "thread", id: "0a1b2c3d" }, { kind: "thread", id: "abcdef01" }]);
+      assert.deepEqual(threadMentions("## heading &#12345678; x/#0a1b2c3d a#0a1b2c3d #0a1b2c3dff #0a1b2c3"), []);
+      assert.equal(chipMentions("see #0a1b2c3d."), `see <a class="mention" data-thread="0a1b2c3d" href="/threads/0a1b2c3d" title="Open the mentioned thread">#0a1b2c3d</a>.`);
       const e = { id: "ev2", type: "webchat.message", source: "WebChat", createdAt: new Date(0).toISOString(), payload: { text: "look at @o/r <x>" } } as unknown as Event;
       const html = renderLog([{ direction: "in", event: e }], new Map(), false);
       assert.ok(html.includes(`<a class="mention" data-repo="o/r" href="https://github.com/o/r"`) && html.includes("&lt;x&gt;"), html);
@@ -3420,6 +3425,28 @@ try {
     const next = await selfCommit(runCommand, wt, dir, "fix typo");
     assert.notEqual((await runCommand("git", ["merge-base", "--is-ancestor", rejected.sha, next.sha], wt)).code, 0);
     assert.deepEqual((await git(wt, "show", "--name-only", "--format=", next.sha)).output.trim().split("\n"), ["typo.txt"]);
+    // Regression caught: a deploy the gate refused left its commit in the branch, and no later self_deploy could drop it
+    // (the agent cannot rewrite git). With nothing waiting, the next self_deploy squashes the undeployed history onto good.
+    {
+      writeState(dir, { good: next.sha });
+      await writeFile(join(wt, "leak.txt"), "private\n");
+      const refused = await selfCommit(runCommand, wt, dir, "refused try");
+      await writeFile(join(wt, "leak.txt"), "clean\n");
+      const retried = await selfCommit(runCommand, wt, dir, "clean retry", { squash: true });
+      assert.equal(retried.committed, true);
+      assert.notEqual((await runCommand("git", ["merge-base", "--is-ancestor", refused.sha, retried.sha], wt)).code, 0);
+      assert.equal((await git(wt, "rev-parse", `${retried.sha}^`)).output.trim(), next.sha);
+      assert.equal((await readFile(join(wt, "leak.txt"), "utf8")), "clean\n");
+      // A retry with no new edit still drops the refused commit; with nothing past good, nothing is committed.
+      await writeFile(join(wt, "leak2.txt"), "x\n");
+      const refused2 = await selfCommit(runCommand, wt, dir, "refused again");
+      const same = await selfCommit(runCommand, wt, dir, "retry as is", { squash: true });
+      assert.notEqual((await runCommand("git", ["merge-base", "--is-ancestor", refused2.sha, same.sha], wt)).code, 0);
+      assert.equal((await git(wt, "rev-parse", `${same.sha}^`)).output.trim(), next.sha);
+      await selfDiscard(runCommand, wt, next.sha);
+      assert.equal((await selfCommit(runCommand, wt, dir, "nothing", { squash: true })).committed, false);
+      writeState(dir, { good: resolved.sha });
+    }
     // Risk tiers: a docs-only layer stacked on a code layer is still human, since the diff runs from the running version.
     await mkdir(join(wt, "docs"), { recursive: true });
     await writeFile(join(wt, "docs", "note.md"), "doc\n");

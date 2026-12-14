@@ -53,7 +53,7 @@ export async function treeCheck(run: Runner, node: string, repo: string, rev: st
 }
 
 const refusal = (rev: string) =>
-  `${rev} brings in what may never be committed, in its own tree or in a commit before it: rewrite the commits that added it (git reset, git commit --amend, or a rebase that drops it) and keep it ignored; a removal commit on top is not enough, since the history still carries the files and GitHub refuses it`;
+  `${rev} brings in what may never be committed, in its own tree or in a commit before it: rewrite the commits that added it (git reset, git commit --amend, or a rebase that drops it) and keep it ignored; a removal commit on top is not enough, since the history still carries the files and GitHub refuses it. A self-deploying thread with no layer waiting only edits it out and calls self_deploy again: its undeployed history is squashed into one fresh commit on the running version`;
 
 /**
  * The candidate's history beyond origin and known (the good version) must be clean of node_modules and huge files (checked

@@ -63,7 +63,7 @@ import { startPanel, titleOf } from "./panel/panel.ts";
 
 /** Sidebar titles of threads, read once from each thread's journal (a thread's first message does not change). */
 const threadTitles = new Map<string, string>();
-import { repoMentions } from "./panel/mentions.ts";
+import { repoMentions, threadMentions } from "./panel/mentions.ts";
 import { JiraLogin } from "./jira/login.ts";
 import { McpLogin } from "./mcp/login.ts";
 import { localCallback, pasteCallback } from "./mcp/oauth.ts";
@@ -641,7 +641,8 @@ const activate = async () => {
       return { withdrawn: true };
     }, selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => {
       const worktree = await self.ensure(threadId);
-      const { sha, committed } = await selfCommit(runCommand, worktree, dataDir, message);
+      // With no layer waiting, an undeployed history (a failed or gate-refused try) is squashed into this one commit.
+      const { sha, committed } = await selfCommit(runCommand, worktree, dataDir, message, { squash: pendingLayers(dataDir, threadId).length === 0 });
       // Stacking, like stacked PRs: this thread's approvals still waiting stay open as the lower layers; this one is a new layer
       // on top with its own approval. A waiting layer this commit no longer carries (the worktree was reset past it) is stale.
       const layers: DeployQueueItem[] = [];
@@ -1099,7 +1100,8 @@ const activate = async () => {
           chatSend: async (to, text, agent) => {
             const chatId = webChat.newAddress();
             // Repos mentioned as @owner/repo ride along in the payload, so the thread knows which repositories are meant.
-            const mentions = repoMentions(text);
+            // Threads mentioned as #id ride along the same way, so a message can point at another thread without a panel link.
+            const mentions = [...repoMentions(text), ...threadMentions(text)];
             const extra = mentions.length === 0 ? {} : { mentions };
             const opening = { id: `chat-${chatId}`, type: "webchat.message", source: WEB_CHAT, payload: { chatId, text, ...extra }, createdAt: new Date().toISOString() };
             // Writing into an ended thread reopens it: the same thread and session pick up where they left off.
