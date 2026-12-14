@@ -1357,7 +1357,8 @@ form#send>div:not(.attach){gap:.25rem;align-items:flex-end;background:var(--surf
 form#send>div:not(.attach):focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 form#send textarea,form#send textarea:focus{border-color:transparent;box-shadow:none;background:transparent;padding:.375rem .5rem}
 form#send>div:not(.attach){flex-direction:column;align-items:stretch}
-form#send .bar{display:flex;align-items:center;justify-content:flex-end;gap:.75rem}
+form#send .bar{display:flex;align-items:center;justify-content:flex-end;gap:.75rem;position:relative;z-index:2}
+form#send .hl-wrap{flex:none}
 form#send .composer-foot{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 form#send .composer-foot .model{color:var(--text);opacity:.8}form#send .composer-foot b{font-weight:600}
 form#send .composer-foot>span{display:inline-flex;align-items:center;gap:.3rem}
