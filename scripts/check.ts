@@ -3258,6 +3258,21 @@ try {
     await o.stop();
   }
 
+  // bv2v. Regression caught: a one-shot question (/rqq) the main session answered alone ran no worker turn, so nothing called exit and the thread stayed open forever.
+  {
+    const dir = await mkdtemp(join(tmp, "oneshot-front-"));
+    const seenV: Event[] = [];
+    const o = new Orchestrator({ router: new ScriptedRouter(({ state }) => (state.type === "discord.message" ? "새 스레드" : "Null")), interfaces: () => [], threadHandler: { name: "threads", receive(e) { seenV.push(e); } }, front: async () => ({ reply: "응", react: "", forward: false, stop: false }), unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m) });
+    o.start();
+    o.submit("DiscordDM", { type: "discord.message", payload: { text: "테스트 질문", oneShot: true } });
+    o.submit("DiscordDM", { type: "discord.message", payload: { text: "그냥 대화" } });
+    await o.idle();
+    assert.equal(seenV.length, 0);
+    const open = o.threads.list();
+    assert.equal(open.length, 1, "only the ordinary conversation stays open");
+    await o.stop();
+  }
+
   // bv3. An event submitted while the orchestrator drains is journaled, not dispatched, and a new process replays it.
   {
     const dir = await mkdtemp(join(tmp, "drain-replay-"));

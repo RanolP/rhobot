@@ -1072,6 +1072,14 @@ export class Orchestrator {
     this.deliveries.done(label, event.id);
     this.#threadOf.delete(event.id);
     this.#settle();
+    // A one-shot question (/rqq) is over once answered; no worker turn will run to call exit, so the main session's answer ends it.
+    if (payloadOf(event)["oneShot"] === true) {
+      try {
+        this.closeThread(threadId);
+      } catch (error) {
+        this.#log(`closing one-shot thread ${threadId} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
   }
 
   /** The worker turn's status as the main session reads it. */
