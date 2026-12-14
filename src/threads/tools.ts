@@ -501,6 +501,14 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
       const sent = await tools.sendToChat!(chat, text);
       return `Sent to ${chat}.${idsNote(sent)}`;
     })]),
+    ...(tools.withdrawRequest === undefined || tools.openRequests === undefined ? [] : [def("request_withdraw", "Close one of this thread's own open request_input/request_decision questions without an answer event. An open question stays listed in the user's panel and keeps them waited on, so close it once it no longer needs an answer: the user answered it in plain chat instead of the reply or buttons, the matter was settled another way, or it is stale. Without id: lists this thread's open questions (id, kind, question) to judge; all: true lists every thread's (for clearing a backlog the user complains about: read the asking thread with recall before closing another thread's question). why: one line the user sees on the retired question. Self-deploy approvals cannot be closed here (self_deploy_withdraw).", { id: STR.optional(), why: STR.optional(), all: z.boolean().optional() }, ({ id, why, all }) => {
+      if (id === undefined) {
+        const open = tools.openRequests!(all);
+        return open.length === 0 ? "No open questions." : open.map((r) => `${r.id} (${r.kind}, thread ${r.threadId}): ${r.question.slice(0, 200)}`).join("\n");
+      }
+      if (!tools.withdrawRequest!(id, why?.trim() || "답을 받아 닫음")) throw new Error(`no open request ${id} of this thread`);
+      return `Closed ${id}.`;
+    })]),
     def("pin_message", "Pin a message of the Telegram chat (silently), or with unpin: true unpin it. message_id: a messageId from an event payload (the user's message, or payload.replyTo.messageId for a message they replied to, the bot's own included). With unpin and no message_id, the most recently pinned message is unpinned. To pin your own new message, use send_message's pin instead. Pin only what the user should keep in sight; unpin it once it is stale.", { message_id: z.number().int().optional(), unpin: z.boolean().optional() }, async ({ message_id, unpin }) => {
       if (!tools.pin) throw new Error("pin_message is not available here");
       if (message_id === undefined && unpin !== true) throw new Error("pinning needs a message_id");
