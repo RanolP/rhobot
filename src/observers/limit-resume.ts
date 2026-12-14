@@ -45,6 +45,17 @@ export function transientRetryAt(error: unknown, now: number, attempt = 0): numb
   return now + 60_000 * 4 ** attempt;
 }
 
+/**
+ * A turn refused because its model is not offered to this account (Codex on a ChatGPT plan answering "The 'x' model is not
+ * supported when using Codex with a ChatGPT account", an unknown model id): not a limit that resets, and retrying the same
+ * model fails the same way, so the model is set aside for UNSUPPORTED_MS and the thread moves to another agent.
+ */
+const UNSUPPORTED = /model is not supported|model_not_found|model[^.]{0,40} does not exist|unknown model|invalid model/i;
+export const UNSUPPORTED_MS = 24 * 3_600_000;
+export function modelUnsupported(error: unknown): boolean {
+  return UNSUPPORTED.test(error instanceof Error ? error.message : String(error));
+}
+
 export function limitResumeAt(error: unknown, windows: readonly { percent: number; resetsAt?: string; status?: string }[], now: number, attempt = 0): number | undefined {
   const message = error instanceof Error ? error.message : String(error);
   if (!LIMIT.test(message)) return undefined;

@@ -22,7 +22,7 @@ import { createTokenUsageObserver } from "../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../src/observers/budget.ts";
 import { summarizeToolCalls } from "../src/observers/tool-calls.ts";
 import { parseAt } from "../src/scheduler/scheduler.ts";
-import { limitResumeAt, RESUME_LEAD, resumeChain } from "../src/observers/limit-resume.ts";
+import { limitResumeAt, modelUnsupported, RESUME_LEAD, resumeChain } from "../src/observers/limit-resume.ts";
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
 import { continuationDelta, shrinkOld, trim as trimTranscript, type Message } from "../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
@@ -970,6 +970,10 @@ try {
     assert.equal(limitResumeAt(new Error(`Claude AI usage limit reached|${reset / 1000}`), [], now), reset + 120_000);
     assert.equal(limitResumeAt(new Error("You've hit your limit"), [{ percent: 100, resetsAt: new Date(reset).toISOString() }, { percent: 40, resetsAt: "2026-12-09T00:00:00Z" }], now), reset + 120_000);
     assert.equal(limitResumeAt(new Error("usage limit reached"), [], now), now + 30 * 60_000);
+    // A model the account is not offered is no limit to wait out: it is set aside and the thread moves on.
+    assert.equal(modelUnsupported(new Error("The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.")), true);
+    assert.equal(modelUnsupported(new Error("usage limit reached")), false);
+    assert.equal(limitResumeAt(new Error("The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account."), [], now), undefined);
     // A Gemini app limit carries the usage report's reset, and never borrows Claude's windows.
     assert.equal(limitResumeAt(new Error(`Gemini app 429: NATIVE_QUOTA_EXHAUSTED (resets x)|${reset}`), [], now), reset + 120_000);
     assert.equal(limitResumeAt(new Error("Gemini app 429: NATIVE_QUOTA_EXHAUSTED"), [{ percent: 100, resetsAt: new Date(reset).toISOString() }], now), now + 30 * 60_000);
