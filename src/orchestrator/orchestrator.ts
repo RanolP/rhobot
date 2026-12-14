@@ -193,6 +193,8 @@ export class Orchestrator {
   readonly #interrupts = new Map<string, () => void>();
   /** Quota pools (quotaPool) a turn found exhausted, with when they lift: agents on them are not picked until then. */
   readonly #limitedPools = new Map<string, number>();
+  /** Models the provider refused for this account (not a quota: the pool's other models still answer), until when. */
+  readonly #unsupportedModels = new Map<string, number>();
   #stopped = false;
   #draining = false;
   #dispatching: Promise<boolean> | undefined;
@@ -398,7 +400,8 @@ export class Orchestrator {
   /** Whether an agent's quota pool is known exhausted right now. */
   #limited(model: string, account?: string, now = Date.now()): boolean {
     const until = this.#limitedPools.get(quotaPool(model, account));
-    return until !== undefined && until > now;
+    const off = this.#unsupportedModels.get(model);
+    return (until !== undefined && until > now) || (off !== undefined && off > now);
   }
 
   /** The agents whose quota is not known exhausted; all of them when every pool is. */
@@ -412,20 +415,22 @@ export class Orchestrator {
    * A thread's turn hit its model's usage limit: that quota pool is marked exhausted until `until`, and the thread moves to
    * an agent on another pool (the default when free). Returns the new agent, or undefined when no other pool is free.
    */
-  agentLimited(threadId: string, until: number): string | undefined {
+  agentLimited(threadId: string, until: number, scope: "pool" | "model" = "pool"): string | undefined {
     const agents = this.#agents;
     const current = this.threads.agent(threadId);
     if (!agents || current === undefined) return undefined;
     const list = agents.list();
     const def = list.find((a) => a.id === current);
     if (def === undefined) return undefined;
-    this.#limitedPools.set(quotaPool(def.model, def.account), until);
+    // A refused model sets aside only itself: the same plan's other models still answer.
+    if (scope === "model") this.#unsupportedModels.set(def.model, until);
+    else this.#limitedPools.set(quotaPool(def.model, def.account), until);
     // A thread on a named account stays on that account: its work must not spill onto another account's plan.
     const free = list.filter((a) => !this.#limited(a.model, a.account) && a.account === def.account);
     const next = free.find((a) => a.id === agents.default) ?? free.find((a) => isFrontierModel(a.model)) ?? free[0];
     if (next === undefined) return undefined;
     this.threads.setAgent(threadId, next.id, true);
-    this.#log(`thread ${threadId}: ${current} hit its usage limit; moved to ${next.id}`);
+    this.#log(`thread ${threadId}: ${current} ${scope === "model" ? "was refused (model not offered)" : "hit its usage limit"}; moved to ${next.id}`);
     return next.id;
   }
 
