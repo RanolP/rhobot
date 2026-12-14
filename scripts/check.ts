@@ -4004,6 +4004,13 @@ try {
     // A thread journaled before agents exists with the default agent.
     await writeFile(join(agoDir, "threads", "legacy01.jsonl"), JSON.stringify({ kind: "opened", createdAt: "2026-01-01T00:00:00.000Z", origin: { interface: "Console" } }) + "\n");
     assert.equal(mkAgo().threads.agent("legacy01"), "opus");
+    // Regression caught: a model the provider refused is forgotten on restart (kept only in memory), so after a deploy the
+    // router offers it again and every new thread on it fails once before moving.
+    assert.equal(ago2.agentLimited(jiraThread?.id as string, Date.now() + 3_600_000, "model"), "opus");
+    const ago3 = mkAgo();
+    await ago3.reassignAgent(otherThread?.id as string, "가벼운 일", "B");
+    const offered = Object.keys(agoRouter.requests.at(-1)?.criteria ?? {});
+    assert.ok(offered.includes("opus") && !offered.includes("jira-triage") && !offered.includes("sonnet"), `refused model offered after restart: ${offered.join(",")}`);
   }
 
   // ag-c. Regression caught: a session's model, tools or prompt change midway (an agent switch or a prompt edit must hand the old

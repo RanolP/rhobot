@@ -225,6 +225,7 @@ export class Orchestrator {
     this.threads =new ThreadRegistry(join(options.dataDir, "threads"), this.#log, options.agents?.default);
     this.#dataDir = options.dataDir;
     this.#userInterface = this.#readUserInterface();
+    this.#readAgentLimits();
     this.#onArchive = options.onArchive;
     this.deliveries = new DeliveryJournals(join(options.dataDir, "deliveries"), join(options.dataDir, "archive", "deliveries"), this.#log);
     this.#events = new EventJournal({
@@ -425,6 +426,7 @@ export class Orchestrator {
     // A refused model sets aside only itself: the same plan's other models still answer.
     if (scope === "model") this.#unsupportedModels.set(def.model, until);
     else this.#limitedPools.set(quotaPool(def.model, def.account), until);
+    this.#writeAgentLimits();
     // A thread on a named account stays on that account: its work must not spill onto another account's plan.
     const free = list.filter((a) => !this.#limited(a.model, a.account) && a.account === def.account);
     const next = free.find((a) => a.id === agents.default) ?? free.find((a) => isFrontierModel(a.model)) ?? free[0];
@@ -708,6 +710,33 @@ export class Orchestrator {
     if (!iface) return { interface: ORCHESTRATOR };
     const address = iface.addressOf?.(event);
     return { interface: iface.name, ...(address === undefined ? {} : { address }) };
+  }
+
+  /**
+   * Exhausted pools and refused models survive a restart: kept only in memory, a deploy forgot a refused model and the router
+   * sent every new thread back to it, each turn failing once before moving.
+   */
+  #readAgentLimits(): void {
+    try {
+      const parsed = JSON.parse(readFileSync(join(this.#dataDir, "agent-limits.json"), "utf8")) as { pools?: Record<string, unknown>; models?: Record<string, unknown> };
+      const now = Date.now();
+      for (const [into, from] of [[this.#limitedPools, parsed.pools], [this.#unsupportedModels, parsed.models]] as const)
+        for (const [key, until] of Object.entries(from ?? {})) if (typeof until === "number" && until > now) into.set(key, until);
+    } catch {
+      // No file yet, or unreadable: nothing is set aside.
+    }
+  }
+
+  #writeAgentLimits(): void {
+    const now = Date.now();
+    const live = (map: Map<string, number>) => Object.fromEntries([...map].filter(([, until]) => until > now));
+    const file = join(this.#dataDir, "agent-limits.json");
+    try {
+      writeFileSync(`${file}.tmp`, JSON.stringify({ pools: live(this.#limitedPools), models: live(this.#unsupportedModels) }));
+      renameSync(`${file}.tmp`, file);
+    } catch (error) {
+      this.#log(`agent limits: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   #readUserInterface(): string | undefined {
