@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { Orchestrator } from "./orchestrator/orchestrator.ts";
 import { ResourceBroker } from "./orchestrator/resources.ts";
+import { OWNER_CHAT } from "./orchestrator/chat.ts";
 import { PluginDirectory } from "./plugins/loader.ts";
 import { DispatchLog } from "./threads/dispatches.ts";
 import { BACKEND, CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, sessionToolCalls, type AgentTools, type IdleCompaction, type TaskControl, type ToolCallRecord } from "./threads/agent-thread.ts";
@@ -935,7 +936,7 @@ const activate = async () => {
     // false tells an interface its answer went to no open request (answered or closed elsewhere), so it need not show it as taken.
     if (!accepted) return false;
     // A user's chat message moves the work boundary (drive.boundary) past the end of this conversation.
-    if (accepted.type === "telegram.message" || accepted.type === "webchat.message" || accepted.type === "discord.message" || accepted.type === "slack.message") drive.userActive();
+    if (OWNER_CHAT.has(accepted.type)) drive.userActive();
     // The user's answer to a self-deploy approval releases (or drops) the staged deploy; the agent still sees the answer.
     const answer = accepted.payload as { requestId?: unknown; choice?: unknown } | undefined;
     // The answer to a GitHub repo grant records it before the agent hears of it, so its retry already reads.

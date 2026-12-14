@@ -12,14 +12,15 @@ import { buildDestinations, type Destination } from "./destinations.ts";
 import type { Event, EventInput, InterfaceRef } from "./event.ts";
 import { Pipeline, type Route, type Rule } from "./pipeline.ts";
 import { AsyncQueue } from "./queue.ts";
+import { OWNER_CHAT } from "./chat.ts";
 import { ResourceBroker, type ResourceHandle, type ResourceSpec } from "./resources.ts";
 import { createUnspecified, markUnspecified, nullSink, readUnspecified, type Parked, type Sink } from "./sinks.ts";
 import { FALLBACK_AGENT, ORCHESTRATOR, ThreadRegistry, type ThreadCause, type ThreadSession } from "./threads.ts";
 
 /** What the user typed in a chat: the router may not park these in Unspecified (see #route). */
-const CHAT_MESSAGES: ReadonlySet<string> = new Set(["telegram.message", "webchat.message", "discord.message"]);
-/** Every way the user speaks in a chat (Slack's owner DMs too), for keeping other events out of a main conversation. */
-const USER_SPEECH: ReadonlySet<string> = new Set([...CHAT_MESSAGES, "slack.message", "slack.mention"]);
+const CHAT_MESSAGES = OWNER_CHAT;
+/** Every way someone speaks in a chat (a Slack guest's mention too), for keeping other events out of a main conversation. */
+const USER_SPEECH: ReadonlySet<string> = new Set([...OWNER_CHAT, "slack.mention"]);
 
 /** The user speaking: a chat message, or a batch of them. */
 export function isChat(event: { type: string; payload?: unknown }): boolean {
@@ -110,7 +111,7 @@ export type OrchestratorOptions = {
 
 /** User messages the main session answers while the thread's worker turn is busy. */
 // slack.mention is not here: a guest's question gets no main-session reply (it sees the user's context), only its own read-only turn.
-const FRONT_EVENTS: readonly string[] = ["telegram.message", "webchat.message", "discord.message", "slack.message"];
+const FRONT_EVENTS: readonly string[] = [...OWNER_CHAT];
 /** Cap on how long a turn waits for the user's follow-up messages (debounced read; options.chatSettleMs is the quiet gap). */
 const CHAT_SETTLE_MAX_MS = 6_000;
 /** A front slower than this is skipped: the message goes to the worker as if there were no front. */
