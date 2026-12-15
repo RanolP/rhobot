@@ -4317,8 +4317,21 @@ try {
       assert.equal(tasks.resolveShip("req1", false, (t, s) => shipped.push([t, s])), "t1");
       assert.equal(tasks.resolveShip("req1", true, (t, s) => shipped.push([t, s])), undefined, "one answer per request");
       assert.equal(ghCalls.length, 0);
+      // The approval is bound to the commit it counted: a commit added after the question ships nothing.
+      const workDir = join(cdir, "code", "work", started.id);
       await tasks.stageShip({ id: started.id, title: "Fix header", body: "what and why", draft: false }, ask);
+      await writeFile(join(workDir, "late.txt"), "after the question");
+      await git(["add", "."], workDir);
+      await git(["commit", "-qm", "late change"], workDir);
       tasks.resolveShip("req2", true, (t, s) => shipped.push([t, s]));
+      for (let i = 0; i < 100 && shipped.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      assert.ok(shipped[0]?.[1].ok === false && /new commits since the ship question/.test(shipped[0][1].error ?? ""), JSON.stringify(shipped[0]));
+      assert.equal(ghCalls.length, 0, "no PR for an unapproved commit");
+      assert.ok(!(await git(["branch", "--list", started.branch], origin)).includes(started.branch), "nothing pushed");
+      shipped.length = 0;
+      await tasks.stageShip({ id: started.id, title: "Fix header", body: "what and why", draft: false }, ask);
+      assert.ok(questions[2]?.includes("커밋 3개"), questions[2]);
+      tasks.resolveShip("req3", true, (t, s) => shipped.push([t, s]));
       for (let i = 0; i < 100 && shipped.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
       assert.deepEqual(shipped[0], ["t1", { id: started.id, repo: "acme/web", branch: started.branch, ok: true, url: "https://github.com/acme/web/pull/7" }]);
       assert.ok((await git(["branch", "--list", started.branch], origin)).includes(started.branch), "pushed to origin");
@@ -5041,6 +5054,17 @@ try {
     assert.equal(posted.length, 1);
     await comment(new Error("down")).run({ key: "ACME-3", text: "y" });
     assert.equal(posted.length, 2, "a classifier error lets the write through");
+    // A destructive hub call (mail delete, drive trash or share) passes the same guard; reads and reversible moves do not ask it.
+    const { hubIntentRefusal } = await import("../src/guard/intent.ts");
+    let asked = 0;
+    const counting = (answer: string) => { const g = guardWith(answer); return async (input: Parameters<typeof g>[0]) => { asked++; return g(input); }; };
+    assert.match((await hubIntentRefusal(counting("injected"), "g", "fastmail__delete_email", { id: "m1" })) ?? "", /intent guard \(injected\)/);
+    assert.match((await hubIntentRefusal(counting("injected"), "g", "drive__trash_file", { fileId: "f" })) ?? "", /intent guard/);
+    assert.match((await hubIntentRefusal(counting("overreach"), "g", "drive__share_file", { fileId: "f" })) ?? "", /intent guard/);
+    assert.equal(await hubIntentRefusal(counting("asked"), "g", "fastmail__delete_email", { id: "m1" }), undefined);
+    const before = asked;
+    for (const name of ["fastmail__search_email", "fastmail__archive_email", "drive__read_file_content"]) assert.equal(await hubIntentRefusal(counting("injected"), "g", name, {}), undefined, name);
+    assert.equal(asked, before, "non-destructive hub tools never reach the guard");
   }
 
   // w6. Regression caught: the user's frequency dial does not move the daily cap, is lost on restart, or accepts a bad level.

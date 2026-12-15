@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { defaultPaths } from "../config/paths.ts";
 import { createHash } from "node:crypto";
 import { HUB_SERVER } from "../mcp/hub-server.ts";
+import { hubIntentRefusal } from "../guard/intent.ts";
 import { serveRunRoutes, type RunRoutes } from "../mcp/run-routes.ts";
 import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, tool, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
@@ -573,7 +574,16 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       let suspendAsked = false;
       const turnHooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
         // Activity: the tool in flight, for the main session's status answers while this turn runs.
-        PreToolUse: [{ hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") { toolsInFlight += 1; tools.activity?.({ tool: input.tool_name }); } return {}; }] }],
+        PreToolUse: [
+          { hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") { toolsInFlight += 1; tools.activity?.({ tool: input.tool_name }); } return {}; }] },
+          // Hub tools are served over HTTP without the thread, so the intent guard for their destructive calls runs here, where the thread is known.
+          { hooks: [async (input) => {
+            const prefix = `mcp__${HUB_SERVER}__`;
+            if (input.hook_event_name !== "PreToolUse" || options.intent === undefined || !input.tool_name.startsWith(prefix)) return {};
+            const refusal = await hubIntentRefusal(options.intent, threadId, input.tool_name.slice(prefix.length), input.tool_input);
+            return refusal === undefined ? {} : { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: refusal } };
+          }] },
+        ],
         PostToolUseFailure: [{ hooks: [async () => { toolsInFlight = Math.max(0, toolsInFlight - 1); tools.activity?.({ tool: null }); return {}; }] }],
         PostToolUse: [
           { hooks: [async () => { toolsInFlight = Math.max(0, toolsInFlight - 1); tools.activity?.({ tool: null }); return {}; }] },

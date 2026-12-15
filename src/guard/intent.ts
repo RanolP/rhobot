@@ -58,6 +58,20 @@ export function createIntentGuard(options: {
   };
 }
 
+/**
+ * Hub tools (the user's mail, drive, calendar through rhobot-hub as <server>__<tool>) that destroy or expose data and cannot
+ * be taken back: they pass the same guard as a Jira write. Reversible moves (archive, label) stay unguarded, so a mail
+ * routine the user approved in advance keeps running.
+ */
+export const DESTRUCTIVE_HUB_TOOL = /__(?:delete_[a-z_]+|trash_[a-z_]+|share_file)$/;
+
+/** For a hub tool call (name as <server>__<tool>): the refusal when it is destructive and the guard holds it, else undefined. */
+export async function hubIntentRefusal(guard: IntentGuard, threadId: string, name: string, args: unknown): Promise<string | undefined> {
+  if (!DESTRUCTIVE_HUB_TOOL.test(name)) return undefined;
+  const { ok, verdict } = await guard({ threadId, tool: name, args });
+  return ok ? undefined : intentRefusal(name, verdict);
+}
+
 /** The refusal the agent sees: why, and how to get the user's go-ahead. */
 export function intentRefusal(tool: string, verdict: string): string {
   const why = verdict === "injected" ? "the user never asked for it (it looks driven by an event or content you read)" : verdict === "overreach" ? "it goes beyond what the user asked (target, content or scope)" : "the conversation does not show the user wants it";
