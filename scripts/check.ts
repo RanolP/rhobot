@@ -5044,6 +5044,20 @@ try {
     await assert.rejects(repos.push("nolink", "m"), /not linked/);
   }
 
+  // md. A superseded note could not be deleted (only overwritten), so stale instructions stayed searchable and a "do not"
+  // note got added beside them. memory_delete removes it from search, keeps the text in history, and leaves blocks alone.
+  {
+    const { OkfMemory } = await import("../src/memory/okf.ts");
+    const mem = new OkfMemory(join(tmp, "md-memory"));
+    mem.write("notes/old-way.md", { type: "note" }, "웹으로 연다");
+    assert.equal(mem.remove("notes/old-way.md", "superseded"), "Deleted notes/old-way.md.");
+    assert.deepEqual(mem.search("웹으로").map((h) => h.path), []);
+    assert.ok(listDir(join(tmp, "md-memory", ".history", "notes", "old-way")).some((n) => n.endsWith(".deleted")));
+    assert.throws(() => mem.remove("notes/old-way.md", "again"), /no memory concept/);
+    mem.blocks();
+    assert.throws(() => mem.remove("blocks/human.md", "x"), /memory block/);
+  }
+
   // mb. Regression caught: the default memory blocks are missing, an edit goes over the char limit or hits an ambiguous/absent
   // span, memory_write can overwrite a block (losing its limit), or the blocks do not reach the system prompt.
   {
