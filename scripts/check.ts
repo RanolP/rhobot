@@ -10,6 +10,14 @@ import type { Interface } from "../src/interfaces/interface.ts";
 import type { ThreadHandler } from "../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../src/router/scripted.ts";
 import { isoWeek } from "../src/durable/journal.ts";
+import { keyScript } from "../src/media/desktop.ts";
+
+// desktop tool: key combos become System Events statements; bad input is refused, not sent.
+assert.equal(keyScript("enter"), 'tell application "System Events" to key code 36');
+assert.equal(keyScript("cmd+shift+k"), 'tell application "System Events" to keystroke "k" using {command down, shift down}');
+assert.equal(keyScript("Escape"), 'tell application "System Events" to key code 53');
+assert.throws(() => keyScript("hyper+k"));
+assert.throws(() => keyScript("cmd+"));
 import { existsSync, lstatSync, mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { readdir } from "node:fs/promises";
