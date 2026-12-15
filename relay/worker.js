@@ -19,6 +19,8 @@ export default {
     if (pathname === "/app") return html(APP_PAGE, 200, { "content-security-policy": "frame-ancestors https://web.telegram.org https://*.telegram.org" });
     // A generative UI widget (show_widget) as a Mini App: the shell fetches the page for the user initData proves and runs it sandboxed.
     if (pathname === "/w") return html(WIDGET_PAGE, 200, { "content-security-policy": "frame-ancestors https://web.telegram.org https://*.telegram.org" });
+    // The X bookmark inbox as a Mini App: the untriaged bookmarks, a page at a time from the host.
+    if (pathname === "/xb") return html(XB_PAGE, 200, { "content-security-policy": "frame-ancestors https://web.telegram.org https://*.telegram.org" });
     return env.RELAY.get(env.RELAY.idFromName("main")).fetch(request);
   },
 };
@@ -111,6 +113,21 @@ export class Relay extends DurableObject {
       if (typeof body.initData !== "string" || body.initData === "") return Response.json({ ok: false, message: "텔레그램 안에서 열어 줘." }, { status: 400 });
       if (typeof body.id !== "string") return Response.json({ ok: false, message: "잘못된 위젯 링크야." }, { status: 400 });
       const reply = await this.ask({ type: "widget", initData: body.initData, widget: body.id });
+      return Response.json({ ok: reply.ok === true, message: reply.message ?? "" }, { status: reply.ok ? 200 : 403, headers: { "cache-control": "no-store" } });
+    }
+    if (url.pathname === "/xb/data") {
+      if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
+      const text = await request.text();
+      if (text.length > MAX_BODY) return Response.json({ ok: false, message: "too large" }, { status: 413 });
+      let body;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = {};
+      }
+      if (typeof body.initData !== "string" || body.initData === "") return Response.json({ ok: false, message: "텔레그램 안에서 열어 줘." }, { status: 400 });
+      const page = { ...(Number.isInteger(body.offset) ? { offset: body.offset } : {}), ...(typeof body.query === "string" ? { query: body.query.slice(0, 200) } : {}) };
+      const reply = await this.ask({ type: "xbookmarks", initData: body.initData, ...page });
       return Response.json({ ok: reply.ok === true, message: reply.message ?? "" }, { status: reply.ok ? 200 : 403, headers: { "cache-control": "no-store" } });
     }
     return new Response("not found", { status: 404 });
@@ -275,7 +292,82 @@ async function load() {
 load();
 </script></body></html>`;
 
-const SECRET_PAGE = `<!doctype html><html lang="ko"><head>${HEAD}<script async src="https://telegram.org/js/telegram-web-app.js" onload="window.tgInit && tgInit()"></script>
+// The X bookmark inbox: the bookmarks not yet triaged, newest first, like a mail inbox. Text goes in with textContent only.
+const XB_PAGE = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#222);font:15px/1.4 -apple-system,system-ui,sans-serif}
+header{position:sticky;top:0;z-index:2;background:var(--tg-theme-bg-color,#fff);padding:12px 14px 10px;border-bottom:1px solid var(--tg-theme-section-separator-color,rgba(128,128,128,.2))}
+h1{font-size:17px;margin:0}.sub{color:var(--tg-theme-hint-color,#888);font-size:13px;margin-top:2px}
+input{width:100%;margin-top:8px;min-height:40px;border-radius:10px;border:0;background:var(--tg-theme-secondary-bg-color,#f1f1f4);color:inherit;padding:0 12px;font-size:15px}
+ul{list-style:none;margin:0;padding:0}li{border-bottom:1px solid var(--tg-theme-section-separator-color,rgba(128,128,128,.15))}
+button.row{all:unset;box-sizing:border-box;display:flex;gap:10px;width:100%;padding:12px 14px;cursor:pointer;min-height:44px}
+button.row:focus-visible{outline:2px solid var(--tg-theme-button-color,#2563eb);outline-offset:-2px}
+.av{flex:none;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-weight:600;background:var(--tg-theme-secondary-bg-color,#eef);color:var(--tg-theme-button-color,#2563eb)}
+.bd{flex:1;min-width:0}.top{display:flex;gap:6px;align-items:baseline}
+.nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:55%}
+.hd{color:var(--tg-theme-hint-color,#888);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+.dt{color:var(--tg-theme-hint-color,#888);font-size:13px;flex:none}
+.tx{margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;opacity:.85}
+.open .tx{-webkit-line-clamp:unset;white-space:pre-wrap;opacity:1}
+.more{display:none;padding:0 14px 12px 62px}.open .more{display:block}
+.go{min-height:40px;padding:0 16px;border:0;border-radius:10px;background:var(--tg-theme-button-color,#2563eb);color:var(--tg-theme-button-text-color,#fff);font-size:14px}
+.st{padding:20px;text-align:center;color:var(--tg-theme-hint-color,#888)}
+</style><title>X 북마크 인박스</title></head><body>
+<header><h1>X 북마크 인박스</h1><div class="sub" id="sub">불러오는 중...</div><input id="q" type="search" placeholder="작성자·내용 검색" aria-label="검색"></header>
+<ul id="list"></ul><div class="st" id="st"></div>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+const list = document.getElementById("list"), st = document.getElementById("st"), sub = document.getElementById("sub"), q = document.getElementById("q");
+let offset = 0, matched = Infinity, busy = false, query = "", gen = 0;
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function day(d) { if (!d) return ""; const t = new Date(d); if (isNaN(t)) return ""; const now = new Date(); return t.getFullYear() === now.getFullYear() ? (t.getMonth() + 1) + "/" + t.getDate() : String(t.getFullYear()).slice(2) + "/" + (t.getMonth() + 1) + "/" + t.getDate(); }
+function row(b) {
+  const li = el("li"), btn = el("button", "row"); btn.setAttribute("aria-expanded", "false");
+  const name = b.name || b.author || "?";
+  btn.append(el("span", "av", Array.from(name)[0].toUpperCase()));
+  const bd = el("span", "bd"), top = el("span", "top");
+  top.append(el("span", "nm", name), el("span", "hd", "@" + (b.author || "")), el("span", "dt", day(b.date)));
+  bd.append(top, el("span", "tx", b.text || ""));
+  btn.append(bd);
+  const more = el("div", "more"), go = el("button", "go", "X에서 열기");
+  const href = b.url || ("https://x.com/" + b.author + "/status/" + b.id);
+  go.addEventListener("click", () => { if (tg) tg.openLink(href); else window.open(href); });
+  more.append(go);
+  btn.addEventListener("click", () => { const o = li.classList.toggle("open"); btn.setAttribute("aria-expanded", String(o)); });
+  li.append(btn, more);
+  return li;
+}
+async function load() {
+  if (busy || offset >= matched) return;
+  if (!tg || !tg.initData) { sub.textContent = "텔레그램 안에서 열어 줘."; return; }
+  busy = true; const mine = gen; st.textContent = "불러오는 중...";
+  try {
+    const res = await fetch("/xb/data", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ initData: tg.initData, offset, query }) });
+    const out = await res.json().catch(() => ({}));
+    if (mine !== gen) return;
+    if (!out.ok) { st.textContent = out.message || ("실패: " + res.status); matched = offset; return; }
+    const page = JSON.parse(out.message);
+    matched = page.matched;
+    sub.textContent = query ? ("검색 결과 " + page.matched + "개 · 남은 북마크 " + page.left + "개") : ("정리 안 된 북마크 " + page.left + "개");
+    for (const b of page.rows) list.append(row(b));
+    offset += page.rows.length;
+    st.textContent = offset >= matched ? (matched === 0 ? "맞는 북마크가 없어." : "끝이야.") : "";
+  } catch (err) {
+    if (mine === gen) { st.textContent = "실패: " + err; matched = offset; }
+  } finally {
+    if (mine === gen) busy = false;
+  }
+  // The observer fires only on a change, so keep filling while the bottom is still in view.
+  if (mine === gen && matched !== Infinity && offset < matched && st.getBoundingClientRect().top < innerHeight + 600) load();
+}
+let timer;
+q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { gen++; busy = false; query = q.value.trim(); offset = 0; matched = Infinity; list.textContent = ""; load(); }, 300); });
+new IntersectionObserver((e) => { if (e[0].isIntersecting) load(); }, { rootMargin: "600px" }).observe(st);
+load();
+</script></body></html>`;
+
+const SECRET_PAGE =`<!doctype html><html lang="ko"><head>${HEAD}<script async src="https://telegram.org/js/telegram-web-app.js" onload="window.tgInit && tgInit()"></script>
 <style>body{background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#222)}.muted{color:var(--tg-theme-hint-color,#777)}code{background:var(--tg-theme-secondary-bg-color,#eee)}textarea{background:var(--tg-theme-secondary-bg-color,#fff);color:inherit}</style>
 <title>rhobot 시크릿 입력</title></head><body>
 <h2>rhobot 시크릿 입력</h2>

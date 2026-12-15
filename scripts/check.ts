@@ -5402,6 +5402,14 @@ try {
     const byId = localBookmarks(f2, { query: "2130937311437484291" });
     assert.equal(byId.matched, 1);
     assert.equal(byId.rows[0]!.id, "2130937311437484291");
+    // The bookmark inbox lists only what is still on X: a removed bookmark leaves it, the copy keeps it marked.
+    const { inboxBookmarks, markRemoved } = await import("../src/relay/x-bookmarks-import.ts");
+    assert.equal(inboxBookmarks(f2, {}).left, 2);
+    assert.deepEqual(markRemoved(f2, ["2130937311437484291", "999"]), { marked: 1, unknown: ["999"] });
+    const inbox = inboxBookmarks(f2, {});
+    assert.deepEqual([inbox.left, inbox.rows.map((r) => r.id)], [1, ["2118893726189945216"]]);
+    assert.equal(localBookmarks(f2, { query: "2130937311437484291" }).rows[0]!.removed, true);
+    assert.equal(markRemoved(f2, ["2130937311437484291"]).marked, 0);
     await rm(dir, { recursive: true, force: true });
   }
 

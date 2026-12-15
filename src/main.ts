@@ -73,7 +73,7 @@ import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
-import { type BookmarkPage, importBookmarks, localBookmarks } from "./relay/x-bookmarks-import.ts";
+import { type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved } from "./relay/x-bookmarks-import.ts";
 import { XSearch } from "./relay/x-search.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
@@ -443,6 +443,11 @@ const activate = async () => {
       return { ok: true, message: statusText?.() ?? "아직 시작 중이야." };
     },
     onWidget: (initData, id) => widgets.open(initData, id),
+    // The relay's /xb: the bookmarks not yet triaged (still on X), listed like a mail inbox, for the allowed user only.
+    onXBookmarks: (initData, page) => {
+      if (telegram?.verifyInitData(initData) === undefined) return { ok: false, message: "텔레그램 안에서 허용된 사용자만 열 수 있어." };
+      return { ok: true, message: JSON.stringify(inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { ...page, limit: 50 })) };
+    },
     onReady: (url) => void telegram?.setMenuApp(`${url}/app`),
   });
   const mcpLogin = new McpLogin({ hub });
@@ -473,7 +478,13 @@ const activate = async () => {
       setup: () => xSearch.setupPrompt(),
       search: (query: string, options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }) => xSearch.search(query, options),
       bookmarks: (options: { folderId?: string; next?: string; max?: number; folders?: boolean }) => xSearch.bookmarks(options),
-      editBookmarks: (edit: Parameters<XSearch["editBookmarks"]>[0]) => xSearch.editBookmarks(edit),
+      editBookmarks: async (edit: Parameters<XSearch["editBookmarks"]>[0]) => {
+        const result = await xSearch.editBookmarks(edit);
+        // A removed bookmark is triaged: it leaves the inbox, the local copy keeps it.
+        if (edit.action === "remove" && /"bookmarked"\s*:\s*false/.test(JSON.stringify(result))) markRemoved(`${dataDir}/x-bookmarks.jsonl`, [edit.tweetId]);
+        return result;
+      },
+      markRemoved: (ids: string[]) => markRemoved(`${dataDir}/x-bookmarks.jsonl`, ids),
       importBookmarks: (pages: number) => importBookmarks(`${dataDir}/x-bookmarks.jsonl`, async (next, waitMs) => (await xSearch.bookmarks({ max: 50, waitMs, ...(next ? { next } : {}) })) as BookmarkPage, { pages }),
       localBookmarks: (options: { offset?: number; limit?: number; query?: string; chars?: number }) => localBookmarks(`${dataDir}/x-bookmarks.jsonl`, options),
     },
