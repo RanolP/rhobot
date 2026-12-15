@@ -2209,6 +2209,16 @@ try {
     assert.throws(() => parseSources("f", { github: { reasons: "mention" } }), /sources.github.reasons/);
   }
 
+  // bt1b. Regression caught: the agent's browser holds the panel cookie, so a write to a loopback host from it approves deploys, pushes or posts as the user.
+  {
+    const { loopbackWriteBlocked } = await import("../src/browser/hub.ts");
+    for (const u of ["http://127.0.0.1:4317/api/deploy/decide", "http://localhost:9/api/chat/send", "http://[::1]:4317/api/git/push", "http://panel.localhost/api/requests/answer"]) assert.ok(loopbackWriteBlocked(u, "POST"), u);
+    assert.ok(loopbackWriteBlocked("http://127.0.0.1:4317/api/threads/close", "put"));
+    assert.ok(!loopbackWriteBlocked("http://127.0.0.1:4317/api/state", "GET"));
+    assert.ok(!loopbackWriteBlocked("https://example.com/form", "POST"));
+    assert.ok(!loopbackWriteBlocked("not a url", "POST"));
+  }
+
   // bt2. Regression caught: the agent's GitHub reads issue anything but a GET, let a path escape the contents endpoint (.. segments) or a malformed repo through, fail to decode base64 file text, dump binary files, or lose the directory/tree listing.
   {
     const { GithubReads } = await import("../src/github/reads.ts");
