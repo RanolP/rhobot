@@ -190,7 +190,11 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       return call(method, body, token);
     }
     const json = (await res.json()) as Json;
-    if (json["ok"] !== true) throw new Error(`slack ${method}: ${String(json["error"] ?? res.status)}`);
+    if (json["ok"] !== true) {
+      // missing_scope carries which scope was needed and which the token holds: without them the log cannot tell a missing reinstall from a scope added in the wrong place.
+      const scopes = json["error"] === "missing_scope" ? ` (needed ${String(json["needed"] ?? "?")}; token has ${String(json["provided"] ?? "?")})` : "";
+      throw new Error(`slack ${method}: ${String(json["error"] ?? res.status)}${scopes}`);
+    }
     return json;
   };
   let botId: string | undefined;
