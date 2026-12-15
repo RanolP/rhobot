@@ -6,6 +6,7 @@ import { toolCatalog, toolResult, type ToolDeps } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
 import type { OkfMemory } from "../memory/okf.ts";
 import { SEPARATOR, type McpHub } from "../mcp/hub.ts";
+import { hubIntentRefusal } from "../guard/intent.ts";
 import { usageResetAt, type GeminiAppUsageRow } from "./gemini-app-usage.ts";
 import type { GeminiAppAuth, GeminiAppDelta, GeminiAppTurnResult } from "./gemini-app-auth.ts";
 /** OpenAI chat-completions messages, the shape opencode-gemini-app's fetch takes and returns. */
@@ -295,6 +296,8 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
             let out: Awaited<ReturnType<typeof toolResult>>;
             if (tool !== undefined) out = await toolResult(() => tool.run(args));
             else if (options.hub !== undefined && name.includes(SEPARATOR)) out = await toolResult(async () => {
+              const refusal = options.deps.intent === undefined ? undefined : await hubIntentRefusal(options.deps.intent, threadId, name, args);
+              if (refusal !== undefined) throw new Error(refusal);
               const r = (await options.hub!.callTool(name, args)) as { content?: { type: string; text?: string }[]; isError?: boolean };
               const joined = (r.content ?? []).map((c) => c.text ?? `[${c.type}]`).join("\n");
               if (r.isError === true) throw new Error(joined);
