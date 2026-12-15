@@ -1459,6 +1459,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         }
         const mode = idleModeFor(idle, used, base);
         if (mode !== undefined) {
+          // Logged so the idle thresholds can be checked against real sessions (recall source log, query "idle:").
+          console.log(`idle: thread ${threadId} armed ${mode} used ${used} base ${base}`);
           const timer = setTimeout(() => { idleTimers.delete(threadId); idle.wake(threadId, mode); }, idle.afterMs);
           timer.unref();
           idleTimers.set(threadId, timer);
