@@ -240,7 +240,7 @@ const exitAsked = new Promise<void>((resolve) => (exitRequested = resolve));
 const activate = async () => {
   let annotateConfig = settings.annotate;
   const fileWatcher = new FileWatcher({ emit: (input) => orchestrator.submit(FILE_SOURCE, input), log: (message) => console.error(message) });
-  const watcher = new Watch({ stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });
+  const watcher = new Watch({ stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, itemLogFile: `${dataDir}/rss-items.jsonl`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });
   const jiraWatch = new JiraWatch({ stateFile: `${dataDir}/jira-state.json`, emit: (input) => orchestrator.submit(JIRA_SOURCE, input), log: (message) => console.error(message), search: (jql, fields, max) => jira.searchRaw(jql, fields, max) });
   const githubWatch = new GithubWatch({ stateFile: `${dataDir}/github-state.json`, emit: (input) => orchestrator.submit(GITHUB_SOURCE, input), log: (message) => console.error(message) });
   const fastmailWatch = new FastmailWatch({

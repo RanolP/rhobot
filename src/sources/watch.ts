@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { XMLParser } from "fast-xml-parser";
 import type { EventInput } from "../orchestrator/event.ts";
@@ -191,8 +191,11 @@ export class Watch {
   #state: State;
   #stopped = false;
 
-  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; subscriptionsFile?: string }) {
+  readonly #itemLog: string | undefined;
+
+  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; subscriptionsFile?: string; itemLogFile?: string }) {
     this.#file = options.stateFile;
+    this.#itemLog = options.itemLogFile;
     this.#emit = options.emit;
     this.#log = options.log;
     this.#fetch = options.fetch ?? fetch;
@@ -383,8 +386,23 @@ export class Watch {
     const known = new Set(seen);
     const fresh = seen ? items.filter((item) => !known.has(item.id)) : [];
     // Feeds list the newest first; events go oldest first.
-    for (const item of fresh.reverse()) this.#emit({ type: "rss.item", payload: { url, title: item.title, link: item.link, ...(item.published === undefined ? {} : { published: item.published }) } });
+    for (const item of fresh.reverse()) {
+      const payload = { url, title: item.title, link: item.link, ...(item.published === undefined ? {} : { published: item.published }) };
+      this.#emit({ type: "rss.item", payload });
+      this.#logItem(payload);
+    }
     if (!seen || fresh.length > 0) this.#save(url, { seen: nextSeen(seen ?? [], items) });
+  }
+
+  /** Every emitted feed item, one JSON line each, kept whole: the conversation archive clips batches, and this is the item list a relevance filter learns from. */
+  #logItem(payload: { url: string; title: string; link: string; published?: string }): void {
+    if (this.#itemLog === undefined) return;
+    try {
+      mkdirSync(dirname(this.#itemLog), { recursive: true });
+      appendFileSync(this.#itemLog, `${JSON.stringify({ at: new Date().toISOString(), ...payload })}\n`);
+    } catch (error) {
+      this.#log(`watch item log ${this.#itemLog}: ${(error as Error).message}`);
+    }
   }
 
   #save(url: string, entry: State[string]): void {
