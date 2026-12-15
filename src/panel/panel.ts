@@ -687,7 +687,7 @@ export function describeCall(name: string, input: unknown): CallView {
 const FAMILIES: { test: (tool: string) => boolean; icon: string; title: string }[] = [
   { test: (t) => t.startsWith("browser_"), icon: "🧭", title: "브라우저로 살펴보기" },
   { test: (t) => ["Read", "Edit", "Write", "Glob", "Grep", "lsp", "git", "Bash", "self_check", "NotebookEdit"].includes(t), icon: "🧑‍💻", title: "코드 작업" },
-  { test: (t) => /^(WebSearch|WebFetch|(parallel-search__)?web_(search_preview|fetch))$/.test(t), icon: "🌐", title: "웹 조사" },
+  { test: (t) => /^(WebSearch|WebFetch|(parallel-search__)?web_(search_preview|fetch)|executor__parallel)$/.test(t), icon: "🌐", title: "웹 조사" },
   { test: (t) => t.startsWith("memory_") || t === "recall" || t.startsWith("skill_"), icon: "🧠", title: "기억 다루기" },
   { test: (t) => t.startsWith("jira_"), icon: "🎫", title: "Jira 작업" },
   { test: (t) => t.startsWith("github_"), icon: "🐙", title: "GitHub 읽기" },
