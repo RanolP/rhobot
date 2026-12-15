@@ -119,20 +119,29 @@ export function parseFeed(xml: string): FeedItem[] {
   });
 }
 
-/** The feed an HTML page advertises (<link rel="alternate" type="application/rss+xml" href>), resolved against the page url. */
+/**
+ * The feed an HTML page advertises (<link rel="alternate" type="application/atom+xml|rss+xml" href>), resolved against
+ * the page url. Atom wins over RSS when the page offers both (the user's preference: Atom is the well-specified format);
+ * otherwise the first advertised feed.
+ */
 export function discoverFeed(html: string, base: string): string | undefined {
+  let rss: string | undefined;
   for (const tag of html.match(/<link\b[^>]*>/gi) ?? []) {
     const attr = (name: string) => new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, "i").exec(tag)?.[1];
-    if (!/alternate/i.test(attr("rel") ?? "") || !/(rss|atom)\+xml/i.test(attr("type") ?? "")) continue;
+    const type = attr("type") ?? "";
+    if (!/alternate/i.test(attr("rel") ?? "") || !/(rss|atom)\+xml/i.test(type)) continue;
     const href = attr("href");
     if (href === undefined || href === "") continue;
+    let url: string;
     try {
-      return new URL(href.replaceAll("&amp;", "&"), base).toString();
+      url = new URL(href.replaceAll("&amp;", "&"), base).toString();
     } catch {
       continue;
     }
+    if (/atom\+xml/i.test(type)) return url;
+    rss ??= url;
   }
-  return undefined;
+  return rss;
 }
 
 /**

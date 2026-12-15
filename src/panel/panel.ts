@@ -515,9 +515,27 @@ function renderSettings(s: State): string {
     return `<tr>${[m.name, m.state, m.lastError ?? ""].map((c) => `<td>${esc(c)}</td>`).join("")}<td>${m.auth === undefined ? "" : `${esc(m.auth)} `}${button}</td></tr>`;
   });
   return `<section class="panel-card"><h2>MCP servers</h2>${table(["Server", "State", "Last error", "Login"], mcpRows)}</section>
-<section class="panel-card"><h2>Sources</h2>${table(["Source", "Target", "Last poll (KST)", "Last error"], s.connections.sources.map((x) => row([x.source, x.target, kst(x.lastPollAt ?? undefined), x.lastError])))}</section>
+<section class="panel-card"><h2>Sources</h2>${table(["Source", "Target", "Last poll (KST)", "Last error"], s.connections.sources.filter((x) => x.source !== "Watch").map((x) => row([x.source, x.target, kst(x.lastPollAt ?? undefined), x.lastError])))}</section>
+<section class="panel-card"><h2>Watch (${s.connections.sources.filter((x) => x.source === "Watch").length})</h2>${renderWatchList(s.connections.sources.filter((x) => x.source === "Watch"))}</section>
 <section class="panel-card"><h2>Jira login</h2>${renderJira(s.connections.jira)}</section>${s.connections.geminiApp === undefined ? "" : `
 <section class="panel-card"><h2>Gemini App login</h2>${renderGeminiApp(s.connections.geminiApp)}</section>`}`;
+}
+
+/** A watched URL as a short label: host without www, then the path (a feed's tail like /rss.xml is kept, it tells feed from page). */
+export function watchLabel(url: string): string {
+  try {
+    const u = new URL(url);
+    const path = (u.pathname + u.search).replace(/\/$/, "");
+    return u.hostname.replace(/^www\./, "") + (path.length > 40 ? `${path.slice(0, 39)}…` : path);
+  } catch { return url; }
+}
+
+/** Watched feeds and pages, compactly: one link per source in columns, failing ones first and marked, the poll time on hover. */
+function renderWatchList(rows: SourceStatus[]): string {
+  if (rows.length === 0) return '<p class="empty">No watched sources.</p>';
+  const sorted = [...rows].sort((a, b) => Number(b.lastError !== undefined) - Number(a.lastError !== undefined) || watchLabel(a.target).localeCompare(watchLabel(b.target)));
+  const item = (x: SourceStatus) => `<li${x.lastError === undefined ? "" : ' class="err"'}><a href="${esc(x.target)}" target="_blank" rel="noreferrer" title="${esc(`${x.target}\nlast poll ${kst(x.lastPollAt ?? undefined)}${x.lastError === undefined ? "" : `\n${x.lastError}`}`)}">${esc(watchLabel(x.target))}</a></li>`;
+  return `<ul class="watch-list">${sorted.map(item).join("")}</ul>`;
 }
 
 function renderGeminiApp(g: { state: string; at?: string; account?: string; url?: string; error?: string }): string {
@@ -1281,6 +1299,7 @@ body,form{background:var(--bg);color:var(--text)}
 .pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);border-color:transparent;color:var(--ok)}.pill.bad{background:color-mix(in srgb,var(--danger) 14%,transparent);border-color:transparent;color:var(--danger)}.pill.wait{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
 main h2:first-child,.panel-card>h2{margin-top:0}
 #side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}#side .tt .marks{float:right;margin-left:.4em;display:inline-flex;gap:.3em;align-items:center;height:1lh}#side .tt .marks .dot{display:block;width:.5em;height:.5em;border-radius:50%;background:var(--ok)}
+.watch-list{list-style:none;margin:0;padding:0;columns:16rem;column-gap:1.5rem;font-size:13px}.watch-list li{break-inside:avoid;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:.1rem 0}.watch-list li.err a{color:var(--err,#c33)}.watch-list li.err::before{content:"⚠ "}
 #side .side-section{margin:.75rem .5rem .25rem;font-size:11.5px;font-weight:600;letter-spacing:.02em;color:var(--muted)}
 #side .todos{border-top:1px solid var(--border);margin-top:1rem;padding:0 .25rem}#side .todos>.meta{margin:.25rem .5rem}#side .todo{padding:.35rem .25rem;border-bottom:1px solid var(--border);font-size:13px}#side .todo>a.meta{display:block;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#side .todo .item{margin:0;padding:0;border:0;background:none}#side .todo .item p{margin:.25rem 0 0;display:flex;flex-wrap:wrap;gap:.25rem}#side .todo .item input{width:100%}#side .todo .q{overflow-wrap:anywhere}
 #side .fold{background:none;border:0;padding:.15rem .25rem;font:inherit;font-size:12.5px;color:var(--muted);opacity:1;cursor:pointer}#side .fold:hover{color:var(--text)}

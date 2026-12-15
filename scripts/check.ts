@@ -50,7 +50,13 @@ import { SUPERVISOR_SOURCE, deployRoute } from "../src/supervisor/deploy-route.t
 import { coalesceQueue } from "../src/supervisor/batch.ts";
 import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../src/supervisor/tier.ts";
 import { createWebChat } from "../src/interfaces/web-chat.ts";
-import { Watch, htmlToText, nextSeen, parseFeed, type WatchSource } from "../src/sources/watch.ts";
+import { Watch, discoverFeed, htmlToText, nextSeen, parseFeed, type WatchSource } from "../src/sources/watch.ts";
+{
+  // A page advertising both feeds is subscribed by its Atom one, whatever the order; RSS only when no Atom is offered.
+  const both = `<link rel="alternate" type="application/rss+xml" href="/rss.xml"><link rel="alternate" type="application/atom+xml" href="/atom.xml">`;
+  assert.equal(discoverFeed(both, "https://ex.test/blog/"), "https://ex.test/atom.xml");
+  assert.equal(discoverFeed(`<link rel="alternate" type="application/rss+xml" href="feed">`, "https://ex.test/blog/"), "https://ex.test/blog/feed");
+}
 import type { EventInput } from "../src/orchestrator/event.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
