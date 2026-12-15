@@ -14,13 +14,16 @@ const INPUT_TTL_MS = 30 * 60_000;
 const THREAD_CONTEXT = 20;
 /** A lounge channel hands its chatter to a guest thread at most this often: each hand-off is a model turn. */
 export const LOUNGE_COOLDOWN_MS = 20 * 60_000;
-/** The daily lounge news post: weekdays at this hour, Asia/Seoul. */
-const LOUNGE_NEWS_HOUR = 10;
+/** The lounge news comes at a random minute of the weekday working hours (Asia/Seoul), not on the hour: [from, to). */
+export const LOUNGE_NEWS_HOURS: readonly [number, number] = [10, 18];
+/** A day's random news minute (minutes since Seoul midnight) inside the working hours. */
+export const loungeNewsMinute = (random: number): number =>
+  LOUNGE_NEWS_HOURS[0] * 60 + Math.floor(random * (LOUNGE_NEWS_HOURS[1] - LOUNGE_NEWS_HOURS[0]) * 60);
 
 /** A Slack timestamp's hour and weekday in Asia/Seoul (UTC+9, no DST). */
-export function seoulClock(now: number): { day: string; hour: number; weekday: number } {
+export function seoulClock(now: number): { day: string; hour: number; minute: number; weekday: number } {
   const d = new Date(now + 9 * 3_600_000);
-  return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), weekday: d.getUTCDay() };
+  return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), minute: d.getUTCHours() * 60 + d.getUTCMinutes(), weekday: d.getUTCDay() };
 }
 
 /** Whether lounge chatter goes to a thread now: something new arrived and the last hand-off is past the cooldown. */
@@ -302,7 +305,9 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   const lounge = new Set(options.lounge ?? []);
   /** Per lounge channel: chatter since the last hand-off, and when that was. */
   const chatter = new Map<string, { msgs: { from: string; bot: boolean; text: string; ts: string }[]; lastAt?: number }>();
+  /** The day the news went out, and the random minute picked for today. */
   let newsDay: string | undefined;
+  let newsPlan: { day: string; minute: number } | undefined;
 
   /** A lounge message, from a person or another bot: kept, and handed to a guest thread when the cooldown allows. */
   const onLounge = async (submit: Submit, e: Json, channel: string) => {
@@ -325,10 +330,15 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     submit(SLACK, { type: "slack.mention", payload: { channel, threadTs: typeof e["thread_ts"] === "string" ? e["thread_ts"] : last.ts, messageId: last.ts, asker: last.from, ...(last.bot ? { askerIsBot: true } : {}), text: last.text, guest: true, oneShot: true, public: true, chatter: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
   };
 
-  /** Weekdays at the news hour, once a day: each lounge channel gets a guest thread that writes the day's AI news there. */
+  /**
+   * Once a weekday, at a random minute of the working hours: each lounge channel gets a guest thread that decides whether
+   * today has news worth posting and, if so, posts it (no fixed hour, so it reads as the bot dropping by).
+   */
   const newsTick = (submit: Submit) => {
-    const { day, hour, weekday } = seoulClock(Date.now());
-    if (newsDay === day || hour !== LOUNGE_NEWS_HOUR || weekday === 0 || weekday === 6) return;
+    const { day, minute, weekday } = seoulClock(Date.now());
+    if (newsDay === day || weekday === 0 || weekday === 6) return;
+    if (newsPlan?.day !== day) newsPlan = { day, minute: loungeNewsMinute(Math.random()) };
+    if (minute < newsPlan.minute) return;
     newsDay = day;
     for (const channel of lounge) {
       submit(SLACK, { type: "slack.mention", payload: { channel, asker: "rhobot", text: "오늘의 Agent·봇 소식과 재밌는 AI 결과물 트윗을 이 채널에 올릴 차례다.", guest: true, oneShot: true, public: true, loungeNews: true } });
