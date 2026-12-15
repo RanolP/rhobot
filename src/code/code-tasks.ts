@@ -55,7 +55,8 @@ export type CodeTask = {
   report?: string;
 };
 /** sha: the commit the user was asked about; only that commit is pushed (absent on ships staged before it was recorded). */
-type ShipInput = { id: string; title: string; body: string; draft: boolean; sha?: string };
+/** direct: push the commits onto the base branch as a fast-forward (a repo the user commits to directly), no PR. */
+type ShipInput = { id: string; title: string; body: string; draft: boolean; direct?: boolean; sha?: string };
 export const CODE_SHIPPED_EVENT = "code.shipped";
 export type CodeShipped = { id: string; repo: string; branch: string; ok: boolean; url?: string; error?: string };
 /** The ship question's options; the first approves. */
@@ -305,7 +306,11 @@ export class CodeTasks {
     const count = await this.#git(["rev-list", "--count", `origin/${task.base}..HEAD`], task.dir);
     if (count === "0") throw new Error(`${task.id} has no commits over origin/${task.base}`);
     const sha = await this.#git(["rev-parse", "HEAD"], task.dir);
-    const requestId = ask(`PR 올릴까?${input.draft ? " (draft)" : ""}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}\n(push 권한이 없는 레포면 네 계정에 fork를 만들어 거기서 올려)`);
+    const log = await this.#git(["log", "--oneline", "--no-decorate", `origin/${task.base}..HEAD`], task.dir);
+    const files = await this.#git(["diff", "--stat", `origin/${task.base}...HEAD`], task.dir);
+    const requestId = input.direct === true
+      ? ask(`${task.repo}의 ${task.base}에 바로 push할까? (PR 없음, fast-forward만)\n커밋 ${count}개:\n${log}\n${files}`)
+      : ask(`PR 올릴까?${input.draft ? " (draft)" : ""}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}\n(push 권한이 없는 레포면 네 계정에 fork를 만들어 거기서 올려)`);
     this.#ships()[requestId] = { ...input, sha };
     this.#saveShips();
     return { requestId };
@@ -332,6 +337,18 @@ export class CodeTasks {
     // The approval covers the commits the question counted: a commit added after it (a code_send) needs a new question.
     const head0 = await this.#git(["rev-parse", "HEAD"], task.dir);
     if (input.sha !== undefined && head0 !== input.sha) throw new Error(`${task.id} has new commits since the ship question (approved ${input.sha.slice(0, 8)}, now ${head0.slice(0, 8)}); nothing was pushed, code_ship again`);
+    if (input.direct === true) {
+      // Straight onto the base: git refuses a non-fast-forward push without --force, and the explicit check names the cause.
+      const sha = input.sha ?? head0;
+      await this.#git(["fetch", "origin", task.base], task.dir);
+      const behind = await this.#git(["rev-list", "--count", `${sha}..origin/${task.base}`], task.dir);
+      if (behind !== "0") throw new Error(`origin/${task.base} moved ${behind} commit(s) since the task branched; nothing was pushed. code_send ${task.id} to rebase onto origin/${task.base}, then code_ship again`);
+      await this.#git(["push", "origin", `${sha}:refs/heads/${task.base}`], task.dir);
+      const url = `https://github.com/${task.repo}/commit/${sha}`;
+      task.pr = url;
+      this.#save();
+      return url;
+    }
     const ref = `${input.sha ?? head0}:refs/heads/${task.branch}`;
     // A repo the user cannot push to (an outside project) goes through their fork: the PR then comes from <login>:<branch>.
     let head = task.branch;

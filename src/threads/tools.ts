@@ -1213,9 +1213,9 @@ function codeTools(tools: AgentTools, code: NonNullable<ToolDeps["code"]>, threa
     def("code_send", "More instructions for a code task: a running one gets them after its next tool call (steer), or, if it finishes first, resumes with them before its code.done; a finished, blocked (answer its question), failed or interrupted one resumes its session with them in the same worktree, and a new code.done follows.", { id: STR, text: STR }, ({ id, text }) => code.send(id, text)),
     def(
       "code_ship",
-      "Open a pull request from a finished code task: asks the user first (a decision with the repo, branch, commit count and title); only when they approve does rhobot push the branch and run gh pr create, and a code.shipped event (id, ok, url or error) arrives. Write title and body like a good PR (what, why, how verified, open points); draft for work that needs review before it counts. Refused while the task runs, has uncommitted changes or has no commits.",
-      { id: STR, title: STR, body: STR, draft: z.boolean().optional() },
-      ({ id, title, body, draft }) => code.stageShip({ id, title, body, draft: draft === true }, (question) => tools.requestDecision(question, [...SHIP_CHOICES]).id),
+      "Open a pull request from a finished code task: asks the user first (a decision with the repo, branch, commit count and title); only when they approve does rhobot push the branch and run gh pr create, and a code.shipped event (id, ok, url or error) arrives. Write title and body like a good PR (what, why, how verified, open points); draft for work that needs review before it counts. direct: true for a repo whose workflow is committing straight to its base branch (the user works alone there and opens no PRs): on approval the commits are pushed onto the base as a fast-forward instead (refused if the remote base moved: code_send a rebase first), no PR, and code.shipped carries the commit url. Refused while the task runs, has uncommitted changes or has no commits.",
+      { id: STR, title: STR, body: STR, draft: z.boolean().optional(), direct: z.boolean().optional() },
+      ({ id, title, body, draft, direct }) => code.stageShip({ id, title, body, draft: draft === true, ...(direct === true ? { direct } : {}) },(question) => tools.requestDecision(question, [...SHIP_CHOICES]).id),
     ),
     def(
       "code_review",
