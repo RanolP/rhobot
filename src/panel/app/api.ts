@@ -144,31 +144,27 @@ export function live(load: () => unknown, subscribe: (run: () => void) => () => 
 const strip =(p: string) => (p === BASE ? "/" : BASE !== "" && p.startsWith(`${BASE}/`) ? p.slice(BASE.length) : p);
 /** View paths the app draws itself; any other link is left to the browser. */
 export const VIEW = /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news)?$/;
-export const href = (view: string) => (view === "/" ? BASE || "/" : BASE + view);
+const pathOf = (view: string) => (view === "/" ? BASE || "/" : BASE + view);
+/**
+ * Debug mode: the panel shows every thread (event threads, dispatches, ended ones) and "+ New chat" opens a fresh thread.
+ * Off, the user sees only the main conversations: one web chat with its history, like Telegram's and Discord's.
+ * It lives in the URL (?debug=1), carried by every in-app link, so a reload keeps it and the bare panel address is always
+ * the plain view. (It used to sit in sessionStorage, which a browser keeps when the tab is typed to another address or
+ * duplicated, so the plain address could open in debug mode.)
+ */
+const DEBUG = new URLSearchParams(location.search).get("debug") === "1";
+sessionStorage.removeItem("rhobot.debug");
+localStorage.removeItem("rhobot.debug");
+const debug = () => DEBUG;
+export { debug };
+export const href = (view: string) => pathOf(view) + (DEBUG ? "?debug=1" : "");
 export const viewOf = (url: URL) => strip(url.pathname);
 
 const [route, setRoute] = createSignal(strip(location.pathname));
 export { route };
 
-/**
- * Debug mode: the panel shows every thread (event threads, dispatches, ended ones) and "+ New chat" opens a fresh thread.
- * Off, the user sees only the main conversations: one web chat with its history, like Telegram's and Discord's.
- * It belongs to one tab, not a stored preference: a ?debug=1 link (the sidebar's new-tab button) turns it on for that tab
- * (kept in sessionStorage so the tab's own navigation and reloads keep it), and every other tab stays the plain view.
- */
-{
-  const q = new URLSearchParams(location.search);
-  if (q.get("debug") === "1") {
-    sessionStorage.setItem("rhobot.debug", "1");
-    q.delete("debug");
-    history.replaceState(null, "", location.pathname + (q.size > 0 ? `?${q}` : "") + location.hash);
-  }
-}
-localStorage.removeItem("rhobot.debug");
-const debug = () => sessionStorage.getItem("rhobot.debug") === "1";
-export { debug };
 /** The current page in a new tab with debug mode on. */
-export const debugHref = () => `${href(route())}?debug=1`;
+export const debugHref = () => `${pathOf(route())}?debug=1`;
 
 export function navigate(view: string) {
   if (view === strip(location.pathname)) return;
