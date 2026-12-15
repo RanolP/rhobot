@@ -205,6 +205,8 @@ export type ClaudeAgentSdkOptions = {
   cwd: string;
   /** The host's MCP hub (serveHub().config); attached to every session as "rhobot-hub". */
   hub?: { type: "http"; url: string; headers: Record<string, string> };
+  /** The same hub through a credential that sees only the work tools (serveHub().scoped(workHubTool)); a work-only chat gets this or no hub. */
+  workHub?: { type: "http"; url: string; headers: Record<string, string> };
   /** Host-side calls into the same hub (ToolDeps["hub"]): drive_unzip is offered only when present. */
   hubCall?: ToolDeps["hub"];
   /** The Gemini app's fetch (ToolDeps["geminiFetch"]): youtube_read is offered only when present. */
@@ -520,7 +522,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const deploy = tools.selfDeploy;
       const check = self?.check;
       const web = options.webSearch !== false && allow("web");
-      const hub = allow("hub") ? options.hub : undefined;
+      // A work-only chat attaches the scoped hub, which lists the executor tools only: the personal servers' names never reach it.
+      const hub = !allow("hub") ? undefined : workOnly ? options.workHub : options.hub;
       // The shared tool set (tools.ts): the groups the agent names, with this host's deps; self-deploy needs the worktree.
       const catalog = toolCatalog({
         tools,

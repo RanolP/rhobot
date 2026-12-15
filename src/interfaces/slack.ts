@@ -76,6 +76,44 @@ function chunks(text: string): string[] {
   return out;
 }
 
+/** A section block's text limit. */
+const SECTION_MAX = 3000;
+/** An actions block holds at most 25 elements; a button label is cut at 75 characters. */
+const MAX_BUTTONS = 25;
+const label = (s: string) => (s.length > 75 ? `${s.slice(0, 74)}…` : s);
+
+/**
+ * The Block Kit actions block for a message: one button per decision option and the link button, or undefined when there
+ * is neither. The request id rides in block_id and the option itself in value (the label may be cut), so a click is answered without any state
+ * kept here (and still after a restart). The first option is primary, as Discord's first button.
+ */
+export function slackButtons(request: { id: string; options: string[] } | undefined, link: { text: string; url: string } | undefined): Json | undefined {
+  const elements: Json[] = [];
+  if (request !== undefined) {
+    request.options.slice(0, MAX_BUTTONS).forEach((o, i) => elements.push({ type: "button", action_id: `decision:${i}`, value: o.slice(0, 2000), text: { type: "plain_text", text: label(o) }, ...(i === 0 ? { style: "primary" } : {}) }));
+  }
+  if (link !== undefined && /^https?:\/\//.test(link.url) && link.url.length <= 3000 && elements.length < MAX_BUTTONS) {
+    elements.push({ type: "button", action_id: "link", url: link.url, text: { type: "plain_text", text: label(link.text) } });
+  }
+  if (elements.length === 0) return undefined;
+  return { type: "actions", block_id: request === undefined ? `link:${Date.now()}` : `decision:${request.id}`, elements };
+}
+
+/** A decision click out of a block_actions payload: the request id, the chosen option and where its message is. */
+export function slackDecision(payload: Json): { user: string; requestId: string; index: number; channel: string; ts: string; text: string; choice: string } | undefined {
+  if (payload["type"] !== "block_actions" || !Array.isArray(payload["actions"])) return undefined;
+  const action = payload["actions"].find(isRecord);
+  const id = /^decision:(\d+)$/.exec(String(action?.["action_id"] ?? ""))?.[1];
+  const requestId = /^decision:(.+)$/.exec(String(action?.["block_id"] ?? ""))?.[1];
+  const user = isRecord(payload["user"]) ? payload["user"]["id"] : undefined;
+  const channel = isRecord(payload["channel"]) ? payload["channel"]["id"] : isRecord(payload["container"]) ? payload["container"]["channel_id"] : undefined;
+  const message = isRecord(payload["message"]) ? payload["message"] : {};
+  const ts = message["ts"] ?? (isRecord(payload["container"]) ? payload["container"]["message_ts"] : undefined);
+  const choice = action?.["value"];
+  if (id === undefined || requestId === undefined || typeof user !== "string" || typeof channel !== "string" || typeof ts !== "string" || typeof choice !== "string") return undefined;
+  return { user, requestId, index: Number(id), channel, ts, text: typeof message["text"] === "string" ? message["text"] : "", choice };
+}
+
 /** A few emoji the agent reacts with, as Slack's reaction names; anything else is skipped (Slack takes names, not characters). */
 const REACTIONS: Record<string, string> = { "👌": "ok_hand", "👍": "+1", "👀": "eyes", "✅": "white_check_mark", "🙏": "pray", "❤️": "heart", "🎉": "tada", "🤔": "thinking_face", "😂": "joy", "🔥": "fire", "👏": "clap", "🫡": "saluting_face" };
 
@@ -159,11 +197,23 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     return name;
   };
 
+  /** DM messages still wearing the "seen" 👀, per channel: it comes off once the answer is written. */
+  const seen = new Map<string, Set<string>>();
   const iface: Interface = {
     name: SLACK,
     describe: "Slack: 사용자와의 DM(텔레그램·디스코드와 별개인 메인 대화)과, 채널에서 누군가 봇을 멘션한 질문(손님 스레드, 읽기만)",
     addressOf(event) {
       return isRecord(event.payload) ? addressOf(event.payload) : undefined;
+    },
+    // The thread stops composing when its answer went out or its turn ended: the 👀 that stood for "working on it" comes off.
+    composing(state, address) {
+      if (state !== "stop" || typeof address !== "string") return;
+      const m = /^dm:([^:]+)$/.exec(address);
+      const channel = m?.[1];
+      const pending = channel === undefined ? undefined : seen.get(channel);
+      if (channel === undefined || pending === undefined) return;
+      seen.delete(channel);
+      for (const ts of pending) void call("reactions.remove", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
     },
     async deliver(event, ctx) {
       const address = typeof ctx.address === "string" ? ctx.address : undefined;
@@ -190,8 +240,10 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       const opts = request && Array.isArray(request["options"]) ? request["options"].map(String) : [];
       const button = isRecord(p) && isRecord(p["button"]) && typeof p["button"]["url"] === "string" && /^https?:\/\//.test(p["button"]["url"]) ? p["button"] : undefined;
       let body = htmlToSlack(text);
-      if (button !== undefined) body += `\n<${button["url"] as string}|${String(button["text"] ?? "열기").replace(/[|>]/g, "")}>`;
-      if (opts.length > 0) body += `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n_(고르기는 패널에서 해 줘)_`;
+      // The owner's DM gets Block Kit buttons (a pick comes back as block_actions); a guest's channel thread keeps plain text.
+      const buttons = guest ? undefined : slackButtons(request !== undefined && opts.length > 0 ? { id: String(request["id"]), options: opts } : undefined, button === undefined ? undefined : { text: String(button["text"] ?? "열기"), url: String(button["url"]) });
+      if (guest && button !== undefined) body += `\n<${button["url"] as string}|${String(button["text"] ?? "열기").replace(/[|>]/g, "")}>`;
+      if (guest && opts.length > 0) body += `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}`;
       // Read by the whole channel: a credential never lands there, whatever the answer says.
       if (guest) {
         const leak = publicLeak(body, []);
@@ -200,7 +252,15 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
           body = "답에 공개하면 안 되는 정보가 섞여서 보내지 않았어.";
         }
       }
-      for (const part of chunks(body)) await call("chat.postMessage", { ...where, text: part, unfurl_links: false, unfurl_media: false });
+      const parts = chunks(body);
+      const last = parts.at(-1) ?? "";
+      // The buttons ride on the last part, its text in a section block (max 3000); a longer last part gets a buttons-only message after it.
+      const withBlocks = buttons !== undefined && last.length <= SECTION_MAX;
+      for (const part of withBlocks ? parts.slice(0, -1) : parts) await call("chat.postMessage", { ...where, text: part, unfurl_links: false, unfurl_media: false });
+      if (buttons !== undefined) {
+        const shown = withBlocks ? last : "⬇️";
+        await call("chat.postMessage", { ...where, text: shown, blocks: [...(shown.trim() === "" ? [] : [{ type: "section", text: { type: "mrkdwn", text: shown } }]), buttons], unfurl_links: false, unfurl_media: false });
+      }
       if (request !== undefined && opts.length === 0 && !guest) asking = { id: request["id"] as string, at: Date.now() };
       return { where: guest ? `slack thread ${channel} ${m[3]}` : `slack DM ${channel}` };
     },
@@ -239,6 +299,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     }
     // Slack has no typing indicator for bots: an 👀 at once tells the owner the message landed while the answer is written.
     void call("reactions.add", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
+    seen.set(channel, (seen.get(channel) ?? new Set()).add(ts));
     const lag = Date.now() - Number(ts) * 1000;
     if (lag > 3_000) options.log(`slack: DM arrived ${Math.round(lag / 1000)}s after it was sent`);
     if (asking !== undefined && text !== "" && Date.now() - asking.at < INPUT_TTL_MS) {
@@ -247,6 +308,23 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       if (submit(SLACK, { type: "user.input", payload: { requestId: id, text } }) !== false) return;
     }
     submit(SLACK, { type: "slack.message", payload: { channel, userId: user, messageId: ts, text } });
+  };
+
+  /** A decision button in the owner's DM: answers its request, then the message shows the pick and loses its buttons (a link button needs nothing). */
+  const onAction = async (submit: Submit, payload: Json) => {
+    const d = slackDecision(payload);
+    if (d === undefined) return;
+    // The new blocks replace the old ones, so the buttons go; the section keeps the question readable.
+    const shown = (note: string) => {
+      const text = `${d.text}\n${note}`.slice(0, SECTION_MAX);
+      return call("chat.update", { channel: d.channel, ts: d.ts, text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }] });
+    };
+    if (d.user !== options.ownerId) return;
+    if (submit(SLACK, { type: "user.decision", payload: { requestId: d.requestId, choice: d.choice } }) === false) {
+      await shown("→ (이미 닫힌 질문이라 반영 안 됐어)");
+      return;
+    }
+    await shown(`→ *${d.choice}*`);
   };
 
   const connect = async (submit: Submit): Promise<void> => {
@@ -270,6 +348,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       else if (frame["type"] === "disconnect" && !stopped) ws.close();
       else if (frame["type"] === "events_api" && isRecord(frame["payload"]) && isRecord(frame["payload"]["event"])) {
         void onEvent(submit, frame["payload"]["event"]).catch((e: unknown) => options.log(`slack: event failed: ${e instanceof Error ? e.message : String(e)}`));
+      } else if (frame["type"] === "interactive" && isRecord(frame["payload"])) {
+        void onAction(submit, frame["payload"]).catch((e: unknown) => options.log(`slack: action failed: ${e instanceof Error ? e.message : String(e)}`));
       }
     });
     ws.addEventListener("close", () => {

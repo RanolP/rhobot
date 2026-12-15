@@ -1706,6 +1706,16 @@ try {
     binding.release();
     assert.equal((await fetch(hubServer.config.url, { method: "POST", headers: { Authorization: binding.authorization } })).status, 401); // released, no access
   }
+  // Regression caught: a work-only chat (company Slack) saw the personal servers' tool names in its list, refused only at call time.
+  {
+    const scoped = hubServer.scoped((name) => name === "fx__pid");
+    const work = new Client({ name: "work", version: "1" });
+    await work.connect(new StreamableHTTPClientTransport(new URL(scoped.url), { requestInit: { headers: scoped.headers } }));
+    assert.deepEqual((await work.listTools()).tools.map((t) => t.name), ["fx__pid"]);
+    assert.equal(((await work.callTool({ name: "fx__echo", arguments: { text: "x" } })) as { isError?: boolean }).isError, true);
+    assert.ok(Number.isFinite(await pidOf(work)));
+    await work.close();
+  }
   hubNow += IDLE_MS - 1;
   await hub.sweep();
   assert.deepEqual(hub.running(), ["fx"]);
@@ -5091,7 +5101,17 @@ try {
 
     // Slack: a guest answer cannot ping a channel, Telegram HTML becomes mrkdwn, and the bot's own mention leaves the question.
     {
-      const { htmlToSlack, slackToPlain, slackRule } = await import("../src/interfaces/slack.ts");
+      const { htmlToSlack, slackToPlain, slackRule, slackButtons, slackDecision } = await import("../src/interfaces/slack.ts");
+      // A decision's buttons carry the request and the full option, so the click answers it with no state kept (a long label is cut, the choice is not).
+      const long = "아주 ".repeat(30) + "긴 선택지";
+      const block = slackButtons({ id: "req-9", options: ["deploy", long] }, { text: "열기", url: "https://x.dev" }) as { block_id: string; elements: { action_id: string; value?: string; url?: string; text: { text: string } }[] };
+      assert.equal(block.block_id, "decision:req-9");
+      assert.deepEqual(block.elements.map((e) => e.action_id), ["decision:0", "decision:1", "link"]);
+      assert.ok((block.elements[1]?.text.text.length ?? 0) <= 75);
+      assert.equal(slackButtons(undefined, undefined), undefined);
+      const click = slackDecision({ type: "block_actions", user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "9.9", text: "배포할까?" }, actions: [{ action_id: "decision:1", block_id: "decision:req-9", value: block.elements[1]?.value }] });
+      assert.deepEqual(click && { requestId: click.requestId, choice: click.choice, channel: click.channel, ts: click.ts }, { requestId: "req-9", choice: long, channel: "D1", ts: "9.9" });
+      assert.equal(slackDecision({ type: "block_actions", user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "9.9" }, actions: [{ action_id: "link", block_id: "link:1" }] }), undefined);
       assert.equal(htmlToSlack("<b>결론</b> <a href=\"https://x.dev/a\">글</a> <code>x</code> &lt;3 <!channel> <!here|here> <!subteam^S1>"), "*결론* <https://x.dev/a|글> `x` &lt;3 @channel @here @group");
       assert.equal(slackToPlain("<@UBOT> 이거 <https://a.dev|봐> &amp; 요약", "UBOT"), "이거 봐 (https://a.dev) & 요약");
       const rule = slackRule(() => "main-1", () => {});
