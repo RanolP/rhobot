@@ -48,6 +48,8 @@ export function socketAppId(url: string): string | undefined {
 
 /** A warning when the bot token and the app-level token belong to different apps (events then go to the other app). */
 export function appTokenMismatch(botApp: string | undefined, socketApp: string | undefined): string | undefined {
+  // The socket URL's app_id is an opaque hash, not the A… id the bot reports, so the two cannot be compared.
+  if (socketApp !== undefined && !/^A[A-Z0-9]+$/.test(socketApp)) return undefined;
   if (botApp === undefined || socketApp === undefined) return socketApp === undefined ? undefined : `socket is app ${socketApp} (bot's app unknown)`;
   return botApp === socketApp ? undefined : `app token is for app ${socketApp} but the bot token is app ${botApp}: no events will arrive; store the app-level token of ${botApp}`;
 }
