@@ -161,7 +161,8 @@ const withTitle = <T extends { id: string }>(deps: PanelDeps, t: T): T & { title
 };
 
 /** The JSON the page polls: one object, read-only. */
-export async function snapshot(deps: PanelDeps) {
+/** The state the info pages draw from, without the connections (keychain reads, a Jira account lookup up to 3s). */
+function baseSnapshot(deps: PanelDeps) {
   return {
     inbox: deps.inbox().map((p) => ({ receivedAt: p.receivedAt, event: p.event })),
     threads: deps.threads().map((t) => withTitle(deps, t)),
@@ -174,10 +175,20 @@ export async function snapshot(deps: PanelDeps) {
     schedules: deps.schedules(),
     requests: deps.requests(),
     journal: deps.journal(100),
-    connections: { mcp: await deps.mcp(), mcpLogin: deps.mcpLogin.state(), sources: deps.sources(), jira: { ...(await deps.jira()), login: deps.jiraLogin.state() }, geminiApp: deps.geminiApp?.loginState() },
   };
 }
 
+/** Only Settings shows these; mcp and jira run in parallel since each can wait on the keychain or the network. */
+async function connections(deps: PanelDeps) {
+  const [mcp, jira] = await Promise.all([deps.mcp(), deps.jira()]);
+  return { mcp, mcpLogin: deps.mcpLogin.state(), sources: deps.sources(), jira: { ...jira, login: deps.jiraLogin.state() }, geminiApp: deps.geminiApp?.loginState() };
+}
+
+export async function snapshot(deps: PanelDeps) {
+  return { ...baseSnapshot(deps), connections: await connections(deps) };
+}
+
+type Base = ReturnType<typeof baseSnapshot>;
 type State = Awaited<ReturnType<typeof snapshot>>;
 
 function renderJira(j: State["connections"]["jira"]): string {
@@ -484,7 +495,7 @@ function renderScheduleViews(schedules: readonly ScheduleRow[], titleOf: (thread
   return `<div class="sv-head"><h2>Schedules</h2><div class="sv-tabs">${tabs}</div></div><div class="sv-list">${renderSchedules(schedules, titleOf, now)}</div><div class="sv-week">${renderWeek(schedules, now)}</div><div class="sv-month">${renderMonth(schedules, now)}</div>`;
 }
 
-function renderStatus(s: State): string {
+function renderStatus(s: Base): string {
   const threadOptions = s.threads.map((t) => `<option value="${esc(t.id)}">${esc(t.title ?? t.id)} (${esc(t.origin.interface)})</option>`).join("");
   const inbox = s.inbox.length === 0 ? '<p class="empty">Nothing is waiting.</p>' : `<p><button data-act="drop-all">모두 버리기</button></p>` + s.inbox
     .map((p) => `<div class="item" data-id="${esc(p.event.id)}"><div><b>${esc(p.event.type)}</b> from ${esc(p.event.source)} at ${esc(p.receivedAt)} <code>${esc(brief(p.event).slice(0, 80))}</code></div><details><summary>JSON</summary><pre>${esc(JSON.stringify(p.event, null, 2))}</pre></details>
@@ -525,7 +536,7 @@ function renderGeminiApp(g: { state: string; at?: string; account?: string; url?
   return `<p>${esc(text[g.state] ?? g.state)}${at}</p>${waiting}<p><label><input type="checkbox" data-gemini-app-terms> also accept the native Gemini terms</label> <button data-act="gemini-app-login">${g.state === "logged-in" ? "Sign in again" : "Sign in"}</button></p>`;
 }
 
-function renderJournal(s: State): string {
+function renderJournal(s: Base): string {
   return `<section class="panel-card"><h2>Journal, last 100</h2><div class="scroll-x">${table(["Record"], s.journal.map((r) => row([JSON.stringify(r)])))}</div></section>`;
 }
 
@@ -1534,10 +1545,11 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       }
       const pagePath = /^\/api\/page\/(status|settings|journal|storybook)$/.exec(url.pathname);
       if (req.method === "GET" && pagePath) {
-        const infoPages: Record<string, [string, (s: State) => string]> = { status: ["Status", renderStatus], settings: ["Settings", renderSettings], journal: ["Journal", renderJournal], storybook: ["Storybook", () => renderStorybook(options.deps.tools?.() ?? [], (name, input) => (HIDDEN_TOOLS.has(shortTool(name)) ? undefined : toolCallsSurface(`story-${name}`, [{ name, input }])))] };
+        // Settings alone needs the connections; the rest draw at once instead of waiting on the keychain and Jira.
+        const infoPages: Record<string, [string, () => Promise<string> | string]> = { status: ["Status", () => renderStatus(baseSnapshot(options.deps))], settings: ["Settings", async () => renderSettings(await snapshot(options.deps))], journal: ["Journal", () => renderJournal(baseSnapshot(options.deps))], storybook: ["Storybook", () => renderStorybook(options.deps.tools?.() ?? [], (name, input) => (HIDDEN_TOOLS.has(shortTool(name)) ? undefined : toolCallsSurface(`story-${name}`, [{ name, input }])))] };
         const page = infoPages[pagePath[1] as string];
         if (!page) return void send(res, 404, "text/plain", "no such page");
-        return void send(res, 200, "application/json", JSON.stringify({ title: page[0], html: page[1](await snapshot(options.deps)) }));
+        return void send(res, 200, "application/json", JSON.stringify({ title: page[0], html: await page[1]() }));
       }
       if (req.method === "GET" && url.pathname === "/api/browser/tabs") return void sendPolled(req, res, JSON.stringify(browserHub.list()));
       if (req.method === "GET" && url.pathname === "/api/browser/stream") {

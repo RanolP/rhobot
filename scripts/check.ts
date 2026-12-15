@@ -2510,6 +2510,15 @@ try {
     assert.equal(login.status, 302);
     assert.match(login.headers.get("set-cookie") ?? "", /rhobot_panel=tok; HttpOnly; SameSite=Strict/);
     assert.equal((await get(panel1, "/")).status, 200);
+    {
+      // The Status and Journal pages do not wait on the connections (keychain reads, a Jira lookup) only Settings shows.
+      const slow = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p1), jira: () => new Promise<never>(() => {}) }, log: () => {} });
+      for (const page of ["status", "journal"]) {
+        const res = await Promise.race([get(slow, `/api/page/${page}`), new Promise<undefined>((r) => setTimeout(r, 1_000))]);
+        assert.equal(res?.status, 200, `/api/page/${page} waited on the Jira status`);
+      }
+      await slow.close();
+    }
     // send to the chosen thread; the handler hangs, which stands for a crash during the turn
     const sent = await post(panel1, "/api/inbox/send", { id: parked[0]?.id, threadId: target.id });
     assert.equal(sent.status, 200);
