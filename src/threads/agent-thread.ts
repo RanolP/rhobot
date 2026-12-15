@@ -913,12 +913,17 @@ export type IdleMode = "compact" | "handoff";
  * event; afterMs is set just under the prompt cache lifetime so the wake reads the context from cache. At handoffTokens
  * or more the session hands itself off to a fresh one (memory first, then a handoff document) instead of compacting.
  */
-export type IdleCompaction = { afterMs: number; minTokens: number; handoffTokens?: number; wake(threadId: string, mode: IdleMode): void };
+export type IdleCompaction = { afterMs: number; minTokens: number; growTokens?: number; handoffTokens?: number; wake(threadId: string, mode: IdleMode): void };
 
-/** Which idle work a turn that ended with usedTokens of context arms; undefined: none. */
-export function idleModeFor(idle: Pick<IdleCompaction, "minTokens" | "handoffTokens">, usedTokens: number): IdleMode | undefined {
+/**
+ * Which idle work a turn that ended with usedTokens of context arms; undefined: none. baseTokens is the smallest context
+ * this session has had (its fixed system prompt and tools, or what the last compaction left): compaction only shrinks
+ * what grew past it, so it pays only when that growth is at least growTokens.
+ */
+export function idleModeFor(idle: Pick<IdleCompaction, "minTokens" | "growTokens" | "handoffTokens">, usedTokens: number, baseTokens = 0): IdleMode | undefined {
   if (idle.handoffTokens !== undefined && usedTokens >= idle.handoffTokens) return "handoff";
-  return usedTokens >= idle.minTokens ? "compact" : undefined;
+  if (usedTokens < idle.minTokens) return undefined;
+  return usedTokens - baseTokens >= (idle.growTokens ?? 0) ? "compact" : undefined;
 }
 
 /** When a quiet thread is over rather than paused: shared by both idle prompts, so the agent judges, not the harness. */
@@ -1120,6 +1125,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
   };
   const idle = options.idle;
   const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // Smallest context seen per session (the base idle compaction cannot shrink); in memory, so a restart re-learns it.
+  const sessionBase = new Map<string, number>();
   // Named SendUnavailable so a backend that sends its final text itself can tell "this run may not send" from a failed send.
   const unavailable = () => { throw Object.assign(new Error("not available during a forced handoff: call handoff only"), { name: "SendUnavailable" }); };
   const quiet = () => { throw Object.assign(new Error("not available during idle housekeeping (idle handoff or compaction): the user is not messaged; save to memory if needed, then call exit if the thread is over, else go on with the idle prompt"), { name: "SendUnavailable" }); };
@@ -1435,7 +1442,13 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       if (exit) { userTurns.delete(threadId); ctx.endThread(); }
       // Asleep with a large context: compact (or, when very large, hand off) once before the prompt cache expires. Idle work does not re-arm.
       else if (idle && !idleWake && handoff === undefined) {
-        const mode = idleModeFor(idle, run.usedTokens ?? 0);
+        const used = run.usedTokens ?? 0;
+        let base = 0;
+        if (run.sessionId !== undefined && used > 0) {
+          base = Math.min(sessionBase.get(run.sessionId) ?? used, used);
+          sessionBase.set(run.sessionId, base);
+        }
+        const mode = idleModeFor(idle, used, base);
         if (mode !== undefined) {
           const timer = setTimeout(() => { idleTimers.delete(threadId); idle.wake(threadId, mode); }, idle.afterMs);
           timer.unref();

@@ -4042,6 +4042,9 @@ try {
     const ihTranscript = new Transcript(join(ihDir, "transcripts"));
     const ihIdle: IdleCompaction = { afterMs: 30, minTokens: 30_000, handoffTokens: 100_000, wake: (threadId, mode) => { if (ihOrch.threads.has(threadId)) ihOrch.submit("IdleCompactor", { type: IDLE_EVENT, threadId, payload: { mode } }); } };
     assert.deepEqual([idleModeFor(ihIdle, 10_000), idleModeFor(ihIdle, 50_000), idleModeFor(ihIdle, 100_000)], [undefined, "compact", "handoff"]);
+    // Compaction only when the conversation grew past the session's fixed base by growTokens: a session near its base stays.
+    const grow = { minTokens: 60_000, growTokens: 30_000, handoffTokens: 100_000 };
+    assert.deepEqual([idleModeFor(grow, 70_000, 55_000), idleModeFor(grow, 90_000, 55_000), idleModeFor(grow, 120_000, 55_000)], [undefined, "compact", "handoff"]);
     // A pending self_deploy approval (an open request whose question is the deploy card) is named to the idle judge.
     const holdsLine = idleHoldsLine("t1", { list: () => [] }, { all: () => [{ id: "r1", threadId: "t1", kind: "decision", question: "rhobot self-deploy\n● abc 무엇", options: ["deploy", "discard"] }, { id: "r2", threadId: "t2", kind: "input", question: "다른 스레드" }] });
     assert.match(holdsLine, /1 self_deploy layer\(s\) waiting/);
