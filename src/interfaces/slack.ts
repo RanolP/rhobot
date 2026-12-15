@@ -223,6 +223,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
 
   /** DM messages still wearing the "seen" 👀, per channel: it comes off once the answer is written. */
   const seen = new Map<string, Set<string>>();
+  /** Per DM channel: the thread the owner last wrote in (an AI-app DM's Chat tab), where the answers go. */
+  const dmThread = new Map<string, string>();
   const iface: Interface = {
     name: SLACK,
     describe: "Slack: 사용자와의 DM(텔레그램·디스코드와 별개인 메인 대화)과, 채널에서 누군가 봇을 멘션한 질문(손님 스레드, 읽기만)",
@@ -245,7 +247,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       if (m === null) throw new Error(`slack: bad address ${String(ctx.address)}`);
       const guest = m[1] === "guest";
       const channel = m[2] as string;
-      const where = guest ? { channel, thread_ts: m[3] } : { channel };
+      const where = guest ? { channel, thread_ts: m[3] } : { channel, thread_ts: dmThread.get(channel) };
       const p = event.payload;
       if (event.type === "reaction") {
         const ts = isRecord(p) ? p["messageId"] : undefined;
@@ -371,6 +373,12 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     // Slack has no typing indicator for bots: an 👀 at once tells the owner the message landed while the answer is written.
     void call("reactions.add", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
     seen.set(channel, (seen.get(channel) ?? new Set()).add(ts));
+    // An AI-app DM (Agents & AI Apps on) holds the talk in a thread of its Chat tab: the answer goes there, or it lands in History.
+    if (typeof e["thread_ts"] === "string") {
+      if (dmThread.get(channel) !== e["thread_ts"]) options.log(`slack: DM talk moved to thread ${e["thread_ts"]}`);
+      dmThread.set(channel, e["thread_ts"]);
+    }
+    else dmThread.delete(channel);
     const lag = Date.now() - Number(ts) * 1000;
     if (lag > 3_000) options.log(`slack: DM arrived ${Math.round(lag / 1000)}s after it was sent`);
     if (asking !== undefined && text !== "" && Date.now() - asking.at < INPUT_TTL_MS) {
