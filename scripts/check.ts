@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { isChat, Orchestrator, quotaPool } from "../src/orchestrator/orchestrator.ts";
+import { isChat, ORCHESTRATOR, Orchestrator, quotaPool } from "../src/orchestrator/orchestrator.ts";
 import { ResourceBroker } from "../src/orchestrator/resources.ts";
 import type { Event } from "../src/orchestrator/event.ts";
 import { PluginDirectory } from "../src/plugins/loader.ts";
@@ -26,7 +26,7 @@ import { limitResumeAt, modelUnsupported, RESUME_LEAD, resumeChain } from "../sr
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
 import { continuationDelta, shrinkOld, trim as trimTranscript, type Message } from "../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
-import { cadence, occurrences, renderDeploy, renderLog, renderMonth, renderSchedules, renderWeek, scheduleHeadline, startPanel, threadForest } from "../src/panel/panel.ts";
+import { askedHere, cadence, occurrences, renderDeploy, renderLog, renderMonth, renderSchedules, renderWeek, scheduleHeadline, startPanel, threadForest } from "../src/panel/panel.ts";
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
 import { validateA2ui } from "../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../src/threads/message-lint.ts";
@@ -766,6 +766,34 @@ try {
   await convo.idle();
   assert.ok(!(`thread:${convId}` in (convRouter.requests.at(-1)?.criteria ?? {})), "a feed item must not be offered a user conversation");
   await convo.stop();
+  // Regression caught: on the web chat a mail thread's question showed only on its own thread page, which the user no longer
+  // opens; a chatless thread's message to the user's interface must also land in that interface's main conversation.
+  const dirAsk = join(tmp, "main-ask");
+  let askMain: string | undefined;
+  const asker = new Orchestrator({
+    router: new ScriptedRouter(() => "새 스레드"),
+    mainConversationOn: (iface) => (iface === "Console" ? askMain : undefined),
+    interfaces: () => [],
+    builtinInterfaces: [createConsole(() => {})],
+    threadHandler: { name: "threads", receive(event, ctx) { if (event.type === "mail.received") ctx.emit({ type: "message", threadId: event.threadId, target: { interface: ORCHESTRATOR }, payload: { text: "archive할까?" } }); } },
+    unspecifiedFile: join(dirAsk, "u.jsonl"),
+    dataDir: dirAsk,
+    log: (m) => logs.push(m),
+  });
+  asker.start();
+  asker.submit("Console", { type: "stdin", payload: "hello" });
+  await asker.idle();
+  askMain = asker.threads.list()[0]?.id;
+  assert.ok(askMain);
+  asker.submit("Mail", { type: "mail.received", payload: { id: "m1", subject: "s" } });
+  await asker.idle();
+  const mailThread = asker.threads.list().find((t) => t.id !== askMain)?.id;
+  assert.ok(mailThread);
+  const mirrored = asker.threadLog(askMain)?.log.find((e) => e.direction === "out" && (e.event.payload as { text?: unknown }).text === "archive할까?");
+  assert.ok(mirrored, "a chatless thread's question must show in the main conversation");
+  assert.equal(mirrored.event.threadId, mailThread);
+  assert.deepEqual([...askedHere(asker.threadLog(askMain)?.log ?? [], askMain)].sort(), [askMain, mailThread].sort());
+  await asker.stop();
   assert.equal(isChat({ type: "batch", payload: { events: [{ type: "discord.message" }] } }), true);
   assert.equal(isChat({ type: "batch", payload: { events: [{ type: "rss.item" }] } }), false);
 

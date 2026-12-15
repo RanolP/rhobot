@@ -603,6 +603,7 @@ const activate = async () => {
   const orchestrator = new Orchestrator({
     router,
     mainThreads,
+    mainConversationOn: (iface) => (iface === WEB_CHAT ? webMainThread() : undefined),
     agentRouter,
     limits: () => budget.snapshot(),
     resources,

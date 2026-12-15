@@ -100,6 +100,12 @@ export type OrchestratorOptions = {
    * notice cannot land in a turn that has no way to end other than speaking to the user.
    */
   mainThreads?: () => string[];
+  /**
+   * The main conversation on an interface whose screen is a thread's own log (the panel's web chat), where delivering a
+   * message to the interface alone shows it nowhere the user looks. A chatless thread's message sent there is also
+   * recorded in that conversation, so a question from a mail or feed thread reaches the user's main conversation.
+   */
+  mainConversationOn?: (iface: string) => string | undefined;
   /** Debounced read: a user message starting a turn waits this long (ms) for follow-ups, which join the same turn. 0 or absent: no wait. */
   chatSettleMs?: number;
   /** A thread turn that threw (its events are settled and not retried): the host may bring the work back later, e.g. after a usage limit resets. request: the turn's events as one line. A returned
@@ -219,12 +225,14 @@ export class Orchestrator {
   #idlers: (() => void)[] = [];
   #loop: Promise<void> | undefined;
   #mainThreads: () => string[];
+  #mainConversationOn: (iface: string) => string | undefined;
   /** The interface the user last spoke through; persisted so a restart keeps it. Undefined until the user first speaks. */
   #userInterface: string | undefined;
 
   constructor(options: OrchestratorOptions) {
     this.#chatSettleMs = options.chatSettleMs ?? 0;
     this.#mainThreads = options.mainThreads ?? (() => []);
+    this.#mainConversationOn = options.mainConversationOn ?? (() => undefined);
     this.#router = options.router;
     this.#agentRouter = options.agentRouter ?? options.router;
     this.#limits = options.limits;
@@ -896,6 +904,13 @@ export class Orchestrator {
       // the interface here: ~6s on the serial loop per send, and now and then it dropped what the worker meant to send.
       via = "rule";
       note = "user's last interface";
+      // Where the interface's screen is a thread log, the message must also land in the main conversation the user reads.
+      const main = this.#mainConversationOn(this.#userInterface);
+      if (main !== undefined && main !== event.threadId && this.threads.has(main)) {
+        this.threads.recordEvent(main, event.id, "out", this.#events.locate(event.id));
+        this.#transcribe(main, "out", event);
+        note = `${note}; shown in main conversation ${main}`;
+      }
     } else if (event.threadId !== undefined && event.source !== this.#threadHandler?.name && this.threads.has(event.threadId)) {
       // An external source (scheduler, an answered request) that names an open thread reaches it without asking the router.
       via = "threadId";

@@ -1111,7 +1111,17 @@ export function telegramHtml(escaped: string): string {
 }
 
 /** The message list of a chat page: what came in on the right, what the thread said on the left, each turn's tool calls as a small surface on the left under the event that started the turn. */
-export function renderLog(log: { direction: "in" | "out"; event: Event }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = []): string {
+/**
+ * The threads whose questions this conversation shows: its own, and those of other threads whose messages were also
+ * recorded here (a mail or feed thread speaking to the user in their main conversation), so the answer buttons sit there too.
+ */
+export function askedHere(log: readonly { direction: "in" | "out"; event: Event }[], self: string): Set<string> {
+  const ids = new Set([self]);
+  for (const { direction, event } of log) if (direction === "out" && event.threadId !== undefined) ids.add(event.threadId);
+  return ids;
+}
+
+export function renderLog(log: { direction: "in" | "out"; event: Event }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }): string {
   const surfaces = foldSurfaces(ui);
   const known = new Set(log.map(({ event }) => event.id));
   const after = (id: string) => surfaces.filter((s) => s.anchor === id).map((s) => surfaceHtml(s)).join("");
@@ -1154,7 +1164,10 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
       const hint = typeof t === "string" && t !== "" ? ` · <span class="hint">${esc(t)}</span>` : "";
       return `<details class="msg sys" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.source)}">${esc(event.type)}${hint} · ${time}</summary>${body}</details>${folded}${after(event.id)}`;
     }
-    return `<div class="msg ${side}${react === "" ? "" : " reacted"}">${body}<div class="meta" title="${full} · ${esc(event.type)}">${time}</div>${react}</div>${folded}${after(event.id)}`;
+    // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
+    const other = view !== undefined && direction === "out" && event.threadId !== undefined && event.threadId !== view.id && /^[A-Za-z0-9_-]+$/.test(event.threadId) ? event.threadId : undefined;
+    const from = other === undefined ? "" : `<a href="/threads/${other}">↳ ${esc(view?.title(other) ?? other)}</a> · `;
+    return `<div class="msg ${side}${react === "" ? "" : " reacted"}">${body}<div class="meta" title="${full} · ${esc(event.type)}">${from}${time}</div>${react}</div>${folded}${after(event.id)}`;
   });
   for (const surface of surfaces) if (surface.anchor === undefined || !known.has(surface.anchor)) items.push(surfaceHtml(surface));
   // A string is the thread's progress draft, shown where its message will land.
@@ -1429,7 +1442,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       calls = String(n);
     }
     const lastEvent = thread.log[thread.log.length - 1]?.event.id ?? "";
-    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui)).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId === id).map((r) => r.id), composerInfo(options.deps, thread)]);
+    const asked = askedHere(thread.log, id);
+    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui)).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => r.id), composerInfo(options.deps, thread)]);
   };
   // Polled JSON: an unchanged body answers 304 with no body, and the browser hands fetch its cached copy.
   const sendPolled = (req: IncomingMessage, res: ServerResponse, body: string) => {
@@ -1534,8 +1548,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         }
         if (!thread) return void send(res, 404, "text/plain", `no thread ${id}`);
         const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
-        const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui) + (thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off; pick another model below to continue it from a compacted handoff instead.</p>`);
-        return void sendPolled(req, res, JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId === id), composer: composerInfo(options.deps, thread) }));
+        const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t }) + (thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off; pick another model below to continue it from a compacted handoff instead.</p>`);
+        return void sendPolled(req, res, JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) }));
       }
       if (req.method === "GET" && url.pathname === "/api/composer") {
         return void sendPolled(req, res, JSON.stringify(composerInfo(options.deps)));
