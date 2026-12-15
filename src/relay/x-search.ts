@@ -17,7 +17,8 @@ import type { RelayReply } from "./client.ts";
 export const X_SEARCH_SECRETS = { url: "grok-routine-url", key: "grok-routine-key" } as const;
 
 const EXPIRES_MS = 5 * 60_000;
-const WAIT_MS = 120_000;
+// Wait as long as the request stays valid: a shorter wait drops answers that arrive between the two as "unknown request".
+const WAIT_MS = EXPIRES_MS;
 const MAX_PER_HOUR = 60;
 
 type Pending = { tokenHash: Buffer; at: number; resolve: (result: unknown) => void };
@@ -121,7 +122,7 @@ export class XSearch {
     const arrived = new Promise<unknown>((resolve) => this.#pending.set(id, { tokenHash: sha(token), at: now, resolve }));
     let response: Response;
     try {
-      response = await (this.#o.fetch ?? fetch)(url, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+      response = await (this.#o.fetch ?? fetch)(url, { method: "POST", headers: { authorization: `Bearer ${key}`, "x-automation-key": key, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
     } catch (error) {
       this.#pending.delete(id);
       throw new Error(`the Grok Bot webhook did not answer: ${error instanceof Error ? error.message : String(error)}`);
@@ -137,7 +138,7 @@ export class XSearch {
     const result = await Promise.race([arrived, timeout]);
     clearTimeout(timer);
     this.#pending.delete(id);
-    if (result === undefined) throw new Error(`Grok Bot did not answer within 2 minutes (check the routine's runs in the Grok Bot app${request.type !== "x_search" ? "; an older setup only knows x_search: call grokbot_setup and have the user paste the new prompt" : ""})`);
+    if (result === undefined) throw new Error(`Grok Bot did not answer within ${Math.round((this.#o.waitMs ?? WAIT_MS) / 60_000)} minutes (check the routine's runs in the Grok Bot app${request.type !== "x_search" ? "; an older setup only knows x_search: call grokbot_setup and have the user paste the new prompt" : ""})`);
     return result;
   }
 

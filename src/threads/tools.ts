@@ -325,7 +325,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
   const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
   return [
     ...coreTools(tools, deps.memory, threadId),
-    ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic) : []),
+    ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic, () => threadId !== undefined && deps.transcript?.incomingTypes !== undefined && [...deps.transcript.incomingTypes(threadId)].some((t) => USER_CONVERSATION_TYPES.has(t))) : []),
     ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root))] : []),
     ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs)] : []),
     ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
@@ -657,8 +657,11 @@ export const SHARED_PROMPT_WRITES: ReadonlySet<string> = new Set(["memory_block_
 
 /**
  * Skills are know-how rhobot improves by trying them, not rules the user signs off: with the rule critic in place a
- * skill write is reviewed by it alone, even in a thread that read third-party text. Blocks still ask the user.
+ * skill write in a conversation with the user is reviewed by it alone, even after reading third-party text. A thread no
+ * user ever spoke in (an event thread: rss, mail, github) has only the attacker's text and the critic, which lets an edit
+ * through after CRITIC_MAX_ROUNDS, so there a skill write asks the user like a block write. Blocks always ask.
  */
+const USER_CONVERSATION_TYPES: ReadonlySet<string> = new Set(["telegram.message", "webchat.message", "discord.message"]);
 const SKILL_WRITES: ReadonlySet<string> = new Set(["skill_write", "skill_patch"]);
 
 /**
@@ -667,9 +670,11 @@ const SKILL_WRITES: ReadonlySet<string> = new Set(["skill_write", "skill_patch"]
  * party's text could plant an instruction every later thread follows. Such a thread asks the user to approve that exact
  * write (ask; the approval binds to the arguments and runs once), or, with no way to ask, proposes instead (a note, an agenda item).
  */
-export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => string[], ask?: (question: string, options: string[]) => string, exempt: ReadonlySet<string> = new Set(), precheck?: (tool: string, args: Record<string, unknown>) => void): NeutralTool[] {
-  return tools.map((t) => (SHARED_PROMPT_WRITES.has(t.name) && !exempt.has(t.name) ? { ...t, description: `${t.description} intent: one line in the user's language saying the direction of the change (what rhobot will do differently), not the text; a thread that read third-party text asks the user to confirm that line, so it must read on its own to someone who has not seen this thread: no internal labels, ids or shorthand ("검증용", "그 세 줄"). Bad: "검증용". Good: "리뷰 체크리스트 문구에서 출처 이름을 빼고 일반 규칙으로 줄인다".`, shape: { ...t.shape, intent: z.string().optional() }, run: (raw: unknown) => {
+export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => string[], ask?: (question: string, options: string[]) => string, exempt: ReadonlySet<string> | (() => ReadonlySet<string>) = new Set(), precheck?: (tool: string, args: Record<string, unknown>) => void): NeutralTool[] {
+  const exemptNow = typeof exempt === "function" ? exempt : () => exempt;
+  return tools.map((t) => (SHARED_PROMPT_WRITES.has(t.name) ? { ...t, description: `${t.description} intent: one line in the user's language saying the direction of the change (what rhobot will do differently), not the text; a thread that read third-party text asks the user to confirm that line, so it must read on its own to someone who has not seen this thread: no internal labels, ids or shorthand ("검증용", "그 세 줄"). Bad: "검증용". Good: "리뷰 체크리스트 문구에서 출처 이름을 빼고 일반 규칙으로 줄인다".`, shape: { ...t.shape, intent: z.string().optional() }, run: (raw: unknown) => {
     const { intent, ...args } = (raw ?? {}) as Record<string, unknown>;
+    if (exemptNow().has(t.name)) return t.run(args);
     const seen = tainted();
     if (seen.length === 0) return t.run(args);
     const key = SharedWriteApprovals.key(t.name, args);
@@ -758,7 +763,7 @@ function memoryRepoTool(repos: MemoryRepos): NeutralTool {
   );
 }
 
-function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string, critic?: RuleCritic): NeutralTool[] {
+function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string, critic?: RuleCritic, conversation: () => boolean = () => false): NeutralTool[] {
   const thread = threadId === undefined ? {} : { threadId };
   const guarded = guardSharedPromptWrites([
     def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept.", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, basis, source, body }) => {
@@ -776,7 +781,7 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
     def("correction_log", "Record a correction the user made to how rhobot works (tone, length, format, asking instead of doing, a wrong habit), in the turn it happens, next to the block edit. kind: a short stable lowercase-with-dashes name reused for the same kind (check correction_stats first, e.g. message-tone); what: what the user corrected (quote briefly); rule: the general rule it implies; evidence: the eventId or messageId. Returns the kind's history, escalate and advice: escalate true (seen twice without a structural fix, or back after one) means fix it structurally now (config prompt, skill or code, then self_deploy and correction_resolve).", { kind: STR, what: STR, rule: STR, evidence: STR.optional() }, ({ kind, what, rule, evidence }) => memory.correctionLog({ kind, what, rule, ...(evidence === undefined ? {} : { evidence }), ...thread })),
     def("correction_resolve", "Mark a correction kind as structurally fixed: ref is the deploy sha, skill name or config path of the fix. A correction of the same kind after this counts as the fix not holding. note: what this fix changed and, when it replaces a fix that did not hold, why that one missed; the next attempt starts from it.", { kind: STR, ref: STR, note: STR.optional() }, ({ kind, ref, note }) => memory.correctionResolve(kind, ref, note)),
     def("correction_stats", "The correction ledger per kind, most open first: corrections, fixes, openSinceFix, recurredAfterFix, the last fix and the latest rules. Read it before correction_log to reuse a kind, and in dreaming / self-review to find corrections still waiting for a structural fix.", {}, () => JSON.stringify(memory.correctionStats(), null, 1)),
-  ], tainted, ask, critic === undefined ? new Set() : SKILL_WRITES, (tool, args) => {
+  ], tainted, ask, () => (critic !== undefined && conversation() ? SKILL_WRITES : new Set()), (tool, args) => {
     const s = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : "");
     if (tool === "memory_block_append") memory.blockCheck(() => memory.blockAppend(s("label"), s("content")));
     else if (tool === "memory_block_replace") memory.blockCheck(() => memory.blockReplace(s("label"), s("old_content"), s("new_content")));

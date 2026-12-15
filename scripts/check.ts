@@ -3643,6 +3643,14 @@ try {
     assert.throws(() => block!.run({}), /skill_patch refused: this thread read third-party text \(github\.notification, rss\.item\)/);
     assert.equal(note!.run({}), "ran");
     assert.equal(guardSharedPromptWrites([probe("memory_block_append")], () => [])[0]!.run({}), "ran");
+    // Skill writes skip the user only while the thread is a conversation; an event thread that read third-party text asks.
+    {
+      let conversation = false;
+      const [skill] = guardSharedPromptWrites([probe("skill_patch")], () => tainted, undefined, () => (conversation ? new Set(["skill_patch"]) : new Set()));
+      assert.throws(() => skill!.run({}), /skill_patch refused/);
+      conversation = true;
+      assert.equal(skill!.run({}), "ran");
+    }
     // With a way to ask, a tainted thread's write asks the user once and runs only the exact approved arguments, once.
     {
       const asked: string[] = [];
@@ -5104,6 +5112,13 @@ try {
     const before = asked;
     for (const name of ["fastmail__search_email", "fastmail__archive_email", "drive__read_file_content"]) assert.equal(await hubIntentRefusal(counting("injected"), "g", name, {}), undefined, name);
     assert.equal(asked, before, "non-destructive hub tools never reach the guard");
+    // Regression caught: a classifier outage let mail deletes through, and overwrites, RSVPs (mail to the organizer) and a move to Trash skipped the guard.
+    assert.match((await hubIntentRefusal(guardWith(new Error("down")), "g", "fastmail__delete_email", { id: "m1" })) ?? "", /could not judge/);
+    for (const name of ["drive__update_file", "drive__upload_file_revision", "fastmail__rsvp_event"]) assert.match((await hubIntentRefusal(counting("injected"), "g", name, {})) ?? "", /intent guard/, name);
+    assert.match((await hubIntentRefusal(counting("injected"), "g", "fastmail__update_email", { ids: ["m1"], mailbox: "Trash" })) ?? "", /intent guard/);
+    const beforeUpdate = asked;
+    assert.equal(await hubIntentRefusal(counting("injected"), "g", "fastmail__update_email", { ids: ["m1"], keywords: { $seen: true } }), undefined);
+    assert.equal(asked, beforeUpdate, "a plain mail update never reaches the guard");
   }
 
   // w6. Regression caught: the user's frequency dial does not move the daily cap, is lost on restart, or accepts a bad level.
