@@ -72,6 +72,17 @@ export function appTokenMismatch(botApp: string | undefined, socketApp: string |
   return botApp === socketApp ? undefined : `app token is for app ${socketApp} but the bot token is app ${botApp}: no events will arrive; store the app-level token of ${botApp}`;
 }
 
+/** Every bot scope the features use, so a restart names what is missing at once instead of one failure at a time. */
+export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history"] as const;
+/** The lounge also joins its channel. */
+export const SLACK_LOUNGE_SCOPES = ["channels:join", "channels:read"] as const;
+
+/** The scopes a token lacks, given its x-oauth-scopes header (comma-separated). */
+export function missingScopes(header: string, lounge: boolean): string[] {
+  const have = new Set(header.split(",").map((s) => s.trim()).filter(Boolean));
+  return [...SLACK_SCOPES, ...(lounge ? SLACK_LOUNGE_SCOPES : [])].filter((s) => !have.has(s));
+}
+
 /** Slack's text as the agent reads it: the bot's own mention gone, entities decoded, <url|text> as text (url). */
 export function slackToPlain(text: string, botId: string | undefined): string {
   return (botId === undefined ? text : text.replaceAll(`<@${botId}>`, ""))
@@ -454,6 +465,12 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       botId = typeof auth["user_id"] === "string" ? auth["user_id"] : undefined;
       options.log(`slack: bot ${String(auth["user"])} in ${String(auth["team"])}${options.ownerId === undefined ? "; slack-owner-id not set, so DMs are refused" : ""}`);
       botAppId = typeof auth["bot_id"] === "string" ? await appOfBot(auth["bot_id"]) : undefined;
+      // The token's granted scopes ride on every response's x-oauth-scopes header: logged with what is missing, all at once.
+      await fetch(`${API}/auth.test`, { method: "POST", headers: { Authorization: `Bearer ${options.botToken}` } }).then((res) => {
+        const header = res.headers.get("x-oauth-scopes") ?? "";
+        const missing = missingScopes(header, lounge.size > 0);
+        options.log(`slack: token scopes ${header || "(none reported)"}${missing.length > 0 ? `; missing ${missing.join(",")}` : "; nothing missing"}`);
+      }, () => {});
       // Joining a public channel needs channels:join; hearing its messages needs channels:history and the message.channels event.
       for (const channel of lounge) {
         await call("conversations.join", { channel }).then(() => options.log(`slack: lounge ${channel} joined`), (e: unknown) => options.log(`slack: lounge ${channel} join failed: ${e instanceof Error ? e.message : String(e)}`));

@@ -5110,7 +5110,11 @@ try {
 
     // Slack: a guest answer cannot ping a channel, Telegram HTML becomes mrkdwn, and the bot's own mention leaves the question.
     {
-      const { htmlToSlack, slackToPlain, slackRule, slackButtons, slackDecision, loungeDue, seoulClock, LOUNGE_COOLDOWN_MS, loungeNewsMinute } = await import("../src/interfaces/slack.ts");
+      const { htmlToSlack, slackToPlain, slackRule, slackButtons, slackDecision, loungeDue, seoulClock, LOUNGE_COOLDOWN_MS, loungeNewsMinute, missingScopes } = await import("../src/interfaces/slack.ts");
+      // A restart names every missing scope at once: the token seen on the day the lounge could not join lacked these two.
+      const seenScopes = "app_mentions:read,chat:write,im:write,reactions:write,im:history,im:read,channels:history,groups:history,users:read";
+      assert.deepEqual(missingScopes(seenScopes, true), ["channels:join", "channels:read"]);
+      assert.deepEqual(missingScopes(seenScopes, false), []);
       // The day's news minute falls inside the working hours, whatever the draw.
       assert.equal(loungeNewsMinute(0), 600);
       assert.ok(loungeNewsMinute(0.999999) < 18 * 60);
