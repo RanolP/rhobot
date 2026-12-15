@@ -159,11 +159,23 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     return name;
   };
 
+  /** DM messages still wearing the "seen" 👀, per channel: it comes off once the answer is written. */
+  const seen = new Map<string, Set<string>>();
   const iface: Interface = {
     name: SLACK,
     describe: "Slack: 사용자와의 DM(텔레그램·디스코드와 별개인 메인 대화)과, 채널에서 누군가 봇을 멘션한 질문(손님 스레드, 읽기만)",
     addressOf(event) {
       return isRecord(event.payload) ? addressOf(event.payload) : undefined;
+    },
+    // The thread stops composing when its answer went out or its turn ended: the 👀 that stood for "working on it" comes off.
+    composing(state, address) {
+      if (state !== "stop" || typeof address !== "string") return;
+      const m = /^dm:([^:]+)$/.exec(address);
+      const channel = m?.[1];
+      const pending = channel === undefined ? undefined : seen.get(channel);
+      if (channel === undefined || pending === undefined) return;
+      seen.delete(channel);
+      for (const ts of pending) void call("reactions.remove", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
     },
     async deliver(event, ctx) {
       const address = typeof ctx.address === "string" ? ctx.address : undefined;
@@ -239,6 +251,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     }
     // Slack has no typing indicator for bots: an 👀 at once tells the owner the message landed while the answer is written.
     void call("reactions.add", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
+    seen.set(channel, (seen.get(channel) ?? new Set()).add(ts));
     const lag = Date.now() - Number(ts) * 1000;
     if (lag > 3_000) options.log(`slack: DM arrived ${Math.round(lag / 1000)}s after it was sent`);
     if (asking !== undefined && text !== "" && Date.now() - asking.at < INPUT_TTL_MS) {
