@@ -75,7 +75,8 @@ export async function screenshot(region?: { x: number; y: number; width: number;
     const args = ["-x", "-m", "-t", "png"];
     if (region) args.push("-R", [region.x, region.y, region.width, region.height].map((v, i) => num(v, ["x", "y", "width", "height"][i]!)).join(","));
     try {
-      await run("screencapture", [...args, png]);
+      // Absolute path: /usr/sbin is not on rhobot's PATH under launchd.
+      await run("/usr/sbin/screencapture", [...args, png]);
     } catch (e) {
       throw new Error(`${(e as Error).message}. If this is a permission error, the user must allow Screen Recording for the app that runs rhobot: System Settings > Privacy & Security > Screen Recording (x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture).`);
     }
