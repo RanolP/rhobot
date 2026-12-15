@@ -54,7 +54,8 @@ export type CodeTask = {
   /** review: its last report, for a verify of it. */
   report?: string;
 };
-type ShipInput = { id: string; title: string; body: string; draft: boolean };
+/** sha: the commit the user was asked about; only that commit is pushed (absent on ships staged before it was recorded). */
+type ShipInput = { id: string; title: string; body: string; draft: boolean; sha?: string };
 export const CODE_SHIPPED_EVENT = "code.shipped";
 export type CodeShipped = { id: string; repo: string; branch: string; ok: boolean; url?: string; error?: string };
 /** The ship question's options; the first approves. */
@@ -303,8 +304,9 @@ export class CodeTasks {
     if ((await this.#git(["status", "--porcelain"], task.dir)) !== "") throw new Error(`${task.id} has uncommitted changes; code_send it to commit them first`);
     const count = await this.#git(["rev-list", "--count", `origin/${task.base}..HEAD`], task.dir);
     if (count === "0") throw new Error(`${task.id} has no commits over origin/${task.base}`);
+    const sha = await this.#git(["rev-parse", "HEAD"], task.dir);
     const requestId = ask(`PR 올릴까?${input.draft ? " (draft)" : ""}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}\n(push 권한이 없는 레포면 네 계정에 fork를 만들어 거기서 올려)`);
-    this.#ships()[requestId] = input;
+    this.#ships()[requestId] = { ...input, sha };
     this.#saveShips();
     return { requestId };
   }
@@ -326,11 +328,15 @@ export class CodeTasks {
     return task.threadId;
   }
 
-  async #ship(task: CodeTask, input: { title: string; body: string; draft: boolean }): Promise<string> {
+  async #ship(task: CodeTask, input: ShipInput): Promise<string> {
+    // The approval covers the commits the question counted: a commit added after it (a code_send) needs a new question.
+    const head0 = await this.#git(["rev-parse", "HEAD"], task.dir);
+    if (input.sha !== undefined && head0 !== input.sha) throw new Error(`${task.id} has new commits since the ship question (approved ${input.sha.slice(0, 8)}, now ${head0.slice(0, 8)}); nothing was pushed, code_ship again`);
+    const ref = `${input.sha ?? head0}:refs/heads/${task.branch}`;
     // A repo the user cannot push to (an outside project) goes through their fork: the PR then comes from <login>:<branch>.
     let head = task.branch;
     try {
-      await this.#git(["push", "-u", "origin", `HEAD:refs/heads/${task.branch}`], task.dir);
+      await this.#git(["push", "-u", "origin", ref], task.dir);
     } catch (pushError) {
       // Only a refused push means "not yours"; a network or other failure surfaces as it was.
       if (!(pushError instanceof Error) || !/permission|denied|403|not allowed/i.test(pushError.message)) throw pushError;
@@ -340,7 +346,7 @@ export class CodeTasks {
       const fork = await this.#o.run("gh", ["repo", "fork", task.repo, "--clone=false"], task.dir);
       if (fork.code !== 0) throw new Error(`push to origin failed and gh repo fork failed: ${fork.output.slice(-1000)}`);
       const name = task.repo.split("/")[1] ?? "";
-      await this.#git(["push", `https://github.com/${user}/${name}.git`, `HEAD:refs/heads/${task.branch}`], task.dir);
+      await this.#git(["push", `https://github.com/${user}/${name}.git`, ref], task.dir);
       head = `${user}:${task.branch}`;
     }
     const body = `${input.body.trim()}\n\n---\n_rhobot code task ${task.id}_`;
