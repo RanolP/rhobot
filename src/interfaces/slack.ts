@@ -83,7 +83,13 @@ export function appTokenMismatch(botApp: string | undefined, socketApp: string |
 }
 
 /** Every bot scope the features use, so a restart names what is missing at once instead of one failure at a time. */
-export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history"] as const;
+export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "chat:write.customize", "im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history"] as const;
+/**
+ * The name the bot's messages show. Slack fixes the bot user's display name at install and its manifest refuses non-ASCII
+ * there, so a Korean name goes on each message instead (chat.postMessage username, needs chat:write.customize; without
+ * that scope Slack ignores it and the bot user's own name shows).
+ */
+export const SLACK_BOT_NAME = "이오치 마리";
 /** The lounge also joins its channel. */
 export const SLACK_LOUNGE_SCOPES = ["channels:join", "channels:read"] as const;
 
@@ -307,10 +313,10 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       const last = parts.at(-1) ?? "";
       // The buttons ride on the last part, its text in a section block (max 3000); a longer last part gets a buttons-only message after it.
       const withBlocks = buttons !== undefined && last.length <= SECTION_MAX;
-      for (const part of withBlocks ? parts.slice(0, -1) : parts) await call("chat.postMessage", { ...where, text: part, unfurl_links: false, unfurl_media: false });
+      for (const part of withBlocks ? parts.slice(0, -1) : parts) await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: part, unfurl_links: false, unfurl_media: false });
       if (buttons !== undefined) {
         const shown = withBlocks ? last : "⬇️";
-        await call("chat.postMessage", { ...where, text: shown, blocks: [...(shown.trim() === "" ? [] : [{ type: "section", text: { type: "mrkdwn", text: shown } }]), buttons], unfurl_links: false, unfurl_media: false });
+        await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: shown, blocks: [...(shown.trim() === "" ? [] : [{ type: "section", text: { type: "mrkdwn", text: shown } }]), buttons], unfurl_links: false, unfurl_media: false });
       }
       if (request !== undefined && opts.length === 0 && !guest) asking = { id: request["id"] as string, at: Date.now() };
       return { where: guest ? `slack thread ${channel} ${m[3]}` : `slack DM ${channel}` };
