@@ -69,13 +69,13 @@ export class XSearch {
    * The user's own bookmarks (the Bot's logged-in user-X connector): all of them, or one folder's.
    * folders: true lists the bookmark folders instead ({folders: [{id, name}]}).
    */
-  async bookmarks(options: { folderId?: string; next?: string; max?: number; folders?: boolean } = {}): Promise<{ posts: XPost[]; next?: string } | { folders: { id?: string; name?: string }[]; next?: string }> {
+  async bookmarks(options: { folderId?: string; next?: string; max?: number; folders?: boolean; waitMs?: number } = {}): Promise<{ posts: XPost[]; next?: string } | { folders: { id?: string; name?: string }[]; next?: string }> {
     // Above 50, X's bookmarks endpoint drops next_token, so a page that looks complete silently ends the walk.
     const body: Record<string, unknown> = { type: "x_bookmarks", max_results: Math.max(1, Math.min(50, options.max ?? 50)) };
     if (options.folders) body.list_folders = true;
     else if (options.folderId) body.folder_id = options.folderId;
     if (options.next) body.pagination_token = options.next;
-    const result = await this.#call(body);
+    const result = await this.#call(body, options.waitMs);
     if (options.folders) {
       const r = (result ?? {}) as { ok?: boolean; error?: string; detail?: string; results?: { ok?: boolean; error?: string; detail?: string; data?: { id?: string; name?: string }[]; meta?: { next_token?: string } }[] };
       const first = r.results?.[0];
@@ -108,7 +108,9 @@ export class XSearch {
     return result;
   }
 
-  async #call(request: Record<string, unknown>): Promise<unknown> {
+  /** waitMs: a caller with its own deadline (a tool call inside the 5-minute MCP timeout) waits less than the request lives. */
+  async #call(request: Record<string, unknown>, waitMs?: number): Promise<unknown> {
+    const wait = Math.min(waitMs ?? this.#o.waitMs ?? WAIT_MS, this.#o.waitMs ?? WAIT_MS);
     const base = this.#o.relayUrl();
     if (base === undefined) throw new Error("the relay is not set up: the user runs node scripts/relay-deploy.ts on the host");
     const [url, key] = await Promise.all([this.#o.store.get(X_SEARCH_SECRETS.url), this.#o.store.get(X_SEARCH_SECRETS.key)]);
@@ -134,11 +136,11 @@ export class XSearch {
     }
     this.#sent.push(now);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), this.#o.waitMs ?? WAIT_MS)));
+    const timeout = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), wait)));
     const result = await Promise.race([arrived, timeout]);
     clearTimeout(timer);
     this.#pending.delete(id);
-    if (result === undefined) throw new Error(`Grok Bot did not answer within ${Math.round((this.#o.waitMs ?? WAIT_MS) / 60_000)} minutes (check the routine's runs in the Grok Bot app${request.type !== "x_search" ? "; an older setup only knows x_search: call grokbot_setup and have the user paste the new prompt" : ""})`);
+    if (result === undefined) throw new Error(`Grok Bot did not answer within ${Math.round(wait / 1000)} seconds (check the routine's runs in the Grok Bot app${request.type !== "x_search" ? "; an older setup only knows x_search: call grokbot_setup and have the user paste the new prompt" : ""})`);
     return result;
   }
 
