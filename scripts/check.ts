@@ -1706,6 +1706,16 @@ try {
     binding.release();
     assert.equal((await fetch(hubServer.config.url, { method: "POST", headers: { Authorization: binding.authorization } })).status, 401); // released, no access
   }
+  // Regression caught: a work-only chat (company Slack) saw the personal servers' tool names in its list, refused only at call time.
+  {
+    const scoped = hubServer.scoped((name) => name === "fx__pid");
+    const work = new Client({ name: "work", version: "1" });
+    await work.connect(new StreamableHTTPClientTransport(new URL(scoped.url), { requestInit: { headers: scoped.headers } }));
+    assert.deepEqual((await work.listTools()).tools.map((t) => t.name), ["fx__pid"]);
+    assert.equal(((await work.callTool({ name: "fx__echo", arguments: { text: "x" } })) as { isError?: boolean }).isError, true);
+    assert.ok(Number.isFinite(await pidOf(work)));
+    await work.close();
+  }
   hubNow += IDLE_MS - 1;
   await hub.sweep();
   assert.deepEqual(hub.running(), ["fx"]);

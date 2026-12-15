@@ -20,17 +20,22 @@ export type HubCheck = (name: string, args: unknown) => Promise<string | undefin
 /** A credential bound to one run: its calls pass check first. release() revokes it. */
 export type HubBinding = { authorization: string; release(): void };
 
-export async function serveHub(hub: McpHub): Promise<{ config: { type: "http"; url: string; headers: Record<string, string> }; bind(check: HubCheck): HubBinding; close(): Promise<void> }> {
+/** Which hub tools a credential may see and call (by hub tool name, <server>__<tool>); absent means all. */
+export type HubVisible = (name: string) => boolean;
+type HubConfig = { type: "http"; url: string; headers: Record<string, string> };
+
+export async function serveHub(hub: McpHub): Promise<{ config: HubConfig; bind(check: HubCheck, visible?: HubVisible): HubBinding; scoped(visible: HubVisible): HubConfig; close(): Promise<void> }> {
   const token = randomBytes(24).toString("hex");
   const expected = Buffer.from(`Bearer ${token}`);
   // Sessions without a hook of their own (Codex) get a per-run credential, so the server runs that run's guard itself.
-  const bound = new Map<string, HubCheck>();
-  const access = (req: IncomingMessage): { check?: HubCheck } | undefined => {
+  // A scoped credential (a work-only chat) lists only the tools it may use, so the others' names never reach the session.
+  type Grant = { check?: HubCheck; visible?: HubVisible };
+  const bound = new Map<string, Grant>();
+  const access = (req: IncomingMessage): Grant | undefined => {
     const header = req.headers.authorization ?? "";
     const got = Buffer.from(header);
     if (got.length === expected.length && timingSafeEqual(got, expected)) return {};
-    const check = bound.get(header);
-    return check === undefined ? undefined : { check };
+    return bound.get(header);
   };
   const http = createServer(async (req, res) => {
     const granted = access(req);
@@ -39,9 +44,14 @@ export async function serveHub(hub: McpHub): Promise<{ config: { type: "http"; u
       return;
     }
     const server = new Server({ name: HUB_SERVER, version: "1.0.0" }, { capabilities: { tools: {} } });
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await hub.listTools() }));
+    const visible = granted.visible;
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      const tools = await hub.listTools();
+      return { tools: visible === undefined ? tools : tools.filter((t) => visible(t.name)) };
+    });
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       try {
+        if (visible !== undefined && !visible(request.params.name)) return { isError: true, content: [{ type: "text", text: `unknown tool: ${request.params.name}` }] };
         const refusal = await granted.check?.(request.params.name, request.params.arguments);
         if (refusal !== undefined) return { isError: true, content: [{ type: "text", text: refusal }] };
         return (await hub.callTool(request.params.name, request.params.arguments)) as { content: [] };
@@ -58,10 +68,15 @@ export async function serveHub(hub: McpHub): Promise<{ config: { type: "http"; u
   const { port } = http.address() as AddressInfo;
   return {
     config: { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${token}` } },
-    bind(check) {
+    bind(check, visible) {
       const authorization = `Bearer ${randomBytes(24).toString("hex")}`;
-      bound.set(authorization, check);
+      bound.set(authorization, { check, ...(visible === undefined ? {} : { visible }) });
       return { authorization, release: () => void bound.delete(authorization) };
+    },
+    scoped(visible) {
+      const authorization = `Bearer ${randomBytes(24).toString("hex")}`;
+      bound.set(authorization, { visible });
+      return { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: authorization } };
     },
     close: () => new Promise<void>((resolve) => { http.close(() => resolve()); http.closeAllConnections(); }),
   };

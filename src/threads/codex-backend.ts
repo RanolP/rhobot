@@ -30,7 +30,7 @@ export type CodexBackendOptions = {
   /** The host's MCP hub (serveHub().config), attached to every Codex thread as "rhobot-hub". */
   hub?: { type: "http"; url: string; headers: Record<string, string> };
   /** Mints a run-bound hub credential whose destructive calls pass the intent guard (serveHub().bind). Codex has no hook to guard them, so without it the hub is not attached. */
-  hubBind?: (check: HubCheck) => HubBinding;
+  hubBind?: (check: HubCheck, visible?: (name: string) => boolean) => HubBinding;
   /** The Jira and GitHub backends the shared tools (tools.ts) reach, the same ones the Claude backend gets. */
   deps?: ToolDeps;
 };
@@ -90,7 +90,7 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
       const intent = options.deps?.intent;
       const binding = options.hub && options.hubBind && intent ? options.hubBind(async (name, args) =>
         // A work-only chat reaches the executor server only; a guest none of the hub.
-        tools.guest === true || (tools.work === true && !workHubTool(name)) ? "업무 채팅에선 개인 메일·드라이브·캘린더를 쓰지 않는다. executor 도구만 된다." : hubIntentRefusal(intent, threadId, name, args)) : undefined;
+        tools.guest === true || (tools.work === true && !workHubTool(name)) ? "업무 채팅에선 개인 메일·드라이브·캘린더를 쓰지 않는다. executor 도구만 된다." : hubIntentRefusal(intent, threadId, name, args), tools.work === true ? workHubTool : undefined) : undefined;
       try {
         mkdirSync(options.cwd, { recursive: true });
         const codex = new Codex({ configOverrides: overridesFor(localUrl(token), binding !== undefined), env: codexEnv(binding?.authorization) } as ConstructorParameters<typeof Codex>[0]);
