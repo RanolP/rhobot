@@ -248,7 +248,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
 
   /** DM messages still wearing the "seen" 👀, per channel: it comes off once the answer is written. */
   const seen = new Map<string, Set<string>>();
-  /** Per DM channel: the thread the owner last wrote in (an AI-app DM's Chat tab), where the answers go. */
+  /** Per DM channel: the thread the owner's last message is in (or starts, when it was top-level), where the answers go. */
   const dmThread = new Map<string, string>();
   const iface: Interface = {
     name: SLACK,
@@ -421,7 +421,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       if (dmThread.get(channel) !== e["thread_ts"]) options.log(`slack: DM talk moved to thread ${e["thread_ts"]}`);
       dmThread.set(channel, e["thread_ts"]);
     }
-    else dmThread.delete(channel);
+    // The owner wants talk in threads: a top-level DM opens a thread under itself, and the answer goes there.
+    else dmThread.set(channel, ts);
     const lag = Date.now() - Number(ts) * 1000;
     if (lag > 3_000) options.log(`slack: DM arrived ${Math.round(lag / 1000)}s after it was sent`);
     if (asking !== undefined && text !== "" && Date.now() - asking.at < INPUT_TTL_MS) {
