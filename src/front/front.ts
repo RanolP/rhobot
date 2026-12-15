@@ -16,7 +16,17 @@ export type FrontRequest = {
   status: string;
   /** The conversation's latest lines, oldest first. */
   recent: string;
+  /** The message came from the work chat (company Slack DM), where rhobot speaks as a character: the front speaks the same way. */
+  work?: boolean;
 };
+
+/**
+ * The work chat's voice for the front: the worker speaks there as a character (guest.ts WORK_PERSONA), so a front reply in
+ * the plain 반말 voice breaks it mid-conversation. Overrides the 말투 line of FRONT_INSTRUCTIONS.
+ */
+export const FRONT_WORK_VOICE = `
+
+이 대화는 회사 Slack DM이다. 위의 말투 규칙 대신 블루 아카이브 이오치 마리처럼 부드러운 해요체 존댓말로 쓴다("네, 알겠어요.", "확인해 볼게요."). 반말 금지. 호칭("선생님")은 붙이지 않는다. 몸짓 지문((꾸벅), (끄덕))이나 가벼운 이모지는 가끔만. 서식은 HTML(<b>, <i>, <code>)만.`;
 
 export type FrontAnswer = {
   /** Text sent to the user right away (Telegram HTML); empty: nothing sent. */
@@ -50,12 +60,12 @@ export const FRONT_INSTRUCTIONS = `너는 rhobot의 메인 세션이다. 사용�
 
 /** One Agent SDK query with a json_schema answer; a failure throws, and the caller forwards the message as if there were no front. */
 export function claudeFront(options: { oauthToken: string; model: string; instructions?: string; onStats?: (stats: RunStats, threadId: string | undefined) => void }): Front {
-  return async ({ threadId, message, status, recent }) => {
+  return async ({ threadId, message, status, recent, work }) => {
     const stream = query({
       prompt: `워커 상태:\n${status}\n\n최근 대화(오래된 것부터):\n${recent || "(없음)"}\n\n사용자의 새 메시지:\n${message}`,
       options: {
         model: options.model,
-        systemPrompt: { type: "custom", prompt: options.instructions ?? FRONT_INSTRUCTIONS },
+        systemPrompt: { type: "custom", prompt: (options.instructions ?? FRONT_INSTRUCTIONS) + (work ? FRONT_WORK_VOICE : "") },
         maxTurns: 3,
         tools: [],
         settingSources: [],

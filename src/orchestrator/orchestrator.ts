@@ -5,6 +5,7 @@ import type { DeliveryReceipt, Interface } from "../interfaces/interface.ts";
 import type { Router } from "../router/router.ts";
 import { isFrontierModel } from "../agents/agents.ts";
 import type { Front, FrontAnswer } from "../front/front.ts";
+import { isWorkOrigin } from "../threads/guest.ts";
 import type { DispatchVia } from "../router/recording.ts";
 import type { ThreadContext, ThreadHandle, ThreadHandler } from "../threads/thread-handler.ts";
 import { DeliveryJournals, EventJournal, JsonlFile, type EventLocator, type EventRecord } from "../durable/journal.ts";
@@ -1094,7 +1095,7 @@ export class Orchestrator {
       const front = this.#front;
       if (front) {
         answer = await Promise.race([
-          front({ threadId, message: withReplyContext(event, text), status: this.#statusLine(threadId), recent: this.#recentLines(threadId, 10) }),
+          front({ threadId, message: withReplyContext(event, text), status: this.#statusLine(threadId), recent: this.#recentLines(threadId, 10), ...(isWorkOrigin(this.threads.origin(threadId)) ? { work: true } : {}) }),
           new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), FRONT_TIMEOUT_MS); }),
         ]);
         if (answer === undefined) this.#log(`front for ${event.id} timed out; forwarded`);
