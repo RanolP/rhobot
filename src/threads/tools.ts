@@ -371,6 +371,10 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
       if (ids.length !== 1) throw new Error("confirm unsubscribes one email at a time: pass the one id the user picked");
       return m.unsubscribeOneClick(ids[0]!, deps);
     }),
+    def("tinker_chat", "Sample from Thinking Machines' Inkling 2 Mini on Tinker, always the free tier (64K context, rate-limited; costs nothing, needs only a positive Tinker balance), through its OpenAI-compatible chat endpoint with the stored key (secret tinker-api-key). messages: OpenAI-style [{role, content}]; checkpoint: a tinker:// sampler path of a LoRA trained on the free model, to sample that instead. Returns {model, content, finish_reason, usage, ms}. For experiments such as judging feed items; a 401/402 error means the key or the balance.", { messages: z.array(z.object({ role: z.enum(["system", "user", "assistant"]), content: STR })).min(1), max_tokens: z.number().int().positive().max(8192).optional(), temperature: z.number().min(0).max(2).optional(), checkpoint: STR.optional() }, async (a) => {
+      const t = await import("../research/tinker.ts");
+      return t.tinkerChat({ key: async () => (await import("../config/secrets.ts")).keyringStore().get(t.TINKER_KEY_SECRET) }, { messages: a.messages, ...(a.max_tokens === undefined ? {} : { max_tokens: a.max_tokens }), ...(a.temperature === undefined ? {} : { temperature: a.temperature }), ...(a.checkpoint === undefined ? {} : { checkpoint: a.checkpoint }) });
+    }),
     ...(deps.hub ? [driveUnzipTool(deps.hub)] : []),
     def("paper_figure","Look at a figure of an arXiv paper as an image. Without figure: lists the figures {index, caption} from the arXiv HTML version. With figure (index from the list): returns that figure's image. With page (and no figure): renders that PDF page as an image (needs poppler), for papers without HTML or for figures embedded in PDF pages.", { id_or_url: STR, figure: z.number().int().optional(), page: z.number().int().optional() }, async ({ id_or_url, figure, page }) => {
       if (figure === undefined && page !== undefined) {
