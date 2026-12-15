@@ -2235,6 +2235,11 @@ try {
     assert.match(await reads.read("o/r", "docs", "dev"), /directory, 2 entries\)\nfrev.md {2}\(5 B\)\nimg\//);
     assert.match(await reads.read("o/r", "bin"), /binary/);
     assert.match(await reads.search("frev", "o/r"), /1 result\(s\) for frev repo:o\/r\no\/r {2}docs\/frev.md/);
+    assert.ok(!(await reads.search("frev", "o/r")).includes("incomplete"));
+    // A search GitHub cut short (incomplete_results) must not read as the whole answer: "not found" there is not "absent".
+    answers["search/code"] = { total_count: 1, incomplete_results: true, items: [{ path: "docs/frev.md", repository: { full_name: "o/r" } }] };
+    assert.match(await reads.search("frev", "o/r"), /incomplete/);
+    answers["search/code"] = { total_count: 1, items: [{ path: "docs/frev.md", repository: { full_name: "o/r" } }] };
     await assert.rejects(reads.read("o/r", "docs/../../../user"), /"\." or "\.\." segments/);
     await assert.rejects(reads.read("o/r --method POST", "x"), /owner\/name/);
     await assert.rejects(reads.read("o/r", "missing"), /exited 1: HTTP 404/);

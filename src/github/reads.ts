@@ -120,8 +120,10 @@ export class GithubReads {
     // A query's own repo:/org:/user: qualifiers would widen it past the named repo.
     if (this.#allowed && /(^|\s)-?(repo|org|user):/i.test(query)) throw new Error("put the repository in repo, not as a qualifier in query");
     const q = repoInput === undefined ? query : `${query} repo:${this.#repo(repoInput)}`;
-    const body = (await this.#get("search/code", { q, per_page: String(MAX_SEARCH) })) as { total_count?: unknown; items?: { path?: unknown; repository?: { full_name?: unknown } }[] };
+    const body = (await this.#get("search/code", { q, per_page: String(MAX_SEARCH) })) as { total_count?: unknown; incomplete_results?: unknown; items?: { path?: unknown; repository?: { full_name?: unknown } }[] };
     const items = body.items ?? [];
-    return [`${String(body.total_count ?? items.length)} result(s) for ${q}`, ...items.map((i) => `${String(i.repository?.full_name)}  ${String(i.path)}`)].join("\n");
+    // GitHub stops a slow search early and says so; a missing hit there is not proof of absence.
+    const warn = body.incomplete_results === true ? ["warning: GitHub cut this search short (incomplete_results); a missing hit does not mean absent, narrow the query or read the files"] : [];
+    return [`${String(body.total_count ?? items.length)} result(s) for ${q}`, ...warn, ...items.map((i) => `${String(i.repository?.full_name)}  ${String(i.path)}`)].join("\n");
   }
 }
