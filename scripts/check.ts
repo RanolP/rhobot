@@ -59,6 +59,8 @@ assert.ok(projectPathProblem("/etc/passwd"));
 assert.equal(socketAppId("wss://wss-primary.slack.com/link/?ticket=abc&app_id=A111"), "A111");
 assert.equal(appTokenMismatch("A111", "A111"), undefined);
 assert.match(appTokenMismatch("A222", "A111") ?? "", /A111.*A222/);
+// The real socket URL carries a hashed app_id; it must not read as a mismatch.
+assert.equal(appTokenMismatch("A0CS4EQDRFD", "385ef695bc8d838afd8df0a5d8e2179c89a52b367a2fe333329bf8cfcd9b9f71"), undefined);
 // pnpm-workspace.yaml: a failed install writes placeholder keys ("set this to true or false") that then
 // collide with real ones and break every deploy's install. Keys under allowBuilds are unique booleans.
 {

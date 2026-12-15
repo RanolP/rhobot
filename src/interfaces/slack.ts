@@ -48,6 +48,8 @@ export function socketAppId(url: string): string | undefined {
 
 /** A warning when the bot token and the app-level token belong to different apps (events then go to the other app). */
 export function appTokenMismatch(botApp: string | undefined, socketApp: string | undefined): string | undefined {
+  // The socket URL's app_id is an opaque hash, not the A… id the bot reports, so the two cannot be compared.
+  if (socketApp !== undefined && !/^A[A-Z0-9]+$/.test(socketApp)) return undefined;
   if (botApp === undefined || socketApp === undefined) return socketApp === undefined ? undefined : `socket is app ${socketApp} (bot's app unknown)`;
   return botApp === socketApp ? undefined : `app token is for app ${socketApp} but the bot token is app ${botApp}: no events will arrive; store the app-level token of ${botApp}`;
 }
@@ -235,6 +237,10 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       await call("chat.postMessage", { channel, text: "DM은 주인만 쓸 수 있어. 채널에서 나를 멘션해 물어봐 줘." }).catch(() => {});
       return;
     }
+    // Slack has no typing indicator for bots: an 👀 at once tells the owner the message landed while the answer is written.
+    void call("reactions.add", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
+    const lag = Date.now() - Number(ts) * 1000;
+    if (lag > 3_000) options.log(`slack: DM arrived ${Math.round(lag / 1000)}s after it was sent`);
     if (asking !== undefined && text !== "" && Date.now() - asking.at < INPUT_TTL_MS) {
       const id = asking.id;
       asking = undefined;
