@@ -1,0 +1,82 @@
+/** Render an HTML composition to video with the HyperFrames CLI (headless Chrome + FFmpeg, run through npx).
+ *  The composition is written to a fresh temp project (or an existing project dir is used); `check` runs first and its
+ *  failures come back instead of a render, so the caller fixes the HTML and calls again. Telemetry is turned off. */
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, normalize } from "node:path";
+import { userCliEnv } from "../config/paths.ts";
+
+export interface VideoRenderArgs {
+  html?: string;
+  files?: Record<string, string>;
+  project?: string;
+  at?: number[];
+  render?: boolean;
+  quality?: "draft" | "looks" | "delivery";
+  format?: "mp4" | "gif";
+}
+
+/** Pure check of a project-relative file path; returns an error message or undefined. */
+export function projectPathProblem(rel: string): string | undefined {
+  if (rel === "" || isAbsolute(rel)) return `file path must be relative to the project: ${rel}`;
+  const n = normalize(rel);
+  if (n.startsWith("..") || n.split(/[\\/]/).includes("..")) return `file path leaves the project: ${rel}`;
+  return undefined;
+}
+
+const npx = (): string => {
+  const beside = join(dirname(process.execPath), "npx");
+  return existsSync(beside) ? beside : "npx";
+};
+
+/** Homebrew's bin holds FFmpeg on this Mac; the launchd PATH may not. Telemetry off, non-interactive. */
+const cliEnv = (): NodeJS.ProcessEnv => {
+  const env = userCliEnv();
+  return { ...env, PATH: `/opt/homebrew/bin:/usr/local/bin:${env["PATH"] ?? ""}`, HYPERFRAMES_NO_TELEMETRY: "1", DO_NOT_TRACK: "1", CI: "1" };
+};
+
+const run =(args: string[], cwd: string, timeout: number): Promise<{ code: number; out: string; err: string }> =>
+  new Promise((resolve) =>
+    execFile(npx(), ["--yes", "hyperframes@latest", ...args], { cwd, timeout, maxBuffer: 20_000_000, env: cliEnv() }, (e, out, err) =>
+      resolve({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, out: String(out), err: String(err) }),
+    ),
+  );
+
+const tail = (s: string, n = 3000) => (s.length > n ? `…${s.slice(-n)}` : s);
+
+export async function videoRender(a: VideoRenderArgs): Promise<string> {
+  let dir: string;
+  if (a.project) {
+    if (!isAbsolute(a.project) || !existsSync(join(a.project, "index.html"))) throw new Error(`project must be an absolute dir holding index.html: ${a.project}`);
+    dir = a.project;
+  } else {
+    if (!a.html) throw new Error("give html (the index.html composition) or project");
+    dir = await mkdtemp(join(tmpdir(), "rhobot-video-"));
+    await writeFile(join(dir, "index.html"), a.html);
+    for (const [rel, content] of Object.entries(a.files ?? {})) {
+      const problem = projectPathProblem(rel);
+      if (problem) throw new Error(problem);
+      await mkdir(dirname(join(dir, rel)), { recursive: true });
+      await writeFile(join(dir, rel), content);
+    }
+  }
+  const checkArgs = ["check", dir, "--json", ...(a.at?.length ? ["--at", a.at.join(",")] : [])];
+  const check = await run(checkArgs, dir, 300_000);
+  let report: { ok?: boolean; snapshots?: unknown } | undefined;
+  try {
+    report = JSON.parse(check.out) as { ok?: boolean; snapshots?: unknown };
+  } catch {
+    report = undefined;
+  }
+  if (!report) return JSON.stringify({ ok: false, stage: "check", dir, error: tail(`${check.out}\n${check.err}`), hint: "The CLI did not run: Node >= 22.19 and FFmpeg are needed; run again after fixing the setup it names." });
+  const snapshots = existsSync(join(dir, "snapshots")) ? (await readdir(join(dir, "snapshots"))).map((f) => join(dir, "snapshots", f)) : report.snapshots;
+  if (report.ok === false) return JSON.stringify({ ok: false, stage: "check", dir, report: tail(check.out, 6000), snapshots, hint: "Fix every error (each has a Fix: line) and call again." });
+  if (a.render === false) return JSON.stringify({ ok: true, stage: "check", dir, snapshots, warnings: tail(check.out, 3000), hint: "Read the snapshot PNGs to look at the frames; call again with render to make the file." });
+  const ext = a.format === "gif" ? "gif" : "mp4";
+  const out = join(dir, `out.${ext}`);
+  const render = await run(["render", dir, "-o", out, "--quality", a.quality ?? "looks", "--format", ext], dir, 900_000);
+  if (render.code !== 0 || !existsSync(out)) return JSON.stringify({ ok: false, stage: "render", dir, error: tail(`${render.out}\n${render.err}`) });
+  return JSON.stringify({ ok: true, path: out, dir, snapshots, hint: "send_file the path to deliver it." });
+}

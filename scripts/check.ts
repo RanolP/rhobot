@@ -38,6 +38,13 @@ import { startProxy } from "../src/supervisor/proxy.ts";
 import { gate as deployGate, publishGood, releaseDir, runCommand, type Runner } from "../src/supervisor/releases.ts";
 import { contentOffenders, objectOffenders } from "../src/supervisor/tree-guard.ts";
 import { publicLeak } from "../src/interfaces/discord-dm.ts";
+import { projectPathProblem } from "../src/media/video.ts";
+
+// video_render writes extra project files only inside its temp project.
+assert.equal(projectPathProblem("compositions/intro.html"), undefined);
+assert.ok(projectPathProblem("../escape.html"));
+assert.ok(projectPathProblem("a/../../escape.html"));
+assert.ok(projectPathProblem("/etc/passwd"));
 import { closeSupersededDeploys, deliverOutcomes, pendingLayers, readDeployHistory, recordNotice, readDeployQueue, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../src/supervisor/state.ts";
 import { ensureThreadWorktree, forkBeforeWrite, insideDir, isAncestor, removeThreadWorktree, selfCheck, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../src/supervisor/self.ts";
 import { Requests } from "../src/requests/requests.ts";
