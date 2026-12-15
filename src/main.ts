@@ -188,8 +188,10 @@ const discordToken = await keyringStore().get("discord-bot-token");
 const discord = discordToken ? createDiscordDm({ token: discordToken, stateFile: `${dataDir}/discord-dm.json`, external: discordViaSupervisor(), log: (message) => console.error(message) }) : undefined;
 // Slack: on when both slack-bot-token (xoxb-) and slack-app-token (xapp-, Socket Mode) are stored; slack-owner-id is the
 // owner's member id, whose DMs are the Slack main conversation. A mention in a channel by anyone is a read-only guest question.
-const [slackBot, slackApp, slackOwner] = await Promise.all([keyringStore().get("slack-bot-token"), keyringStore().get("slack-app-token"), keyringStore().get("slack-owner-id")]);
-const slack = slackBot && slackApp ? createSlack({ botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), log: (message) => console.error(message) }) : undefined;
+// slack-lounge: channel ids (comma-separated) the bot joins to post the weekday AI news and chat in, bots included.
+const [slackBot, slackApp, slackOwner, slackLounge] = await Promise.all([keyringStore().get("slack-bot-token"), keyringStore().get("slack-app-token"), keyringStore().get("slack-owner-id"), keyringStore().get("slack-lounge")]);
+const lounge = (slackLounge ?? "").split(",").map((s) => s.trim()).filter((s) => s !== "");
+const slack = slackBot && slackApp ? createSlack({ botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(lounge.length > 0 ? { lounge } : {}), log: (message) => console.error(message) }) : undefined;
 /** A request answered or closed without its buttons: every chat interface that showed it retires them (never throws). */
 const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
 /** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */

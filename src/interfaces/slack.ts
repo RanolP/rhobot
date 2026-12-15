@@ -12,6 +12,21 @@ const MAX_LEN = 3500;
 const INPUT_TTL_MS = 30 * 60_000;
 /** How many earlier messages of a Slack thread a mention carries as its context. */
 const THREAD_CONTEXT = 20;
+/** A lounge channel hands its chatter to a guest thread at most this often: each hand-off is a model turn. */
+export const LOUNGE_COOLDOWN_MS = 20 * 60_000;
+/** The daily lounge news post: weekdays at this hour, Asia/Seoul. */
+const LOUNGE_NEWS_HOUR = 10;
+
+/** A Slack timestamp's hour and weekday in Asia/Seoul (UTC+9, no DST). */
+export function seoulClock(now: number): { day: string; hour: number; weekday: number } {
+  const d = new Date(now + 9 * 3_600_000);
+  return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), weekday: d.getUTCDay() };
+}
+
+/** Whether lounge chatter goes to a thread now: something new arrived and the last hand-off is past the cooldown. */
+export function loungeDue(buffered: number, lastAt: number | undefined, now: number): boolean {
+  return buffered > 0 && (lastAt === undefined || now - lastAt >= LOUNGE_COOLDOWN_MS);
+}
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -125,6 +140,8 @@ function addressOf(payload: Json): string | undefined {
   const channel = payload["channel"];
   if (typeof channel !== "string") return undefined;
   if (payload["guest"] === true && typeof payload["threadTs"] === "string") return `guest:${channel}:${payload["threadTs"]}`;
+  // A lounge post (the daily news) goes to the channel itself, not into a thread.
+  if (payload["guest"] === true) return `guest:${channel}`;
   return `dm:${channel}`;
 }
 
@@ -150,7 +167,11 @@ export function slackRule(main: () => string | undefined, unclaimed: (event: Eve
 }
 
 /** botToken: xoxb- (chat:write and the read scopes); appToken: xapp- with connections:write, for Socket Mode; ownerId: the owner's Slack member id. */
-export type SlackOptions = { botToken: string; appToken: string; ownerId?: string; log: (message: string) => void };
+export type SlackOptions = {
+  botToken: string; appToken: string; ownerId?: string; log: (message: string) => void;
+  /** Lounge channels: the bot joins them, posts the weekday AI news there and now and then joins their chatter, bots' included. */
+  lounge?: string[];
+};
 
 /**
  * Slack over Socket Mode (a WebSocket the app opens, so no public URL): the owner's DMs become slack.message events, and a
@@ -278,7 +299,47 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     return out;
   };
 
+  const lounge = new Set(options.lounge ?? []);
+  /** Per lounge channel: chatter since the last hand-off, and when that was. */
+  const chatter = new Map<string, { msgs: { from: string; bot: boolean; text: string; ts: string }[]; lastAt?: number }>();
+  let newsDay: string | undefined;
+
+  /** A lounge message, from a person or another bot: kept, and handed to a guest thread when the cooldown allows. */
+  const onLounge = async (submit: Submit, e: Json, channel: string) => {
+    if (e["type"] !== "message" || (e["subtype"] !== undefined && e["subtype"] !== "bot_message")) return;
+    if (e["user"] === botId || (botAppId !== undefined && e["app_id"] === botAppId)) return;
+    const text = slackToPlain(typeof e["text"] === "string" ? e["text"] : "", botId);
+    // A mention of this bot arrives as app_mention too and is answered there.
+    if (text.trim() === "" || (botId !== undefined && String(e["text"] ?? "").includes(`<@${botId}>`))) return;
+    const bot = e["bot_id"] !== undefined;
+    const from = typeof e["user"] === "string" ? await nameOf(e["user"]) : String((isRecord(e["bot_profile"]) && e["bot_profile"]["name"]) || e["username"] || "bot");
+    const c = chatter.get(channel) ?? { msgs: [] };
+    c.msgs = [...c.msgs, { from, bot, text: text.slice(0, 1500), ts: String(e["ts"]) }].slice(-THREAD_CONTEXT);
+    chatter.set(channel, c);
+    const now = Date.now();
+    if (!loungeDue(c.msgs.length, c.lastAt, now)) return;
+    const last = c.msgs.at(-1)!;
+    const context = c.msgs.slice(0, -1).map(({ from: f, text: t }) => ({ from: f, text: t }));
+    c.msgs = [];
+    c.lastAt = now;
+    submit(SLACK, { type: "slack.mention", payload: { channel, threadTs: typeof e["thread_ts"] === "string" ? e["thread_ts"] : last.ts, messageId: last.ts, asker: last.from, ...(last.bot ? { askerIsBot: true } : {}), text: last.text, guest: true, oneShot: true, public: true, chatter: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
+  };
+
+  /** Weekdays at the news hour, once a day: each lounge channel gets a guest thread that writes the day's AI news there. */
+  const newsTick = (submit: Submit) => {
+    const { day, hour, weekday } = seoulClock(Date.now());
+    if (newsDay === day || hour !== LOUNGE_NEWS_HOUR || weekday === 0 || weekday === 6) return;
+    newsDay = day;
+    for (const channel of lounge) {
+      submit(SLACK, { type: "slack.mention", payload: { channel, asker: "rhobot", text: "오늘의 Agent·봇 소식과 재밌는 AI 결과물 트윗을 이 채널에 올릴 차례다.", guest: true, oneShot: true, public: true, loungeNews: true } });
+    }
+  };
+
   const onEvent = async (submit: Submit, e: Json) => {
+    if (typeof e["channel"] === "string" && lounge.has(e["channel"]) && e["type"] === "message") {
+      await onLounge(submit, e, e["channel"]);
+      return;
+    }
     if (e["bot_id"] !== undefined || e["user"] === botId || typeof e["user"] !== "string" || typeof e["channel"] !== "string") return;
     const user = e["user"];
     const channel = e["channel"];
@@ -371,6 +432,11 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       botId = typeof auth["user_id"] === "string" ? auth["user_id"] : undefined;
       options.log(`slack: bot ${String(auth["user"])} in ${String(auth["team"])}${options.ownerId === undefined ? "; slack-owner-id not set, so DMs are refused" : ""}`);
       botAppId = typeof auth["bot_id"] === "string" ? await appOfBot(auth["bot_id"]) : undefined;
+      // Joining a public channel needs channels:join; hearing its messages needs channels:history and the message.channels event.
+      for (const channel of lounge) {
+        await call("conversations.join", { channel }).then(() => options.log(`slack: lounge ${channel} joined`), (e: unknown) => options.log(`slack: lounge ${channel} join failed: ${e instanceof Error ? e.message : String(e)}`));
+      }
+      if (lounge.size > 0) setInterval(() => newsTick(submit), 60_000).unref?.();
       await connect(submit);
     },
     stop() {

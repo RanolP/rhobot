@@ -5107,7 +5107,17 @@ try {
 
     // Slack: a guest answer cannot ping a channel, Telegram HTML becomes mrkdwn, and the bot's own mention leaves the question.
     {
-      const { htmlToSlack, slackToPlain, slackRule, slackButtons, slackDecision } = await import("../src/interfaces/slack.ts");
+      const { htmlToSlack, slackToPlain, slackRule, slackButtons, slackDecision, loungeDue, seoulClock, LOUNGE_COOLDOWN_MS } = await import("../src/interfaces/slack.ts");
+      // Lounge chatter reaches a model at most once per cooldown, and only when something new arrived.
+      assert.equal(loungeDue(1, undefined, 0), true);
+      assert.equal(loungeDue(0, undefined, 0), false);
+      assert.equal(loungeDue(3, 1_000, 1_000 + LOUNGE_COOLDOWN_MS - 1), false);
+      assert.equal(loungeDue(3, 1_000, 1_000 + LOUNGE_COOLDOWN_MS), true);
+      // 01:00 UTC Monday is 10:00 Monday in Seoul.
+      assert.deepEqual(seoulClock(Date.UTC(2026, 11, 14, 1)), { day: "2026-12-14", hour: 10, weekday: 1 });
+      // A lounge post without a thread goes to the channel itself.
+      const posted = slackRule(() => "main-1", () => {}).evaluate({ source: "Slack", type: "slack.mention", payload: { channel: "C1", guest: true } } as never);
+      assert.deepEqual(posted, { route: { newThread: { interface: "Slack", address: "guest:C1" } } });
       // A decision's buttons carry the request and the full option, so the click answers it with no state kept (a long label is cut, the choice is not).
       const long = "아주 ".repeat(30) + "긴 선택지";
       const block = slackButtons({ id: "req-9", options: ["deploy", long] }, { text: "열기", url: "https://x.dev" }) as { block_id: string; elements: { action_id: string; value?: string; url?: string; text: { text: string } }[] };
