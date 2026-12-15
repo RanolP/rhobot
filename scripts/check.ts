@@ -5118,6 +5118,14 @@ try {
       // The day's news minute falls inside the working hours, whatever the draw.
       assert.equal(loungeNewsMinute(0), 600);
       assert.ok(loungeNewsMinute(0.999999) < 18 * 60);
+      // The news is rare: no more than two posts a week even when every weekday's draw says yes, and most days say no.
+      const { loungeNewsToday, seoulWeek } = await import("../src/interfaces/slack.ts");
+      let newsPosted = 0;
+      for (let d = 0; d < 5; d++) if (loungeNewsToday(0, newsPosted)) newsPosted++;
+      assert.equal(newsPosted, 2);
+      assert.equal(loungeNewsToday(0.5, 0), false);
+      assert.equal(seoulWeek("2026-12-17", 4), "2026-12-14");
+      assert.equal(seoulWeek("2026-12-14", 1), "2026-12-14");
       // Lounge chatter reaches a model at most once per cooldown, and only when something new arrived.
       assert.equal(loungeDue(1, undefined, 0), true);
       assert.equal(loungeDue(0, undefined, 0), false);

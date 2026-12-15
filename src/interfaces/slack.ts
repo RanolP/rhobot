@@ -20,6 +20,16 @@ export const LOUNGE_NEWS_HOURS: readonly [number, number] = [10, 18];
 export const loungeNewsMinute = (random: number): number =>
   LOUNGE_NEWS_HOURS[0] * 60 + Math.floor(random * (LOUNGE_NEWS_HOURS[1] - LOUNGE_NEWS_HOURS[0]) * 60);
 
+/** The lounge news is rare: at most this many posts a week, and a weekday gets one only with this chance (about 1.5 a week). */
+export const LOUNGE_NEWS_PER_WEEK = 2;
+export const LOUNGE_NEWS_DAY_CHANCE = 0.3;
+/** Whether a weekday gets a news post, given a random draw and the posts already made this week. */
+export const loungeNewsToday = (random: number, postedThisWeek: number): boolean =>
+  postedThisWeek < LOUNGE_NEWS_PER_WEEK && random < LOUNGE_NEWS_DAY_CHANCE;
+/** The Seoul date of the Monday starting the week of a Seoul date (yyyy-mm-dd). */
+export const seoulWeek = (day: string, weekday: number): string =>
+  new Date(Date.parse(`${day}T00:00:00Z`) - ((weekday + 6) % 7) * 86_400_000).toISOString().slice(0, 10);
+
 /** A Slack timestamp's hour and weekday in Asia/Seoul (UTC+9, no DST). */
 export function seoulClock(now: number): { day: string; hour: number; minute: number; weekday: number } {
   const d = new Date(now + 9 * 3_600_000);
@@ -324,7 +334,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   const chatter = new Map<string, { msgs: { from: string; bot: boolean; text: string; ts: string }[]; lastAt?: number }>();
   /** The day the news went out, and the random minute picked for today. */
   let newsDay: string | undefined;
-  let newsPlan: { day: string; minute: number } | undefined;
+  let newsPlan: { day: string; minute: number; post: boolean } | undefined;
+  let newsWeek: { week: string; posted: number } = { week: "", posted: 0 };
 
   /** A lounge message, from a person or another bot: kept, and handed to a guest thread when the cooldown allows. */
   const onLounge = async (submit: Submit, e: Json, channel: string) => {
@@ -348,15 +359,20 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   };
 
   /**
-   * Once a weekday, at a random minute of the working hours: each lounge channel gets a guest thread that decides whether
-   * today has news worth posting and, if so, posts it (no fixed hour, so it reads as the bot dropping by).
+   * On a few random weekdays (at most LOUNGE_NEWS_PER_WEEK), at a random minute of the working hours: each lounge channel
+   * gets a guest thread that decides whether there is news worth posting and, if so, posts it (no fixed hour or day, so it
+   * reads as the bot dropping by, not a broadcast).
    */
   const newsTick = (submit: Submit) => {
     const { day, minute, weekday } = seoulClock(Date.now());
     if (newsDay === day || weekday === 0 || weekday === 6) return;
-    if (newsPlan?.day !== day) newsPlan = { day, minute: loungeNewsMinute(Math.random()) };
+    const week = seoulWeek(day, weekday);
+    if (newsWeek.week !== week) newsWeek = { week, posted: 0 };
+    if (newsPlan?.day !== day) newsPlan = { day, minute: loungeNewsMinute(Math.random()), post: loungeNewsToday(Math.random(), newsWeek.posted) };
     if (minute < newsPlan.minute) return;
     newsDay = day;
+    if (!newsPlan.post) return;
+    newsWeek.posted++;
     for (const channel of lounge) {
       submit(SLACK, { type: "slack.mention", payload: { channel, asker: "rhobot", text: "오늘의 Agent·봇 소식과 재밌는 AI 결과물 트윗을 이 채널에 올릴 차례다.", guest: true, oneShot: true, public: true, loungeNews: true } });
     }
