@@ -59,6 +59,13 @@ assert.ok(projectPathProblem("/etc/passwd"));
 assert.equal(socketAppId("wss://wss-primary.slack.com/link/?ticket=abc&app_id=A111"), "A111");
 assert.equal(appTokenMismatch("A111", "A111"), undefined);
 assert.match(appTokenMismatch("A222", "A111") ?? "", /A111.*A222/);
+// Work-only Slack DMs reach the hub's executor server, never the personal mail/drive/calendar servers.
+{
+  const { workHubTool } = await import("../src/threads/guest.ts");
+  assert.equal(workHubTool("executor__woong"), true);
+  assert.equal(workHubTool("fastmail__search_email"), false);
+  assert.equal(workHubTool("drive__read_file_content"), false);
+}
 // The real socket URL carries a hashed app_id; it must not read as a mismatch.
 assert.equal(appTokenMismatch("A0CS4EQDRFD", "385ef695bc8d838afd8df0a5d8e2179c89a52b367a2fe333329bf8cfcd9b9f71"), undefined);
 // pnpm-workspace.yaml: a failed install writes placeholder keys ("set this to true or false") that then

@@ -12,6 +12,7 @@ import { toolCatalog, toolResult, type ToolDeps, type ToolRun } from "./tools.ts
 import type { ResolvedAgent } from "../agents/agents.ts";
 import { HUB_SERVER, type HubBinding, type HubCheck } from "../mcp/hub-server.ts";
 import { hubIntentRefusal } from "../guard/intent.ts";
+import { workHubTool } from "./guest.ts";
 
 /** An agent runs on Codex when its model is an OpenAI one (gpt-*, o-series, codex-*); every other model runs on Claude. */
 export const isCodexModel = (model: string): boolean => /^(gpt|codex|o\d)/i.test(model);
@@ -87,7 +88,9 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
       routes.set(token, { tools, deps: options.deps ?? {}, groups: agent?.tools, threadId });
       // Fail closed: the hub goes on only with a run-bound credential the guard sits behind.
       const intent = options.deps?.intent;
-      const binding = options.hub && options.hubBind && intent ? options.hubBind((name, args) => hubIntentRefusal(intent, threadId, name, args)) : undefined;
+      const binding = options.hub && options.hubBind && intent ? options.hubBind(async (name, args) =>
+        // A work-only chat reaches the executor server only; a guest none of the hub.
+        tools.guest === true || (tools.work === true && !workHubTool(name)) ? "업무 채팅에선 개인 메일·드라이브·캘린더를 쓰지 않는다. executor 도구만 된다." : hubIntentRefusal(intent, threadId, name, args)) : undefined;
       try {
         mkdirSync(options.cwd, { recursive: true });
         const codex = new Codex({ configOverrides: overridesFor(localUrl(token), binding !== undefined), env: codexEnv(binding?.authorization) } as ConstructorParameters<typeof Codex>[0]);

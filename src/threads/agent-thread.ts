@@ -9,7 +9,7 @@ import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_P
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tools.ts";
 import { validateA2ui } from "./a2ui.ts";
-import { GUEST_PROMPT, isGuestOrigin, isWorkOrigin, SLACK } from "./guest.ts";
+import { GUEST_PROMPT, isGuestOrigin, isWorkOrigin, SLACK, workHubTool } from "./guest.ts";
 import type { UsageReport } from "../observers/token-usage.ts";
 import { firstCallOf, statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import type { RateLimitInfo } from "../observers/budget.ts";
@@ -510,9 +510,11 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       mkdirSync(options.cwd, { recursive: true });
       // The agent definition can only narrow what this host offers.
       // A guest (someone other than the user) gets reads only: no self-editing, no hub (the user's mail, drive, calendar).
-      // A work-only chat (the company Slack DM) gets no hub either: the hub's servers are the user's personal mail, drive and calendar.
+      // A work-only chat (the company Slack DM) gets the hub's executor server only (its own policy decides what each call may do);
+      // the hub's other servers are the user's personal mail, drive and calendar, refused in the PreToolUse hook below.
       const guest = tools.guest === true;
-      const allow = (group: ToolGroup) => (guest ? group !== "self" && group !== "hub" : tools.work === true ? group !== "hub" : true) && (agent?.tools === undefined || agent.tools.includes(group));
+      const workOnly = !guest && tools.work === true;
+      const allow = (group: ToolGroup) => (guest ? group !== "self" && group !== "hub" : true) && (agent?.tools === undefined || agent.tools.includes(group));
       const self = allow("self") ? options.self : undefined;
       const worktree = self?.worktreeFor(threadId);
       const deploy = tools.selfDeploy;
@@ -579,7 +581,11 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           // Hub tools are served over HTTP without the thread, so the intent guard for their destructive calls runs here, where the thread is known.
           { hooks: [async (input) => {
             const prefix = `mcp__${HUB_SERVER}__`;
-            if (input.hook_event_name !== "PreToolUse" || options.intent === undefined || !input.tool_name.startsWith(prefix)) return {};
+            if (input.hook_event_name !== "PreToolUse" || !input.tool_name.startsWith(prefix)) return {};
+            if (workOnly && !workHubTool(input.tool_name.slice(prefix.length))) {
+              return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: "업무 채팅에선 개인 메일·드라이브·캘린더를 쓰지 않는다. executor 도구만 된다." } };
+            }
+            if (options.intent === undefined) return {};
             const refusal = await hubIntentRefusal(options.intent, threadId, input.tool_name.slice(prefix.length), input.tool_input);
             return refusal === undefined ? {} : { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: refusal } };
           }] },

@@ -40,6 +40,9 @@ export const isPersonalPath = (path: string): boolean => {
 };
 
 /** Tools a work-only thread does not get: the user's X account and personal mailbox. */
+/** Hub tools (<server>__<tool>) a work-only thread may call: the executor server only, whose own policy gates each call. */
+export const workHubTool = (name: string): boolean => name.startsWith("executor__");
+
 export const WORK_DROPPED: ReadonlySet<string> = new Set([
   "mail_unsubscribe", "x_bookmarks", "x_bookmarks_import", "x_bookmarks_local", "x_bookmark_edit", "grokbot_setup",
 ]);
