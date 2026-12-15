@@ -1834,6 +1834,33 @@ try {
     assert.throws(() => parseMcpServers("s", { p: { url: "https://search.test/mcp", oauth: "yes" } }), /oauth/);
   }
 
+  // bk3. Regression caught: with the confirmation gate on, the hub stamped the stateless (Google) protocol version into every server's tools/call _meta
+  // while the header kept the negotiated one, so a strict server (Executor) refused every call ("MCP-Protocol-Version header does not match").
+  {
+    const { ElicitGate } = await import("../src/mcp/elicit.ts");
+    const clock = 1_000_000_000_000;
+    const secrets = new Map<string, string>([["mcp-oauth:ex", JSON.stringify({ client_id: "cid", endpoints: { register: "https://as.test/register", authorize: "https://as.test/authorize", token: "https://as.test/token" }, access_token: "tok", refresh_token: "ref", expires_in: 3600, obtained_at: clock / 1000 })]]);
+    const store = { get: async (n: string) => secrets.get(n), set: async (n: string, v: string) => void secrets.set(n, v) };
+    const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } });
+    const strict = (async (_input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method !== "POST") return new Response("", { status: 405 });
+      const rpc = JSON.parse(String(init.body));
+      if (rpc.method === "initialize") return json({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "strict", version: "1" } } });
+      if (rpc.method === "tools/list") return json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "web_search", inputSchema: { type: "object" } }] } });
+      if (rpc.method === "tools/call") {
+        const metaVersion = rpc.params?._meta?.["io.modelcontextprotocol/protocolVersion"];
+        if (metaVersion !== undefined && metaVersion !== new Headers(init.headers).get("mcp-protocol-version")) return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32020, message: "MCP-Protocol-Version header does not match request metadata" } });
+        return json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "found" }] } });
+      }
+      return new Response("", { status: 202 });
+    }) as typeof fetch;
+    const gatedHub = new McpHub({ secret: async () => undefined, store, fetch: strict, now: () => clock, log: () => undefined, gate: new ElicitGate() });
+    await gatedHub.configure({ ex: { url: "https://executor.test/mcp", oauth: true } });
+    const found = (await gatedHub.callTool("ex__web_search", {})) as { content: { text: string }[] };
+    assert.equal(found.content[0]?.text, "found");
+    await gatedHub.stop();
+  }
+
   // bl. Regression caught: the login sends no PKCE challenge or ignores the state, so a forged callback is accepted; or the tokens end up anywhere but the keychain secret.
   {
     const { JiraAuth } = await import("../src/jira/auth.ts");

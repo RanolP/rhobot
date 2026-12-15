@@ -27,6 +27,13 @@ export type HubTool = { name: string; description?: string; inputSchema: { type:
 export const SEPARATOR = "__";
 export const IDLE_MS = 10 * 60_000;
 
+/**
+ * A tools/call's _meta protocolVersion must equal the MCP-Protocol-Version header its transport sends (servers reject a mismatch).
+ * Only Google Workspace servers get the stateless header (#transport), so only they get the stateless _meta (#callStateless);
+ * every other server keeps the version negotiated at initialize.
+ */
+const speaksStateless = (config: McpServerConfig): boolean => "url" in config && new URL(config.url).hostname.endsWith(".googleapis.com");
+
 type Live = { client: Client; lastUsed: number; inflight: number };
 
 /**
@@ -167,7 +174,7 @@ export class McpHub {
     try {
       let result: unknown;
       try {
-        result = this.#gate ? await this.#callStateless(server, live.client, name.slice(at + SEPARATOR.length), args ?? {}) : await live.client.callTool({ name: name.slice(at + SEPARATOR.length), arguments: args ?? {} });
+        result = this.#gate && speaksStateless(this.#servers[server]!) ? await this.#callStateless(server, live.client, name.slice(at + SEPARATOR.length), args ?? {}) : await live.client.callTool({ name: name.slice(at + SEPARATOR.length), arguments: args ?? {} });
       } catch (error) {
         if (this.#declined.has(server)) throw new Error(`${error instanceof Error ? error.message : String(error)}\n${this.#confirmHint(server)}`);
         throw error;
@@ -321,7 +328,7 @@ export class McpHub {
     // (https://developers.google.com/workspace/guides/mcp-elicitation, "Transport and stateless protocol requirements").
     // Only on tools/call: the SDK still opens with a legacy initialize, which these servers reject under the 2026-07-28 header
     // ("Unsupported protocol version", so tools/list never ran), while tools/call carries the stateless _meta (#callStateless).
-    const google = new URL(config.url).hostname.endsWith(".googleapis.com");
+    const google = speaksStateless(config);
     const versioned = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       if (!google || typeof init?.body !== "string" || !/"method"\s*:\s*"tools\/call"/.test(init.body)) return authed(input, init);
       // 2026-07-28 Streamable HTTP mirrors body fields into headers and rejects a mismatch ("Header mismatch"):
