@@ -5243,6 +5243,13 @@ try {
     assert.equal(r.pages, 1);
     assert.equal(r.total, 1);
     assert.match(r.stopped ?? "", /did not answer/);
+    // Regression caught: the local copy could not be searched by tweet id, so removals could not be checked first.
+    const { localBookmarks } = await import("../src/relay/x-bookmarks-import.ts");
+    const f2 = join(dir, "c.jsonl");
+    await importBookmarks(f2, async () => ({ posts: [{ url: "https://x.com/a/status/2130937311437484291", text: "hello" }, { url: "https://x.com/b/status/2118893726189945216", text: "bye" }] }), { pages: 1 });
+    const byId = localBookmarks(f2, { query: "2130937311437484291" });
+    assert.equal(byId.matched, 1);
+    assert.equal(byId.rows[0]!.id, "2130937311437484291");
     await rm(dir, { recursive: true, force: true });
   }
 

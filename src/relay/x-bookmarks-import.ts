@@ -25,7 +25,7 @@ export function readBookmarks(file: string): (XPost & { id: string })[] {
 export function localBookmarks(file: string, options: { offset?: number; limit?: number; query?: string; chars?: number }): { total: number; matched: number; rows: { i: number; id: string; url?: string; author?: string; date?: string; text: string }[] } {
   const all = readBookmarks(file);
   const words = (options.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  const hits = all.map((b, i) => ({ b, i })).filter(({ b }) => words.every((w) => `${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""}`.toLowerCase().includes(w)));
+  const hits = all.map((b, i) => ({ b, i })).filter(({ b }) => words.every((w) => `${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""}`.toLowerCase().includes(w)));
   const offset = Math.max(0, options.offset ?? 0);
   const limit = Math.max(1, Math.min(200, options.limit ?? 50));
   const chars = Math.max(20, Math.min(280, options.chars ?? 280));
