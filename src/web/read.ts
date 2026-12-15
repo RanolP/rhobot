@@ -4,18 +4,62 @@
  * other readers return excerpts (parallel web_fetch) or a model's summary (WebFetch), never the full text.
  * Sites that serve Markdown on content negotiation (many docs sites) are asked for it first and returned as is.
  */
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+
 const TIMEOUT_MS = 15_000;
 const MAX_BYTES = 5 * 1024 * 1024;
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 const ACCEPT = "text/markdown, text/html;q=0.9, application/xhtml+xml;q=0.8, application/json;q=0.5";
 
+const MAX_REDIRECTS = 5;
+
 export class WebReadError extends Error {
   override name = "WebReadError";
 }
 
+/** Loopback, private, link-local, CGNAT or unspecified: an address on this Mac or its network, not the public web. */
+export function privateAddress(ip: string): boolean {
+  const v = ip.toLowerCase().replace(/^\[|\]$/g, "");
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(v);
+  if (mapped) return privateAddress(mapped[1]!);
+  if (isIP(v) === 4) {
+    const [a, b] = v.split(".").map(Number) as [number, number];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (isIP(v) === 6) return v === "::" || v === "::1" || /^f[cd]/.test(v) || /^fe[89ab]/.test(v);
+  return false;
+}
+
+/**
+ * A page the agent picks the address of may not reach this Mac or its network (SSRF): an external page that injects
+ * "read http://127.0.0.1:<port>/..." would otherwise get the answer of a local service back into the conversation.
+ * Checked on every redirect hop, after DNS, so a public name pointing at 127.0.0.1 does not pass either.
+ */
+export async function assertPublicUrl(raw: string, resolve: (host: string) => Promise<string[]> = async (h) => (await lookup(h, { all: true })).map((a) => a.address)): Promise<URL> {
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new WebReadError(`Not a url: ${raw}`); }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new WebReadError("web_read needs an http(s) url.");
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) throw new WebReadError(`web_read does not open local addresses (${host}).`);
+  const addresses = isIP(host) ? [host] : await resolve(host).catch(() => [] as string[]);
+  if (addresses.some(privateAddress)) throw new WebReadError(`web_read does not open local or private network addresses (${host}).`);
+  return url;
+}
+
 async function fetchPage(url: string): Promise<{ body: string; finalUrl: string; markdown: boolean; json: boolean }> {
   if (!/^https?:\/\//i.test(url)) throw new WebReadError("web_read needs an http(s) url.");
-  const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { "user-agent": UA, accept: ACCEPT } });
+  let current = url;
+  let res: Response | undefined;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    await assertPublicUrl(current);
+    res = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { "user-agent": UA, accept: ACCEPT } });
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!location) break;
+    current = new URL(location, current).toString();
+    if (hop === MAX_REDIRECTS) throw new WebReadError(`Too many redirects from ${url}.`);
+  }
+  if (!res) throw new WebReadError(`No response for ${url}.`);
   if (!res.ok) throw new WebReadError(`HTTP ${res.status} for ${url}; try WebFetch or browser_text.`);
   const type = res.headers.get("content-type") ?? "";
   if (/pdf/i.test(type)) throw new WebReadError("This url is a PDF; use pdf_read.");
@@ -26,7 +70,7 @@ async function fetchPage(url: string): Promise<{ body: string; finalUrl: string;
   if (length > MAX_BYTES) throw new WebReadError(`Page too large (${length} bytes).`);
   const buf = await res.arrayBuffer();
   if (buf.byteLength > MAX_BYTES) throw new WebReadError(`Page too large (${buf.byteLength} bytes).`);
-  return { body: new TextDecoder().decode(buf), finalUrl: res.url || url, markdown, json };
+  return { body: new TextDecoder().decode(buf), finalUrl: current, markdown, json };
 }
 
 type Extract = { title?: string; author?: string; published?: string; site?: string; wordCount: number; content: string; source: string };

@@ -5199,6 +5199,21 @@ try {
     assert.deepEqual(missing, [], `ToolDeps fields gating tools but not forwarded into toolCatalog deps in src/threads/agent-thread.ts: ${missing.join(", ")}. Fix: add an option to ClaudeAgentSdkOptions, pass it from src/main.ts and forward it in the catalog deps.`);
   }
 
+  // Regression caught: web_read opened any address, so an external page could have the agent read a local service
+  // (127.0.0.1, the LAN, link-local metadata) back into the conversation, directly, by DNS, or through a redirect.
+  {
+    const { assertPublicUrl, privateAddress } = await import("../src/web/read.ts");
+    for (const ip of ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.0.1", "169.254.169.254", "100.100.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"]) assert.equal(privateAddress(ip), true, ip);
+    for (const ip of ["8.8.8.8", "172.32.0.1", "2606:4700::1111"]) assert.equal(privateAddress(ip), false, ip);
+    const pub = async () => ["93.184.216.34"];
+    const toLoopback = async () => ["127.0.0.1"];
+    for (const bad of ["http://127.0.0.1:8765/api", "http://localhost:3000/", "http://[::1]/", "http://printer.local/", "file:///etc/passwd"]) {
+      await assert.rejects(assertPublicUrl(bad, pub), bad);
+    }
+    await assert.rejects(assertPublicUrl("https://rebind.example/", toLoopback));
+    assert.equal((await assertPublicUrl("https://example.com/a?b=1", pub)).hostname, "example.com");
+  }
+
   // Regression caught: one slow Grok Bot page waited its full 5 minutes, outlasting the MCP tool timeout, so an import
   // call died with no result. A page waits only for what is left of the call's budget, and saved pages are reported.
   {
