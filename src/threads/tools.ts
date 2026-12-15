@@ -158,8 +158,9 @@ export type ToolDeps = {
   geminiFetch?: () => Promise<typeof fetch | undefined>;
   /** Web page and feed subscriptions (src/sources/watch.ts): changes come back as watch.changed / rss.item events. */
   watch?: {
-    subscribe(entry: { url: string; kind: "page" | "rss"; everyMin: number; note?: string }): Promise<unknown>;
+    subscribe(entry: { url: string; kind: "page" | "rss"; everyMin: number; note?: string; title?: string; group?: string }): Promise<unknown>;
     unsubscribe(url: string): boolean;
+    relabel?(url: string, label: { title?: string; group?: string }): boolean;
     list(): unknown;
   };
 };
@@ -861,7 +862,8 @@ function reviewTool(review: NonNullable<ToolDeps["review"]>): NeutralTool {
 /** Subscriptions the agent manages itself: feeds and pages polled by the Watch source, apart from settings.json. */
 function watchTools(watch: NonNullable<ToolDeps["watch"]>): NeutralTool[] {
   return [
-    def("watch_add", "Subscribe to a blog/news feed or a web page for the user. kind rss: new posts arrive as rss.item events (an HTML page's advertised feed is found by itself); kind page: text changes arrive as watch.changed. every_min: poll interval (default 60 for rss, 180 for page). note: why (the user's interest it serves), shown in watch_list. The first poll only records what is there, so old posts are not sent. Replaces an earlier subscription of the same url.", { url: STR, kind: z.enum(["rss", "page"]).optional(), every_min: z.number().int().min(5).max(10_080).optional(), note: STR.optional() }, ({ url, kind = "rss", every_min, note }) => watch.subscribe({ url, kind, everyMin: every_min ?? (kind === "rss" ? 60 : 180), ...(note === undefined ? {} : { note }) })),
+    def("watch_add", "Subscribe to a blog/news feed or a web page for the user. kind rss: new posts arrive as rss.item events (an HTML page's advertised feed is found by itself); kind page: text changes arrive as watch.changed. every_min: poll interval (default 60 for rss, 180 for page). note: why (the user's interest it serves), shown in watch_list. The first poll only records what is there, so old posts are not sent. Replaces an earlier subscription of the same url. title: what the source is in a few Korean words (e.g. \"OpenAI 공식 뉴스\"); group: a short category shared with similar sources (reuse one watch_list already shows, e.g. \"AI 소식\", \"agent 업데이트\", \"개발 도구\"); both label it in the panel's list.", { url: STR, kind: z.enum(["rss", "page"]).optional(), every_min: z.number().int().min(5).max(10_080).optional(), note: STR.optional(), title: STR.optional(), group: STR.optional() }, ({ url, kind = "rss", every_min, note, title, group }) => watch.subscribe({ url, kind, everyMin: every_min ?? (kind === "rss" ? 60 : 180), ...(note === undefined ? {} : { note }), ...(title === undefined ? {} : { title }), ...(group === undefined ? {} : { group }) })),
+    ...(watch.relabel === undefined ? [] : [def("watch_label", "Set the panel label of a watch_add subscription without re-fetching it: title (what it is, a few Korean words) and/or group (a short shared category).", { url: STR, title: STR.optional(), group: STR.optional() }, ({ url, title, group }) => (watch.relabel?.(url, { ...(title === undefined ? {} : { title }), ...(group === undefined ? {} : { group }) }) ? "Labelled." : "No watch_add subscription of that url."))]),
     def("watch_list", "Every subscribed feed and page: the agent's own (watch_add, with note and addedAt) and settings.json's sources.watch, with the last poll and error.", {}, () => watch.list()),
     def("watch_remove", "Unsubscribe a url added with watch_add (settings.json entries stay; those the user edits).", { url: STR }, ({ url }) => (watch.unsubscribe(url) ? "Unsubscribed." : "No watch_add subscription of that url.")),
   ];

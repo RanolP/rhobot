@@ -9,7 +9,9 @@ import type { SourceStatus } from "./status.ts";
 
 export type WatchSource = { url: string; kind: "page" | "rss"; everyMin: number };
 /** A subscription the agent added (watch_add), kept in the data dir apart from settings.json. */
-export type Subscription = WatchSource & { note?: string; addedAt: string };
+/** title: what the source is, in a few words; group: a short shared category. Both only label it in the panel's list. */
+export type Subscription = WatchSource & { note?: string; title?: string; group?: string; addedAt: string };
+export type SubscriptionLabel = { title?: string; group?: string };
 export const WATCH_SOURCE = "Watch";
 
 /** Official rule: rss.item events of every feed are held until quietMs without news (or maxWaitMs since the first), then arrive as one batch. */
@@ -119,20 +121,29 @@ export function parseFeed(xml: string): FeedItem[] {
   });
 }
 
-/** The feed an HTML page advertises (<link rel="alternate" type="application/rss+xml" href>), resolved against the page url. */
+/**
+ * The feed an HTML page advertises (<link rel="alternate" type="application/atom+xml|rss+xml" href>), resolved against
+ * the page url. Atom wins over RSS when the page offers both (the user's preference: Atom is the well-specified format);
+ * otherwise the first advertised feed.
+ */
 export function discoverFeed(html: string, base: string): string | undefined {
+  let rss: string | undefined;
   for (const tag of html.match(/<link\b[^>]*>/gi) ?? []) {
     const attr = (name: string) => new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, "i").exec(tag)?.[1];
-    if (!/alternate/i.test(attr("rel") ?? "") || !/(rss|atom)\+xml/i.test(attr("type") ?? "")) continue;
+    const type = attr("type") ?? "";
+    if (!/alternate/i.test(attr("rel") ?? "") || !/(rss|atom)\+xml/i.test(type)) continue;
     const href = attr("href");
     if (href === undefined || href === "") continue;
+    let url: string;
     try {
-      return new URL(href.replaceAll("&amp;", "&"), base).toString();
+      url = new URL(href.replaceAll("&amp;", "&"), base).toString();
     } catch {
       continue;
     }
+    if (/atom\+xml/i.test(type)) return url;
+    rss ??= url;
   }
-  return undefined;
+  return rss;
 }
 
 /**
@@ -182,8 +193,18 @@ export class Watch {
   }
 
   /** The agent's own subscriptions (watch_add), apart from settings.json. */
-  subscriptions(): readonly (WatchSource & { note?: string; addedAt: string })[] {
+  subscriptions(): readonly Subscription[] {
     return this.#subs;
+  }
+
+  /** Sets the panel label (title, group) of an agent subscription without re-fetching it; false when there is none of that url. */
+  relabel(url: string, label: SubscriptionLabel): boolean {
+    const i = this.#subs.findIndex((s) => s.url === url);
+    const sub = this.#subs[i];
+    if (sub === undefined) return false;
+    this.#subs = this.#subs.with(i, { ...sub, ...(label.title === undefined ? {} : { title: label.title }), ...(label.group === undefined ? {} : { group: label.group }) });
+    this.#saveSubs();
+    return true;
   }
 
   /**
@@ -191,7 +212,7 @@ export class Watch {
    * feed link (<link rel="alternate" type="application/rss+xml|atom+xml">). Checks the url once before saving: a feed must
    * parse. The first poll only records the baseline, so nothing old is emitted.
    */
-  async subscribe(entry: WatchSource & { note?: string }): Promise<WatchSource & { note?: string; addedAt: string; items?: number }> {
+  async subscribe(entry: WatchSource & { note?: string } & SubscriptionLabel): Promise<Subscription & { items?: number }> {
     if (this.#subsFile === undefined) throw new Error("subscriptions are not set up here");
     if (!/^https?:\/\//.test(entry.url)) throw new Error("url must be http(s)");
     let url = entry.url;
@@ -212,7 +233,11 @@ export class Watch {
         items = parseFeed(body).length;
       }
     }
-    const saved = { url, kind: entry.kind, everyMin: entry.everyMin, ...(entry.note === undefined ? {} : { note: entry.note }), addedAt: new Date().toISOString() };
+    // A re-subscription keeps the label it had unless it gives a new one.
+    const prev = this.#subs.find((s) => s.url === url);
+    const title = entry.title ?? prev?.title;
+    const group = entry.group ?? prev?.group;
+    const saved: Subscription = { url, kind: entry.kind, everyMin: entry.everyMin, ...(entry.note === undefined ? {} : { note: entry.note }), ...(title === undefined ? {} : { title }), ...(group === undefined ? {} : { group }), addedAt: new Date().toISOString() };
     this.#subs = [...this.#subs.filter((s) => s.url !== url), saved];
     this.#saveSubs();
     this.configure(this.#configured);
@@ -263,7 +288,8 @@ export class Watch {
   status(): SourceStatus[] {
     return this.#entries.map((entry) => {
       const last = this.#last.get(entry.url);
-      return { source: "Watch", target: entry.url, ...(last ? { lastPollAt: last.at } : {}), ...(last?.error === undefined ? {} : { lastError: last.error }) };
+      const sub = this.#subs.find((s) => s.url === entry.url);
+      return { source: "Watch", target: entry.url, ...(last ? { lastPollAt: last.at } : {}), ...(last?.error === undefined ? {} : { lastError: last.error }), ...(sub?.title === undefined ? {} : { title: sub.title }), ...(sub?.group === undefined ? {} : { group: sub.group }) };
     });
   }
 
