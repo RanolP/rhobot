@@ -30,7 +30,7 @@ import { createTokenUsageObserver } from "../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../src/observers/budget.ts";
 import { summarizeToolCalls } from "../src/observers/tool-calls.ts";
 import { parseAt } from "../src/scheduler/scheduler.ts";
-import { limitResumeAt, modelUnsupported, RESUME_LEAD, resumeChain } from "../src/observers/limit-resume.ts";
+import { limitResumeAt, modelUnsupported, RESUME_LEAD, resumeChain, transientExhausted } from "../src/observers/limit-resume.ts";
 import { usageResetAt } from "../src/threads/gemini-app-usage.ts";
 import { continuationDelta, shrinkOld, trim as trimTranscript, type Message } from "../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../src/scheduler/scheduler.ts";
@@ -1113,6 +1113,12 @@ try {
     // A model the account is not offered is no limit to wait out: it is set aside and the thread moves on.
     assert.equal(modelUnsupported(new Error("The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.")), true);
     assert.equal(modelUnsupported(new Error("usage limit reached")), false);
+    // A Gemini outage that outlasts its retries moves the thread off the model instead of dropping every new event on it.
+    const outage = new Error("Gemini app 504: NATIVE_TURN_TIMEOUT Native response failed verification");
+    const { attempt: outageAttempt } = resumeChain(`[실제 원인: 사용 한도가 아니라 모델 일시 오류 x] ${RESUME_LEAD}(재시도 2/2). 끊긴 요청: mail.received. recall로 그 요청과 직전 대화를 읽고, 이어서 처리해라.`);
+    assert.equal(transientExhausted(outage, outageAttempt), true);
+    assert.equal(transientExhausted(outage, 0), false);
+    assert.equal(transientExhausted(new Error("usage limit reached"), 5), false);
     assert.equal(limitResumeAt(new Error("The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account."), [], now), undefined);
     // A Gemini app limit carries the usage report's reset, and never borrows Claude's windows.
     assert.equal(limitResumeAt(new Error(`Gemini app 429: NATIVE_QUOTA_EXHAUSTED (resets x)|${reset}`), [], now), reset + 120_000);

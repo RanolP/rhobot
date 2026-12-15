@@ -14,7 +14,7 @@ import { createSlack, slackRule } from "./interfaces/slack.ts";
 import { checkTelegramToken, createTelegramDm, telegramMainRule, telegramNewThreadRule, type FeedbackOutcome } from "./interfaces/telegram-dm.ts";
 import { createTokenUsageObserver } from "./observers/token-usage.ts";
 import { createBudget } from "./observers/budget.ts";
-import { limitResumeAt, MAX_RESUMES, MAX_TRANSIENT_RETRIES, modelUnsupported, RESUME_LEAD, resumeChain, transientRetryAt, UNSUPPORTED_MS } from "./observers/limit-resume.ts";
+import { limitResumeAt, MAX_RESUMES, MAX_TRANSIENT_RETRIES, modelUnsupported, RESUME_LEAD, resumeChain, TRANSIENT_ASIDE_MS, transientExhausted, transientRetryAt, UNSUPPORTED_MS } from "./observers/limit-resume.ts";
 import { summarizeCapture } from "./observers/capture.ts";
 import { parseAnswer, createConsole } from "./interfaces/console.ts";
 import { readFile } from "node:fs/promises";
@@ -626,13 +626,16 @@ const activate = async () => {
       const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]?.slice(0, 80) ?? "";
       // The provider refused the model for this account: retrying it fails the same way, so it is set aside and the turn
       // resumes now on another agent.
-      if (modelUnsupported(error)) {
-        const moved = attempt < MAX_RESUMES ? orchestrator.agentLimited(threadId, Date.now() + UNSUPPORTED_MS, "model") : undefined;
+      // A transient failure that outlasted its retries is set aside the same way: retrying the same model only drops the turn.
+      const refused = modelUnsupported(error);
+      if (refused || transientExhausted(error, attempt)) {
+        const moved = attempt < MAX_RESUMES ? orchestrator.agentLimited(threadId, Date.now() + (refused ? UNSUPPORTED_MS : TRANSIENT_ASIDE_MS), "model") : undefined;
         if (moved !== undefined) {
-          const { id } = scheduler.add(threadId, { at: kst(Date.now() + 5_000), text: `[실제 원인: 사용 한도가 아니라 이 계정에서 모델을 못 씀 ${reason}] ${RESUME_LEAD}(재시도 ${attempt + 1}/${MAX_RESUMES}). 에이전트를 ${moved}로 바꿨다. 끊긴 요청: ${original.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
-          console.error(`turn of ${threadId} refused its model (${reason}); moved to ${moved}, resume scheduled now (${id})`);
+          const cause = refused ? "이 계정에서 모델을 못 씀" : "모델 오류가 재시도 뒤에도 이어짐";
+          const { id } = scheduler.add(threadId, { at: kst(Date.now() + 5_000), text: `[실제 원인: 사용 한도가 아니라 ${cause} ${reason}] ${RESUME_LEAD}(재시도 ${attempt + 1}/${MAX_RESUMES}). 에이전트를 ${moved}로 바꿨다. 끊긴 요청: ${original.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
+          console.error(`turn of ${threadId} ${refused ? "refused its model" : "kept failing transiently"} (${reason}); moved to ${moved}, resume scheduled now (${id})`);
           if (!userMessage) return;
-          return "이 스레드 모델을 이 계정에서 못 써서 다른 모델로 바꿔 바로 이어갈게.";
+          return refused ? "이 스레드 모델을 이 계정에서 못 써서 다른 모델로 바꿔 바로 이어갈게." : "모델 오류가 계속돼서 다른 모델로 바꿔 바로 이어갈게.";
         }
       }
       if (at === undefined) {

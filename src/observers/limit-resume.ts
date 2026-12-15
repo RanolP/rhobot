@@ -46,6 +46,17 @@ export function transientRetryAt(error: unknown, now: number, attempt = 0): numb
 }
 
 /**
+ * A transient failure that outlasted its retries: the model keeps failing (a Gemini outage of hours), and every new event
+ * would start its own retry chain on it and be dropped the same way. The model is set aside for TRANSIENT_ASIDE_MS and the
+ * thread moves to another agent, as a refused model does.
+ */
+export const TRANSIENT_ASIDE_MS = 2 * 3_600_000;
+export function transientExhausted(error: unknown, attempt: number): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return TRANSIENT.test(message) && attempt >= MAX_TRANSIENT_RETRIES;
+}
+
+/**
  * A turn refused because its model is not offered to this account (Codex on a ChatGPT plan answering "The 'x' model is not
  * supported when using Codex with a ChatGPT account", an unknown model id): not a limit that resets, and retrying the same
  * model fails the same way, so the model is set aside for UNSUPPORTED_MS and the thread moves to another agent.
