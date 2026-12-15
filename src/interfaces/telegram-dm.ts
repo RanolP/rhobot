@@ -413,6 +413,8 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
    */
   type State = { offset: number; inputs: Record<string, string>; decisions: Record<string, string[]>; sent: Record<string, { chatId: number; messageId: number; text: string }>; topics: Record<string, { chatId: number; topicId: number; closedAt?: number }>; authors: Record<string, string>; forceReplyCleared?: boolean };
   let loaded: State | undefined;
+  // The last bot message per chat (and topic), with the thread that sent it: a plain follow-up attaches it as payload.previous.
+  const lastBot = new Map<string, { threadId: string; text: string }>();
   const load = async (): Promise<State> => {
     if (loaded) return loaded;
     // A file cut short (a restart mid-write before writes were atomic) must not take the whole interface down: fall back to the
@@ -614,6 +616,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
           const reopened = author !== undefined && options.reviveThread !== undefined ? options.reviveThread(author) : undefined;
           const replyOwner = reopened === false ? undefined : author;
           const target = owner ?? replyOwner;
+          const previous = lastBot.get(`${chat["id"]}:${topicId ?? 0}`);
           const submitted = submit("TelegramDM", {
             type: "telegram.message",
             ...(target !== undefined && command === null ? { threadId: target } : {}),
@@ -625,6 +628,8 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
               ...(sticker === undefined ? {} : { sticker }),
               ...(file === undefined ? {} : { file }),
               ...(reply === undefined ? {} : { replyTo: reply }),
+              // Not a reply: the bot message just above in the chat, which "that"/"저게" may point at even when another thread sent it.
+              ...(reply === undefined && previous !== undefined ? { previous } : {}),
               ...(forwarded === undefined ? {} : { forwardedFrom: forwarded }),
               ...(typeof message["message_id"] === "number" ? { messageId: message["message_id"] } : {}),
             },
@@ -964,6 +969,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
           try {
             const state = await load();
             for (const id of messageIds) state.authors[String(id)] = threadId;
+            lastBot.set(`${chatId}:${topicId ?? 0}`, { threadId, text: body.length > 300 ? `${body.slice(0, 300)}…` : body });
             const ids = Object.keys(state.authors);
             for (const id of ids.slice(0, Math.max(0, ids.length - AUTHORS_KEEP))) delete state.authors[id];
             await save();
