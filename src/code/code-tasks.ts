@@ -763,7 +763,12 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
         tools: [...CODE_FILE_TOOLS.filter((t) => readOnly !== true || (t !== "Edit" && t !== "Write")), "WebSearch", "WebFetch"],
         allowedTools: ["WebSearch", "WebFetch"],
         permissionMode: "default",
-        canUseTool: async (name: string, input: Record<string, unknown>, { blockedPath }: { blockedPath?: string }) => codeToolPermission(dir, name, input, blockedPath),
+        canUseTool: async (name: string, input: Record<string, unknown>, { blockedPath }: { blockedPath?: string }) => {
+          const verdict = codeToolPermission(dir, name, input, blockedPath);
+          // Why the SDK asked about a Bash call it did not auto-allow (an unsandboxed retry, or a pattern it will not auto-run), so a refused ordinary command can be traced.
+          if (verdict.behavior === "deny" && name === "Bash") console.log(`code-task: bash denied unsandboxed=${input["dangerouslyDisableSandbox"] === true} command=${JSON.stringify(String(input["command"] ?? "").slice(0, 200))}`);
+          return verdict;
+        },
         settingSources: [],
         hooks,
         sandbox: {
