@@ -11,6 +11,8 @@ export type UsageReport = { threadId: string; sessionId: string; usedTokens?: nu
  */
 export function createTokenUsageObserver(options: {
   threshold: number;
+  /** Absolute cap: a session also crosses at this many tokens, whatever the window. Each turn re-reads the whole context, so on a 1M window a share alone lets busy sessions grow to hundreds of thousands of tokens per turn. */
+  maxTokens?: number;
   submit: (source: string, input: EventInput) => void;
   log: (message: string) => void;
 }) {
@@ -28,7 +30,8 @@ export function createTokenUsageObserver(options: {
       // The window a backend reports varies by model and plan (e.g. 200K vs 1M for the same alias); log it once per session so the threshold's absolute size can be checked.
       if (latest.get(threadId)?.sessionId !== sessionId) options.log(`token-usage: thread ${threadId} session ${sessionId} window ${contextWindow} used ${usedTokens}`);
       latest.set(threadId, { ratio, sessionId });
-      if (ratio < options.threshold || reported.has(sessionId)) return;
+      const crossed = ratio >= options.threshold || (options.maxTokens !== undefined && usedTokens >= options.maxTokens);
+      if (!crossed || reported.has(sessionId)) return;
       reported.add(sessionId);
       // Named by threadId, so the orchestrator delivers it to that thread without asking the router.
       options.submit(SOURCE, { type: "usage.threshold", threadId, payload: { threadId, sessionId, ratio } });

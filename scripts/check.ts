@@ -1018,6 +1018,15 @@ try {
   assert.ok(logs.some((m) => m.startsWith("token-usage: thread") && m.includes("not observed")));
   logs.splice(0, logs.length, ...logs.filter((m) => !m.startsWith("token-usage:")));
   await ar.orch.stop();
+  // ara. Regression caught: on a 1M window a session at 250k tokens (25%) raises nothing, so busy main conversations grow to 700k per turn before handing off.
+  {
+    const got: unknown[] = [];
+    const capped = createTokenUsageObserver({ threshold: 0.7, maxTokens: 200_000, submit: (_s, i) => got.push(i.payload), log: () => {} });
+    capped.report({ threadId: "t", sessionId: "s", usedTokens: 150_000, contextWindow: 1_000_000 });
+    assert.equal(got.length, 0);
+    capped.report({ threadId: "t", sessionId: "s", usedTokens: 250_000, contextWindow: 1_000_000 });
+    assert.equal(got.length, 1);
+  }
 
   // arb. Regression caught: the [budget] line shows on every turn (noise, tokens) or never after a band change, a new low share alone
   // adds a line, utilization in 0-1 or 0-100 is misread, or AgentThread does not append the line to the event prompt.

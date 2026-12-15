@@ -211,6 +211,7 @@ const live: { orchestrator?: Orchestrator } = {};
 const budget = createBudget({ stateFile: `${dataDir}/limits.json` });
 const usageObserver = createTokenUsageObserver({
   threshold: settings.observer.usageThreshold,
+  maxTokens: 200_000,
   submit: (source, input) => live.orchestrator?.submit(source, input),
   log: (message) => console.error(message),
 });
