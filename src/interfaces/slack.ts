@@ -117,7 +117,8 @@ export type SlackOptions = { botToken: string; appToken: string; ownerId?: strin
  * mention of the bot in a channel by anyone becomes a slack.mention (a guest question). What a thread sends goes back to
  * the DM or into the Slack thread of the mention.
  */
-export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void } {
+export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void } {
+  let appToken = options.appToken;
   const call = async (method: string, body: Json, token = options.botToken): Promise<Json> => {
     const res = await fetch(`${API}/${method}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
     if (res.status === 429) {
@@ -243,7 +244,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   };
 
   const connect = async (submit: Submit): Promise<void> => {
-    const opened = await call("apps.connections.open", {}, options.appToken);
+    const opened = await call("apps.connections.open", {}, appToken);
     // Events reach the app the app-level token belongs to; a bot token from another app connects fine and hears nothing.
     const socketApp = socketAppId(String(opened["url"]));
     const mismatch = appTokenMismatch(botAppId, socketApp);
@@ -288,6 +289,12 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     },
     stop() {
       stopped = true;
+      socket?.close();
+    },
+    /** A new app-level token was stored: the next connection uses it (closing the socket makes the close handler reconnect). */
+    useAppToken(token) {
+      appToken = token;
+      options.log("slack: app token replaced, reconnecting");
       socket?.close();
     },
   };

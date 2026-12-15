@@ -415,7 +415,11 @@ const activate = async () => {
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
   // X search through the user's Grok Bot (src/relay/x-search.ts): a routine webhook out, its result back through the relay's /x/done.
   const xSearch = new XSearch({ store: keyringStore(), relayUrl: () => relay.url() });
-  const secretIntake = new SecretIntake({ store: keyringStore(), relayUrl: () => relay.url(), onStored: (threadId, name) => toThread(threadId, "secret.stored", { name }) });
+  const secretIntake = new SecretIntake({ store: keyringStore(), relayUrl: () => relay.url(), onStored: (threadId, name) => {
+    // The Slack socket was opened with the token read at startup; a replaced app-level token takes effect now, not at the next restart.
+    if (name === "slack-app-token") void keyringStore().get(name).then((token) => { if (token) slack?.useAppToken(token.trim()); });
+    return toThread(threadId, "secret.stored", { name });
+  } });
   // Generative UI widgets (show_widget): self-contained HTML pages the relay's /w opens as a Mini App for the allowed user.
   const widgets = new WidgetStore({ dir: `${dataDir}/widgets`, relayUrl: () => relay.url(), verify: (initData) => telegram?.verifyInitData(initData) });
   const relay = new RelayClient({
