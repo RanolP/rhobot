@@ -31,8 +31,15 @@ const RELATION: Record<string, string> = { same: "in sync", ahead: "main is ahea
  * that the other lacks, a commit's diff on click, and the push buttons; every push answer is shown as git printed it.
  * Loaded on open and on Refresh only, since each load runs a `git fetch`.
  */
+/** The last loaded status, shown at once when the Status page is opened again while the fresh fetch runs. */
+let lastStatus: Status | undefined;
+
 export function GitCard() {
-  const [status, setStatus] = createSignal<Status | undefined>();
+  const [status, setStatusSignal] = createSignal<Status | undefined>(lastStatus);
+  const setStatus = (s: Status) => {
+    lastStatus = s;
+    setStatusSignal(s);
+  };
   const [loading, setLoading] = createSignal(false);
   const [diff, setDiff] = createSignal<Diff | undefined>();
   const [output, setOutput] = createSignal<{ ok: boolean; text: string } | undefined>();

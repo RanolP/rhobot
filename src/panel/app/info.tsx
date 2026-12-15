@@ -2,9 +2,13 @@ import { createSignal, onSettled } from "solid-js";
 import { every, getJson, post } from "./api.ts";
 import { GitCard } from "./git.tsx";
 
+/** Each page's last drawn content, so coming back paints it at once (like a thread's view) while the fresh one loads. */
+const pages = new Map<string, { title: string; html: string }>();
+
 /** Status, Settings or Journal: the server draws the content; the view polls it and runs its buttons. */
 export function InfoView(props: { page: string }) {
-  const [title, setTitle] = createSignal("");
+  const cached = pages.get(props.page);
+  const [title, setTitle] = createSignal(cached?.title ?? "");
   let main!: HTMLElement;
   let last = "";
   let gone = false;
@@ -16,6 +20,10 @@ export function InfoView(props: { page: string }) {
     if (main.contains(document.activeElement) && ["SELECT", "INPUT"].includes(document.activeElement?.tagName ?? "")) return;
     const v = await getJson<{ title: string; html: string }>(`/api/page/${props.page}`);
     if (!v || gone) return;
+    pages.set(props.page, v);
+    paint(v);
+  };
+  const paint = (v: { title: string; html: string }) => {
     setTitle(v.title);
     document.title = `${v.title} · rhobot`;
     if (v.html !== last) {
@@ -27,6 +35,7 @@ export function InfoView(props: { page: string }) {
   };
   onSettled(() => {
     delete document.body.dataset.thread;
+    if (cached) paint(cached);
     main.dataset.schedView = localStorage.getItem("rhobot.schedView") ?? "list";
     const stop = every(5000, load);
     return () => {
