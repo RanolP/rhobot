@@ -3904,12 +3904,19 @@ try {
     assert.deepEqual(events.slice(1).map((e) => [e.type, e.threadId, e.payload.id]), [["deploy.succeeded", "T1", "rx"], ["deploy.succeeded", "T2", "ry"], ["deploy.succeeded", "T4", "rw"]]);
     const rows = new Map(readDeployHistory(dir).map((r) => [r.id, r.status]));
     assert.deepEqual([rows.get("rx"), rows.get("rw"), rows.get("rz")], ["succeeded", "succeeded", "failed"]);
+    // A failed batch fails no member: each retries alone (solo) and is never batched again, so only the culprit hears.
+    writeOutcome(dir, { result: "failed", sha: again[0]!.sha, id: again[0]!.id, stage: "check", reason: "boom" });
+    deliver();
+    assert.equal(events.length, 4, "a failed batch sends no deploy.failed to its members");
+    await coalesceQueue(runCommand, repo, dir, (m) => assert.fail(m));
+    const solos = readDeployQueue(dir).filter((q) => q.box === "requests" && q.solo === true);
+    assert.deepEqual(solos.map((q) => q.id).sort(), ["rw", "rx", "ry"], "each member queued alone, not re-batched");
     // A waiting rollback keeps the queue as it is.
     writeDeployRequest(dir, { sha: good, reason: "back", rollback: true, id: "rb" });
     await tick();
     writeDeployRequest(dir, { sha: x, reason: "X2", id: "rx2" });
     await coalesceQueue(runCommand, repo, dir, (m) => assert.fail(m));
-    assert.deepEqual(readDeployQueue(dir).filter((q) => q.box === "requests").map((q) => q.id), [again[0]!.id, "rb", "rx2"]);
+    assert.deepEqual(readDeployQueue(dir).filter((q) => q.box === "requests" && q.solo !== true).map((q) => q.id), [again[0]!.id, "rb", "rx2"]);
   }
 
   // bx. Regression caught: threads share one self worktree (an edit or commit in one shows up in another); node_modules is a

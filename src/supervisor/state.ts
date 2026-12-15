@@ -16,7 +16,8 @@ export type DeployState = {
  * deploys it with every layer below (their approvals close as included); the layers above keep waiting. Discarding a layer
  * drops only its commits and replays the layers above onto its base (restack), so they stay requestable.
  */
-export type DeployRequest = { sha: string; reason: string; threadId?: string; rollback?: true; id?: string; base?: string; stat?: string };
+/** solo: never batched again; set when a batch it rode in failed and its members retry one by one. */
+export type DeployRequest = { sha: string; reason: string; threadId?: string; rollback?: true; id?: string; base?: string; stat?: string; solo?: true };
 
 /** Every thread's waiting stack (bottom layer first), for the stack log on /status. */
 export function pendingStacks(dataDir: string): DeployQueueItem[][] {
@@ -384,6 +385,16 @@ export function deliverOutcomes(dataDir: string, submit: (input: { type: string;
   const outcomes = take<DeployOutcome>(dataDir, "outcomes", log).flatMap((outcome) => {
     const members = outcome.id === undefined ? undefined : readBatch(dataDir, outcome.id);
     if (members === undefined) return [outcome];
+    // Like a merge queue ejecting only the culprit: a failed batch tells no member it failed, since any one of them may be
+    // the cause. Each goes back to the queue alone (solo, never batched again), so only the one that fails by itself hears.
+    if (outcome.result !== "ok" && members.length > 1) {
+      members.forEach((member, i) => {
+        requeue(dataDir, `${Date.now()}-${String(i).padStart(2, "0")}-${member.id}.json`, { sha: member.sha, reason: member.reason, id: member.id, solo: true, ...(member.threadId === undefined ? {} : { threadId: member.threadId }) });
+        recordDeploy(dataDir, member.id, { step: "queued", sha: member.sha, reason: member.reason, ...(member.threadId === undefined ? {} : { threadId: member.threadId }) });
+      });
+      log(`deploy queue: batch ${outcome.id} failed at ${outcome.stage ?? "?"}; its ${members.length} requests retry one by one`);
+      return [];
+    }
     return members.map((member) => {
       const reason = outcome.result === "ok" ? undefined : `batch of ${members.length} (${members.map((m) => m.reason).join(" · ")}): ${outcome.reason ?? ""}`;
       recordDeploy(dataDir, member.id, outcome.result === "ok" ? { step: "succeeded", sha: outcome.sha } : { step: "failed", sha: outcome.sha, ...(outcome.stage === undefined ? {} : { stage: outcome.stage }), ...(reason === undefined ? {} : { reason: reason.slice(0, 2000) }) });
