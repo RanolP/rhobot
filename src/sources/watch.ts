@@ -123,11 +123,28 @@ export function parseFeed(xml: string): FeedItem[] {
 
 /**
  * The feed an HTML page advertises (<link rel="alternate" type="application/atom+xml|rss+xml" href>), resolved against
- * the page url. Atom wins over RSS when the page offers both (the user's preference: Atom is the well-specified format);
- * otherwise the first advertised feed.
+ * the page url. A sub-page (a site's /changelog/) often advertises the whole site's feed next to its own, so the feed
+ * whose path shares the longest leading run of segments with the page wins (same host first). Among equals Atom wins
+ * over RSS (the user's preference: Atom is the well-specified format), then the first advertised.
  */
 export function discoverFeed(html: string, base: string): string | undefined {
-  let rss: string | undefined;
+  const segments = (u: URL) => u.pathname.split("/").filter((s) => s !== "");
+  let page: URL | undefined;
+  try {
+    page = new URL(base);
+  } catch {
+    page = undefined;
+  }
+  const pageSegs = page === undefined ? [] : segments(page);
+  const score = (url: string, atom: boolean): number => {
+    const u = new URL(url);
+    let shared = 0;
+    const feedSegs = segments(u);
+    while (shared < pageSegs.length && shared < feedSegs.length && pageSegs[shared] === feedSegs[shared]) shared++;
+    const sameHost = page !== undefined && u.host === page.host ? 1 : 0;
+    return shared * 4 + sameHost * 2 + (atom ? 1 : 0);
+  };
+  let best: { url: string; score: number } | undefined;
   for (const tag of html.match(/<link\b[^>]*>/gi) ?? []) {
     const attr = (name: string) => new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, "i").exec(tag)?.[1];
     const type = attr("type") ?? "";
@@ -140,10 +157,10 @@ export function discoverFeed(html: string, base: string): string | undefined {
     } catch {
       continue;
     }
-    if (/atom\+xml/i.test(type)) return url;
-    rss ??= url;
+    const s = score(url, /atom\+xml/i.test(type));
+    if (best === undefined || s > best.score) best = { url, score: s };
   }
-  return rss;
+  return best?.url;
 }
 
 /**

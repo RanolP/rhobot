@@ -101,6 +101,9 @@ import { Watch, discoverFeed, htmlToText, nextSeen, parseFeed, type WatchSource 
   const both = `<link rel="alternate" type="application/rss+xml" href="/rss.xml"><link rel="alternate" type="application/atom+xml" href="/atom.xml">`;
   assert.equal(discoverFeed(both, "https://ex.test/blog/"), "https://ex.test/atom.xml");
   assert.equal(discoverFeed(`<link rel="alternate" type="application/rss+xml" href="feed">`, "https://ex.test/blog/"), "https://ex.test/blog/feed");
+  // A sub-page advertising the whole site's feed (even Atom, even first) next to its own is subscribed by its own.
+  const sub = `<link rel="alternate" type="application/atom+xml" href="https://blog.ex.test/feed/"><link rel="alternate" type="application/rss+xml" href="https://ex.test/changelog/feed/">`;
+  assert.equal(discoverFeed(sub, "https://ex.test/changelog/"), "https://ex.test/changelog/feed/");
 }
 import type { EventInput } from "../src/orchestrator/event.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
