@@ -314,6 +314,7 @@ function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
       host[t.name] = async (args) => {
         const value = await t.run(args ?? {});
         if (value instanceof ToolImage) throw new Error(`${t.name} returns an image; call it directly`);
+        if (value instanceof ToolParts) return value.parts.map((p) => (p.type === "text" ? p.text : "[image]")).join("\n");
         return typeof value === "string" ? value : (JSON.stringify(value) ?? null);
       };
     }
@@ -350,25 +351,12 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
       return pdfText(bytes, pages, max_chars);
     }),
     def("image_edit", "Crop, resize or convert an image (macOS sips) and save it to a new local file: source is an http(s) url or a local path; crop {x, y, width, height} in source pixels (top-left origin); resize {width, height} applied after the crop; format png (default) or jpeg. Returns {path, source size, result size}. Call it once without crop to learn the size, Read the path to look at the result before sending, then send_file it. Use it when the user wants an image cut to a shape or size (profile picture, icon, thumbnail) instead of telling them to crop it themselves.", { source: STR, crop: z.object({ x: z.number().int(), y: z.number().int(), width: z.number().int(), height: z.number().int() }).optional(), resize: z.object({ width: z.number().int(), height: z.number().int() }).optional(), format: z.enum(["png", "jpeg"]).optional() }, async (a) => (await import("../media/image.ts")).imageEdit(a)),
-    def("desktop", "Computer use on this Mac's screen, for native apps a browser tool cannot reach (the Discord desktop app, Finder, system dialogs). action screenshot returns the main display as an image whose pixels are screen points (region {x,y,width,height} zooms in); click {x,y, button?, double?}, move, drag {x,y,to_x,to_y} (press, move in steps, release), scroll {x,y,dy} (lines, positive = down), type {text}, key {key: \"enter\", \"escape\", \"cmd+k\"}, open_app {app} (brings it to front). Look with a screenshot before acting and after each step that changes the screen; the user may be using this Mac, so keep sessions short. A missing Screen Recording or Accessibility permission comes back as an error with the settings link: pass it to the user, do not work around it.", { action: z.enum(["screenshot", "click", "move", "drag", "scroll", "type", "key", "open_app"]), x: z.number().optional(), y: z.number().optional(), to_x: z.number().optional(), to_y: z.number().optional(), dy: z.number().optional(), button: z.enum(["left", "right"]).optional(), double: z.boolean().optional(), text: STR.optional(), key: STR.optional(), app: STR.optional(), region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).optional() }, async (a) => {
+    def("cua", "Computer use on this Mac through the user's CuaDriver (trycua cua-driver, already installed and granted Screen Recording and Accessibility): for native apps a browser tool cannot reach (the Discord desktop app, Finder, system dialogs). It drives apps in the background without moving the user's cursor. tool: a CuaDriver MCP tool name, args: its arguments; call with tool \"list\" first in a session to get the tool signatures (list_apps, get_window_state for an app's accessibility tree plus screenshot, click, type, etc.). Returns CuaDriver's text and images as they are.", { tool: STR, args: z.record(z.string(), z.unknown()).optional() }, async ({ tool, args }) => {
       const d = await import("../media/desktop.ts");
-      if (a.action === "screenshot") {
-        const s = await d.screenshot(a.region);
-        return new ToolImage(s.data, s.mimeType);
-      }
-      const need = (k: keyof typeof a) => {
-        if (a[k] === undefined) throw new Error(`${a.action} needs ${String(k)}`);
-        return a[k] as never;
-      };
-      switch (a.action) {
-        case "click": return d.desktopAct({ action: "click", x: need("x"), y: need("y"), button: a.button, double: a.double });
-        case "move": return d.desktopAct({ action: "move", x: need("x"), y: need("y") });
-        case "drag": return d.desktopAct({ action: "drag", x: need("x"), y: need("y"), to_x: need("to_x"), to_y: need("to_y") });
-        case "scroll": return d.desktopAct({ action: "scroll", x: need("x"), y: need("y"), dy: need("dy") });
-        case "type": return d.desktopAct({ action: "type", text: need("text") });
-        case "key": return d.desktopAct({ action: "key", key: need("key") });
-        case "open_app": return d.desktopAct({ action: "open_app", app: need("app") });
-      }
+      if (tool === "list") return d.cuaTools();
+      const res = await d.cuaCall(tool, args ?? {});
+      if (res.isError) throw new Error(res.parts.map((p) => (p.type === "text" ? p.text : "")).join("\n") || `${tool} failed`);
+      return new ToolParts(res.parts);
     }),
     def("video_render","Render an explainer video from HTML with HyperFrames (headless Chrome + FFmpeg on this Mac): html is the index.html composition (root with data-composition-id, data-start, data-duration, data-width, data-height; timed elements class=\"clip\" with data-start/data-duration; one paused GSAP timeline registered as window.__timelines[id]); files adds project files by relative path (scene files, SVG, CSS); or project is an absolute dir that already holds index.html. It runs `hyperframes check` first and returns its errors instead of rendering; at (seconds) also saves snapshot frames to look at; render false stops after the check. quality draft|looks (default)|delivery, format mp4 (default) or gif. Returns {ok, path, dir, snapshots}. Read the explain-video skill before writing the composition; Read snapshots before sending, then send_file the path.", { html: STR.optional(), files: z.record(z.string(), z.string()).optional(), project: STR.optional(), at: z.array(z.number()).optional(), render: z.boolean().optional(), quality: z.enum(["draft", "looks", "delivery"]).optional(), format: z.enum(["mp4", "gif"]).optional() }, async (a) => (await import("../media/video.ts")).videoRender(a)),
     def("web_read", "Read a web page's full main text as Markdown (article, blog post, docs page), extracted locally: no excerpts and no summary, unlike web_fetch/WebFetch. Returns a header (title, author, published, site, words, final url) and the body; long pages are cut at max_chars (default 60000) with the offset to continue. Fails clearly on JavaScript-rendered or blocked pages (then use browser_text or WebFetch) and on PDFs (use pdf_read). A JSON response (public APIs such as Bluesky's) comes back as its raw body, no header, so code_run can JSON.parse it and page through.", { url: STR, offset: z.number().int().optional(), max_chars: z.number().int().optional() }, async ({ url, offset, max_chars }) => (await import("../web/read.ts")).readPage(url, max_chars, offset)),
@@ -508,11 +496,20 @@ export class ToolImage {
   }
 }
 
+/** A tool result of several parts (text and images), as another MCP server returned it. */
+export class ToolParts {
+  readonly parts: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+  constructor(parts: ToolParts["parts"]) {
+    this.parts = parts;
+  }
+}
+
 /** A tool result: a string is text, a ToolImage is an image, any other value is JSON; a failure is the message (isError), so the agent can correct its call. */
 export async function toolResult(body: () => unknown): Promise<{ isError?: true; content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] }> {
   try {
     const value = await body();
     if (value instanceof ToolImage) return { content: [{ type: "image", data: value.data, mimeType: value.mimeType }] };
+    if (value instanceof ToolParts) return { content: value.parts.length ? value.parts : [{ type: "text", text: "(empty result)" }] };
     return { content: [{ type: "text" as const, text: typeof value === "string" ? value : (JSON.stringify(value) ?? "") }] };
   } catch (error) {
     return { isError: true as const, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] };
