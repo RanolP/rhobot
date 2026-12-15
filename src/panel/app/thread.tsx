@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { debug, getJson, live, navigate, on, post, refresh, route } from "./api.ts";
 import { type Composer, enhanceComposer } from "./composer.ts";
 
-type Req = { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] };
+export type Req = { id: string; threadId?: string; threadTitle?: string; kind: "input" | "decision"; question: string; options?: string[] };
 type Limit = { type: string; percent: number; resetsAt?: string; status?: string; at?: string };
 /** agents: set on an ended thread, the agents it may reopen on (its own resumes the session, another continues from a compacted handoff). */
 type ComposerInfo = { agent?: string; model?: string; limits: Limit[]; agents?: { id: string; model: string }[] };
@@ -346,7 +346,7 @@ export function ThreadView(props: { id?: string }) {
 }
 
 /** An open request: the first line of the question (the rest folds, a deploy approval carries a long diffstat), its answer controls and a close button. */
-function Request(props: { req: Req }) {
+export function Request(props: { req: Req }) {
   let input!: HTMLInputElement;
   const lines = createMemo(() => {
     const [head = "", ...rest] = props.req.question.split("\n");

@@ -1,10 +1,11 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { debug, debugHref, getJson, href, navigate, on, post, refresh, route } from "./api.ts";
+import { type Req, Request } from "./thread.tsx";
 
 type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
 type Row = { node: Node; depth: number };
 type Item = { row: Row };
-type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[] };
+type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[] };
 
 /**
  * The chat platform a thread talks on, as its official logo before the title (title attribute names it).
@@ -153,6 +154,22 @@ export function Sidebar() {
           </ul>
         </Show>
       </details>
+      {/* 할 일: what the user has to do, from every thread, answerable here without opening the thread that asked. */}
+      <section class="todos">
+        <p class="side-section">할 일 <Show when={(data().todos ?? []).length > 0}><span class="badge">{(data().todos ?? []).length}</span></Show></p>
+        <Show when={(data().todos ?? []).length > 0} fallback={<p class="meta">없어.</p>}>
+          <For each={data().todos ?? []} keyed={(r: Req) => r.id}>
+            {(r) => (
+              <div class="todo">
+                <Show when={r().threadId}>
+                  {(t) => <a class="meta" href={href(`/threads/${encodeURIComponent(t())}`)}>↳ {r().threadTitle ?? t()}</a>}
+                </Show>
+                <Request req={r()} />
+              </div>
+            )}
+          </For>
+        </Show>
+      </section>
     </nav>
   );
 }

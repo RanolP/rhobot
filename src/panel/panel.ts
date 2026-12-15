@@ -1282,6 +1282,7 @@ body,form{background:var(--bg);color:var(--text)}
 main h2:first-child,.panel-card>h2{margin-top:0}
 #side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}#side .tt .marks{float:right;margin-left:.4em;display:inline-flex;gap:.3em;align-items:center;height:1lh}#side .tt .marks .dot{display:block;width:.5em;height:.5em;border-radius:50%;background:var(--ok)}
 #side .side-section{margin:.75rem .5rem .25rem;font-size:11.5px;font-weight:600;letter-spacing:.02em;color:var(--muted)}
+#side .todos{border-top:1px solid var(--border);margin-top:1rem;padding:0 .25rem}#side .todos>.meta{margin:.25rem .5rem}#side .todo{padding:.35rem .25rem;border-bottom:1px solid var(--border);font-size:13px}#side .todo>a.meta{display:block;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#side .todo .item{margin:0;padding:0;border:0;background:none}#side .todo .item p{margin:.25rem 0 0;display:flex;flex-wrap:wrap;gap:.25rem}#side .todo .item input{width:100%}#side .todo .q{overflow-wrap:anywhere}
 #side .fold{background:none;border:0;padding:.15rem .25rem;font:inherit;font-size:12.5px;color:var(--muted);opacity:1;cursor:pointer}#side .fold:hover{color:var(--text)}
 body{font:14.5px/1.55 ui-sans-serif,system-ui,-apple-system,"Apple SD Gothic Neo","Pretendard",sans-serif;-webkit-font-smoothing:antialiased}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
@@ -1416,12 +1417,16 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
   const send = (res: ServerResponse, status: number, type: string, body: string, headers: Record<string, string> = {}) => res.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store", ...headers }).end(body);
   const sidebarJson = () => {
     const waiting = new Map<string, number>();
-    for (const r of options.deps.requests()) waiting.set(r.threadId ?? "", (waiting.get(r.threadId ?? "") ?? 0) + 1);
+    const requests = options.deps.requests();
+    for (const r of requests) waiting.set(r.threadId ?? "", (waiting.get(r.threadId ?? "") ?? 0) + 1);
+    // 할 일: everything any thread waits on the user for (questions, decisions, deploy approvals), shown under the chat whatever thread is on screen.
+    const titles = new Map(options.deps.threads().map((t) => [t.id, withTitle(options.deps, t).title]));
+    const todos = requests.map((r) => ({ ...r, ...(r.threadId === undefined ? {} : { threadTitle: titles.get(r.threadId) ?? r.threadId }) }));
     const dispatches = options.deps.dispatches?.() ?? [];
     const forest = threadForest(options.deps.threads().map((t) => withTitle(options.deps, t)), options.deps.endedThreads().map((t) => withTitle(options.deps, t)), waiting, dispatches);
     const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
     const main = options.deps.mainThread?.() ?? [];
-    return JSON.stringify({ ...forest, main, waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] });
+    return JSON.stringify({ ...forest, main, todos, waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] });
   };
   // What a thread's view is drawn from, cheaply: it moves whenever /api/threads/<id>/view would answer differently.
   // Tool calls are read only while a turn runs (they change without the log changing only then).
