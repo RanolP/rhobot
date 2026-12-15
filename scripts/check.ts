@@ -1818,6 +1818,8 @@ try {
   const page: WatchSource = { url: `${siteBase}/page`, kind: "page", everyMin: 1 };
   const feed: WatchSource = { url: `${siteBase}/feed`, kind: "rss", everyMin: 1 };
   assert.equal(htmlToText("<style>x{}</style><h1>A&amp;B</h1><p>one  <b>two</b></p><script>1</script>"), "A&B\none two");
+  // A JS-rendered page's list in <noscript> is what a no-JS watcher must diff, not just the page chrome.
+  assert.equal(htmlToText('<div id="app"></div><noscript><p><a href="/c/1">2026-12-19 Winter event</a></p></noscript><footer>Bot</footer>'), "2026-12-19 Winter event\nBot");
 
   // bi. Regression caught: the first poll emits the whole page as a change, an unchanged page emits again, or a restart re-emits (state not persisted).
   site["/page"] = { type: "text/html", body: "<p>price 10</p><p>stock ok</p>" };

@@ -32,11 +32,15 @@ type State = { [url: string]: { hash: string; text: string } | { seen: string[] 
 
 const ENTITIES: { [name: string]: string } = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
-/** HTML to lines of text: scripts, styles and comments go, block tags break lines, entities decode, blank lines vanish. */
+/**
+ * HTML to lines of text: scripts, styles and comments go, block tags break lines, entities decode, blank lines vanish.
+ * <noscript> content stays: the watcher fetches without JavaScript, and a JS-rendered page often puts its real list
+ * (events, posts) there for such clients, so dropping it leaves only the page chrome to diff.
+ */
 export function htmlToText(html: string): string {
   return html
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style|template)\b[\s\S]*?<\/\1>/gi, "")
     .replace(/<\/?(p|div|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|nav|blockquote|pre|hr)\b[^>]*>/gi, "\n")
     .replace(/<[^>]+>/g, "")
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
