@@ -1,7 +1,50 @@
 import { JsonlFile } from "../durable/journal.ts";
 
-/** One tool call of an agent run: which tool, how long, whether it threw (and the head of the error), the result's size in chars, and code_run's sandbox usage. */
-export type ToolCallRow = { at: string; threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown; chars?: number };
+/** One tool call of an agent run: which tool, how long, whether it threw (and the head of the error), the result's size in chars, code_run's sandbox usage, and the head of its input (inputPreview). */
+export type ToolCallRow = { at: string; threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown; chars?: number; input?: string };
+
+/** Tools whose input is never kept, even as a preview. */
+const UNRECORDED_INPUT: ReadonlySet<string> = new Set(["secret_request", "grokbot_setup", "mcp_login"]);
+const TOKEN = /\b(?:sk-[\w-]{8,}|gh[pousr]_\w{8,}|xox[abpr]-[\w-]{8,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*|AKIA[0-9A-Z]{12,}|[A-Fa-f0-9]{40,})\b/g;
+
+/** The head of a call's input for the ledger (so repeated hand work can be found later): 160 chars, credentials masked, none for secret tools. */
+export function inputPreview(tool: string, args: unknown, max = 160): string | undefined {
+  if (UNRECORDED_INPUT.has(tool) || args === undefined) return undefined;
+  let text: string;
+  try {
+    text = typeof args === "string" ? args : JSON.stringify(args) ?? "";
+  } catch {
+    return undefined;
+  }
+  const masked = text.replace(TOKEN, "[secret]");
+  return masked === "" || masked === "{}" ? undefined : masked.slice(0, max);
+}
+
+/**
+ * Hand work the agent keeps redoing, the question "what do my agents keep doing by hand that should be a deterministic
+ * tool?" (after Atel): runs of three tool calls that recur in at least two threads, and code_run inputs whose head repeats.
+ */
+export function repeatedWork(rows: ToolCallRow[]) {
+  const byThread = new Map<string, string[]>();
+  for (const r of rows) if (r.threadId !== undefined) byThread.set(r.threadId, [...(byThread.get(r.threadId) ?? []), r.tool]);
+  const seqs = new Map<string, { count: number; threads: Set<string> }>();
+  for (const [thread, tools] of byThread) {
+    for (let i = 0; i + 3 <= tools.length; i++) {
+      const run = tools.slice(i, i + 3);
+      if (new Set(run).size === 1) continue; // the same tool thrice is a batch, not a procedure
+      const key = run.join(" → ");
+      const s = seqs.get(key) ?? { count: 0, threads: new Set<string>() };
+      s.count++;
+      s.threads.add(thread);
+      seqs.set(key, s);
+    }
+  }
+  const sequences = [...seqs.entries()].filter(([, s]) => s.threads.size >= 2).sort((a, b) => b[1].count - a[1].count).slice(0, 10).map(([sequence, s]) => ({ sequence, count: s.count, threads: s.threads.size }));
+  const heads = new Map<string, number>();
+  for (const r of rows) if (r.tool === "code_run" && r.input !== undefined) heads.set(r.input.slice(0, 60), (heads.get(r.input.slice(0, 60)) ?? 0) + 1);
+  const codeRuns = [...heads.entries()].filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([head, count]) => ({ head, count }));
+  return { sequences, codeRuns };
+}
 
 const pct = (sorted: number[], p: number) => (sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))]!);
 
@@ -56,6 +99,7 @@ export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
     tools,
     largest,
     sandbox,
+    repeats: repeatedWork(recent),
     slowest: [...recent].sort((a, b) => b.ms - a.ms).slice(0, 10).map((r) => ({ at: r.at, tool: r.tool, threadId: r.threadId, ms: r.ms, ok: r.ok })),
   };
 }

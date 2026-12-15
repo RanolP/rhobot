@@ -1083,6 +1083,15 @@ try {
     );
     assert.equal(s.tools.find((t) => t.tool === "x")?.retriesAfterError, 1);
     assert.equal(s.tools.find((t) => t.tool === "y")?.retriesAfterError, undefined);
+    // Repeated hand work: a 3-call run seen in two threads, and a code_run input head seen thrice; one thread alone is not a pattern.
+    const { inputPreview } = await import("../src/observers/tool-calls.ts");
+    const seq = (thread: string, base: number) => ["recall", "web_read", "memory_write"].map((tool, i) => ({ at: at(base + i), threadId: thread, tool, ms: 1, ok: true }));
+    const runs = [0, 1, 2].map((i) => ({ at: at(50 + i), threadId: `c${i}`, tool: "code_run", ms: 1, ok: true, input: inputPreview("code_run", { code: "const r = await tools.recall({ query: 'x' }); return r.length" }) }));
+    const rep = summarizeToolCalls([...seq("a", 10), ...seq("b", 20), ...seq("solo", 30).map((r) => ({ ...r, tool: `${r.tool}_only` })), ...runs], t0).repeats;
+    assert.deepEqual(rep.sequences, [{ sequence: "recall → web_read → memory_write", count: 2, threads: 2 }]);
+    assert.equal(rep.codeRuns[0]?.count, 3);
+    assert.equal(inputPreview("secret_request", { name: "k" }), undefined, "secret tools keep no input");
+    assert.ok(inputPreview("web_read", { url: "x", token: "ghp_abcdefghijklmnop1234" })?.includes("[secret]") && !inputPreview("web_read", { token: "ghp_abcdefghijklmnop1234" })?.includes("ghp_"), "credentials are masked");
   }
   // A bare date (agents often give agenda expires as a day) is 09:00 KST, not an error.
   assert.equal(parseAt("2027-03-31"), Date.parse("2027-03-31T09:00+09:00"));

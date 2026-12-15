@@ -21,6 +21,7 @@ import { GUARDED_TOOLS, intentRefusal, type IntentGuard } from "../guard/intent.
 import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
 import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
+import { inputPreview } from "../observers/tool-calls.ts";
 import { OUTBOUND_GATED, OUTSIDE_WORK, currentPrivateTerms, outboundOffenders, outboundRefusal, outsideWorkOffenders, outsideWorkRefusal } from "../guard/outbound.ts";
 import { untrustedInputs } from "../supervisor/tier.ts";
 import { CRITIC_MAX_ROUNDS, type RuleCritic, type RuleEdit } from "../memory/rule-critic.ts";
@@ -242,9 +243,10 @@ const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"
   ...t,
   run: async (args) => {
     const started = Date.now();
+    const input = inputPreview(t.name, args);
     const note = (ok: boolean, extra: { error?: string; sandbox?: unknown; chars?: number }) => {
       try {
-        record({ ...(threadId === undefined ? {} : { threadId }), tool: t.name, ms: Date.now() - started, ok, ...extra });
+        record({ ...(threadId === undefined ? {} : { threadId }), tool: t.name, ms: Date.now() - started, ok, ...(input === undefined ? {} : { input }), ...extra });
       } catch {
         // A ledger failure never fails the tool.
       }
