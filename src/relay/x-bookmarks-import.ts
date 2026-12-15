@@ -45,9 +45,13 @@ function writeAtomic(file: string, text: string): void {
 /** Pulls up to `pages` more pages, resuming from the saved token until X has no more. Returns progress, never the posts. */
 export async function importBookmarks(
   file: string,
-  fetchPage: (next?: string) => Promise<BookmarkPage>,
-  options: { pages: number; now?: () => number },
-): Promise<{ added: number; total: number; pages: number; finished: boolean; oldest?: string }> {
+  fetchPage: (next: string | undefined, waitMs: number) => Promise<BookmarkPage>,
+  options: { pages: number; now?: () => number; budgetMs?: number },
+): Promise<{ added: number; total: number; pages: number; finished: boolean; oldest?: string; stopped?: string }> {
+  const now = options.now ?? Date.now;
+  // The whole call must end inside the 5-minute MCP tool timeout: one slow Bot run used to outlast it and the call died with
+  // no result. Each page waits only for what is left of the budget, and no page starts with less than a typical run left.
+  const deadline = now() + (options.budgetMs ?? 240_000);
   const stateFile = `${file}.state.json`;
   const state: ImportState = existsSync(stateFile) ? (JSON.parse(readFileSync(stateFile, "utf8")) as ImportState) : {};
   const all = readBookmarks(file);
@@ -57,8 +61,23 @@ export async function importBookmarks(
   let next = state.next;
   let pages = 0;
   let finished = false;
+  let stopped: string | undefined;
   while (pages < options.pages) {
-    const page = await fetchPage(next);
+    const left = deadline - now();
+    if (left < 45_000) {
+      if (pages === 0) throw new Error("no time budget left for a page");
+      stopped = "time budget used up; call again to continue";
+      break;
+    }
+    let page: BookmarkPage;
+    try {
+      page = await fetchPage(next, left);
+    } catch (error) {
+      // Earlier pages are already saved: report them with the reason instead of losing the call's result.
+      if (pages === 0) throw error;
+      stopped = error instanceof Error ? error.message : String(error);
+      break;
+    }
     pages++;
     for (const post of page.posts) {
       const id = idOf(post.url);
@@ -71,9 +90,9 @@ export async function importBookmarks(
     // Saved after every page: a caller that gives up on a long call (tool timeout) keeps what was already pulled.
     const sofar = [...all, ...older];
     writeAtomic(file, sofar.map((b) => JSON.stringify(b)).join("\n") + (sofar.length ? "\n" : ""));
-    writeAtomic(stateFile, JSON.stringify({ next, done: finished, updatedAt: new Date((options.now ?? Date.now)()).toISOString() }));
+    writeAtomic(stateFile, JSON.stringify({ next, done: finished, updatedAt: new Date(now()).toISOString() }));
     if (finished) break;
   }
   const merged = [...all, ...older];
-  return { added: older.length, total: merged.length, pages, finished, oldest: merged.at(-1)?.date };
+  return { added: older.length, total: merged.length, pages, finished, oldest: merged.at(-1)?.date, ...(stopped ? { stopped } : {}) };
 }

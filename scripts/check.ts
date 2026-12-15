@@ -5199,6 +5199,29 @@ try {
     assert.deepEqual(missing, [], `ToolDeps fields gating tools but not forwarded into toolCatalog deps in src/threads/agent-thread.ts: ${missing.join(", ")}. Fix: add an option to ClaudeAgentSdkOptions, pass it from src/main.ts and forward it in the catalog deps.`);
   }
 
+  // Regression caught: one slow Grok Bot page waited its full 5 minutes, outlasting the MCP tool timeout, so an import
+  // call died with no result. A page waits only for what is left of the call's budget, and saved pages are reported.
+  {
+    const { importBookmarks } = await import("../src/relay/x-bookmarks-import.ts");
+    const dir = await mkdtemp(join(tmpdir(), "rhobot-xbm-"));
+    let clock = 0;
+    const waits: number[] = [];
+    let n = 0;
+    const r = await importBookmarks(join(dir, "b.jsonl"), async (_next, waitMs) => {
+      waits.push(waitMs);
+      n++;
+      if (n === 1) { clock += 30_000; return { posts: [{ url: "https://x.com/a/status/1" }], next: "t" }; }
+      clock += waitMs; // the Bot never answers: the page gives up at the budget, not at 5 minutes
+      throw new Error("Grok Bot did not answer");
+    }, { pages: 4, now: () => clock, budgetMs: 240_000 });
+    assert.ok(waits[1]! <= 210_000, `second page waited ${waits[1]} ms past the call budget`);
+    assert.ok(clock <= 240_000);
+    assert.equal(r.pages, 1);
+    assert.equal(r.total, 1);
+    assert.match(r.stopped ?? "", /did not answer/);
+    await rm(dir, { recursive: true, force: true });
+  }
+
   // Regression caught: a router, plugin, interface or thread-handler failure was swallowed without a log line.
   logs.splice(0, logs.length, ...logs.filter((m) => !m.includes("dropping re-emitted"))); // expected from the redelivery scenarios k and l
   assert.deepEqual(logs, []);

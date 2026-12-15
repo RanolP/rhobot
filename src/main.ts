@@ -461,7 +461,7 @@ const activate = async () => {
       search: (query: string, options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }) => xSearch.search(query, options),
       bookmarks: (options: { folderId?: string; next?: string; max?: number; folders?: boolean }) => xSearch.bookmarks(options),
       editBookmarks: (edit: Parameters<XSearch["editBookmarks"]>[0]) => xSearch.editBookmarks(edit),
-      importBookmarks: (pages: number) => importBookmarks(`${dataDir}/x-bookmarks.jsonl`, async (next) => (await xSearch.bookmarks({ max: 50, ...(next ? { next } : {}) })) as BookmarkPage, { pages }),
+      importBookmarks: (pages: number) => importBookmarks(`${dataDir}/x-bookmarks.jsonl`, async (next, waitMs) => (await xSearch.bookmarks({ max: 50, waitMs, ...(next ? { next } : {}) })) as BookmarkPage, { pages }),
       localBookmarks: (options: { offset?: number; limit?: number; query?: string; chars?: number }) => localBookmarks(`${dataDir}/x-bookmarks.jsonl`, options),
     },
   };
