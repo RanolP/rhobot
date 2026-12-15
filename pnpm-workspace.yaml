@@ -1,5 +1,9 @@
 allowBuilds:
   esbuild: true
+  '@ffmpeg-installer/darwin-arm64': true
+  '@ffmpeg-installer/darwin-x64': true
+  '@ffprobe-installer/darwin-arm64': true
+  '@ffprobe-installer/darwin-x64': true
 # Supply-chain delay: a version must be public this long (minutes) before install resolves to it, so a
 # hijacked release is likely yanked first. Explicit so it does not hang on the pnpm version's default.
 minimumReleaseAge: 4320

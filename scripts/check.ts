@@ -38,13 +38,34 @@ import { startProxy } from "../src/supervisor/proxy.ts";
 import { gate as deployGate, publishGood, releaseDir, runCommand, type Runner } from "../src/supervisor/releases.ts";
 import { contentOffenders, objectOffenders } from "../src/supervisor/tree-guard.ts";
 import { publicLeak } from "../src/interfaces/discord-dm.ts";
-import { projectPathProblem } from "../src/media/video.ts";
+import { ffBinary, projectPathProblem } from "../src/media/video.ts";
+import { appTokenMismatch, socketAppId } from "../src/interfaces/slack.ts";
+import { readFileSync as readWorkspaceFile } from "node:fs";
 
 // video_render writes extra project files only inside its temp project.
 assert.equal(projectPathProblem("compositions/intro.html"), undefined);
 assert.ok(projectPathProblem("../escape.html"));
 assert.ok(projectPathProblem("a/../../escape.html"));
 assert.ok(projectPathProblem("/etc/passwd"));
+// Slack: a bot token and app-level token from different apps connect but hear nothing; it is named in the log.
+assert.equal(socketAppId("wss://wss-primary.slack.com/link/?ticket=abc&app_id=A111"), "A111");
+assert.equal(appTokenMismatch("A111", "A111"), undefined);
+assert.match(appTokenMismatch("A222", "A111") ?? "", /A111.*A222/);
+// pnpm-workspace.yaml: a failed install writes placeholder keys ("set this to true or false") that then
+// collide with real ones and break every deploy's install. Keys under allowBuilds are unique booleans.
+{
+  const ws = readWorkspaceFile(new URL("../pnpm-workspace.yaml", import.meta.url), "utf8");
+  const block = ws.split(/\n(?=\S)/).find((s) => s.startsWith("allowBuilds:")) ?? "";
+  const entries = block.split("\n").slice(1).filter((l) => /^\s+\S/.test(l) && !l.trim().startsWith("#")).map((l) => l.trim());
+  const keys = entries.map((l) => l.replace(/:\s.*$/, ""));
+  assert.equal(new Set(keys).size, keys.length, `pnpm-workspace.yaml allowBuilds has a duplicate key: ${keys.join(", ")}`);
+  for (const l of entries) assert.match(l, /:\s*(true|false)$/, `pnpm-workspace.yaml allowBuilds value must be true or false: ${l}`);
+}
+// FFmpeg is named by path, never left to a PATH lookup that can hit a version-manager shim with no version set.
+assert.equal(ffBinary("ffmpeg", (p) => p === "/opt/homebrew/bin/ffmpeg", () => "/bundled/ffmpeg"), "/opt/homebrew/bin/ffmpeg");
+assert.equal(ffBinary("ffmpeg", () => false, () => "/bundled/ffmpeg"), "/bundled/ffmpeg");
+assert.ok(ffBinary("ffmpeg", () => false), "the bundled @ffmpeg-installer binary is installed for this platform");
+assert.ok(ffBinary("ffprobe", () => false), "the bundled @ffprobe-installer binary is installed for this platform");
 import { closeSupersededDeploys, deliverOutcomes, pendingLayers, readDeployHistory, recordNotice, readDeployQueue, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../src/supervisor/state.ts";
 import { ensureThreadWorktree, forkBeforeWrite, insideDir, isAncestor, removeThreadWorktree, selfCheck, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../src/supervisor/self.ts";
 import { Requests } from "../src/requests/requests.ts";

@@ -2,6 +2,7 @@
  *  The composition is written to a fresh temp project (or an existing project dir is used); `check` runs first and its
  *  failures come back instead of a render, so the caller fixes the HTML and calls again. Telemetry is turned off. */
 import { execFile } from "node:child_process";
+import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -31,10 +32,39 @@ const npx = (): string => {
   return existsSync(beside) ? beside : "npx";
 };
 
-/** Homebrew's bin holds FFmpeg on this Mac; the launchd PATH may not. Telemetry off, non-interactive. */
+/** The ffmpeg/ffprobe to hand HyperFrames, named outright: a PATH lookup can land on a version-manager shim
+ *  (mise, asdf) that has no version set and exits 1. A system install wins; else the bundled installer package. */
+export function ffBinary(name: "ffmpeg" | "ffprobe", exists: (p: string) => boolean = existsSync, bundled: () => string | undefined = () => bundledFf(name)): string | undefined {
+  for (const dir of ["/opt/homebrew/bin", "/usr/local/bin"]) if (exists(`${dir}/${name}`)) return `${dir}/${name}`;
+  return bundled();
+}
+
+const bundledFf = (name: "ffmpeg" | "ffprobe"): string | undefined => {
+  try {
+    const req = createRequire(import.meta.url);
+    const installer = req.resolve(`@${name}-installer/${name}/package.json`);
+    const manifest = createRequire(installer).resolve(`@${name}-installer/${process.platform}-${process.arch}/package.json`);
+    const bin = join(dirname(manifest), name);
+    return existsSync(bin) ? bin : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Telemetry off, non-interactive, FFmpeg named by path. */
 const cliEnv = (): NodeJS.ProcessEnv => {
   const env = userCliEnv();
-  return { ...env, PATH: `/opt/homebrew/bin:/usr/local/bin:${env["PATH"] ?? ""}`, HYPERFRAMES_NO_TELEMETRY: "1", DO_NOT_TRACK: "1", CI: "1" };
+  const ffmpeg = ffBinary("ffmpeg");
+  const ffprobe = ffBinary("ffprobe");
+  return {
+    ...env,
+    PATH: `/opt/homebrew/bin:/usr/local/bin:${env["PATH"] ?? ""}`,
+    ...(ffmpeg ? { HYPERFRAMES_FFMPEG_PATH: ffmpeg } : {}),
+    ...(ffprobe ? { HYPERFRAMES_FFPROBE_PATH: ffprobe } : {}),
+    HYPERFRAMES_NO_TELEMETRY: "1",
+    DO_NOT_TRACK: "1",
+    CI: "1",
+  };
 };
 
 const run =(args: string[], cwd: string, timeout: number): Promise<{ code: number; out: string; err: string }> =>
@@ -62,7 +92,8 @@ export async function videoRender(a: VideoRenderArgs): Promise<string> {
       await writeFile(join(dir, rel), content);
     }
   }
-  const checkArgs = ["check", dir, "--json", ...(a.at?.length ? ["--at", a.at.join(",")] : [])];
+  // --at only picks the audited times; --snapshots is what saves those frames as PNGs.
+  const checkArgs = ["check", dir, "--json", ...(a.at?.length ? ["--at", a.at.join(","), "--snapshots"] : [])];
   const check = await run(checkArgs, dir, 300_000);
   let report: { ok?: boolean; snapshots?: unknown } | undefined;
   try {
@@ -71,7 +102,8 @@ export async function videoRender(a: VideoRenderArgs): Promise<string> {
     report = undefined;
   }
   if (!report) return JSON.stringify({ ok: false, stage: "check", dir, error: tail(`${check.out}\n${check.err}`), hint: "The CLI did not run: Node >= 22.19 and FFmpeg are needed; run again after fixing the setup it names." });
-  const snapshots = existsSync(join(dir, "snapshots")) ? (await readdir(join(dir, "snapshots"))).map((f) => join(dir, "snapshots", f)) : report.snapshots;
+  const snapDir = join(dir, ".hyperframes", "artifacts", "snapshots");
+  const snapshots = existsSync(snapDir) ? (await readdir(snapDir)).filter((f) => f.endsWith(".png")).map((f) => join(snapDir, f)) : report.snapshots;
   if (report.ok === false) return JSON.stringify({ ok: false, stage: "check", dir, report: tail(check.out, 6000), snapshots, hint: "Fix every error (each has a Fix: line) and call again." });
   if (a.render === false) return JSON.stringify({ ok: true, stage: "check", dir, snapshots, warnings: tail(check.out, 3000), hint: "Read the snapshot PNGs to look at the frames; call again with render to make the file." });
   const ext = a.format === "gif" ? "gif" : "mp4";

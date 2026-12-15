@@ -1,0 +1,119 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: KR; src: local('Apple SD Gothic Neo'); font-weight: 400 900; }
+  html, body { margin: 0; background: #F4F1EA; }
+  #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: #F4F1EA; font-family: KR, Inter, sans-serif; color: #1B1B1B; }
+  .q { position: absolute; left: 192px; top: 400px; width: 1536px; }
+  .q h1 { margin: 0; font-size: 104px; font-weight: 800; letter-spacing: -2px; line-height: 1.15; }
+  .q h1 em { font-style: normal; color: #E4572E; }
+  .node { position: absolute; top: 300px; width: 300px; }
+  .node .box { height: 220px; border: 6px solid #1B1B1B; border-radius: 6px; background: #FFFFFF; position: relative; }
+  .node .label { margin-top: 28px; font-size: 40px; font-weight: 700; line-height: 1.25; }
+  .node .sub { font-size: 30px; font-weight: 400; color: #5A5650; margin-top: 8px; }
+  .code { position: absolute; left: 24px; top: 24px; font-family: 'JetBrains Mono', monospace; font-size: 24px; line-height: 1.5; color: #1B1B1B; }
+  .code b { color: #E4572E; font-weight: 700; }
+  .arrow { position: absolute; top: 404px; height: 8px; background: #1B1B1B; transform-origin: 0 50%; }
+  .track { position: absolute; left: 24px; right: 24px; top: 150px; height: 10px; background: #D9D3C7; }
+  .head { position: absolute; left: 0; top: -20px; width: 8px; height: 50px; background: #E4572E; }
+  .tick { position: absolute; top: 40px; font-size: 26px; font-weight: 700; color: #E4572E; }
+  .frame { position: absolute; width: 150px; height: 96px; border: 4px solid #1B1B1B; background: #FFFFFF; }
+  .frame i { position: absolute; left: 20px; top: 34px; width: 40px; height: 24px; background: #E4572E; }
+  .strip { position: absolute; left: 20px; right: 20px; top: 40px; height: 140px; background: #1B1B1B; }
+  .strip span { position: absolute; top: 24px; width: 50px; height: 92px; background: #F4F1EA; }
+  .play { position: absolute; left: 105px; top: 60px; width: 0; height: 0; border-top: 50px solid transparent; border-bottom: 50px solid transparent; border-left: 86px solid #E4572E; }
+  .end { position: absolute; left: 192px; top: 420px; width: 1536px; }
+  .end h2 { margin: 0; font-size: 92px; font-weight: 800; letter-spacing: -2px; line-height: 1.2; }
+  .end p { margin: 36px 0 0; font-size: 40px; color: #5A5650; }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="19" data-width="1920" data-height="1080">
+
+  <div id="q" class="clip q" data-start="0" data-duration="3.6" data-track-index="1">
+    <h1 id="q-text">HTML 한 장이 어떻게<br><em>영상</em>이 될까?</h1>
+  </div>
+
+  <div id="n1" class="clip node" data-start="3.6" data-duration="12" data-track-index="1" style="left:150px">
+    <div id="n1-in">
+      <div class="box"><div class="code">&lt;h1 class=<b>"clip"</b><br>&nbsp;data-start=<b>"1"</b>&gt;<br>tl.fromTo(…)</div></div>
+      <div class="label">index.html</div>
+      <div class="sub">시간이 적힌 웹 페이지</div>
+    </div>
+  </div>
+
+  <div id="a1" class="clip arrow" data-start="5" data-duration="10.6" data-track-index="2" style="left:470px;width:110px"></div>
+
+  <div id="n2" class="clip node" data-start="5.2" data-duration="10.4" data-track-index="1" style="left:600px">
+    <div id="n2-in">
+      <div class="box">
+        <div class="track"><div id="head" class="head"></div></div>
+        <div id="tick" class="tick" style="left:24px">t = 0초, 1/30초, 2/30초…</div>
+      </div>
+      <div class="label">시간을 멈춘다</div>
+      <div class="sub">타임라인을 한 프레임씩 이동</div>
+    </div>
+  </div>
+
+  <div id="a2" class="clip arrow" data-start="7.6" data-duration="8" data-track-index="2" style="left:920px;width:110px"></div>
+
+  <div id="n3" class="clip node" data-start="7.8" data-duration="7.8" data-track-index="1" style="left:1050px">
+    <div id="n3-in">
+      <div class="box">
+        <div id="f1" class="frame" style="left:30px;top:30px"><i></i></div>
+        <div id="f2" class="frame" style="left:60px;top:55px"><i style="left:60px"></i></div>
+        <div id="f3" class="frame" style="left:90px;top:80px"><i style="left:100px"></i></div>
+      </div>
+      <div class="label">Chrome이 찍는다</div>
+      <div class="sub">그 순간 화면 한 장</div>
+    </div>
+  </div>
+
+  <div id="a3" class="clip arrow" data-start="10.2" data-duration="5.4" data-track-index="2" style="left:1370px;width:110px"></div>
+
+  <div id="n4" class="clip node" data-start="10.4" data-duration="5.2" data-track-index="1" style="left:1500px">
+    <div id="n4-in">
+      <div class="box">
+        <div class="strip">
+          <span style="left:20px"></span><span style="left:85px"></span><span style="left:150px"></span><span style="left:215px"></span>
+        </div>
+        <div id="play" class="play"></div>
+      </div>
+      <div class="label">FFmpeg가 잇는다</div>
+      <div class="sub">out.mp4</div>
+    </div>
+  </div>
+
+  <div id="end" class="clip end" data-start="15.6" data-duration="3.4" data-track-index="1">
+    <div id="end-in">
+      <h2>같은 HTML이면<br>언제나 <span style="color:#E4572E">같은 영상</span>.</h2>
+      <p>그래서 이제 rhobot도 설명을 영상으로 보낼 수 있어.</p>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#q-text", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.7, ease: "power3.out" }, 0.2);
+    tl.fromTo("#q-text", { opacity: 1 }, { opacity: 0, duration: 0.4 }, 3.1);
+    tl.fromTo("#n1-in", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.6, ease: "power3.out" }, 3.6);
+    tl.fromTo("#a1", { scaleX: 0 }, { scaleX: 1, duration: 0.4, ease: "power2.inOut" }, 5);
+    tl.fromTo("#n2-in", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.6, ease: "power3.out" }, 5.2);
+    tl.fromTo("#head", { x: 0 }, { x: 220, duration: 2.2, ease: "steps(8)" }, 5.6);
+    tl.fromTo("#a2", { scaleX: 0 }, { scaleX: 1, duration: 0.4, ease: "power2.inOut" }, 7.6);
+    tl.fromTo("#n3-in", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.6, ease: "power3.out" }, 7.8);
+    tl.fromTo("#f1", { opacity: 0, scale: 1.2 }, { opacity: 1, scale: 1, duration: 0.25 }, 8.3);
+    tl.fromTo("#f2", { opacity: 0, scale: 1.2 }, { opacity: 1, scale: 1, duration: 0.25 }, 8.8);
+    tl.fromTo("#f3", { opacity: 0, scale: 1.2 }, { opacity: 1, scale: 1, duration: 0.25 }, 9.3);
+    tl.fromTo("#a3", { scaleX: 0 }, { scaleX: 1, duration: 0.4, ease: "power2.inOut" }, 10.2);
+    tl.fromTo("#n4-in", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.6, ease: "power3.out" }, 10.4);
+    tl.fromTo("#play", { opacity: 0, scale: 0.5 }, { opacity: 1, scale: 1, duration: 0.4, ease: "back.out(2)" }, 11.6);
+    tl.fromTo("#end-in", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.7, ease: "power3.out" }, 15.7);
+    window.__timelines = window.__timelines || {};
+    window.__timelines["main"] = tl;
+  </script>
+</div>
+</body>
+</html>

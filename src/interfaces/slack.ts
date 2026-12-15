@@ -37,6 +37,21 @@ export function htmlToSlack(html: string): string {
     .replace(/<!subteam\^[^>]*>/gi, "@group");
 }
 
+/** The app_id a Socket Mode URL carries (wss://…/link/?ticket=…&app_id=A…), if any. */
+export function socketAppId(url: string): string | undefined {
+  try {
+    return new URL(url).searchParams.get("app_id") ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A warning when the bot token and the app-level token belong to different apps (events then go to the other app). */
+export function appTokenMismatch(botApp: string | undefined, socketApp: string | undefined): string | undefined {
+  if (botApp === undefined || socketApp === undefined) return socketApp === undefined ? undefined : `socket is app ${socketApp} (bot's app unknown)`;
+  return botApp === socketApp ? undefined : `app token is for app ${socketApp} but the bot token is app ${botApp}: no events will arrive; store the app-level token of ${botApp}`;
+}
+
 /** Slack's text as the agent reads it: the bot's own mention gone, entities decoded, <url|text> as text (url). */
 export function slackToPlain(text: string, botId: string | undefined): string {
   return (botId === undefined ? text : text.replaceAll(`<@${botId}>`, ""))
@@ -114,6 +129,17 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     return json;
   };
   let botId: string | undefined;
+  let botAppId: string | undefined;
+  /** The app a bot user belongs to (bots.info takes query args, not JSON). Needs users:read; without it, undefined. */
+  const appOfBot = async (bot: string): Promise<string | undefined> => {
+    try {
+      const res = await fetch(`${API}/bots.info?bot=${encodeURIComponent(bot)}`, { headers: { Authorization: `Bearer ${options.botToken}` } });
+      const j = (await res.json()) as Json;
+      return isRecord(j["bot"]) && typeof j["bot"]["app_id"] === "string" ? j["bot"]["app_id"] : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   let socket: WebSocket | undefined;
   let stopped = false;
   /** The owner's last free-text question: their next DM answers it while fresh. */
@@ -218,6 +244,10 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
 
   const connect = async (submit: Submit): Promise<void> => {
     const opened = await call("apps.connections.open", {}, options.appToken);
+    // Events reach the app the app-level token belongs to; a bot token from another app connects fine and hears nothing.
+    const socketApp = socketAppId(String(opened["url"]));
+    const mismatch = appTokenMismatch(botAppId, socketApp);
+    if (mismatch !== undefined) options.log(`slack: ${mismatch}`);
     const ws = new WebSocket(String(opened["url"]));
     socket = ws;
     ws.addEventListener("message", (msg) => {
@@ -253,6 +283,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       const auth = await call("auth.test", {});
       botId = typeof auth["user_id"] === "string" ? auth["user_id"] : undefined;
       options.log(`slack: bot ${String(auth["user"])} in ${String(auth["team"])}${options.ownerId === undefined ? "; slack-owner-id not set, so DMs are refused" : ""}`);
+      botAppId = typeof auth["bot_id"] === "string" ? await appOfBot(auth["bot_id"]) : undefined;
       await connect(submit);
     },
     stop() {
