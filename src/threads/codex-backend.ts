@@ -10,7 +10,8 @@ import { z } from "zod";
 import { BACKEND, CODEX_BACKEND, GEMINI_APP_BACKEND, codexEnv, withBlocks, type AgentBackend, type AgentRun, type AgentTools } from "./agent-thread.ts";
 import { toolCatalog, toolResult, type ToolDeps, type ToolRun } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
-import { HUB_SERVER } from "../mcp/hub-server.ts";
+import { HUB_SERVER, type HubBinding, type HubCheck } from "../mcp/hub-server.ts";
+import { hubIntentRefusal } from "../guard/intent.ts";
 
 /** An agent runs on Codex when its model is an OpenAI one (gpt-*, o-series, codex-*); every other model runs on Claude. */
 export const isCodexModel = (model: string): boolean => /^(gpt|codex|o\d)/i.test(model);
@@ -27,6 +28,8 @@ export type CodexBackendOptions = {
   model?: string;
   /** The host's MCP hub (serveHub().config), attached to every Codex thread as "rhobot-hub". */
   hub?: { type: "http"; url: string; headers: Record<string, string> };
+  /** Mints a run-bound hub credential whose destructive calls pass the intent guard (serveHub().bind). Codex has no hook to guard them, so without it the hub is not attached. */
+  hubBind?: (check: HubCheck) => HubBinding;
   /** The Jira and GitHub backends the shared tools (tools.ts) reach, the same ones the Claude backend gets. */
   deps?: ToolDeps;
 };
@@ -64,10 +67,10 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
   const { port } = http.address() as AddressInfo;
   const localUrl = (token: string) => `http://127.0.0.1:${port}/run/${token}/mcp`;
 
-  const overridesFor = (url: string): string[] => {
+  const overridesFor = (url: string, withHub: boolean): string[] => {
     const overrides = [`mcp_servers.rhobot.url = "${url}"`];
     // The header value goes through the child's environment (codexEnv); the TOML names only the variable.
-    if (options.hub) overrides.push(`mcp_servers.${HUB_SERVER}.url = "${options.hub.url}"`, `mcp_servers.${HUB_SERVER}.env_http_headers = { Authorization = "${HUB_AUTH_ENV}" }`);
+    if (options.hub && withHub) overrides.push(`mcp_servers.${HUB_SERVER}.url = "${options.hub.url}"`, `mcp_servers.${HUB_SERVER}.env_http_headers = { Authorization = "${HUB_AUTH_ENV}" }`);
     return overrides;
   };
 
@@ -82,9 +85,12 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
       }
       const token = randomBytes(24).toString("hex");
       routes.set(token, { tools, deps: options.deps ?? {}, groups: agent?.tools, threadId });
+      // Fail closed: the hub goes on only with a run-bound credential the guard sits behind.
+      const intent = options.deps?.intent;
+      const binding = options.hub && options.hubBind && intent ? options.hubBind((name, args) => hubIntentRefusal(intent, threadId, name, args)) : undefined;
       try {
         mkdirSync(options.cwd, { recursive: true });
-        const codex = new Codex({ configOverrides: overridesFor(localUrl(token)), env: codexEnv(options.hub?.headers["Authorization"]) } as ConstructorParameters<typeof Codex>[0]);
+        const codex = new Codex({ configOverrides: overridesFor(localUrl(token), binding !== undefined), env: codexEnv(binding?.authorization) } as ConstructorParameters<typeof Codex>[0]);
         const model = agent?.model ?? options.model;
         const threadOptions = {
           workingDirectory: options.cwd,
@@ -102,6 +108,7 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
         return { sessionId: thread.id, text: turn.finalResponse, usage: turn.usage, backend: CODEX_BACKEND };
       } finally {
         routes.delete(token);
+        binding?.release();
       }
     },
     close: () => new Promise<void>((resolve) => { http.close(() => resolve()); http.closeAllConnections(); }),

@@ -1603,6 +1603,21 @@ try {
   const unknown = (await threadA.callTool({ name: "nope__x", arguments: {} })) as { isError?: boolean };
   assert.equal(unknown.isError, true);
   assert.equal((await fetch(hubServer.config.url, { method: "POST" })).status, 401); // no token, no access
+  // Regression caught: a session with no hook of its own (Codex) reached the hub with the shared token, so destructive calls skipped the intent guard.
+  {
+    const seen: string[] = [];
+    const binding = hubServer.bind(async (name) => { seen.push(name); return name === "fx__echo" ? "refused by guard" : undefined; });
+    const bound = new Client({ name: "codex", version: "1" });
+    await bound.connect(new StreamableHTTPClientTransport(new URL(hubServer.config.url), { requestInit: { headers: { Authorization: binding.authorization } } }));
+    const held = (await bound.callTool({ name: "fx__echo", arguments: { text: "x" } })) as { isError?: boolean; content: { text: string }[] };
+    assert.equal(held.isError, true);
+    assert.equal(held.content[0]?.text, "refused by guard");
+    assert.ok(Number.isFinite(await pidOf(bound)));
+    assert.deepEqual(seen, ["fx__echo", "fx__pid"]);
+    await bound.close();
+    binding.release();
+    assert.equal((await fetch(hubServer.config.url, { method: "POST", headers: { Authorization: binding.authorization } })).status, 401); // released, no access
+  }
   hubNow += IDLE_MS - 1;
   await hub.sweep();
   assert.deepEqual(hub.running(), ["fx"]);
@@ -2207,6 +2222,16 @@ try {
     assert.deepEqual(parseSources("f", { github: {} }).github, { everyMin: 2 });
     assert.deepEqual(parseSources("f", { github: { everyMin: 5, reasons: ["mention"], repos: ["o/r"] } }).github, { everyMin: 5, reasons: ["mention"], repos: ["o/r"] });
     assert.throws(() => parseSources("f", { github: { reasons: "mention" } }), /sources.github.reasons/);
+  }
+
+  // bt1b. Regression caught: the agent's browser holds the panel cookie, so a write to a loopback host from it approves deploys, pushes or posts as the user.
+  {
+    const { loopbackWriteBlocked } = await import("../src/browser/hub.ts");
+    for (const u of ["http://127.0.0.1:4317/api/deploy/decide", "http://localhost:9/api/chat/send", "http://[::1]:4317/api/git/push", "http://panel.localhost/api/requests/answer"]) assert.ok(loopbackWriteBlocked(u, "POST"), u);
+    assert.ok(loopbackWriteBlocked("http://127.0.0.1:4317/api/threads/close", "put"));
+    assert.ok(!loopbackWriteBlocked("http://127.0.0.1:4317/api/state", "GET"));
+    assert.ok(!loopbackWriteBlocked("https://example.com/form", "POST"));
+    assert.ok(!loopbackWriteBlocked("not a url", "POST"));
   }
 
   // bt2. Regression caught: the agent's GitHub reads issue anything but a GET, let a path escape the contents endpoint (.. segments) or a malformed repo through, fail to decode base64 file text, dump binary files, or lose the directory/tree listing.

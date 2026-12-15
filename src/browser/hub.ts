@@ -42,6 +42,17 @@ export function pageContent(origin: string, body: string): string {
 const originOf = (url: string): string => { try { return new URL(url).origin; } catch { return url; } };
 
 /**
+ * The agent's browser carries the panel cookie so it can look at the panel, but a write there (deploy approval, git push,
+ * answering its own request, posting as the user) is the user's act: only reads may reach a loopback host.
+ */
+export function loopbackWriteBlocked(url: string, method: string): boolean {
+  let host: string;
+  try { host = new URL(url).hostname; } catch { return false; }
+  const loopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host.endsWith(".localhost");
+  return loopback && !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
+}
+
+/**
  * The host's own headless Chromium (T3 Code style): agent and person drive the same tabs.
  * The agent uses the tools; the person watches the CDP screencast in the panel's floating window and sends input back.
  */
@@ -64,8 +75,9 @@ export class BrowserHub {
         this.browser = chromium.launch({ executablePath, headless: true });
         const browser = await this.browser;
         browser.on("disconnected", () => { this.browser = undefined; this.context = undefined; this.tabs.clear(); this.notify(); });
-        const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: "block" });
         if (this.cookies.size > 0) await context.addCookies([...this.cookies.values()]);
+        await context.route((u) => loopbackWriteBlocked(u.href, "POST"), (route) => (loopbackWriteBlocked(route.request().url(), route.request().method()) ? route.abort("accessdenied") : route.fallback()));
         return context;
       })();
       this.context.catch(() => { this.context = undefined; this.browser = undefined; });
