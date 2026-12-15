@@ -337,9 +337,11 @@ const activate = async () => {
   const webChat = createWebChat();
   // 4.5 minutes: under the 5-minute prompt cache lifetime (assumed, not measured), so the compaction reads a warm cache.
   // A wake for a thread closed meanwhile is dropped rather than routed as a new conversation.
-  // At 100k tokens or more the session hands itself off instead (memory first, then a handoff document), so the next
-  // conversation starts small; the transcript keeps every verbatim detail for recall.
-  const IDLE_COMPACTION: IdleCompaction = { afterMs: 270_000, minTokens: 30_000, handoffTokens: 100_000, wake: (threadId, mode) => { if (orchestrator.threads.has(threadId)) orchestrator.submit("IdleCompactor", { type: IDLE_EVENT, threadId, payload: { mode } }); } };
+  // Handoff only, no compaction: a fresh session already starts near 55k (system prompt and tools), so compacting a
+  // session under 100k mostly re-reads that fixed part for little gain. At 100k or more the session hands itself off
+  // (memory first, then a handoff document), so the next conversation starts small; the transcript keeps every
+  // verbatim detail for recall.
+  const IDLE_COMPACTION: IdleCompaction = { afterMs: 270_000, minTokens: 100_000, handoffTokens: 100_000, wake: (threadId, mode) => { if (orchestrator.threads.has(threadId)) orchestrator.submit("IdleCompactor", { type: IDLE_EVENT, threadId, payload: { mode } }); } };
   // The conversation archive: every event in and out of every thread, searchable with the recall tool.
   const transcript = new Transcript(`${dataDir}/transcripts`);
   const agentCwd = `${dataDir}/agent-cwd`;
