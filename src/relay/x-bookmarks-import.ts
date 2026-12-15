@@ -13,7 +13,16 @@ type ImportState = { next?: string; done?: boolean; updatedAt?: string };
 const idOf = (url: string) => /status\/(\d+)/.exec(url)?.[1];
 
 /** A row of the copy; removedAt: when it was taken off X (triaged), so the copy stays as the record but leaves the inbox. */
-type Saved = XPost & { id: string; removedAt?: string };
+type Saved = XPost & { id: string; removedAt?: string; ko?: string };
+
+/** Stores Korean drafts by id (src/relay/x-bookmarks-translate.ts); "" means the post is already Korean. */
+export function setKorean(file: string, ko: Record<string, string>): number {
+  const all = readBookmarks(file);
+  let set = 0;
+  for (const b of all) if (b.id in ko) { b.ko = ko[b.id]!; set++; }
+  if (set > 0) writeAtomic(file, all.map((b) => JSON.stringify(b)).join("\n") + "\n");
+  return set;
+}
 
 export function readBookmarks(file: string): Saved[] {
   if (!existsSync(file)) return [];
@@ -38,13 +47,13 @@ export function markRemoved(file: string, ids: string[], at: string = new Date()
  * The untriaged bookmarks (still on X), newest first, a page at a time: what the bookmark inbox Mini App lists.
  * query keeps rows whose id, author, name or text contains every word.
  */
-export function inboxBookmarks(file: string, options: { offset?: number; limit?: number; query?: string }): { left: number; matched: number; rows: { id: string; url: string; author?: string; name?: string; date?: string; text: string }[] } {
+export function inboxBookmarks(file: string, options: { offset?: number; limit?: number; query?: string }): { left: number; matched: number; rows: { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string }[] } {
   const open = readBookmarks(file).filter((b) => b.removedAt === undefined);
   const words = (options.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  const hits = words.length === 0 ? open : open.filter((b) => words.every((w) => `${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""}`.toLowerCase().includes(w)));
+  const hits = words.length === 0 ? open : open.filter((b) => words.every((w) => `${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""} ${b.ko ?? ""}`.toLowerCase().includes(w)));
   const offset = Math.max(0, options.offset ?? 0);
   const limit = Math.max(1, Math.min(100, options.limit ?? 50));
-  const rows = hits.slice(offset, offset + limit).map((b) => ({ id: b.id, url: b.url, author: b.author, name: b.name, date: b.date, text: (b.text ?? "").slice(0, 400) }));
+  const rows = hits.slice(offset, offset + limit).map((b) => ({ id: b.id, url: b.url, author: b.author, name: b.name, date: b.date, text: (b.text ?? "").slice(0, 600), ...(b.ko ? { ko: b.ko.slice(0, 800) } : {}) }));
   return { left: open.length, matched: hits.length, rows };
 }
 

@@ -74,6 +74,7 @@ import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved } from "./relay/x-bookmarks-import.ts";
+import { claudeTranslate, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
 import { XSearch } from "./relay/x-search.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
@@ -859,6 +860,10 @@ const activate = async () => {
     }
   }
   orchestrator.start();
+  // Korean drafts for the bookmark inbox, filled in the background on a cheap model; a restart resumes where it stopped.
+  void translateBookmarks(`${dataDir}/x-bookmarks.jsonl`, claudeTranslate({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "bookmark.translate", ...stats }) }), { log: (message) => console.error(message) })
+    .then((r) => { if (r.done > 0) console.error(`bookmark translate: ${r.done} drafted${r.failed ? `, stopped: ${r.failed}` : ""}`); })
+    .catch((error) => console.error(`bookmark translate: ${error instanceof Error ? error.message : String(error)}`));
   // Code tasks a restart cut off: their threads hear so (code_send resumes them).
   codeTasks.recover();
   // Dispatches (delegate_task) a restart cut off: their threads would otherwise wait forever for the task.done.

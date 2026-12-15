@@ -308,13 +308,26 @@ button.row:focus-visible{outline:2px solid var(--tg-theme-button-color,#2563eb);
 .hd{color:var(--tg-theme-hint-color,#888);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
 .dt{color:var(--tg-theme-hint-color,#888);font-size:13px;flex:none}
 .tx{margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;opacity:.85}
-.open .tx{-webkit-line-clamp:unset;white-space:pre-wrap;opacity:1}
-.more{display:none;padding:0 14px 12px 62px}.open .more{display:block}
-.go{min-height:40px;padding:0 16px;border:0;border-radius:10px;background:var(--tg-theme-button-color,#2563eb);color:var(--tg-theme-button-text-color,#fff);font-size:14px}
+li.sel button.row{background:var(--tg-theme-secondary-bg-color,#eef2ff)}
+.go{min-height:44px;padding:0 18px;border:0;border-radius:10px;background:var(--tg-theme-button-color,#2563eb);color:var(--tg-theme-button-text-color,#fff);font-size:15px}
 .st{padding:20px;text-align:center;color:var(--tg-theme-hint-color,#888)}
+html,body{height:100%}#app{display:grid;grid-template-columns:1fr;height:100vh}
+#side,#read{overflow-y:auto;min-width:0}#read{display:none}
+body.reading #side{display:none}body.reading #read{display:block}
+@media (min-width:720px){#app{grid-template-columns:minmax(300px,38%) 1fr}#side{border-right:1px solid var(--tg-theme-section-separator-color,rgba(128,128,128,.2))}#read,body.reading #read{display:block}body.reading #side{display:block}#back{display:none}}
+.rd{max-width:680px;margin:0 auto;padding:16px 20px 40px}
+.rh{display:flex;gap:12px;align-items:center;padding-bottom:14px;border-bottom:1px solid var(--tg-theme-section-separator-color,rgba(128,128,128,.2))}
+.rh .av{width:46px;height:46px;font-size:18px}.rn{font-weight:600;font-size:17px}.rm{color:var(--tg-theme-hint-color,#888);font-size:13px}
+.rb{white-space:pre-wrap;word-break:break-word;font-size:16px;line-height:1.6;margin:16px 0}
+.lab{color:var(--tg-theme-hint-color,#888);font-size:12px;margin-top:18px}
+.orig{white-space:pre-wrap;word-break:break-word;color:var(--tg-theme-hint-color,#777);font-size:14px;line-height:1.5;margin:4px 0 18px;padding-left:10px;border-left:3px solid var(--tg-theme-section-separator-color,rgba(128,128,128,.3))}
+#back{all:unset;cursor:pointer;color:var(--tg-theme-link-color,#2563eb);min-height:44px;display:inline-flex;align-items:center;padding:0 16px}
+.empty{display:grid;place-items:center;height:100%;color:var(--tg-theme-hint-color,#888)}
 </style><title>X 북마크 인박스</title></head><body>
+<div id="app"><div id="side">
 <header><h1>X 북마크 인박스</h1><div class="sub" id="sub">불러오는 중...</div><input id="q" type="search" placeholder="작성자·내용 검색" aria-label="검색"></header>
-<ul id="list"></ul><div class="st" id="st"></div>
+<ul id="list"></ul><div class="st" id="st"></div></div>
+<div id="read"><div class="empty">왼쪽에서 북마크를 골라 줘.</div></div></div>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); }
@@ -322,20 +335,40 @@ const list = document.getElementById("list"), st = document.getElementById("st")
 let offset = 0, matched = Infinity, busy = false, query = "", gen = 0;
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
 function day(d) { if (!d) return ""; const t = new Date(d); if (isNaN(t)) return ""; const now = new Date(); return t.getFullYear() === now.getFullYear() ? (t.getMonth() + 1) + "/" + t.getDate() : String(t.getFullYear()).slice(2) + "/" + (t.getMonth() + 1) + "/" + t.getDate(); }
-function row(b) {
-  const li = el("li"), btn = el("button", "row"); btn.setAttribute("aria-expanded", "false");
+const side = document.getElementById("side"), read = document.getElementById("read");
+const wide = window.matchMedia("(min-width:720px)");
+function closeReader() { document.body.classList.remove("reading"); if (tg && tg.BackButton) tg.BackButton.hide(); }
+if (tg && tg.BackButton) tg.BackButton.onClick(closeReader);
+function avatar(name) { return el("span", "av", Array.from(name)[0].toUpperCase()); }
+// The reading pane: the Korean draft first, the original under it, like a mail body.
+function showPost(b, li) {
+  for (const s of list.querySelectorAll("li.sel")) s.classList.remove("sel");
+  li.classList.add("sel");
   const name = b.name || b.author || "?";
-  btn.append(el("span", "av", Array.from(name)[0].toUpperCase()));
-  const bd = el("span", "bd"), top = el("span", "top");
-  top.append(el("span", "nm", name), el("span", "hd", "@" + (b.author || "")), el("span", "dt", day(b.date)));
-  bd.append(top, el("span", "tx", b.text || ""));
-  btn.append(bd);
-  const more = el("div", "more"), go = el("button", "go", "X에서 열기");
+  const rd = el("div", "rd"), rh = el("div", "rh"), who = el("div");
+  const full = b.date ? new Date(b.date).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" }) : "";
+  who.append(el("div", "rn", name), el("div", "rm", "@" + (b.author || "") + (full ? " · " + full : "")));
+  rh.append(avatar(name), who);
+  const back = el("button", "", "‹ 목록"); back.id = "back"; back.addEventListener("click", closeReader);
+  rd.append(back, rh, el("div", "rb", b.ko || b.text || ""));
+  if (b.ko) rd.append(el("div", "lab", "원문"), el("div", "orig", b.text || ""));
+  const go = el("button", "go", "X에서 열기");
   const href = b.url || ("https://x.com/" + b.author + "/status/" + b.id);
   go.addEventListener("click", () => { if (tg) tg.openLink(href); else window.open(href); });
-  more.append(go);
-  btn.addEventListener("click", () => { const o = li.classList.toggle("open"); btn.setAttribute("aria-expanded", String(o)); });
-  li.append(btn, more);
+  rd.append(go);
+  read.textContent = ""; read.append(rd); read.scrollTop = 0;
+  if (!wide.matches) { document.body.classList.add("reading"); if (tg && tg.BackButton) tg.BackButton.show(); }
+}
+function row(b) {
+  const li = el("li"), btn = el("button", "row");
+  const name = b.name || b.author || "?";
+  btn.append(avatar(name));
+  const bd = el("span", "bd"), top = el("span", "top");
+  top.append(el("span", "nm", name), el("span", "hd", "@" + (b.author || "")), el("span", "dt", day(b.date)));
+  bd.append(top, el("span", "tx", b.ko || b.text || ""));
+  btn.append(bd);
+  btn.addEventListener("click", () => showPost(b, li));
+  li.append(btn);
   return li;
 }
 async function load() {
@@ -359,11 +392,11 @@ async function load() {
     if (mine === gen) busy = false;
   }
   // The observer fires only on a change, so keep filling while the bottom is still in view.
-  if (mine === gen && matched !== Infinity && offset < matched && st.getBoundingClientRect().top < innerHeight + 600) load();
+  if (mine === gen && matched !== Infinity && offset < matched && st.getBoundingClientRect().top < side.getBoundingClientRect().bottom + 600) load();
 }
 let timer;
 q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { gen++; busy = false; query = q.value.trim(); offset = 0; matched = Infinity; list.textContent = ""; load(); }, 300); });
-new IntersectionObserver((e) => { if (e[0].isIntersecting) load(); }, { rootMargin: "600px" }).observe(st);
+new IntersectionObserver((e) => { if (e[0].isIntersecting) load(); }, { root: side, rootMargin: "600px" }).observe(st);
 load();
 </script></body></html>`;
 

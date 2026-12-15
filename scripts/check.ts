@@ -5410,6 +5410,15 @@ try {
     assert.deepEqual([inbox.left, inbox.rows.map((r) => r.id)], [1, ["2118893726189945216"]]);
     assert.equal(localBookmarks(f2, { query: "2130937311437484291" }).rows[0]!.removed, true);
     assert.equal(markRemoved(f2, ["2130937311437484291"]).marked, 0);
+    // Korean drafts: Korean posts are skipped, a post the model leaves out is not asked again in the same run (no endless loop).
+    const { translateBookmarks } = await import("../src/relay/x-bookmarks-translate.ts");
+    const f3 = join(dir, "t.jsonl");
+    await importBookmarks(f3, async () => ({ posts: [{ url: "https://x.com/a/status/1", text: "hello world" }, { url: "https://x.com/b/status/2", text: "안녕 세상" }, { url: "https://x.com/c/status/3", text: "skip me" }] }), { pages: 1 });
+    let calls = 0;
+    const tr = await translateBookmarks(f3, async (items) => { calls++; return Object.fromEntries(items.filter((i) => i.id !== "3").map((i) => [i.id, `KO:${i.text}`])); });
+    assert.deepEqual([tr.done, calls], [2, 1]);
+    assert.deepEqual(inboxBookmarks(f3, {}).rows.map((r) => r.ko), ["KO:hello world", undefined, undefined]);
+    assert.equal(inboxBookmarks(f3, { query: "KO:hello" }).matched, 1);
     await rm(dir, { recursive: true, force: true });
   }
 
