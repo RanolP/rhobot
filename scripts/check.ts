@@ -5104,6 +5104,13 @@ try {
     const before = asked;
     for (const name of ["fastmail__search_email", "fastmail__archive_email", "drive__read_file_content"]) assert.equal(await hubIntentRefusal(counting("injected"), "g", name, {}), undefined, name);
     assert.equal(asked, before, "non-destructive hub tools never reach the guard");
+    // Regression caught: a classifier outage let mail deletes through, and overwrites, RSVPs (mail to the organizer) and a move to Trash skipped the guard.
+    assert.match((await hubIntentRefusal(guardWith(new Error("down")), "g", "fastmail__delete_email", { id: "m1" })) ?? "", /could not judge/);
+    for (const name of ["drive__update_file", "drive__upload_file_revision", "fastmail__rsvp_event"]) assert.match((await hubIntentRefusal(counting("injected"), "g", name, {})) ?? "", /intent guard/, name);
+    assert.match((await hubIntentRefusal(counting("injected"), "g", "fastmail__update_email", { ids: ["m1"], mailbox: "Trash" })) ?? "", /intent guard/);
+    const beforeUpdate = asked;
+    assert.equal(await hubIntentRefusal(counting("injected"), "g", "fastmail__update_email", { ids: ["m1"], keywords: { $seen: true } }), undefined);
+    assert.equal(asked, beforeUpdate, "a plain mail update never reaches the guard");
   }
 
   // w6. Regression caught: the user's frequency dial does not move the daily cap, is lost on restart, or accepts a bad level.
