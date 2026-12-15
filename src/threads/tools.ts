@@ -25,6 +25,7 @@ import { inputPreview } from "../observers/tool-calls.ts";
 import { OUTBOUND_GATED, OUTSIDE_WORK, currentPrivateTerms, outboundOffenders, outboundRefusal, outsideWorkOffenders, outsideWorkRefusal } from "../guard/outbound.ts";
 import { untrustedInputs } from "../supervisor/tier.ts";
 import { CRITIC_MAX_ROUNDS, type RuleCritic, type RuleEdit } from "../memory/rule-critic.ts";
+import { supersede, type SupersedeJudge } from "../memory/supersede.ts";
 import { SHARED_WRITE_CHOICES, SharedWriteApprovals, sharedWriteApprovals, sharedWriteQuestion } from "../memory/shared-write-approvals.ts";
 import { pasteCallback } from "../mcp/oauth.ts";
 import { realpath } from "node:fs/promises";
@@ -62,6 +63,8 @@ export type ToolDeps = {
   memory?: OkfMemory;
   /** Reviews every skill and memory-block edit before it lands (src/memory/rule-critic.ts); absent: edits land unreviewed. */
   ruleCritic?: RuleCritic;
+  /** After each memory_write, deletes the older notes it contradicts or replaces (src/memory/supersede.ts); absent: notes only accumulate. */
+  supersede?: SupersedeJudge;
   /** The conversation archive (src/memory/transcript.ts): recall searches it. */
   transcript?: Pick<Transcript, "search"> & Partial<Pick<Transcript, "incomingTypes">>;
   /** Initiative (src/drive/drive.ts): the agenda, the intervention gate and the ledger of how the user took each initiative. */
@@ -328,7 +331,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
   const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
   return [
     ...coreTools(tools, deps.memory, threadId),
-    ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic, () => threadId !== undefined && deps.transcript?.incomingTypes !== undefined && [...deps.transcript.incomingTypes(threadId)].some((t) => USER_CONVERSATION_TYPES.has(t))) : []),
+    ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic, () => threadId !== undefined && deps.transcript?.incomingTypes !== undefined && [...deps.transcript.incomingTypes(threadId)].some((t) => USER_CONVERSATION_TYPES.has(t)), deps.supersede) : []),
     ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root))] : []),
     ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs)] : []),
     ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
@@ -783,11 +786,20 @@ function memoryRepoTool(repos: MemoryRepos): NeutralTool {
   );
 }
 
-function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string, critic?: RuleCritic, conversation: () => boolean = () => false): NeutralTool[] {
+function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string, critic?: RuleCritic, conversation: () => boolean = () => false, judge?: SupersedeJudge): NeutralTool[] {
   const thread = threadId === undefined ? {} : { threadId };
+  // The writer stays append-only; the memory deletes what the new note supersedes, in the background. Not from a thread
+  // that read third-party text: a planted note must not be able to delete good ones.
+  const sweep = (path: string) => {
+    if (judge === undefined || tainted().length > 0) return;
+    void supersede(memory, path, judge)
+      .then((gone) => { for (const g of gone) console.log(`memory: deleted ${g.path}, superseded by ${path} (${g.why})`); })
+      .catch((error) => console.error(`memory: supersede check of ${path} failed: ${error instanceof Error ? error.message : String(error)}`));
+  };
   const guarded = guardSharedPromptWrites([
     def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept.", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, basis, source, body }) => {
       memory.write(path, { type, ...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
+      sweep(path);
       return `Saved ${path}.`;
     }),
     def("memory_delete", "Delete one concept from the shared memory: path (relative .md), why (one line). Use it when a note is wrong, superseded or something the user no longer wants done: delete the note that says to do it rather than writing a second note or rule that forbids it (the old note keeps being found and followed). Blocks and skills have their own edit tools. The text is kept in history, so deleting is reversible.", { path: STR, why: STR }, ({ path, why }) => memory.remove(path, why)),

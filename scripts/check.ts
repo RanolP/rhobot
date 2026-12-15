@@ -5058,6 +5058,28 @@ try {
     assert.throws(() => mem.remove("blocks/human.md", "x"), /memory block/);
   }
 
+  // ms. Notes only accumulated: a note describing the old way kept being found after a new one replaced it. supersede()
+  // hands the nearest older notes to the judge and deletes what it names, never the new note, a block or a non-candidate.
+  {
+    const { OkfMemory } = await import("../src/memory/okf.ts");
+    const { supersede, parseSuperseded } = await import("../src/memory/supersede.ts");
+    const mem = new OkfMemory(join(tmp, "ms-memory"));
+    mem.write("notes/discord-web.md", { type: "note", title: "Discord 웹 읽기" }, "웹 브라우저로 Discord를 연다");
+    mem.write("notes/discord-log.md", { type: "stream", title: "Discord 읽기 기록" }, "12-15 읽음");
+    mem.write("notes/discord-app.md", { type: "note", title: "Discord 앱 읽기" }, "Discord는 데스크톱 앱으로만 읽는다");
+    let seen: string[] = [];
+    const gone = await supersede(mem, "notes/discord-app.md", async (note, older) => {
+      seen = older.map((o) => o.path);
+      assert.equal(note.path, "notes/discord-app.md");
+      return [{ path: "notes/discord-web.md", why: "replaced" }];
+    });
+    assert.deepEqual(gone.map((g) => g.path), ["notes/discord-web.md"]);
+    assert.ok(seen.includes("notes/discord-log.md") && !seen.includes("notes/discord-app.md"));
+    assert.deepEqual(mem.search("discord").map((h) => h.path).sort(), ["notes/discord-app.md", "notes/discord-log.md"]);
+    assert.deepEqual(parseSuperseded('{"delete":[{"path":"blocks/human.md","why":"x"},{"path":"a.md"}]}', new Set(["a.md"])), [{ path: "a.md", why: "" }]);
+    assert.deepEqual(parseSuperseded("no json", new Set(["a.md"])), []);
+  }
+
   // mb. Regression caught: the default memory blocks are missing, an edit goes over the char limit or hits an ambiguous/absent
   // span, memory_write can overwrite a block (losing its limit), or the blocks do not reach the system prompt.
   {
