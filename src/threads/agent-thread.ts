@@ -280,6 +280,12 @@ export function stopDecision(input: { lastText: string | undefined; reached: boo
   return { decision: "block", reason: "최종 응답 텍스트는 사용자에게 보이지 않는다. 전할 말이 있으면 start_message를 호출한 뒤 send_message(또는 show_ui)로 보내고, 전할 말이 없으면 텍스트 없이 끝내라." };
 }
 
+/** Whether this turn's one send-back is spent: by the hook's own block, or by an empty end, which draws the SDK's
+ * "no visible output" nag; the line answering that nag is not sent back again (otherwise every quiet turn costs two extra rounds). */
+export function stopSpent(spent: boolean, lastText: string | undefined, blockedNow: boolean): boolean {
+  return spent || blockedNow || (lastText ?? "").trim() === "";
+}
+
 /** The text a steering hook hands the model: the user's messages that came in during the turn; undefined when there are none. */
 export function steerText(messages: string[]): string | undefined {
   if (messages.length === 0) return undefined;
@@ -616,7 +622,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
             if (text !== undefined) return { decision: "block" as const, reason: text };
             if (textIsReport === true) return {};
             const verdict = stopDecision({ lastText: input.last_assistant_message, reached, active: input.stop_hook_active, blocked: stopBlocked });
-            if (verdict !== undefined) stopBlocked = true;
+            stopBlocked = stopSpent(stopBlocked, input.last_assistant_message, verdict !== undefined);
             return verdict ?? {};
           }],
         }],

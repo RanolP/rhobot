@@ -41,7 +41,7 @@ import { askedHere, cadence, occurrences, renderDeploy, renderLog, renderMonth, 
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
 import { validateA2ui } from "../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../src/threads/message-lint.ts";
-import { stopDecision, tokenFor } from "../src/threads/agent-thread.ts";
+import { stopDecision, stopSpent, tokenFor } from "../src/threads/agent-thread.ts";
 import { ANNOTATE_DEFAULTS, annotatable, createAnnotator, parseAnnotate, renderAnnotation } from "../src/annotator/annotator.ts";
 import { ThreadRegistry } from "../src/orchestrator/threads.ts";
 import { Supervisor, type Child, type ChildMessage } from "../src/supervisor/supervisor.ts";
@@ -2678,6 +2678,15 @@ try {
     assert.equal(stopDecision({ lastText: "hi", reached: false, active: true }), undefined);
     // Already sent back this turn: the SDK's "no visible output" nag restarts with active false, and must not ping-pong
     assert.equal(stopDecision({ lastText: "hi", reached: false, active: false, blocked: true }), undefined);
+    // A quiet end (empty text) draws the SDK nag; the line answering it is not blocked again
+    {
+      let spent = stopSpent(false, "", false);
+      assert.equal(spent, true);
+      assert.equal(stopDecision({ lastText: "기다리는 중이야.", reached: false, active: false, blocked: spent }), undefined);
+      assert.equal(stopSpent(false, "hi", false), false);
+      spent = stopSpent(false, "hi", true);
+      assert.equal(spent, true);
+    }
     // Annotator: only chat messages long enough; settings validation; shadow logs in the background, inject waits and renders
     assert.equal(annotatable({ type: "telegram.message", payload: { text: "좋은듯" } }, 8), undefined);
     assert.equal(annotatable({ type: "telegram.message", payload: { text: "  아까 그 카드 어떻게 됐어?  " } }, 8), "아까 그 카드 어떻게 됐어?");
