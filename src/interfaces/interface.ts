@@ -21,6 +21,11 @@ export type Interface = {
   readonly describe: string;
   /** Address used when the Orchestrator interface chooses this interface for a message that has none. */
   readonly defaultAddress?: unknown;
+  /**
+   * Only answers where it was spoken to (the company Slack): a message there never makes it the user's place for unaddressed
+   * messages, which it could not deliver (no address) and should not carry (personal threads speaking into a work chat).
+   */
+  readonly addressedOnly?: true;
   /** The address of the conversation this event starts; becomes the thread's origin. Undefined when the interface has no addresses. */
   addressOf?(event: Event): unknown;
   /** Durable: called once per message event; the orchestrator's per-destination journal dedups redeliveries. */

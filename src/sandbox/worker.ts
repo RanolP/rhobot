@@ -69,6 +69,8 @@ async function run(m: Extract<WorkerIn, { type: "run" }>): Promise<void> {
         };
       }
       globalThis.tools = Object.freeze(__tools);
+      // mcpcli (src/sandbox/mcpcli.ts): mcp("jira search --help"), mcp("ls | grep jira"): one command line in, text out.
+      if (__tools.mcp) globalThis.mcp = (line) => __tools.mcp(String(line));
       globalThis.console = { log: (...a) => __log(a.map((x) => typeof x === "string" ? x : JSON.stringify(x)).join(" ")) };
       delete globalThis.__call; delete globalThis.__log;
     `;

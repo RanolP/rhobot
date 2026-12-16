@@ -118,6 +118,10 @@ export type AgentTools = {
    * context is added. Enforced here, not by the prompt, because the asker's text is not the user's instruction.
    */
   guest?: true;
+  /** A guest thread's Slack channel: its slack_read reads only there, where everyone who sees the answer already reads. */
+  guestChannel?: string;
+  /** The guest is the owner (a mention by the user in a channel): an improvement they ask for may be built without asking again. */
+  guestIsOwner?: true;
   /**
    * Set when the user speaks from a work-only chat (their DM with the company Slack bot): the user's personal memory
    * (guest.ts isPersonalPath), other threads' conversations and the personal tools (guest.ts WORK_DROPPED, the hub's mail,
@@ -1411,7 +1415,13 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             },
             // Only the user talking steers a turn; schedules, deploy results and the like wait for the next one.
             // The sleep-time preparation acts on nothing outside: enforced here, not only by the prompt (a page read during it cannot talk it into sending).
-            ...(isGuestOrigin(thread.origin) ? { guest: true as const } : isWorkOrigin(thread.origin) ? { work: true as const } : {}),
+            ...(isGuestOrigin(thread.origin)
+              ? {
+                  guest: true as const,
+                  ...(String(thread.origin?.address).split(":")[1] ? { guestChannel: String(thread.origin?.address).split(":")[1] as string } : {}),
+                  ...((event.payload as { askerIsOwner?: unknown } | undefined)?.askerIsOwner === true ? { guestIsOwner: true as const } : {}),
+                }
+              : isWorkOrigin(thread.origin) ? { work: true as const } : {}),
             ...(event.type === DRIVE_PREPARE && !compacting && !retiring ? { readOnly: "drive.prepare is read-only (the user is asleep): put the result in memory prepared/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(event.type === DRIVE_IDLE && (event.payload as { quiet?: unknown } | undefined)?.quiet === true && !compacting && !retiring ? { readOnly: "drive.idle in quiet hours is read-only (the user is asleep): put the result in memory prepared/ or experiments/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => (ctx.takeSteers?.((e) => (USER_TURN_EVENTS as readonly string[]).includes(e.type)) ?? []).map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}`) } : {}),

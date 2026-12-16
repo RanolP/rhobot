@@ -790,7 +790,8 @@ export class Orchestrator {
   /** An event an interface (not the Orchestrator) submitted is the user speaking there; their later unaddressed messages go back there. */
   #noteUserInterface(event: Event): void {
     if (event.source === ORCHESTRATOR || event.source === this.#userInterface) return;
-    if (!this.#interfaceMap().has(event.source)) return;
+    const iface = this.#interfaceMap().get(event.source);
+    if (iface === undefined || iface.addressedOnly === true) return;
     this.#userInterface = event.source;
     const file = join(this.#dataDir, "user-interface.json");
     try {
@@ -899,6 +900,7 @@ export class Orchestrator {
       event.target?.interface === ORCHESTRATOR &&
       event.source === this.#threadHandler?.name &&
       this.#userInterface !== undefined &&
+      this.#interfaceMap().get(this.#userInterface)?.addressedOnly !== true &&
       (destination = this.#interfaceDestination(this.#userInterface, undefined)) !== undefined
     ) {
       // A thread no interface started (drive, rss, schedule) speaks to the user where they last spoke. The router used to pick

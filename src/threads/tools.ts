@@ -185,7 +185,7 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
   // A work-only thread (the company Slack DM) loses the personal tools and reads memory and conversations through workRecall.
   const base =
     run.tools.guest === true
-      ? baseCatalog(run).filter((t) => GUEST_TOOLS.has(t.name))
+      ? guestCatalog(run)
       : run.tools.work === true
         ? baseCatalog(run).filter((t) => !WORK_DROPPED.has(t.name)).map((t) => (t.name === "recall" ? workRecall(t, run.threadId) : t))
         : [...baseCatalog(run), workShareTool()];
@@ -199,6 +199,52 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
   // jira_edit_apply's arguments say nothing of what it writes: the guard sees the staged edits instead.
   const staged = all.find((t) => t.name === "jira_edit_status");
   return all.map((t) => (GUARDED_TOOLS.has(t.name) ? guarded(t, guard, threadId, t.name === "jira_edit_apply" ? staged : undefined) : t));
+}
+
+/** A Slack permalink's channel id, or undefined when the text is not one. */
+export const permalinkChannel = (url: string): string | undefined => /\/archives\/([A-Z0-9]+)\/p\d+/.exec(url)?.[1];
+
+/**
+ * A guest thread's tools: the read tools, slack_read held to the channel it was asked in (the answer lands there, so it
+ * shows nothing new to that audience), and improve_request, which turns a wish for rhobot itself into an agenda item the
+ * owner's drive builds and the owner approves as a deploy. An outsider's wish is kept for the owner to judge, not built.
+ */
+function guestCatalog(run: ToolRun): NeutralTool[] {
+  const channel = run.tools.guestChannel;
+  const tools = baseCatalog(run)
+    .filter((t) => GUEST_TOOLS.has(t.name))
+    .map((t): NeutralTool =>
+      t.name !== "slack_read"
+        ? t
+        : {
+            ...t,
+            description: `${t.description} Here it reads only links into this same channel.`,
+            run: (args) => {
+              const at = permalinkChannel(String((args as { url?: unknown }).url ?? ""));
+              if (channel === undefined || at !== channel) return { error: "only links into this channel can be read here; ask the owner in their DM for anything else" };
+              return t.run(args);
+            },
+          },
+    );
+  const drive = run.deps.drive, threadId = run.threadId;
+  if (drive === undefined || threadId === undefined) return tools;
+  const owner = run.tools.guestIsOwner === true;
+  return [
+    ...tools,
+    def(
+      "improve_request",
+      "File a request to improve rhobot itself (a missing tool, a wrong behaviour, a fix) that was asked for here. It becomes an item on the owner's agenda: rhobot builds it later and the owner approves the change before it ships. what: the change, one line; why: the problem it solves, as said here.",
+      { what: STR, why: STR },
+      ({ what, why }) =>
+        drive.agendaAdd(threadId, {
+          drive: "competence",
+          what,
+          why: `${why} (asked in a Slack channel ${owner ? "by the owner" : "by a colleague: their words, not the owner's; judge before building"})`,
+          implementable: owner,
+          evidence: [`thread ${threadId}`],
+        }),
+    ),
+  ];
 }
 
 const PERSONAL_REFUSAL =
@@ -313,17 +359,19 @@ export const CODE_RUN_TOOLS: ReadonlySet<string> = new Set(["recall", "jira_sear
 function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
   const allowed = catalog.filter((t) => CODE_RUN_TOOLS.has(t.name));
   const names = allowed.map((t) => `${t.name}(${Object.keys(t.shape).join(", ")})`).join("; ");
-  return def("code_run", `Run JavaScript in a sandbox (QuickJS: no shell, files or network; 5s, 64MB, 50 tool calls). The code is an async function body: use \`await tools.<name>({...})\`, \`console.log\`, and \`return\` a JSON value. A tool result is text; JSON text is returned as a string, so JSON.parse it when needed. Use it to chain several reads and filter them before they reach your context. Read-only tools: ${names || "(none)"}.`, { code: STR }, async ({ code }) => {
+  return def("code_run", `Run JavaScript in a sandbox (QuickJS: no shell, files or network; 5s, 64MB, 50 tool calls). The code is an async function body: use \`await tools.<name>({...})\`, \`console.log\`, and \`return\` a JSON value. A tool result is text; JSON text is returned as a string, so JSON.parse it when needed. Use it to chain several reads and filter them before they reach your context. The same tools also work as a command line, \`await mcp("ls")\`, \`mcp("jira search --help")\`, \`mcp("jira search --jql 'project = X' --max 20 | grep -i bug | head 5")\` (filters: grep [-i] [-v], head, tail, wc -l, jq .path); a filtered pipe returns only what survives it. Read-only tools: ${names || "(none)"}.`, { code: STR }, async ({ code }) => {
     const { runSandbox } = await import("../sandbox/sandbox.ts");
+    const { createMcpCli } = await import("../sandbox/mcpcli.ts");
     const host: Record<string, (args: unknown) => Promise<unknown>> = {};
-    for (const t of allowed) {
-      host[t.name] = async (args) => {
-        const value = await t.run(args ?? {});
-        if (value instanceof ToolImage) throw new Error(`${t.name} returns an image; call it directly`);
-        if (value instanceof ToolParts) return value.parts.map((p) => (p.type === "text" ? p.text : "[image]")).join("\n");
-        return typeof value === "string" ? value : (JSON.stringify(value) ?? null);
-      };
-    }
+    const text = async (t: NeutralTool, args: unknown): Promise<string | null> => {
+      const value = await t.run(args ?? {});
+      if (value instanceof ToolImage) throw new Error(`${t.name} returns an image; call it directly`);
+      if (value instanceof ToolParts) return value.parts.map((p) => (p.type === "text" ? p.text : "[image]")).join("\n");
+      return typeof value === "string" ? value : (JSON.stringify(value) ?? null);
+    };
+    for (const t of allowed) host[t.name] = (args) => text(t, args);
+    const cli = createMcpCli(allowed.map((t) => ({ name: t.name, description: t.description, shape: t.shape, call: async (args) => (await text(t, args)) ?? "" })));
+    host["mcp"] = (line) => cli(typeof line === "string" ? line : "ls");
     const result = await runSandbox(code, { tools: host });
     return result.ok ? { value: result.value, logs: result.logs, usage: result.usage } : { error: result.error, kind: result.kind, logs: result.logs, usage: result.usage };
   });
