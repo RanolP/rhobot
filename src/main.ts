@@ -219,7 +219,9 @@ const live: { orchestrator?: Orchestrator } = {};
 const budget = createBudget({ stateFile: `${dataDir}/limits.json` });
 const usageObserver = createTokenUsageObserver({
   threshold: settings.observer.usageThreshold,
-  maxTokens: 200_000,
+  // Cache reads still count against the plan quota (about 0.1x per token), so every turn re-reads the whole context:
+  // a long-lived thread's size is its quota cost per turn. Hand off well before the window fills.
+  maxTokens: 120_000,
   submit: (source, input) => live.orchestrator?.submit(source, input),
   log: (message) => console.error(message),
 });
