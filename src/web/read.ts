@@ -47,6 +47,19 @@ export async function assertPublicUrl(raw: string, resolve: (host: string) => Pr
   return url;
 }
 
+/**
+ * How a response body is read, by its content-type. Plain text (raw.githubusercontent.com files, robots.txt, READMEs
+ * past the GitHub API's size cap) comes back whole like JSON: rejecting it left a file readable nowhere but in excerpts.
+ */
+export function bodyKind(type: string): "markdown" | "json" | "text" | "html" {
+  if (/pdf/i.test(type)) throw new WebReadError("This url is a PDF; use pdf_read.");
+  if (/text\/(x-)?markdown/i.test(type)) return "markdown";
+  if (/[/+]json\b/i.test(type)) return "json";
+  if (/^\s*text\/plain\b/i.test(type)) return "text";
+  if (type !== "" && !/html|xml/i.test(type)) throw new WebReadError(`Not an HTML page (content-type ${type}).`);
+  return "html";
+}
+
 async function fetchPage(url: string): Promise<{ body: string; finalUrl: string; markdown: boolean; json: boolean }> {
   if (!/^https?:\/\//i.test(url)) throw new WebReadError("web_read needs an http(s) url.");
   let current = url;
@@ -62,10 +75,9 @@ async function fetchPage(url: string): Promise<{ body: string; finalUrl: string;
   if (!res) throw new WebReadError(`No response for ${url}.`);
   if (!res.ok) throw new WebReadError(`HTTP ${res.status} for ${url}; try WebFetch or browser_text.`);
   const type = res.headers.get("content-type") ?? "";
-  if (/pdf/i.test(type)) throw new WebReadError("This url is a PDF; use pdf_read.");
-  const markdown = /text\/(x-)?markdown/i.test(type);
-  const json = /[/+]json\b/i.test(type);
-  if (!markdown && !json && type !== "" && !/html|xml/i.test(type)) throw new WebReadError(`Not an HTML page (content-type ${type}).`);
+  const kind = bodyKind(type);
+  const markdown = kind === "markdown";
+  const json = kind === "json" || kind === "text";
   const length = Number(res.headers.get("content-length") ?? "0");
   if (length > MAX_BYTES) throw new WebReadError(`Page too large (${length} bytes).`);
   const buf = await res.arrayBuffer();
@@ -100,7 +112,7 @@ export function looksLikeBotCheck(finalUrl: string, r: Pick<Extract, "wordCount"
 
 export async function readPage(url: string, maxChars = 60_000, offset = 0): Promise<string> {
   const { body, finalUrl, markdown, json } = await fetchPage(url);
-  // A public JSON API (Bluesky, Mastodon) comes back as its raw body, so code_run can JSON.parse it and page through.
+  // A public JSON API (Bluesky, Mastodon) or a plain-text file comes back as its raw body, so code_run can JSON.parse it and page through.
   if (json) {
     const slice = body.slice(offset, offset + maxChars);
     const rest = body.length - (offset + slice.length);

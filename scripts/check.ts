@@ -5626,7 +5626,14 @@ try {
   // Regression caught: web_read opened any address, so an external page could have the agent read a local service
   // (127.0.0.1, the LAN, link-local metadata) back into the conversation, directly, by DNS, or through a redirect.
   {
-    const { assertPublicUrl, privateAddress } = await import("../src/web/read.ts");
+    const { assertPublicUrl, privateAddress, bodyKind } = await import("../src/web/read.ts");
+    // Regression caught: a raw README (text/plain) was refused as "Not an HTML page", so its tail past the GitHub API cap
+    // was readable only as a WebFetch excerpt.
+    assert.equal(bodyKind("text/plain; charset=utf-8"), "text");
+    assert.equal(bodyKind("text/html; charset=utf-8"), "html");
+    assert.equal(bodyKind("application/json"), "json");
+    assert.throws(() => bodyKind("image/png"));
+    assert.throws(() => bodyKind("application/pdf"));
     for (const ip of ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.0.1", "169.254.169.254", "100.100.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"]) assert.equal(privateAddress(ip), true, ip);
     for (const ip of ["8.8.8.8", "172.32.0.1", "2606:4700::1111"]) assert.equal(privateAddress(ip), false, ip);
     const pub = async () => ["93.184.216.34"];
