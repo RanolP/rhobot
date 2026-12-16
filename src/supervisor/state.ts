@@ -55,7 +55,8 @@ export function restagePendingDeploy(dataDir: string, requestId: string, update:
   const { base: _old, ...rest } = request;
   writeAtomic(file, { ...rest, sha: update.sha, ...(update.base === undefined ? {} : { base: update.base }) });
 }
-export type DeployOutcome = { result: "ok" | "failed"; sha: string; stage?: string; reason?: string; logTail?: string; threadId?: string; id?: string };
+/** timings: wall time in ms of each deploy stage that ran (tree, prepare, typecheck, check, probe, handover). */
+export type DeployOutcome = { result: "ok" | "failed"; sha: string; stage?: string; reason?: string; logTail?: string; threadId?: string; id?: string; timings?: Record<string, number> };
 
 /**
  * One step of a deploy's life, appended to supervisor/history.jsonl by whichever process takes it (rhobot or the

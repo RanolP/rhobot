@@ -46,14 +46,14 @@ import { ANNOTATE_DEFAULTS, annotatable, createAnnotator, parseAnnotate, renderA
 import { ThreadRegistry } from "../src/orchestrator/threads.ts";
 import { Supervisor, type Child, type ChildMessage } from "../src/supervisor/supervisor.ts";
 import { startProxy } from "../src/supervisor/proxy.ts";
-import { gate as deployGate, publishGood, releaseDir, runCommand, type Runner } from "../src/supervisor/releases.ts";
+import { gate as deployGate, publishGood, releaseDir, runCommand, seedBuildInfo, TS_BUILD_INFO, type Runner } from "../src/supervisor/releases.ts";
 import { contentOffenders, objectOffenders } from "../src/supervisor/tree-guard.ts";
 import { publicLeak } from "../src/interfaces/discord-dm.ts";
 import { ffBinary, HYPERFRAMES_SPEC, projectPathProblem } from "../src/media/video.ts";
 import { WRANGLER_SPEC } from "../src/relay/deploy.ts";
 // Packages fetched with npx at run time are pinned exactly: a floating spec (@latest, @4) runs whatever was just published.
 for (const spec of [HYPERFRAMES_SPEC, WRANGLER_SPEC]) assert.match(spec, /@\d+\.\d+\.\d+$/, `npx package must be pinned to an exact version: ${spec}`);
-import { appTokenMismatch, socketAppId } from "../src/interfaces/slack.ts";
+import { appTokenMismatch, slackBody, socketAppId } from "../src/interfaces/slack.ts";
 import { readFileSync as readWorkspaceFile } from "node:fs";
 
 // video_render writes extra project files only inside its temp project.
@@ -411,6 +411,23 @@ try {
   await busyOrch.idle();
   assert.equal(busyOrch.busyThreads().has(busyThread.id), false);
   await busyOrch.stop();
+
+  // m0. Regression caught: a message in the company Slack (an addressed-only interface) made it the user's place for
+  // unaddressed messages; every later message from a mail or drive thread then failed there with "bad address undefined".
+  {
+    const dirUi = join(tmp, "durable-ui");
+    const homeGot: string[] = [];
+    const home: Interface = { name: "home", describe: "h", deliver(e) { homeGot.push(e.type); } };
+    const work: Interface = { name: "work", describe: "w", addressedOnly: true, deliver() { throw new Error("work: bad address"); } };
+    const uiOrch = new Orchestrator({ router: new ScriptedRouter(() => "Unspecified"), interfaces: () => [home, work], threadHandler: idleHandler, unspecifiedFile: join(dirUi, "u.jsonl"), dataDir: dirUi, log: (m) => logs.push(m) });
+    uiOrch.start();
+    uiOrch.submit("home", { type: "said" });
+    await uiOrch.idle();
+    uiOrch.submit("work", { type: "said" });
+    await uiOrch.idle();
+    assert.equal(JSON.parse(await readFile(join(dirUi, "user-interface.json"), "utf8")).interface, "home");
+    await uiOrch.stop();
+  }
 
   // m. Regression caught: archive moves journals of a destination that still has an undelivered event, or leaves them behind when all are done.
   const dirF = join(tmp, "durable-f");
@@ -3611,6 +3628,65 @@ try {
     const failed = await selfCheck(fake("check"), "node", "/wt");
     assert.equal(failed.ok ? "" : failed.stage, "check");
     assert.ok(!failed.ok && failed.reason.includes("node broke"));
+  }
+
+  // bwc4. mcpcli (code_run's command line over its read tools): ls and search list one line per tool, --help shows the
+  // options from the schema, a spaced name finds the underscored tool, option values get their field's type, and | filters
+  // cut the text before it reaches the model; a wrong command says what would work.
+  {
+    const { createMcpCli, words, stages } = await import("../src/sandbox/mcpcli.ts");
+    const { z } = await import("zod");
+    const got: unknown[] = [];
+    const mcp = createMcpCli([
+      { name: "jira_search", description: "Search Jira with JQL. Long tail.", shape: { jql: z.string().describe("the query"), max: z.number().optional() }, call: async (a) => (got.push(a), "A-1 bug one\nA-2 feature\nA-3 Bug two") },
+      { name: "recall", description: "Look things up.", shape: { query: z.string().optional() }, call: async () => '{"items":[{"id":1},{"id":2}]}' },
+    ]);
+    assert.deepEqual(words(`a 'b c' "d\\"e" f\\ g`), ["a", "b c", 'd"e', "f g"]);
+    assert.deepEqual(stages(`x --q 'a|b' | grep y`), ["x --q 'a|b'", "grep y"]);
+    assert.match(await mcp("ls"), /^jira search\s+Search Jira with JQL\.$/m);
+    assert.equal((await mcp("search jql")).split("\n").length, 1);
+    const manual = await mcp("jira search --help");
+    assert.ok(manual.includes("--jql <string> (required)  the query") && manual.includes("--max <number>"), manual);
+    assert.equal(await mcp("jira search --jql 'project = A' --max 2 | grep -i bug | head 1"), "A-1 bug one");
+    assert.deepEqual(got.at(-1), { jql: "project = A", max: 2 });
+    assert.equal(await mcp(`jira_search {"jql":"x"} | wc -l`), "3");
+    assert.equal(await mcp("recall | jq .items[].id"), "[\n 1,\n 2\n]");
+    await assert.rejects(mcp("jira search --nope 1"), /no option --nope/);
+    await assert.rejects(mcp("nothing here"), /mcp\('ls'\)/);
+  }
+
+  // bwc3. Regression caught: Slack read methods (conversations.replies for a linked message or thread context) got a JSON
+  // body and answered invalid_arguments, which the context reads swallowed; plain arguments go as form fields.
+  {
+    const read = slackBody({ channel: "C1", ts: "1797394048.410839", limit: 50, cursor: undefined });
+    assert.equal(read.headers["Content-Type"], "application/x-www-form-urlencoded");
+    assert.equal(read.body, "channel=C1&ts=1797394048.410839&limit=50");
+    const post = slackBody({ channel: "C1", blocks: [{ type: "section" }] });
+    assert.ok(post.headers["Content-Type"]?.startsWith("application/json") && JSON.parse(post.body).blocks.length === 1);
+  }
+
+  // bwc2. Regression caught: every release re-typechecks the whole tree from scratch (no incremental state, nothing carried
+  // over from the running release), and a deploy outcome does not say which stage took the time.
+  {
+    const seen: string[][] = [];
+    const timings: Record<string, number> = {};
+    const run: Runner = async (_command, args) => (seen.push(args), { code: 0, output: "" });
+    assert.deepEqual(await deployGate(run, "node", "/rel", ["typecheck", "check"], [], timings), { ok: true });
+    const tsc = seen.find((a) => a.includes("--noEmit")) ?? [];
+    assert.ok(tsc.includes("--incremental") && tsc[tsc.indexOf("--tsBuildInfoFile") + 1] === TS_BUILD_INFO, "typecheck keeps incremental state in the checkout");
+    assert.deepEqual(Object.keys(timings).sort(), ["check", "typecheck"]);
+    const dir = await mkdtemp(join(tmp, "bwc2-"));
+    const [from, to] = [join(dir, "good"), join(dir, "next")];
+    await mkdir(from);
+    await mkdir(to);
+    seedBuildInfo(from, to); // nothing to seed: no file, no throw
+    assert.ok(!existsSync(join(to, TS_BUILD_INFO)));
+    await writeFile(join(from, TS_BUILD_INFO), "good");
+    seedBuildInfo(from, to);
+    assert.equal(await readFile(join(to, TS_BUILD_INFO), "utf8"), "good");
+    await writeFile(join(from, TS_BUILD_INFO), "newer");
+    seedBuildInfo(from, to); // the release's own state is never overwritten
+    assert.equal(await readFile(join(to, TS_BUILD_INFO), "utf8"), "good");
   }
 
   // bw. Regression caught: self_deploy commits signed or as the user, touches the user's branch, or queues no request for

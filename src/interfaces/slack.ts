@@ -152,6 +152,19 @@ export function slackToPlain(text: string, botId: string | undefined): string {
     .trim();
 }
 
+/**
+ * The POST body for a Web API call. Read methods (conversations.replies/history, users.info) refuse a JSON body with
+ * invalid_arguments, while every method takes form fields; so a body of plain values goes as a form, and only one carrying
+ * structure (blocks, attachments) goes as JSON, which the write methods that need it accept.
+ */
+export function slackBody(body: Record<string, unknown>): { body: string; headers: Record<string, string> } {
+  const flat = Object.values(body).every((v) => v === undefined || v === null || typeof v !== "object");
+  if (!flat) return { body: JSON.stringify(body), headers: { "Content-Type": "application/json; charset=utf-8" } };
+  const form = new URLSearchParams();
+  for (const [k, v] of Object.entries(body)) if (v !== undefined && v !== null) form.set(k, String(v));
+  return { body: form.toString(), headers: { "Content-Type": "application/x-www-form-urlencoded" } };
+}
+
 /** A Slack permalink's channel and message ts (p1797394048410839 → 1797394048.410839), and the thread it sits in when the link says so. */
 export function parsePermalink(url: string): { channel: string; ts: string; threadTs?: string } | undefined {
   const m = /\/archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})/.exec(url);
@@ -282,7 +295,8 @@ export function missedMentions(msgs: Json[], thread: (m: Json) => Json[], botId:
 export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string): Promise<unknown> } {
   let appToken = options.appToken;
   const call = async (method: string, body: Json, token = options.botToken): Promise<Json> => {
-    const res = await fetch(`${API}/${method}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
+    const encoded = slackBody(body);
+    const res = await fetch(`${API}/${method}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, ...encoded.headers }, body: encoded.body });
     if (res.status === 429) {
       await new Promise((r) => setTimeout(r, Number(res.headers.get("retry-after") ?? 1) * 1000));
       return call(method, body, token);
@@ -354,6 +368,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   const dmThread = new Map<string, string>();
   const iface: Interface = {
     name: SLACK,
+    addressedOnly: true,
     describe: "Slack: 사용자와의 DM(텔레그램·디스코드와 별개인 메인 대화)과, 채널에서 누군가 봇을 멘션한 질문(손님 스레드, 읽기만)",
     addressOf(event) {
       return isRecord(event.payload) ? addressOf(event.payload) : undefined;
