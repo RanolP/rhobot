@@ -80,12 +80,13 @@ export type AgentTools = {
   sendWidget?(html: string, caption: string, replyTo?: number): Sent;
   /** Exactly one of at / in / cron; fires a schedule.fired event to this thread. */
   schedule(spec: ScheduleSpec): { id: string };
-  listSchedules(): ReturnType<Scheduler["list"]>;
+  /** This thread's schedules, or another thread's when thread is given (to find one to pause). */
+  listSchedules(thread?: string): ReturnType<Scheduler["list"]>;
   cancelSchedule(id: string): boolean;
   /** Fires one of this thread's schedules now without moving its next due time. */
   runSchedule?(id: string): boolean;
-  /** Pauses (paused true) or resumes one of this thread's schedules. */
-  pauseSchedule?(id: string, paused: boolean): boolean;
+  /** Pauses (paused true) or resumes one of this thread's schedules, or another thread's when thread is given. */
+  pauseSchedule?(id: string, paused: boolean, thread?: string): boolean;
   /** Records whether the latest run of one of this thread's schedules did its job. */
   reportSchedule?(id: string, ok: boolean, note?: string): boolean;
   /** Every thread the host knows (id, origin, agent, lastActivity), so the agent can address another thread. */
@@ -1353,10 +1354,10 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               return send({ type: "file", threadId, target: thread.origin, payload: { ...file, text: `[파일 ${name}]${file.caption ? ` ${file.caption}` : ""}` } });
             },
             schedule: (spec) => scheduler().add(threadId, spec),
-            listSchedules: () => scheduler().list(threadId),
+            listSchedules: (thread) => scheduler().list(thread ?? threadId),
             cancelSchedule: (id) => scheduler().cancel(threadId, id),
             runSchedule: (id) => scheduler().run?.(threadId, id) ?? false,
-            pauseSchedule: (id, paused) => scheduler().pause?.(threadId, id, paused) ?? false,
+            pauseSchedule: (id, paused, thread) => scheduler().pause?.(thread ?? threadId, id, paused) ?? false,
             reportSchedule: (id, ok, note) => scheduler().report?.(threadId, id, ok, note) ?? false,
             listThreads: () => {
               const registry = options.threads;
