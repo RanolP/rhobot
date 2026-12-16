@@ -5273,6 +5273,8 @@ try {
       const click = slackDecision({ type: "block_actions", user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "9.9", text: "배포할까?" }, actions: [{ action_id: "decision:1", block_id: "decision:req-9", value: block.elements[1]?.value }] });
       assert.deepEqual(click && { requestId: click.requestId, choice: click.choice, channel: click.channel, ts: click.ts }, { requestId: "req-9", choice: long, channel: "D1", ts: "9.9" });
       assert.equal(slackDecision({ type: "block_actions", user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "9.9" }, actions: [{ action_id: "link", block_id: "link:1" }] }), undefined);
+      assert.equal(htmlToSlack("<i>한글</i>조사 <b>굵게</b>는 **둘**도"), "_한글_​조사 *굵게*​는 *둘*​도");
+      assert.equal(htmlToSlack("앞<b>뒤</b>"), "앞​*뒤*");
       assert.equal(htmlToSlack("<b>결론</b> <a href=\"https://x.dev/a\">글</a> <code>x</code> &lt;3 <!channel> <!here|here> <!subteam^S1>"), "*결론* <https://x.dev/a|글> `x` &lt;3 @channel @here @group");
       assert.equal(slackToPlain("<@UBOT> 이거 <https://a.dev|봐> &amp; 요약", "UBOT"), "이거 봐 (https://a.dev) & 요약");
       // A permalink names its message: p + 16 digits is the ts with the dot after ten; thread_ts names the thread a reply sits in.
