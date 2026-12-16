@@ -637,7 +637,10 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
     def("browser_eval", "Evaluate a JavaScript expression in a browser tab and return its JSON value: measure what a screenshot cannot say exactly (getComputedStyle, getBoundingClientRect, elements overflowing their box, contrast colors, scroll sizes). Wrap statements in an IIFE: (() => { …; return x; })(). purpose: what this measures, one short Korean sentence the user sees in place of the code (e.g. 카드가 옆으로 나란히 놓였는지 재기). expect: the JSON value the check should return when the page is right (e.g. true, or {\"overflow\":0}); the result then starts with matched: true|false, and the user sees only whether it matched, not the value. Give it whenever you know what right looks like.", { expression: STR, purpose: STR.optional(), expect: z.any().optional(), tab: STR.optional() }, async ({ expression, expect, tab }) => {
       const { browserHub, pageContent } = await import("../browser/hub.ts");
       const origin = browserHub.origin(tab, threadId);
-      const v = await browserHub.evaluate(tab, expression, threadId);
+      // A page-thrown error carries page text (its message), so it is fenced like the page's output, not passed raw.
+      const v = await browserHub.evaluate(tab, expression, threadId).catch((e: unknown) => {
+        throw new Error(`evaluate failed:\n${pageContent(origin, e instanceof Error ? e.message : String(e))}`);
+      });
       const body = pageContent(origin, v === undefined ? "undefined" : JSON.stringify(v, null, 1).slice(0, 20_000));
       if (expect === undefined) return body;
       const matched = (await import("node:util")).isDeepStrictEqual(v === undefined ? undefined : JSON.parse(JSON.stringify(v)), expect);
