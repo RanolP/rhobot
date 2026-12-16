@@ -50,18 +50,31 @@ const isRecord = (v: unknown): v is Json => typeof v === "object" && v !== null 
  * too, so entities stay. Only tag-shaped <...> go: Slack's own <https://..|text>, <@U..> and <#C..> stay. A broadcast
  * (<!channel>, <!here>, <!everyone>, a user group) is defused: what a guest's question talks the bot into must not ping a channel.
  */
+/**
+ * Slack only renders *x* / _x_ / ~x~ when the markers sit at a word boundary: "_한글_조사" stays literal. A zero-width
+ * space between a marker and a touching letter or digit gives Slack that boundary without a visible gap.
+ */
+function flank(mark: string, body: string, before: string | undefined, after: string | undefined): string {
+  const touches = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+  const zw = "​";
+  return `${touches(before) ? zw : ""}${mark}${body}${mark}${touches(after) ? zw : ""}`;
+}
+
 export function htmlToSlack(html: string): string {
   return html
     .replace(/<a\s+href="([^"]*)"[^>]*>(.*?)<\/a>/gis, (_m, href: string, text: string) => (text === href ? `<${href}>` : `<${href}|${text.replace(/[|>]/g, "")}>`))
     .replace(/<pre>\s*<code[^>]*>(.*?)<\/code>\s*<\/pre>/gis, (_m, body: string) => `\`\`\`${body}\`\`\``)
     .replace(/<\/?pre>/gi, "```")
+    .replace(/<(b|strong)>(.*?)<\/\1>/gis, (m, _t, body: string, at: number, all: string) => flank("*", body, all[at - 1], all[at + m.length]))
+    .replace(/<(i|em)>(.*?)<\/\1>/gis, (m, _t, body: string, at: number, all: string) => flank("_", body, all[at - 1], all[at + m.length]))
+    .replace(/<(s|strike|del)>(.*?)<\/\1>/gis, (m, _t, body: string, at: number, all: string) => flank("~", body, all[at - 1], all[at + m.length]))
     .replace(/<\/?(b|strong)>/gi, "*")
     .replace(/<\/?(i|em)>/gi, "_")
     .replace(/<\/?(s|strike|del)>/gi, "~")
     .replace(/<\/?code>/gi, "`")
     .replace(/<blockquote[^>]*>(.*?)<\/blockquote>/gis, (_m, body: string) => body.split("\n").map((l) => `> ${l}`).join("\n"))
     .replace(/<\/?[a-zA-Z][\w-]*(\s[^>]*)?\/?>/g, "")
-    .replace(/\*\*(.+?)\*\*/g, "*$1*")
+    .replace(/\*\*(.+?)\*\*/g, (m, body: string, at: number, all: string) => flank("*", body, all[at - 1], all[at + m.length]))
     .replace(/<!(channel|here|everyone)(\|[^>]*)?>/gi, "@$1")
     .replace(/<!subteam\^[^>]*>/gi, "@group");
 }
