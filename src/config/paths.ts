@@ -50,9 +50,29 @@ export function userCliEnv(): NodeJS.ProcessEnv {
 
 /** mise, the user's tool manager: a CLI rhobot needs (uv, python, …) comes from mise before any other install. */
 export function miseBin(): string | undefined {
-  const fromEnv = process.env["MISE_EXE"];
-  for (const p of [fromEnv, join(homedir(), ".local", "bin", "mise"), "/opt/homebrew/bin/mise", "/usr/local/bin/mise"]) if (p && existsSync(p)) return p;
+  const home = homedir();
+  const pathDirs = (process.env["PATH"] ?? "").split(":").filter(Boolean).map((d) => join(d, "mise"));
+  const candidates = [
+    process.env["MISE_EXE"],
+    join(home, ".local", "bin", "mise"),
+    "/opt/homebrew/bin/mise",
+    "/usr/local/bin/mise",
+    join(home, ".local", "share", "mise", "bin", "mise"),
+    join(home, ".cargo", "bin", "mise"),
+    join(home, ".nix-profile", "bin", "mise"),
+    "/run/current-system/sw/bin/mise",
+    "/opt/local/bin/mise",
+    ...pathDirs,
+  ];
+  for (const p of candidates) if (p && existsSync(p)) return p;
   return undefined;
+}
+
+/** A mise shim for `tool` (~/.local/share/mise/shims/<tool>), present when mise installed it even if the mise binary itself is off the known paths. */
+export function miseShim(tool: string): string | undefined {
+  const data = process.env["MISE_DATA_DIR"] ?? join(homedir(), ".local", "share", "mise");
+  const p = join(data, "shims", tool);
+  return existsSync(p) ? p : undefined;
 }
 
 /** argv prefix that runs `tool` through mise (`mise exec tool@version -- tool`; mise installs it on first use), or undefined without mise. */

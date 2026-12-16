@@ -10,7 +10,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultPaths, miseExec, userCliEnv } from "../config/paths.ts";
+import { defaultPaths, miseExec, miseShim, userCliEnv } from "../config/paths.ts";
 import { TINKER_FREE_MODEL } from "./tinker.ts";
 
 export type LabelRow = { title: string; feed?: string; label: number; split: "train" | "test"; source?: string; reason?: string; synthetic?: boolean; link?: string };
@@ -56,7 +56,7 @@ function findUv(): string | undefined {
 export async function startTrain(memoryRoot: string, key: string | undefined, args: TrainArgs): Promise<Record<string, unknown>> {
   if (!key?.trim()) throw new Error('Tinker API key is not stored: ask for it with secret_request name "tinker-api-key"');
   const viaMise = miseExec("uv");
-  const bare = viaMise ? undefined : findUv();
+  const bare = viaMise ? undefined : (miseShim("uv") ?? findUv());
   if (!viaMise && !bare) throw new Error("neither mise nor uv found (mise in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin): ask the user to install mise");
   const uv = viaMise ?? { cmd: bare!, args: [] };
   const texts: string[] = [];
