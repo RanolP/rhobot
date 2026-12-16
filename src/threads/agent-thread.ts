@@ -11,7 +11,7 @@ import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tool
 import { validateA2ui } from "./a2ui.ts";
 import { GUEST_PROMPT, WORK_PERSONA, isGuestOrigin, isWorkOrigin, SLACK, workHubTool } from "./guest.ts";
 import type { UsageReport } from "../observers/token-usage.ts";
-import { firstCallOf, statsOf, type RunStats } from "../observers/usage-ledger.ts";
+import { CallSampler, firstCallOf, statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import type { RateLimitInfo } from "../observers/budget.ts";
 import type { Scheduler, ScheduleSpec } from "../scheduler/scheduler.ts";
 import type { InterfaceRef } from "../orchestrator/event.ts";
@@ -768,6 +768,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       let firstCall: unknown; // usage of the run's first model call: whether the session prefix came from the cache
       let seenSession: string | undefined = fork === true ? undefined : sessionId;
       let toolsHash: string | undefined;
+      const sampler = new CallSampler();
       const interrupted = (): AgentRun | undefined => {
         if (!abort.signal.aborted || seenSession === undefined) return undefined;
         const used = compacted ?? contextTokens(lastCall);
@@ -788,7 +789,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           // A fork (dispatch) shares the thread id but is not the thread's own session.
           if (fork !== true) running.set(threadId, seenSession);
         }
-        if (message.type === "assistant" && message.parent_tool_use_id === null) { lastCall = message.message.usage; compacted = undefined; firstCall ??= message.message.usage; }
+        if (message.type === "assistant" && message.parent_tool_use_id === null) { lastCall = message.message.usage; compacted = undefined; firstCall ??= message.message.usage; sampler.add(message.message); }
         // A suspension point: the tool results are in the session and no call is running.
         if (suspendAsked && message.type === "user" && message.parent_tool_use_id === null && toolsInFlight === 0) abort.abort();
         if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; }
@@ -827,7 +828,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         const run = statsOf(message);
         const cache = firstCallOf(firstCall, promptHash, toolsHash);
         pinPrompt(message.session_id, { base: basePrompt, prompt: systemPrompt, shown });
-        const stats = run === undefined ? undefined : { ...run, ...(cache === undefined ? {} : { cache }) };
+        const stats = run === undefined ? undefined : { ...run, ...(cache === undefined ? {} : { cache }), effort: effort ?? "default", calls: sampler.samples() };
         return { sessionId: message.session_id, text: message.result, usage: message.usage, ...(used === undefined ? {} : { usedTokens: used }), ...(window === undefined ? {} : { contextWindow: window }), ...(stats === undefined ? {} : { stats }) };
       }
       } catch (error) {
@@ -1091,7 +1092,7 @@ export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: Promp
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   const selfWithdraw = options.selfWithdraw;
   let taskSeq = 0;

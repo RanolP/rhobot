@@ -2794,6 +2794,20 @@ try {
       assert.deepEqual([s.initiatives.total, s.initiatives.applied, s.annotations.total], [2, 1, 1]);
       await rm(dir, { recursive: true, force: true });
     }
+    // Juice: content blocks of one call fold by id; a halved thinking budget at the same effort is flagged as a shift
+    {
+      const { CallSampler, juice } = await import("../src/observers/usage-ledger.ts");
+      const s = new CallSampler();
+      s.add({ id: "m1", model: "claude-x", usage: { output_tokens: 40 }, content: [{ type: "thinking", thinking: "abcd" }] });
+      s.add({ id: "m1", model: "claude-x", usage: { output_tokens: 40 }, content: [{ type: "text", text: "hello" }] });
+      assert.deepEqual(s.samples(), [{ model: "claude-x", out: 40, think: 4, vis: 5 }]);
+      const now = Date.parse("2026-06-20T00:00:00Z");
+      const row = (daysAgo: number, out: number) => ({ at: new Date(now - daysAgo * 86_400_000).toISOString(), kind: "agent" as const, costUsd: 0, durationMs: 0, numTurns: 1, models: {}, effort: "medium", calls: [...Array(25)].map(() => ({ model: "claude-x", out, think: 10, vis: 100 })) });
+      const j = juice([row(10, 530), row(1, 330)], now)["claude-x medium"];
+      assert.deepEqual(j?.thinkTokensPerCall, { recent: 300, baseline: 500 });
+      assert.equal(j?.shifted, true);
+      assert.equal(juice([row(10, 530), row(1, 520)], now)["claude-x medium"]?.shifted, undefined);
+    }
     // Usage ledger: SDK result → stats, summary by kind/model/day and the cache hit rate
     {
       const { statsOf, UsageLedger } = await import("../src/observers/usage-ledger.ts");

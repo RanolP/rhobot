@@ -1,7 +1,82 @@
 import { JsonlFile } from "../durable/journal.ts";
 
 /** What one model run cost: the SDK result's total_cost_usd, duration, turns and modelUsage folded per model. */
-export type RunStats = { costUsd: number; durationMs: number; numTurns: number; models: Record<string, { input: number; output: number; cacheRead: number; cacheCreation: number; costUsd: number }>; cache?: FirstCall };
+export type RunStats = { costUsd: number; durationMs: number; numTurns: number; models: Record<string, { input: number; output: number; cacheRead: number; cacheCreation: number; costUsd: number }>; cache?: FirstCall; effort?: string; calls?: CallSample[] };
+
+/**
+ * One model call of a run, for the reasoning budget ("juice") a model spends at an effort. out: output tokens the API reported (Claude folds thinking into
+ * them), think: characters of the thinking block it showed (a summary on newer models, so only a hint), vis: characters of the text and tool input it wrote.
+ */
+export type CallSample = { model: string; out: number; think: number; vis: number };
+
+/** Collects the top-level assistant messages of a run as CallSamples; the SDK sends one message per content block under the same id, so they fold by id. */
+export class CallSampler {
+  readonly #byId = new Map<string, CallSample>();
+
+  add(message: unknown): void {
+    if (typeof message !== "object" || message === null) return;
+    const m = message as { id?: unknown; model?: unknown; usage?: Record<string, unknown>; content?: unknown };
+    const id = typeof m.id === "string" ? m.id : `#${this.#byId.size}`;
+    const s = this.#byId.get(id) ?? { model: typeof m.model === "string" ? m.model : "?", out: 0, think: 0, vis: 0 };
+    s.out = Math.max(s.out, num(m.usage?.["output_tokens"]));
+    for (const b of Array.isArray(m.content) ? (m.content as Record<string, unknown>[]) : []) {
+      if (b["type"] === "thinking" && typeof b["thinking"] === "string") s.think += b["thinking"].length;
+      else if (b["type"] === "text" && typeof b["text"] === "string") s.vis += b["text"].length;
+      else if (b["type"] === "tool_use") s.vis += JSON.stringify(b["input"] ?? {}).length;
+    }
+    this.#byId.set(id, s);
+  }
+
+  /** At most the last 60 calls: enough for a run's medians without bloating the ledger. */
+  samples(): CallSample[] {
+    return [...this.#byId.values()].slice(-60);
+  }
+}
+
+const median = (xs: number[]) => {
+  if (xs.length === 0) return 0;
+  const s = [...xs].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? (s[mid] as number) : ((s[mid - 1] as number) + (s[mid] as number)) / 2;
+};
+
+/**
+ * The reasoning budget each model spends per call at each effort, and whether it moved. Thinking tokens are estimated as output tokens minus what the visible
+ * text and tool input would cost, with the tokens-per-character of the same model's calls that showed no thinking (self-calibrating; 0.3 when none).
+ * A shift is the recent window's median against the baseline's, flagged when both have enough calls and it moved by a third or more: upstream changing
+ * what an effort means shows up here before it shows up in the bill.
+ */
+export function juice(rows: UsageRow[], now = Date.now(), recentDays = 3, baselineDays = 14) {
+  const recentFrom = now - recentDays * 86_400_000;
+  const baseFrom = recentFrom - baselineDays * 86_400_000;
+  const calls: (CallSample & { effort: string; recent: boolean })[] = [];
+  for (const r of rows) {
+    const at = Date.parse(r.at);
+    if (!(at >= baseFrom) || !Array.isArray(r.calls)) continue;
+    for (const c of r.calls) calls.push({ ...c, effort: r.effort ?? "default", recent: at >= recentFrom });
+  }
+  const perChar = new Map<string, number>();
+  for (const model of new Set(calls.map((c) => c.model))) {
+    const plain = calls.filter((c) => c.model === model && c.think === 0 && c.vis > 0).map((c) => c.out / c.vis);
+    perChar.set(model, plain.length >= 5 ? median(plain) : 0.3);
+  }
+  const groups = new Map<string, { recent: number[]; base: number[] }>();
+  for (const c of calls) {
+    const g = groups.get(`${c.model} ${c.effort}`) ?? { recent: [], base: [] };
+    (c.recent ? g.recent : g.base).push(Math.max(0, c.out - c.vis * (perChar.get(c.model) ?? 0.3)));
+    groups.set(`${c.model} ${c.effort}`, g);
+  }
+  const MIN = 20;
+  return Object.fromEntries(
+    [...groups.entries()].map(([key, g]) => {
+      const recent = Math.round(median(g.recent));
+      const base = Math.round(median(g.base));
+      const change = base === 0 ? undefined : Math.round(((recent - base) / base) * 100);
+      const shifted = g.recent.length >= MIN && g.base.length >= MIN && change !== undefined && Math.abs(change) >= 33;
+      return [key, { thinkTokensPerCall: { recent, baseline: base }, calls: { recent: g.recent.length, baseline: g.base.length }, ...(change === undefined ? {} : { changePct: change }), ...(shifted ? { shifted: true } : {}) }];
+    }),
+  );
+}
 
 /** The prompt cache at the first model call of an agent run: tokens read from / written to the cache, and a hash of the system prompt it was sent with. */
 export type FirstCall = { read: number; creation: number; promptHash: string; toolsHash?: string };
@@ -125,6 +200,7 @@ export function summarize(rows: UsageRow[], sinceMs: number) {
     since: new Date(sinceMs).toISOString(),
     total: { ...round(total), cacheHitRate: Math.round(cacheHit * 100) / 100 },
     cache: cacheMisses(rows, sinceMs),
+    juice: juice(rows),
     byDay: Object.fromEntries([...by.day.entries()].sort().map(([k, b]) => [k, round(b)])),
     byKind: table(by.kind),
     byModel: table(by.model),
