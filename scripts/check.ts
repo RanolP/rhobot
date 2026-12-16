@@ -3028,6 +3028,13 @@ try {
       const rssHtml = renderLog([{ direction: "in", event: rss }], new Map(), false);
       assert.ok(rssHtml.includes('class="surface event" data-surface="event:ev4"') && rssHtml.includes("openUrl") && !rssHtml.includes("<pre>"), rssHtml);
     }
+    // Regression caught: the panel app (built on first request, outside typecheck's reach) fails to bundle, e.g. a browser
+    // dependency that does not resolve, and the chat page comes up blank; or the composer is not the editor any more.
+    {
+      const { appBundle } = await import("../src/panel/bundle.ts");
+      const js = await appBundle();
+      assert.ok(js.length > 10_000 && js.includes("cm-mention") && js.includes("Message rhobot"), "panel bundle lacks the composer editor");
+    }
     // Regression caught: an @owner/repo mention is not found or not shown as a chip, a plain a/b or an e-mail is taken for one, or the chat script no longer parses.
     {
       const { repoMentions, chipMentions } = await import("../src/panel/mentions.ts");

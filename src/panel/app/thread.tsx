@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { debug, getJson, live, navigate, on, post, refresh, route } from "./api.ts";
-import { type Composer, enhanceComposer } from "./composer.ts";
+import { type Composer, createComposer } from "./composer.ts";
 
 export type Req = { id: string; threadId?: string; threadTitle?: string; kind: "input" | "decision"; question: string; options?: string[] };
 type Limit = { type: string; percent: number; resetsAt?: string; status?: string; at?: string };
@@ -125,7 +125,7 @@ export function ThreadView(props: { id?: string }) {
   // The agent an ended thread reopens on, when the user picked one other than its own.
   const [pick, setPick] = createSignal<string | undefined>(undefined);
   let logEl!: HTMLDivElement;
-  let box!: HTMLTextAreaElement;
+  let box!: HTMLDivElement;
   let composer: Composer | undefined;
   let logHtml = "";
   let first = true;
@@ -209,10 +209,16 @@ export function ThreadView(props: { id?: string }) {
       logEl.innerHTML = "<p>Send a message to start a thread.</p>";
       settleOutbox();
     }
-    box.value = drafts.get(id()) ?? "";
-    composer = enhanceComposer(box);
+    const draftOf = id();
+    composer = createComposer(box, {
+      value: drafts.get(draftOf) ?? "",
+      placeholder: "Message rhobot…",
+      onChange: (text) => drafts.set(draftOf, text),
+      onSubmit: () => submit(),
+      onFiles: (files) => attach(files),
+    });
     setImages(trays.get(id()) ?? []);
-    box.focus();
+    composer.focus();
     // The view is read when the server's stamp for this thread moves (and once now).
     const mine = id();
     const stop = live(load, (run) => on("thread", (d) => {
@@ -240,17 +246,16 @@ export function ThreadView(props: { id?: string }) {
   };
 
   const submit = () => {
-    const text = box.value.trim();
+    const text = (composer?.value ?? "").trim();
     const pics = images();
     if (!text && pics.length === 0) return;
     const from = id();
     // A new chat moves to its thread after the first send, so it takes one message at a time.
     if (!from && outbox.some((o) => o.thread === "")) return;
     setTray([]);
-    box.value = "";
-    composer?.sync();
+    composer?.set("");
     drafts.set(from, "");
-    box.focus();
+    composer?.focus();
     if (!from) logEl.querySelectorAll(":scope > p").forEach((p) => p.remove());
     const agent = from && info()?.agents !== undefined && pick() !== undefined && pick() !== info()?.agent ? pick() : undefined;
     setPick(undefined);
@@ -318,22 +323,7 @@ export function ThreadView(props: { id?: string }) {
           </For>
         </div>
         <div>
-          <textarea
-            ref={box}
-            placeholder="Message rhobot…"
-            title="Enter to send, Shift+Enter for a new line"
-            onInput={() => drafts.set(id(), box.value)}
-            onPaste={(e) => {
-              if (attach(e.clipboardData?.files)) e.preventDefault();
-            }}
-            onKeyDown={(e) => {
-              if (composer?.keydown(e)) return;
-              if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-          />
+          <div class="composer" ref={box} title="Enter to send, Shift+Enter for a new line" />
           {/* Like T3 Code's composer: the model and usage sit inside the box, on the bottom row left of the send button. */}
           <div class="bar">
             <ComposerFoot info={info()} pick={pick()} onPick={(a) => setPick(a)} />

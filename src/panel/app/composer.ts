@@ -1,20 +1,17 @@
-// Composer extras for the chat textarea, ported from the classic CHAT_SCRIPT.
-// Highlighting: markdown tokens and owner/repo mentions are styled in place through OpaqueRange
-// (textarea.createValueRange, Chromium 152+) and the CSS Custom Highlight API. Elsewhere (Firefox, Safari) the box stays
-// a plain textarea: a backdrop painted under transparent text wrapped lines differently from the textarea, so the caret
-// drifted off the visible text on every soft wrap. Code spans win: the other tokens inside them are not highlighted.
-// Mentions: typing @ opens a list of the user's repos at the caret; picking one writes @owner/repo. A finished mention
-// (a known repo) is removed whole by Backspace. Typing # does the same for threads (id or title), writing #<thread id>.
+// The chat composer: a CodeMirror 6 editor over the message's markdown text. One editor does the wrapping, the caret,
+// IME composition and the highlighting in every browser (a textarea with a painted backdrop wrapped lines differently
+// from the backdrop in Firefox, so the caret drifted off the visible text on each soft wrap).
+// Mentions: typing @ lists the user's repos, picking one writes @owner/repo; typing # lists threads (id or title) and
+// writes #<thread id>. A finished mention (a known repo or thread) is one unit: Backspace removes it whole.
+// Enter sends, Shift+Enter breaks the line; while the mention list is open Enter and Tab pick.
 
-type Box = HTMLTextAreaElement & { createValueRange?: (s: number, e: number) => Range };
-
-const HL: Record<string, RegExp> = {
-  "hl-code": /```[\s\S]*?(?:```|$)|`[^`\n]+`/g,
-  "hl-heading": /^#{1,6} .*$/gm,
-  "hl-strong": /\*\*[^*\n]+\*\*/g,
-  "hl-link": /\[[^\]\n]+\]\([^)\s]+\)|https?:\/\/[^\s)]+/g,
-  "hl-repo": /(?<![\w@./-])@[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[\w.-]*[\w-]|(?<![\w&/#])#[0-9a-f]{8}(?![\w-])/g,
-};
+import { acceptCompletion, autocompletion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap, insertNewline } from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { EditorState, Prec } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, keymap, MatchDecorator, placeholder, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { tags as t } from "@lezer/highlight";
 
 // Thread candidates for #-mentions: the sidebar's live then ended threads, re-read at most every 15 seconds.
 type Cand = { insert: string; label: string; hint?: string };
@@ -40,175 +37,152 @@ const loadRepos = () =>
     .then((r) => (r.ok ? (r.json() as Promise<string[]>) : []))
     .catch(() => [] as string[])
     .then((list) => (repos = list)));
-const known = (name: string) => !!repos && repos.some((r) => r.toLowerCase() === name.toLowerCase());
+const knownRepo = (name: string) => !!repos && repos.some((r) => r.toLowerCase() === name.toLowerCase());
+const knownThread = (id: string) => !!threads && threads.list.some((c) => c.insert === `#${id}`);
 
-// Highlight registries are global to the document; one composer is mounted at a time.
-let hls: Record<string, Highlight> | null = null;
+// @ after a word, @, ., / or - is part of an address; # after a word, &, / or # is a fragment, an entity or a heading.
+const mentions = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
+  const m = ctx.matchBefore(/[@#][^\s@#]*/);
+  if (!m) return null;
+  const prev = ctx.state.sliceDoc(Math.max(0, m.from - 1), m.from);
+  const kind = m.text[0] === "@" ? "repo" : "thread";
+  if (kind === "repo" ? /[\w@./-]/.test(prev) || !/^@[\w.-]*(?:\/[\w.-]*)?$/.test(m.text) : /[\w&/#]/.test(prev)) return null;
+  const q = m.text.slice(1).toLowerCase();
+  const starts = (s: string | undefined) => Number((s ?? "").toLowerCase().startsWith(q));
+  // Threads match on id or title, in the sidebar's order (live first); repos on name, prefix matches first.
+  const items: Cand[] = kind === "thread"
+    ? (await loadThreads()).filter((c) => c.insert.slice(1).startsWith(q) || (c.hint ?? "").toLowerCase().includes(q)).slice(0, 8)
+    : (repos ?? (await loadRepos())).filter((r) => r.toLowerCase().includes(q))
+        .sort((a, b) => starts(b) - starts(a) || starts(b.split("/")[1]) - starts(a.split("/")[1]))
+        .slice(0, 8)
+        .map((r) => ({ insert: `@${r}`, label: `@${r}` }));
+  if (items.length === 0) return null;
+  const spaced = /^\s/.test(ctx.state.sliceDoc(ctx.pos, ctx.pos + 1));
+  return {
+    from: m.from,
+    filter: false,
+    options: items.map((c, i) => ({ label: c.label, ...(c.hint ? { detail: c.hint } : {}), apply: spaced ? c.insert : `${c.insert} `, boost: -i })),
+  };
+};
+
+// Finished mentions are styled and atomic (the caret steps over them, Backspace takes them whole).
+const mentionMark = Decoration.mark({ class: "cm-mention" });
+const mentionDeco = new MatchDecorator({
+  regexp: /(?<![\w@./-])@([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[\w.-]*[\w-])|(?<![\w&/#])#([0-9a-f]{8})(?![\w-])/g,
+  decorate: (add, from, to, match) => {
+    if (match[1] ? knownRepo(match[1]) : match[2] && knownThread(match[2])) add(from, to, mentionMark);
+  },
+});
+const mentionPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = mentionDeco.createDeco(view);
+    }
+    update(u: ViewUpdate) {
+      this.decorations = mentionDeco.updateDeco(u, this.decorations);
+    }
+  },
+  {
+    decorations: (p) => p.decorations,
+    provide: (p) => EditorView.atomicRanges.of((view) => view.plugin(p)?.decorations ?? Decoration.none),
+  },
+);
+
+const style = HighlightStyle.define([
+  { tag: t.monospace, background: "rgba(127,127,127,.22)", borderRadius: "3px" },
+  { tag: t.heading, color: "#7c3aed", fontWeight: "600" },
+  { tag: t.strong, color: "#c2410c", fontWeight: "600" },
+  { tag: t.emphasis, fontStyle: "italic" },
+  { tag: [t.link, t.url], color: "#2563eb", textDecoration: "underline" },
+]);
+
+const theme = EditorView.theme({
+  "&": { flex: "1", minWidth: "0", font: "inherit", color: "var(--text)", background: "transparent" },
+  "&.cm-focused": { outline: "none" },
+  ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", maxHeight: "40dvh", overflow: "auto" },
+  ".cm-content": { padding: ".375rem .5rem", minHeight: "1.5em", caretColor: "var(--text)" },
+  ".cm-line": { padding: "0" },
+  ".cm-placeholder": { color: "var(--muted)" },
+  ".cm-mention": { color: "#15803d", background: "rgba(22,163,74,.14)", borderRadius: "3px" },
+  ".cm-tooltip-autocomplete": { border: "1px solid var(--border-strong)", borderRadius: "var(--radius-sm)", background: "var(--surface)", overflow: "hidden" },
+  ".cm-tooltip-autocomplete > ul > li": { padding: ".25rem .6rem" },
+  ".cm-tooltip-autocomplete > ul > li[aria-selected]": { background: "var(--accent)", color: "#fff" },
+  ".cm-completionDetail": { opacity: "0.6", fontStyle: "normal", marginLeft: ".5em" },
+});
 
 export type Composer = {
-  /** Re-paint after the value was set from code (a draft restored, the box cleared). */
-  sync(): void;
-  /** Handles keys for the mention list; true when it consumed the event. */
-  keydown(e: KeyboardEvent): boolean;
+  readonly value: string;
+  /** Replace the text (a draft restored, the box cleared after a send); the caret goes to the end. */
+  set(text: string): void;
+  focus(): void;
   dispose(): void;
 };
 
-export function enhanceComposer(box: Box): Composer {
-  const canHighlight = typeof box.createValueRange === "function" && typeof Highlight === "function" && !!(window.CSS && CSS.highlights);
-  if (canHighlight && !hls) {
-    hls = {};
-    for (const k of Object.keys(HL)) CSS.highlights.set(k, (hls[k] = new Highlight()));
-  }
-  const cleanups: (() => void)[] = [];
-
-  const highlight = () => {
-    if (!canHighlight || !hls) return;
-    const v = box.value;
-    const taken: [number, number][] = [];
-    for (const [k, re] of Object.entries(HL)) {
-      hls[k]?.clear();
-      for (const m of v.matchAll(re)) {
-        const s = m.index ?? 0;
-        const e = s + m[0].length;
-        if (e === s || taken.some(([a, b]) => s < b && a < e)) continue;
-        if (k === "hl-code" || k === "hl-link") taken.push([s, e]);
-        try { hls[k]?.add(box.createValueRange!(s, e)); } catch {}
-      }
-    }
-  };
-
-  const pop = document.createElement("div");
-  pop.id = "mention-pop";
-  pop.hidden = true;
-  document.body.append(pop);
-  let pick = { start: -1, items: [] as Cand[], on: 0 };
-  const closePop = () => {
-    pop.hidden = true;
-    pick = { start: -1, items: [], on: 0 };
-  };
-  // @ opens repos; # opens threads (a # after a word, &, / or another # is a fragment, an entity or a heading, not a mention).
-  const mentionAtCaret = () => {
-    if (box.selectionStart !== box.selectionEnd) return null;
-    const before = box.value.slice(0, box.selectionStart);
-    const m = /(?:^|[^\w@./-])@([\w.-]*(?:\/[\w.-]*)?)$/.exec(before);
-    if (m) return { kind: "repo" as const, start: box.selectionStart - (m[1] ?? "").length - 1, query: m[1] ?? "" };
-    const t = /(?:^|[^\w&/#])#([^\s#]*)$/.exec(before);
-    return t ? { kind: "thread" as const, start: box.selectionStart - (t[1] ?? "").length - 1, query: t[1] ?? "" } : null;
-  };
-  const placePop = (start: number) => {
-    let rect: DOMRect | null = null;
-    if (typeof box.createValueRange === "function") {
-      try { rect = box.createValueRange(start, start + 1).getBoundingClientRect(); } catch {}
-    }
-    if (!rect || (rect.width === 0 && rect.height === 0)) rect = box.getBoundingClientRect();
-    pop.style.left = `${Math.max(4, Math.min(rect.left, innerWidth - pop.offsetWidth - 4))}px`;
-    pop.style.bottom = `${innerHeight - rect.top + 4}px`;
-  };
-  const renderPop = () => {
-    pop.replaceChildren(...pick.items.map((c, i) => {
-      const row = document.createElement("div");
-      row.textContent = c.label;
-      if (c.hint) {
-        const h = document.createElement("span");
-        h.className = "hint";
-        h.textContent = ` ${c.hint}`;
-        h.style.opacity = "0.6";
-        row.append(h);
-      }
-      if (i === pick.on) row.className = "on";
-      row.addEventListener("mousedown", (e) => { e.preventDefault(); choose(i); });
-      return row;
-    }));
-  };
-  const updatePop = async () => {
-    const at = mentionAtCaret();
-    if (!at) return closePop();
-    const repoList = at.kind === "repo" ? (repos ?? (await loadRepos())) : [];
-    const threadList = at.kind === "thread" ? await loadThreads() : [];
-    const again = mentionAtCaret();
-    if (!again || again.start !== at.start || again.kind !== at.kind) return;
-    const q = again.query.toLowerCase();
-    const starts = (s: string | undefined) => Number((s ?? "").toLowerCase().startsWith(q));
-    // Threads match on id or title, in the sidebar's order (live first); repos on name, prefix matches first.
-    const items: Cand[] = at.kind === "thread"
-      ? threadList.filter((c) => c.insert.slice(1).startsWith(q) || (c.hint ?? "").toLowerCase().includes(q)).slice(0, 8)
-      : repoList.filter((r) => r.toLowerCase().includes(q))
-          .sort((a, b) => starts(b) - starts(a) || starts(b.split("/")[1]) - starts(a.split("/")[1]))
-          .slice(0, 8)
-          .map((r) => ({ insert: `@${r}`, label: `@${r}` }));
-    if (items.length === 0) return closePop();
-    pick = { start: again.start, items, on: Math.min(pick.start === again.start ? pick.on : 0, items.length - 1) };
-    renderPop();
-    pop.hidden = false;
-    placePop(again.start);
-  };
-  const choose = (i: number) => {
-    const name = pick.items[i]?.insert;
-    if (!name) return;
-    const tail = box.value.slice(box.selectionStart);
-    box.setRangeText(`${name}${/^\s/.test(tail) ? "" : " "}`, pick.start, box.selectionStart, "end");
-    closePop();
-    highlight();
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-    box.focus();
-  };
-
-  const onInput = () => { highlight(); void updatePop(); };
-  const onClick = () => void updatePop();
-  const onBlur = () => setTimeout(closePop, 100);
-  box.addEventListener("input", onInput);
-  box.addEventListener("click", onClick);
-  box.addEventListener("blur", onBlur);
-  cleanups.push(() => {
-    box.removeEventListener("input", onInput);
-    box.removeEventListener("click", onClick);
-    box.removeEventListener("blur", onBlur);
-    pop.remove();
-  });
+export function createComposer(host: HTMLElement, opts: {
+  value: string;
+  placeholder: string;
+  onChange(text: string): void;
+  onSubmit(): void;
+  /** Files pasted or dropped into the editor; true when they were taken (the editor then ignores the event). */
+  onFiles(files: FileList | null | undefined): boolean;
+}): Composer {
   void loadRepos();
-  highlight();
-
+  void loadThreads();
+  const view = new EditorView({
+    parent: host,
+    state: EditorState.create({
+      doc: opts.value,
+      selection: { anchor: opts.value.length },
+      extensions: [
+        history(),
+        EditorView.lineWrapping,
+        placeholder(opts.placeholder),
+        markdown({ base: markdownLanguage }),
+        syntaxHighlighting(style),
+        mentionPlugin,
+        autocompletion({ override: [mentions], icons: false }),
+        // Below the completion keymap (highest), above the defaults: Enter sends unless the mention list takes it.
+        Prec.high(keymap.of([
+          { key: "Enter", run: () => (opts.onSubmit(), true) },
+          { key: "Shift-Enter", run: insertNewline },
+          { key: "Tab", run: acceptCompletion },
+        ])),
+        keymap.of([...defaultKeymap, ...historyKeymap]),
+        EditorView.domEventHandlers({
+          paste: (e) => {
+            if (!opts.onFiles(e.clipboardData?.files)) return false;
+            e.preventDefault();
+            return true;
+          },
+          // Taken here, not by the form around it: the editor would otherwise read a dropped file in as text.
+          drop: (e) => {
+            if (!opts.onFiles(e.dataTransfer?.files)) return false;
+            e.preventDefault();
+            e.stopPropagation();
+            return true;
+          },
+        }),
+        EditorView.updateListener.of((u) => {
+          if (u.docChanged) opts.onChange(u.state.doc.toString());
+        }),
+        EditorView.contentAttributes.of({ "aria-label": opts.placeholder }),
+        theme,
+      ],
+    }),
+  });
   return {
-    sync() {
-      highlight();
-      closePop();
+    get value() {
+      return view.state.doc.toString();
     },
-    keydown(e) {
-      if (!pop.hidden && !e.isComposing) {
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-          e.preventDefault();
-          pick.on = (pick.on + (e.key === "ArrowDown" ? 1 : pick.items.length - 1)) % pick.items.length;
-          renderPop();
-          return true;
-        }
-        if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); choose(pick.on); return true; }
-        if (e.key === "Escape") { e.preventDefault(); closePop(); return true; }
-      }
-      if (e.key === "Backspace" && !e.isComposing && box.selectionStart === box.selectionEnd) {
-        const m = /(?:^|[^\w@./-])@([A-Za-z0-9][A-Za-z0-9-]*\/[\w.-]+)$/.exec(box.value.slice(0, box.selectionStart));
-        if (m?.[1] && known(m[1])) {
-          e.preventDefault();
-          const end = box.selectionStart;
-          box.setRangeText("", end - m[1].length - 1, end, "end");
-          box.dispatchEvent(new Event("input", { bubbles: true }));
-          closePop();
-          return true;
-        }
-        const t = /(?:^|[^\w&/#])#([0-9a-f]{8})$/.exec(box.value.slice(0, box.selectionStart));
-        if (t?.[1] && threads?.list.some((c) => c.insert === `#${t[1]}`)) {
-          e.preventDefault();
-          const end = box.selectionStart;
-          box.setRangeText("", end - 9, end, "end");
-          box.dispatchEvent(new Event("input", { bubbles: true }));
-          closePop();
-          return true;
-        }
-      }
-      return false;
+    set(text) {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: text.length } });
+    },
+    focus() {
+      view.focus();
     },
     dispose() {
-      for (const c of cleanups) c();
-      if (hls) for (const h of Object.values(hls)) h.clear();
+      view.destroy();
     },
   };
 }
