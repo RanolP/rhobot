@@ -13,7 +13,18 @@ type Mine = { path: string; title: string; description?: string };
  * The chat platform a thread talks on, as its official logo before the title (title attribute names it).
  * Telegram and Discord marks: Simple Icons (CC0) paths in the brands' own colours. The web chat is rhobot's own and has no brand: a globe.
  */
-const PLATFORM: Record<string, { path: string; color: string; name: string; stroke?: boolean; viewBox?: string }> = {
+type Platform = { path: string; color: string; name: string; stroke?: boolean; viewBox?: string; parts?: { d: string; color: string }[] };
+
+/** A platform mark's paths: one path in one colour, or a multicolour mark's parts. */
+function PlatformPaths(props: { p: Platform | undefined }) {
+  return (
+    <Show when={props.p?.parts} fallback={<path d={props.p?.path} fill={props.p?.stroke ? "none" : props.p?.color} stroke={props.p?.stroke ? props.p?.color : "none"} stroke-width={props.p?.stroke ? "2" : undefined} stroke-linejoin="round" />}>
+      <For each={props.p?.parts ?? []}>{(part) => <path d={part.d} fill={part.color} />}</For>
+    </Show>
+  );
+}
+
+const PLATFORM: Record<string, Platform> = {
   TelegramDM: {
     name: "Telegram",
     color: "#26A5E4",
@@ -25,6 +36,18 @@ const PLATFORM: Record<string, { path: string; color: string; name: string; stro
     name: "Discord",
     color: "#5865F2",
     path: "M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z",
+  },
+  // Slack left Simple Icons, so its four-colour hash is drawn from parts, each in the brand's own colour.
+  Slack: {
+    name: "Slack",
+    color: "#4A154B",
+    path: "",
+    parts: [
+      { color: "#E01E5A", d: "M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zM6.313 15.165a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313z" },
+      { color: "#36C5F0", d: "M8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zM8.834 6.313a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312z" },
+      { color: "#2EB67D", d: "M18.956 8.834a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zM17.688 8.834a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312z" },
+      { color: "#ECB22E", d: "M15.165 18.956a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zM15.165 17.688a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z" },
+    ],
   },
   // A globe (Lucide's, as one stroked path): the chat that lives on the web.
   WebChat: { name: "웹챗", color: "currentColor", stroke: true, path: "M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0ZM12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20" },
@@ -215,7 +238,7 @@ function ChannelName(props: { iface: string; busy: boolean; waiting: number | un
       <Marks busy={props.busy} waiting={props.waiting} />
       <Show when={p()} fallback={<>💬 </>}>
         <svg class="platform" viewBox={p()?.viewBox ?? "0 0 24 24"} width="13" height="13" role="img" aria-label={p()?.name} style={{ "vertical-align": "-2px", "margin-right": "0.3em", "flex-shrink": "0" }}>
-          <path d={p()?.path} fill={p()?.stroke ? "none" : p()?.color} stroke={p()?.stroke ? p()?.color : "none"} stroke-width={p()?.stroke ? "2" : undefined} stroke-linejoin="round" />
+          <PlatformPaths p={p()} />
         </svg>
       </Show>
       {CHANNEL_LABEL[props.iface] ?? props.iface}
@@ -262,7 +285,7 @@ function ThreadRow(props: { row: Row; current: boolean; busy: boolean; waiting: 
           <Show when={platform()}>
             <svg class="platform" viewBox={platform()?.viewBox ?? "0 0 24 24"} width="13" height="13" role="img" aria-label={platform()?.name} style={{ "vertical-align": "-2px", "margin-right": "0.3em", "flex-shrink": "0" }}>
               <title>{platform()?.name}</title>
-              <path d={platform()?.path} fill={platform()?.stroke ? "none" : platform()?.color} stroke={platform()?.stroke ? platform()?.color : "none"} stroke-width={platform()?.stroke ? "2" : undefined} stroke-linejoin="round" />
+              <PlatformPaths p={platform()} />
             </svg>
           </Show>
           {n().title ?? n().id}
