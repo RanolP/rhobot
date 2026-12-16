@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, relative, resolve, isAbsolute } from "node:path";
+import { join, relative, resolve, isAbsolute, sep } from "node:path";
+import { homedir } from "node:os";
 import { gate, releaseDir, type Runner } from "./releases.ts";
 import { readState } from "./state.ts";
 
@@ -288,12 +289,15 @@ export async function selfRestack(run: Runner, worktree: string, drop: { base: s
  * directories), except under a node_modules symlink, which the SDK resolves to outside the worktree: those reads are allowed
  * here. Edit and Write pass inside the worktree, outside its .git, and not flagged by the SDK (blockedPath, e.g. a symlink
  * resolving elsewhere; a write under node_modules forks the link into a real directory first, so it is not flagged).
+ * Read and Grep may also open a tool result the SDK spilled to a file because it was too large for the context
+ * (<projects>/<session>/tool-results/…): that file is this session's own output, and without it the result is lost.
  * Everything else, Glob or Read outside the worktree included, is denied.
  */
-export function selfToolPermission(worktree: string, name: string, input: Record<string, unknown>, blockedPath?: string): { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string } {
+export function selfToolPermission(worktree: string, name: string, input: Record<string, unknown>, blockedPath?: string, projects = join(homedir(), ".claude", "projects")): { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string } {
   const path = input["file_path"] ?? input["path"];
   const modules = join(worktree, "node_modules");
-  const read = (name === "Read" || name === "Glob" || name === "Grep") && typeof path === "string" && insideDir(modules, path);
+  const spilled = (name === "Read" || name === "Grep") && typeof path === "string" && isAbsolute(path) && insideDir(projects, path) && relative(projects, resolve(path)).split(sep).includes("tool-results");
+  const read = spilled || ((name === "Read" || name === "Glob" || name === "Grep") && typeof path === "string" && insideDir(modules, path));
   const write = (name === "Edit" || name === "Write") && blockedPath === undefined && typeof path === "string" && insideDir(worktree, path) && !insideDir(join(worktree, ".git"), path);
   return read || write
     ? { behavior: "allow", updatedInput: input }

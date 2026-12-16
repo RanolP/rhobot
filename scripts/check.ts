@@ -3657,6 +3657,13 @@ try {
       [allowed("Edit", { file_path: join(wt, "src/x.ts") }), allowed("Write", { file_path: join(wt, ".git") }), allowed("Write", { file_path: join(wt, "link") }, "/etc/passwd"), allowed("Glob", { pattern: "/Users/*/.ssh/*", path: wt }), allowed("Read", { file_path: "/etc/passwd" }), allowed("Write", { file_path: "/tmp/x" })],
       ["allow", "deny", "deny", "deny", "deny", "deny"],
     );
+    // A tool result the SDK spilled to a file (too large for the context) stays readable; nothing else under projects is.
+    const projects = "/home/u/.claude/projects";
+    const spill = (name: string, path: string) => selfToolPermission(wt, name, { file_path: path, path }, undefined, projects).behavior;
+    assert.deepEqual(
+      [spill("Read", `${projects}/slug/sess/tool-results/abc.txt`), spill("Grep", `${projects}/slug/sess/tool-results`), spill("Read", `${projects}/slug/sess.jsonl`), spill("Read", `${projects}/slug/tool-results/../../../.ssh/id`), spill("Glob", `${projects}/slug/sess/tool-results`), spill("Write", `${projects}/slug/sess/tool-results/x.txt`)],
+      ["allow", "allow", "deny", "deny", "deny", "deny"],
+    );
 
     // Diverged: the agent's commit is not on main, and the user deployed their own commit since. self_deploy keeps both.
     await writeFile(join(wt, "agent.txt"), "agent\n");
