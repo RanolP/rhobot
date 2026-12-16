@@ -17,8 +17,9 @@ import type { RelayReply } from "./client.ts";
 export const X_SEARCH_SECRETS = { url: "grok-routine-url", key: "grok-routine-key" } as const;
 
 const EXPIRES_MS = 5 * 60_000;
-// Wait as long as the request stays valid: a shorter wait drops answers that arrive between the two as "unknown request".
-const WAIT_MS = EXPIRES_MS;
+// Wait almost as long as the request stays valid (a shorter wait drops late answers as "unknown request"), but end before
+// the 5-minute MCP tool idle timeout: past it the tool call is aborted and the caller never sees why the Bot stayed silent.
+const WAIT_MS = EXPIRES_MS - 30_000;
 const MAX_PER_HOUR = 60;
 
 type Pending = { tokenHash: Buffer; at: number; resolve: (result: unknown) => void };
