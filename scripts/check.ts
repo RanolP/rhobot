@@ -2673,6 +2673,8 @@ try {
     assert.equal(stopDecision({ lastText: "", reached: false, active: false }), undefined);
     assert.equal(stopDecision({ lastText: undefined, reached: false, active: false }), undefined);
     assert.equal(stopDecision({ lastText: "hi", reached: false, active: true }), undefined);
+    // Already sent back this turn: the SDK's "no visible output" nag restarts with active false, and must not ping-pong
+    assert.equal(stopDecision({ lastText: "hi", reached: false, active: false, blocked: true }), undefined);
     // Annotator: only chat messages long enough; settings validation; shadow logs in the background, inject waits and renders
     assert.equal(annotatable({ type: "telegram.message", payload: { text: "좋은듯" } }, 8), undefined);
     assert.equal(annotatable({ type: "telegram.message", payload: { text: "  아까 그 카드 어떻게 됐어?  " } }, 8), "아까 그 카드 어떻게 됐어?");

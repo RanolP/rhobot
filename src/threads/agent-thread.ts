@@ -272,9 +272,11 @@ const toolPath = (input: unknown): string | undefined => {
 /** Tools whose call counts as reaching the user (or ending/transferring the thread) in a turn. */
 export const USER_FACING_TOOLS = ["send_message", "react", "send_sticker", "send_file", "show_ui", "request_input", "request_decision", "handoff", "exit"] as const;
 
-/** The Stop hook's verdict: a turn that ends in text the user cannot see, without a user-facing tool call, is sent back once (stop_hook_active allows the retry to end). */
-export function stopDecision(input: { lastText: string | undefined; reached: boolean; active: boolean }): { decision: "block"; reason: string } | undefined {
-  if (input.active || input.reached || (input.lastText ?? "").trim() === "") return undefined;
+/** The Stop hook's verdict: a turn that ends in text the user cannot see, without a user-facing tool call, is sent back once per turn.
+ * stop_hook_active alone does not bound it: the SDK nags an empty final answer ("no visible output"), which starts a fresh stop
+ * with stop_hook_active false, so the hook and the nag would ping-pong; blocked (this turn was already sent back) ends that. */
+export function stopDecision(input: { lastText: string | undefined; reached: boolean; active: boolean; blocked?: boolean }): { decision: "block"; reason: string } | undefined {
+  if (input.active || input.blocked === true || input.reached || (input.lastText ?? "").trim() === "") return undefined;
   return { decision: "block", reason: "최종 응답 텍스트는 사용자에게 보이지 않는다. 전할 말이 있으면 start_message를 호출한 뒤 send_message(또는 show_ui)로 보내고, 전할 말이 없으면 텍스트 없이 끝내라." };
 }
 
@@ -564,6 +566,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       if (self && worktree) mkdirSync(worktree, { recursive: true });
       // One query call is one turn: PostToolUse (successful calls only) marks that a user-facing tool ran; Stop pushes a text-only ending back to the tools.
       let reached = false;
+      let stopBlocked = false;
       // Meter (after FreeHand, arXiv 2612.02442): every METER_EVERY tool calls the model sees how long this turn has run and how full its context is, so a long turn can plan before the next event's [budget] line.
       const turnStart = Date.now();
       let toolCount = 0;
@@ -612,7 +615,9 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
             const text = steerText(tools.steer?.() ?? []);
             if (text !== undefined) return { decision: "block" as const, reason: text };
             if (textIsReport === true) return {};
-            return stopDecision({ lastText: input.last_assistant_message, reached, active: input.stop_hook_active }) ?? {};
+            const verdict = stopDecision({ lastText: input.last_assistant_message, reached, active: input.stop_hook_active, blocked: stopBlocked });
+            if (verdict !== undefined) stopBlocked = true;
+            return verdict ?? {};
           }],
         }],
       };
