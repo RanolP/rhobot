@@ -354,11 +354,16 @@ export function createDiscordDm(options: DiscordDmOptions): {
       // Answered elsewhere already (no open request took it): the message is ordinary chat, not lost.
       if (submit(DISCORD, { type: "user.input", payload: { requestId: last[1].id, text } }) !== false) return;
     }
-    const attachments = Array.isArray(m["attachments"]) ? m["attachments"].filter(isRecord).map((a) => ({ url: a["url"], fileName: a["filename"], mimeType: a["content_type"] })) : [];
+    const files = (o: Json) => (Array.isArray(o["attachments"]) ? o["attachments"].filter(isRecord).map((a) => ({ url: a["url"], fileName: a["filename"], mimeType: a["content_type"] })) : []);
+    // A forward (message_snapshots) or a sticker carries no content of its own: without these the event arrives empty.
+    const snapshots = Array.isArray(m["message_snapshots"]) ? m["message_snapshots"].filter(isRecord).map((s) => (isRecord(s["message"]) ? s["message"] : {})) : [];
+    const attachments = [...files(m), ...snapshots.flatMap(files)];
+    const forwarded = snapshots.map((s) => (typeof s["content"] === "string" ? s["content"] : "")).filter((t) => t !== "");
+    const stickers = Array.isArray(m["sticker_items"]) ? m["sticker_items"].filter(isRecord).map((s) => ({ id: s["id"], name: s["name"], url: `https://media.discordapp.net/stickers/${String(s["id"])}.png` })) : [];
     // A Discord reply: what it points at is the message's subject ("이런 거"), so it travels as payload.replyTo like Telegram's.
     const ref = isRecord(m["referenced_message"]) ? m["referenced_message"] : undefined;
     const replyTo = ref === undefined ? undefined : { messageId: ref["id"], text: typeof ref["content"] === "string" ? ref["content"] : "", fromBot: isRecord(ref["author"]) && ref["author"]["bot"] === true };
-    submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, messageId: m["id"], text, ...(replyTo ? { replyTo } : {}), ...(attachments.length > 0 ? { attachments } : {}) } });
+    submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, messageId: m["id"], text, ...(replyTo ? { replyTo } : {}), ...(attachments.length > 0 ? { attachments } : {}), ...(forwarded.length > 0 ? { forwarded } : {}), ...(stickers.length > 0 ? { stickers } : {}) } });
   };
 
   /** A slash command (only /rqq): the owner's becomes a one-shot discord.message; anyone else's is refused, seen only by them. */
