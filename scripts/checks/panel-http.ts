@@ -125,6 +125,11 @@ try {
       assert.equal(answersNag([tool, result, answer].join("\n")), false);
       assert.equal(answersNag([nag, tool, result, answer].join("\n")), false);
       assert.equal(answersNag(""), false);
+      // The CLI writes bookkeeping entries (Stop hook progress, system notes) after the answer; they must not hide the nag
+      const progress = JSON.stringify({ type: "progress", data: { type: "hook_progress", hookEvent: "Stop" } });
+      const system = JSON.stringify({ type: "system", subtype: "stop_hook_summary" });
+      assert.equal(answersNag([tool, result, nag, answer, progress, system].join("\n")), true);
+      assert.equal(answersNag([tool, result, answer, progress].join("\n")), false);
     }
     // Annotator: only chat messages long enough; settings validation; shadow logs in the background, inject waits and renders
     assert.equal(annotatable({ type: "telegram.message", payload: { text: "좋은듯" } }, 8), undefined);

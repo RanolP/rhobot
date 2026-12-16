@@ -302,10 +302,11 @@ export function answersNag(transcriptTail: string): boolean {
     let entry: unknown;
     try { entry = JSON.parse(line); } catch { continue; }
     if (typeof entry !== "object" || entry === null) continue;
-    const isAssistant = (entry as { type?: unknown }).type === "assistant";
-    if (isAssistant) { if (pastAnswer) return false; continue; }
-    pastAnswer = true;
+    const type = (entry as { type?: unknown }).type;
+    if (type === "assistant") { if (pastAnswer) return false; continue; }
     if (line.includes("no visible output")) return true;
+    // Bookkeeping entries (hook progress, system notes, snapshots) are written around the answer; only a user entry ends it.
+    if (type === "user") pastAnswer = true;
   }
   return false;
 }
