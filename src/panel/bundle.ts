@@ -17,6 +17,12 @@ export function appBundle(): Promise<string> {
   return cached;
 }
 
+/** A short hash of what the browser loads (the page and the bundle): a page holding another one is out of date and reloads. */
+export async function appBuildId(page: string): Promise<string> {
+  const { createHash } = await import("node:crypto");
+  return createHash("sha1").update(page).update(await appBundle()).digest("hex").slice(0, 12);
+}
+
 async function build(): Promise<string> {
   const esbuild = await import("esbuild");
   const solid = createRequire(import.meta.url)("@solidjs/compiler") as typeof import("@solidjs/compiler");

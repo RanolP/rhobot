@@ -84,8 +84,30 @@ function syncStream() {
       }
     });
   }
+  es.addEventListener("build", (m) => onBuild((JSON.parse((m as MessageEvent<string>).data) as { id: string }).id));
   stream = es;
 }
+/**
+ * Hot reload: the server names the build it serves on every stream connection (a deploy restarts it, the stream
+ * reconnects). A build other than the one this page started with reloads the page, but not under the user's typing:
+ * while a text field holds a draft the reload waits until focus leaves it.
+ */
+let bootBuild: string | undefined;
+let reloadPending = false;
+function typing(): boolean {
+  const el = document.activeElement;
+  return (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && el.value.trim() !== "";
+}
+function tryReload() {
+  if (reloadPending && !typing()) location.reload();
+}
+function onBuild(id: string) {
+  bootBuild ??= id;
+  if (id === bootBuild) return;
+  reloadPending = true;
+  tryReload();
+}
+addEventListener("focusout", () => setTimeout(tryReload, 0));
 /**
  * A burst of pushes (a running turn stamps the thread many times a second) reaches the listeners once per frame with the
  * latest value of each kind, not once per push: throttled to the paint rate rather than to a guessed delay (Nolan Lawson,

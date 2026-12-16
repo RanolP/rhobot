@@ -11,7 +11,7 @@ import { renderStorybook, type ToolEntry } from "./storybook.ts";
 import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
 import { chipMentions } from "./mentions.ts";
-import { appBundle } from "./bundle.ts";
+import { appBuildId, appBundle } from "./bundle.ts";
 import { browserHub, type BrowserInput } from "../browser/hub.ts";
 import type { LoginState } from "../jira/login.ts";
 import type { McpLoginState } from "../mcp/login.ts";
@@ -1567,6 +1567,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             running = false;
           }
         };
+        // The build the page should be running: a deploy restarts the server, the stream reconnects, and a page whose
+        // first build differs reloads itself (hot reload without polling).
+        void appBuildId(appPage()).then((id) => push("build", JSON.stringify({ id })), (error: unknown) => log(`panel: build id failed: ${error instanceof Error ? error.message : String(error)}`));
         void tick();
         const timer = setInterval(() => void tick(), 1000);
         req.on("close", () => clearInterval(timer));
