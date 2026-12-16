@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { keyringStore } from "../src/config/secrets.ts";
 import { RELAY_SECRETS } from "../src/relay/client.ts";
+import { WRANGLER_SPEC } from "../src/relay/deploy.ts";
 
 const relayDir = fileURLToPath(new URL("../relay", import.meta.url));
 const store = keyringStore();
@@ -14,7 +15,7 @@ const store = keyringStore();
 /** Runs wrangler in relay/; stdout is echoed and returned, stdin is the terminal unless input is given. */
 const wrangler = (args: string[], input?: string): Promise<string> =>
   new Promise((resolve, reject) => {
-    const child = spawn("npx", ["--yes", "wrangler@4", ...args], { cwd: relayDir, stdio: [input === undefined ? "inherit" : "pipe", "pipe", "inherit"] });
+    const child = spawn("npx", ["--yes", WRANGLER_SPEC, ...args], { cwd: relayDir, stdio: [input === undefined ? "inherit" : "pipe", "pipe", "inherit"] });
     let out = "";
     child.stdout?.on("data", (chunk: Buffer) => {
       out += chunk.toString();

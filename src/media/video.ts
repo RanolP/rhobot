@@ -67,9 +67,12 @@ const cliEnv = (): NodeJS.ProcessEnv => {
   };
 };
 
+/** An exact version: npx with a floating spec (@latest) installs whatever was just published on every render, so a hijacked release would run at once. Bump it on purpose. */
+export const HYPERFRAMES_SPEC = "hyperframes@0.10.46";
+
 const run =(args: string[], cwd: string, timeout: number): Promise<{ code: number; out: string; err: string }> =>
   new Promise((resolve) =>
-    execFile(npx(), ["--yes", "hyperframes@latest", ...args], { cwd, timeout, maxBuffer: 20_000_000, env: cliEnv() }, (e, out, err) =>
+    execFile(npx(), ["--yes", HYPERFRAMES_SPEC, ...args], { cwd, timeout, maxBuffer: 20_000_000, env: cliEnv() }, (e, out, err) =>
       resolve({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, out: String(out), err: String(err) }),
     ),
   );

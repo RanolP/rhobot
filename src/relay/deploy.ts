@@ -44,13 +44,16 @@ export async function relayAutoDeploy(options: RelayAutoDeployOptions): Promise<
   }
 }
 
+/** An exact version: wrangler runs with the Cloudflare credentials, and a floating spec (@4) would install whatever 4.x was just published. Bump it on purpose. */
+export const WRANGLER_SPEC = "wrangler@4.173.1";
+
 /** The npx next to this node, run by this node, so a supervisor's thin PATH needs neither; output is kept for the error. */
 export function runWrangler(args: string[], cwd: string, timeoutMs = 5 * 60_000): Promise<string> {
   return new Promise((resolve, reject) => {
     const npx = join(dirname(process.execPath), "npx");
     const child = existsSync(npx)
-      ? spawn(process.execPath, [realpathSync(npx), "--yes", "wrangler@4", ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] })
-      : spawn("npx", ["--yes", "wrangler@4", ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      ? spawn(process.execPath, [realpathSync(npx), "--yes", WRANGLER_SPEC, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn("npx", ["--yes", WRANGLER_SPEC, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
     child.stderr.on("data", (chunk: Buffer) => (out += chunk.toString()));

@@ -49,7 +49,10 @@ import { startProxy } from "../src/supervisor/proxy.ts";
 import { gate as deployGate, publishGood, releaseDir, runCommand, type Runner } from "../src/supervisor/releases.ts";
 import { contentOffenders, objectOffenders } from "../src/supervisor/tree-guard.ts";
 import { publicLeak } from "../src/interfaces/discord-dm.ts";
-import { ffBinary, projectPathProblem } from "../src/media/video.ts";
+import { ffBinary, HYPERFRAMES_SPEC, projectPathProblem } from "../src/media/video.ts";
+import { WRANGLER_SPEC } from "../src/relay/deploy.ts";
+// Packages fetched with npx at run time are pinned exactly: a floating spec (@latest, @4) runs whatever was just published.
+for (const spec of [HYPERFRAMES_SPEC, WRANGLER_SPEC]) assert.match(spec, /@\d+\.\d+\.\d+$/, `npx package must be pinned to an exact version: ${spec}`);
 import { appTokenMismatch, socketAppId } from "../src/interfaces/slack.ts";
 import { readFileSync as readWorkspaceFile } from "node:fs";
 
