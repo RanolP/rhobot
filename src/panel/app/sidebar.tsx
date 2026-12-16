@@ -5,7 +5,9 @@ import { type Req, Request } from "./thread.tsx";
 type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
 type Row = { node: Node; depth: number };
 type Item = { row: Row };
-type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[] };
+type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[]; mine?: Mine[] };
+/** One of the user's own to-dos (a memory note under todo/). */
+type Mine = { path: string; title: string; description?: string };
 
 /**
  * The chat platform a thread talks on, as its official logo before the title (title attribute names it).
@@ -156,8 +158,12 @@ export function Sidebar() {
       </details>
       {/* 할 일: what the user has to do, from every thread, answerable here without opening the thread that asked. */}
       <section class="todos">
-        <p class="side-section">할 일 <Show when={(data().todos ?? []).length > 0}><span class="badge">{(data().todos ?? []).length}</span></Show></p>
-        <Show when={(data().todos ?? []).length > 0} fallback={<p class="meta">없어.</p>}>
+        <p class="side-section">할 일 <Show when={(data().todos ?? []).length + (data().mine ?? []).length > 0}><span class="badge">{(data().todos ?? []).length + (data().mine ?? []).length}</span></Show></p>
+        {/* The user's own to-dos first: things they said they would do, kept until they mark them done here. */}
+        <For each={data().mine ?? []} keyed={(m: Mine) => m.path}>
+          {(m) => <MineItem todo={m()} />}
+        </For>
+        <Show when={(data().todos ?? []).length + (data().mine ?? []).length > 0} fallback={<p class="meta">없어.</p>}>
           <For each={data().todos ?? []} keyed={(r: Req) => r.id}>
             {(r) => (
               <div class="todo">
@@ -171,6 +177,32 @@ export function Sidebar() {
         </Show>
       </section>
     </nav>
+  );
+}
+
+/** A to-do of the user's own: its title, the detail on demand, and a button that marks it done (it leaves the list on click). */
+function MineItem(props: { todo: Mine }) {
+  const [busy, setBusy] = createSignal(false);
+  const done = async () => {
+    setBusy(true);
+    const res = await post("/api/todos/done", { id: props.todo.path });
+    if (!res.ok) setBusy(false);
+    refresh();
+  };
+  return (
+    <div class="todo" hidden={busy()}>
+      <div class="item">
+        <Show when={props.todo.description} fallback={<div class="q">{props.todo.title}</div>}>
+          {(d) => (
+            <details>
+              <summary class="q">{props.todo.title}</summary>
+              <p class="meta">{d()}</p>
+            </details>
+          )}
+        </Show>
+        <button type="button" onClick={done}>했어</button>
+      </div>
+    </div>
   );
 }
 

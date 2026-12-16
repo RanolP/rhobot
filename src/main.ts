@@ -523,7 +523,7 @@ const activate = async () => {
   const intent = createIntentGuard({ classify: batchClassify, transcript, logFile: `${dataDir}/intent-guard.jsonl` });
   // The Gemini app's native protocol over Google OAuth (opencode-gemini-app); the credential is in the keychain.
   const geminiApp = geminiAppAuth(keyringStore());
-  const toolDeps = { memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub: { callTool: (name: string, args: Record<string, unknown>) => hub.callTool(name, args) }, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}) };
+  const toolDeps = { memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub: { callTool: (name: string, args: Record<string, unknown>) => hub.callTool(name, args) }, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack: { read: (url: string) => slack.read(url) } } : {}) };
   // Codex agents (a gpt-*/o-series model): their own working directory, the only place Codex may write; the hub is attached as for Claude.
   const codex = await codexBackend({ cwd: `${dataDir}/codex-cwd`, systemPromptFile: settings.prompts.agentThread, hub: hubServer.config, hubBind: hubServer.bind, deps: toolDeps });
   // Gemini app agents (model gemini-app*): rhobot runs the tool loop itself over that protocol (src/threads/gemini-app-backend.ts).
@@ -1082,6 +1082,12 @@ const activate = async () => {
           threads:() => { const parents = orchestrator.threadParents(); return orchestrator.threads.list().map((t) => ({ id: t.id, origin: t.origin, agent: t.agent, createdAt: t.createdAt, ...(parents.has(t.id) ? { parent: parents.get(t.id) as string } : {}),...(t.cause === undefined ? {} : { causeType: t.cause.type }),...(t.auto ? { auto: true } : {}), ...(orchestrator.threads.lastActivity(t.id) === undefined ? {} : { lastActivity: orchestrator.threads.lastActivity(t.id) as string }), ...(usageObserver.usage(t.id) === undefined ? {} : { usageRatio: (usageObserver.usage(t.id) as { ratio: number }).ratio }), ...(() => { const r = orchestrator.threads.rollovers(t.id); return r && r.count > 0 ? { rollovers: r } : {}; })() })); },
           schedules: () => scheduler.listAll(),
           requests: () => requests.awaitingUser(),
+          userTodos: () => memory.list("todo/").map((c) => ({ path: c.path, title: c.title ?? c.path, ...(c.description === undefined ? {} : { description: c.description }) })),
+          todoDone: (path) => {
+            if (!path.startsWith("todo/") || !memory.list("todo/").some((c) => c.path === path)) return false;
+            memory.remove(path, "사용자가 패널에서 끝냄");
+            return true;
+          },
           answer: (id, text) => {
             const request = requests.get(id);
             const input = requests.answerInput(id, text);

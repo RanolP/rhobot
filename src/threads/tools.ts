@@ -77,6 +77,8 @@ export type ToolDeps = {
     image(fileId: string): Promise<{ data: string; mimeType: string }>;
     file(fileId: string): Promise<{ kind: "image"; data: string; mimeType: string } | { kind: "text"; text: string }>;
   };
+  /** Slack permalink reads through the company bot (src/interfaces/slack.ts): present when the Slack bot is on. */
+  slack?: { read(permalink: string): Promise<unknown> };
   /** Present only where a run may commit and deploy rhobot's own source (the worktree it names). */
   deploy?: { worktree: string; ensure?(): Promise<unknown>; run(message: string, reviewReply?: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; check?(): Promise<unknown>; withdraw?(requestId: string, why: string): Promise<{ withdrawn: boolean }> };
   /** Self-review data the host keeps outside the agent's reach: model usage and cost, deploys, the feedback classifier's verdicts. */
@@ -338,6 +340,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
     ...(deps.relay?.mcpConfirm ? [mcpConfirmTool(deps.relay.mcpConfirm, tools)] : []),
     ...(deps.telegram ? telegramTools(deps.telegram) : []),
+    ...(deps.slack ? [def("slack_read", "Read a Slack message the user links (a permalink like https://<team>.slack.com/archives/C…/p…, thread_ts kept): the message and its thread replies (user, time, text), through the company Slack bot. It reads only channels the bot is a member of (not_in_channel otherwise: ask the user to add the bot or paste the text; never join a channel on your own). Work content: never repeat it outside the company.", { url: STR }, ({ url }) => deps.slack!.read(url))] : []),
     ...(deps.review ? [reviewTool(deps.review)] : []),
     ...(deps.watch ? watchTools(deps.watch) : []),
     ...(deps.routing ? routingTools(deps.routing, threadId) : []),
