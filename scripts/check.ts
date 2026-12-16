@@ -5240,8 +5240,8 @@ try {
       const { htmlToSlack, slackToPlain, slackRule, slackButtons, slackDecision, loungeDue, seoulClock, LOUNGE_COOLDOWN_MS, loungeNewsMinute, missingScopes } = await import("../src/interfaces/slack.ts");
       // A restart names every missing scope at once: the token seen on the day the lounge could not join lacked these two.
       const seenScopes = "app_mentions:read,chat:write,im:write,reactions:write,im:history,im:read,channels:history,groups:history,users:read";
-      assert.deepEqual(missingScopes(seenScopes, true), ["channels:join", "channels:read"]);
-      assert.deepEqual(missingScopes(seenScopes, false), []);
+      assert.deepEqual(missingScopes(seenScopes, true), ["chat:write.customize", "channels:join", "channels:read"]);
+      assert.deepEqual(missingScopes(seenScopes, false), ["chat:write.customize"]);
       // The day's news minute falls inside the working hours, whatever the draw.
       assert.equal(loungeNewsMinute(0), 600);
       assert.ok(loungeNewsMinute(0.999999) < 18 * 60);
