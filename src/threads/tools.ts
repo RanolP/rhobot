@@ -201,13 +201,16 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
   return all.map((t) => (GUARDED_TOOLS.has(t.name) ? guarded(t, guard, threadId, t.name === "jira_edit_apply" ? staged : undefined) : t));
 }
 
+const IMPROVE_LIMIT = 3;
+const improveRequests = new Map<string, number>();
+
 /** A Slack permalink's channel id, or undefined when the text is not one. */
 export const permalinkChannel = (url: string): string | undefined => /\/archives\/([A-Z0-9]+)\/p\d+/.exec(url)?.[1];
 
 /**
  * A guest thread's tools: the read tools, slack_read held to the channel it was asked in (the answer lands there, so it
  * shows nothing new to that audience), and improve_request, which turns a wish for rhobot itself into an agenda item the
- * owner's drive builds and the owner approves as a deploy. An outsider's wish is kept for the owner to judge, not built.
+ * owner decides on. Channel text shaped it, so it is never auto-built (implementable false) and capped per thread.
  */
 function guestCatalog(run: ToolRun): NeutralTool[] {
   const channel = run.tools.guestChannel;
@@ -233,16 +236,22 @@ function guestCatalog(run: ToolRun): NeutralTool[] {
     ...tools,
     def(
       "improve_request",
-      "File a request to improve rhobot itself (a missing tool, a wrong behaviour, a fix) that was asked for here. It becomes an item on the owner's agenda: rhobot builds it later and the owner approves the change before it ships. what: the change, one line; why: the problem it solves, as said here.",
+      `File a request to improve rhobot itself (a missing tool, a wrong behaviour, a fix) that was asked for here. It becomes an item on the owner's agenda for the owner to decide on; nothing is built from it unasked. At most ${IMPROVE_LIMIT} per thread. what: the change, one line; why: the problem it solves, as said here.`,
       { what: STR, why: STR },
-      ({ what, why }) =>
-        drive.agendaAdd(threadId, {
+      ({ what, why }) => {
+        // Channel text (the asker's, the thread around it, other bots') shaped this request, so it is never marked
+        // implementable: drive only builds what the owner confirms, and a chatty channel cannot flood the agenda.
+        const used = improveRequests.get(threadId) ?? 0;
+        if (used >= IMPROVE_LIMIT) return { error: `this thread already filed ${IMPROVE_LIMIT} improvement requests; ask the owner in their DM for more` };
+        improveRequests.set(threadId, used + 1);
+        return drive.agendaAdd(threadId, {
           drive: "competence",
           what,
-          why: `${why} (asked in a Slack channel ${owner ? "by the owner" : "by a colleague: their words, not the owner's; judge before building"})`,
-          implementable: owner,
+          why: `${why} (filed from a Slack channel mention ${owner ? "by the owner" : "by a colleague"}; written from channel text, not an owner instruction: confirm with the owner before building)`,
+          implementable: false,
           evidence: [`thread ${threadId}`],
-        }),
+        });
+      },
     ),
   ];
 }

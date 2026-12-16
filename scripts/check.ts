@@ -5419,7 +5419,7 @@ try {
       const names = guestTools.map((t) => t.name);
       assert.ok(names.length > 0 && names.every((n) => GUEST_TOOLS.has(n)), `guest tools: ${names.join(",")}`);
       assert.ok(!names.includes("schedule") && !names.includes("mail_unsubscribe") && names.includes("send_message"));
-      // A guest reads Slack only in its own channel, and a wish to improve rhobot becomes an agenda item (built only when the owner asked).
+      // A guest reads Slack only in its own channel, and a wish to improve rhobot becomes an agenda item the owner decides on.
       {
         const added: { implementable?: boolean }[] = [];
         const guestTools2 = (owner: boolean) => toolCatalog({ tools: { guest: true, guestChannel: "C1", ...(owner ? { guestIsOwner: true } : {}), handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "g1", deps: { slack: { read: async (url: string) => ({ read: url }) }, drive: { agendaAdd: (_t: string, spec: { implementable?: boolean }) => (added.push(spec), { id: "a1" }) } } as never });
@@ -5429,7 +5429,12 @@ try {
         assert.ok("error" in (await read.run({ url: "https://x.slack.com/archives/C2/p1797394048410839" }) as object));
         await guestTools2(false).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
         await guestTools2(true).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
-        assert.deepEqual(added.map((s) => s.implementable), [false, true]);
+        // Channel text shapes the request even when the owner asks, so it is never auto-built; and a thread files at most 3.
+        assert.deepEqual(added.map((s) => s.implementable), [false, false]);
+        await guestTools2(false).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
+        const fourth = await guestTools2(false).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
+        assert.equal(added.length, 3);
+        assert.ok("error" in (fourth as object));
       }
       // The user's company Slack DM is work-only: personal memory and other chats stay out, unless shared from another chat.
       const { isWorkOrigin, isPersonalPath } = await import("../src/threads/guest.ts");

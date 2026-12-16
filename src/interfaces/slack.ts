@@ -665,7 +665,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     return results.map((m) => {
       const ctx = isRecord(m["context_messages"]) ? m["context_messages"] : {};
       const around = (k: string) => (Array.isArray(ctx[k]) ? (ctx[k] as unknown[]).filter(isRecord).map(line) : []);
-      return { ...line(m), channel: String(m["channel_name"] ?? m["channel_id"] ?? ""), permalink: String(m["permalink"] ?? ""), ...(m["thread_ts"] !== undefined ? { threadTs: String(m["thread_ts"]) } : {}), before: around("before"), after: around("after") };
+      return { ...line(m), channelId: String(m["channel_id"] ?? ""), channel: String(m["channel_name"] ?? m["channel_id"] ?? ""), permalink: String(m["permalink"] ?? ""), ...(m["thread_ts"] !== undefined ? { threadTs: String(m["thread_ts"]) } : {}), before: around("before"), after: around("after") };
     });
   };
 
@@ -705,7 +705,9 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
         const found = await search(query ?? "*", { channel: at.channel, after: sec - 1, before: sec + 1, limit: 20 }).catch((s: unknown) => {
           throw new Error(`${e.message}; search fallback failed too: ${s instanceof Error ? s.message : String(s)}`);
         });
-        return { ok: true, viaSearch: found } as Json;
+        // context_channel_id only ranks that channel first; keep just the linked channel's hits (a guest may read no other).
+        const inChannel = found.filter((m) => isRecord(m) && (m["channelId"] === at.channel || (m["channelId"] === "" && String(m["permalink"] ?? "").includes(`/archives/${at.channel}/`))));
+        return { ok: true, viaSearch: inChannel } as Json;
       });
       if (Array.isArray(r["viaSearch"])) return { channel: at.channel, viaSearch: true, messages: r["viaSearch"] };
       const raw = (Array.isArray(r["messages"]) ? r["messages"] : []).filter(isRecord);
