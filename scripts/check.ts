@@ -126,7 +126,7 @@ import { DRIVE_SOURCE, Drive, IDLE_AFTER_MS, IDLE_DAY_MAX_MS, IDLE_QUIET_MAX_MS,
 import { parseDrive } from "../src/config/settings.ts";
 import { SecretIntake } from "../src/relay/secrets.ts";
 import { REMOTE_SECRETS, RemoteTasks, type RemoteDone } from "../src/relay/remote.ts";
-import { CodeTasks, codeToolPermission, coderEnv,parseReviewBlock, parseVerifyBlock, parseVerdict, type CodeDone, type CodeShipped, type Coder } from "../src/code/code-tasks.ts";
+import { CODE_SECRET_PATHS, CodeTasks, codeToolPermission, coderEnv,parseReviewBlock, parseVerifyBlock, parseVerdict, type CodeDone, type CodeShipped, type Coder } from "../src/code/code-tasks.ts";
 
 const tmp = await mkdtemp(join(tmpdir(), "rhobot-check-"));
 const pluginDir = join(tmp, "plugins");
@@ -4720,6 +4720,7 @@ try {
       assert.deepEqual(codeToolPermission("/w", "Bash", { command: "T=$PWD/.tools; npm install --prefix $T/pnpm pnpm > $T/npm.log 2>&1" }).behavior, "allow", "a sandboxed command the SDK would not auto-run still runs inside the sandbox");
       assert.deepEqual(coderEnv({ PATH: "/bin", HOME: "/h", LC_ALL: "C", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CODE_MESSAGING_TOKEN: "m", DATABASE_URL: "postgres://u:p@h", SENTRY_DSN: "x", NPM_TOKEN: "n", JAVA_HOME: "/j" }),
         { PATH: "/bin", HOME: "/h", LC_ALL: "C", CLAUDE_CODE_OAUTH_TOKEN: "t", JAVA_HOME: "/j" }, "code task env is an allowlist: innocuous-named credentials stay out");
+      for (const copy of ["~/.netrc~", "~/#.netrc#", "~/.#.netrc#", "~/.git-credentials.bak", "~/.config/git/credentials", "~/.cargo/credentials.toml"]) assert.ok(CODE_SECRET_PATHS.includes(copy), `code task sandbox hides ${copy}: a backup copy or another store must not read past the deny`);
       await rm(cdir, { recursive: true, force: true });
     }
 

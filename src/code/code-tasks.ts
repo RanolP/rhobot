@@ -708,7 +708,16 @@ export const CREDENTIAL_COMMAND = /\bsecurity\s+(?:find-(?:generic|internet)-pas
 const CODE_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
 
 /** Credential stores under home a sandboxed shell must not read: the sandbox reads everywhere by default, and GitHub is reachable, so a key read there could leave through it. */
-export const CODE_SECRET_PATHS = ["~/.ssh", "~/.gnupg", "~/.config/gh", "~/.aws", "~/.kube", "~/.docker", "~/.claude", "~/.codex", "~/.netrc", "~/.git-credentials", "~/.npmrc", "~/.pypirc", "~/Library/Keychains"];
+const SECRET_DIRS = ["~/.ssh", "~/.gnupg", "~/.config/gh", "~/.config/gcloud", "~/.config/op", "~/.aws", "~/.azure", "~/.kube", "~/.docker", "~/.terraform.d", "~/.claude", "~/.codex", "~/Library/Keychains"];
+const SECRET_FILES = ["~/.netrc", "~/.git-credentials", "~/.config/git/credentials", "~/.npmrc", "~/.yarnrc.yml", "~/.pypirc", "~/.pgpass", "~/.vault-token", "~/.cargo/credentials", "~/.cargo/credentials.toml", "~/.gem/credentials"];
+/** A deny names an exact path, so an editor's backup or autosave copy of a secret file (.netrc~, #.netrc#, .#.netrc#, .netrc.bak) would read through it: list those copies too. */
+function secretFileCopies(path: string): string[] {
+  const slash = path.lastIndexOf("/");
+  const dir = path.slice(0, slash + 1);
+  const name = path.slice(slash + 1);
+  return [path, `${path}~`, `${path}.bak`, `${path}.orig`, `${path}.swp`, `${dir}#${name}#`, `${dir}.#${name}#`, `${dir}.#${name}`];
+}
+export const CODE_SECRET_PATHS = [...SECRET_DIRS, ...SECRET_FILES.flatMap(secretFileCopies)];
 
 /** Environment variables that look like secrets: unset for sandboxed commands. Broad on purpose (a probe found *_ACCESS_KEY slipping past an API_KEY-only match); the git config pairs rhobot sets itself are not secrets. */
 export function secretEnvNames(env: Record<string, string | undefined>): string[] {
