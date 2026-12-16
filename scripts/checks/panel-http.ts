@@ -235,6 +235,11 @@ try {
       assert.deepEqual(j?.thinkTokensPerCall, { recent: 300, baseline: 500 });
       assert.equal(j?.shifted, true);
       assert.equal(juice([row(10, 530), row(1, 520)], now)["claude-x medium"]?.shifted, undefined);
+      // Hidden thinking (no thinking text on any call): the per-character calibration absorbs it, the estimate is 0 in both windows, yet output halved
+      const hidden = (daysAgo: number, out: number, vis: number) => ({ ...row(daysAgo, 0), calls: [...Array(25)].map(() => ({ model: "claude-x", out, think: 0, vis })) });
+      const h = juice([hidden(10, 300, 100), hidden(1, 150, 50)], now)["claude-x medium"];
+      assert.deepEqual(h?.thinkTokensPerCall, { recent: 0, baseline: 0 });
+      assert.equal(h?.shifted, true, "a halved output per call at the same effort is a shift even when thinking is hidden");
     }
     // Usage ledger: SDK result → stats, summary by kind/model/day and the cache hit rate
     {

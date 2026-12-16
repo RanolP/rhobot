@@ -60,20 +60,37 @@ export function juice(rows: UsageRow[], now = Date.now(), recentDays = 3, baseli
     const plain = calls.filter((c) => c.model === model && c.think === 0 && c.vis > 0).map((c) => c.out / c.vis);
     perChar.set(model, plain.length >= 5 ? median(plain) : 0.3);
   }
-  const groups = new Map<string, { recent: number[]; base: number[] }>();
+  const groups = new Map<string, { recent: number[]; base: number[]; recentOut: number[]; baseOut: number[] }>();
   for (const c of calls) {
-    const g = groups.get(`${c.model} ${c.effort}`) ?? { recent: [], base: [] };
+    const g = groups.get(`${c.model} ${c.effort}`) ?? { recent: [], base: [], recentOut: [], baseOut: [] };
     (c.recent ? g.recent : g.base).push(Math.max(0, c.out - c.vis * (perChar.get(c.model) ?? 0.3)));
+    (c.recent ? g.recentOut : g.baseOut).push(c.out);
     groups.set(`${c.model} ${c.effort}`, g);
   }
   const MIN = 20;
+  const pct = (recent: number, base: number) => (base === 0 ? undefined : Math.round(((recent - base) / base) * 100));
   return Object.fromEntries(
     [...groups.entries()].map(([key, g]) => {
       const recent = Math.round(median(g.recent));
       const base = Math.round(median(g.base));
-      const change = base === 0 ? undefined : Math.round(((recent - base) / base) * 100);
-      const shifted = g.recent.length >= MIN && g.base.length >= MIN && change !== undefined && Math.abs(change) >= 33;
-      return [key, { thinkTokensPerCall: { recent, baseline: base }, calls: { recent: g.recent.length, baseline: g.base.length }, ...(change === undefined ? {} : { changePct: change }), ...(shifted ? { shifted: true } : {}) }];
+      const change = pct(recent, base);
+      // When a model hides its thinking text, the self-calibrated per-character rate swallows the thinking and the estimate sits at 0 in both windows,
+      // so it can never move; raw output tokens per call still drop when an effort's budget is cut, so a shift in either counts.
+      const out = { recent: Math.round(median(g.recentOut)), baseline: Math.round(median(g.baseOut)) };
+      const outChange = pct(out.recent, out.baseline);
+      const enough = g.recent.length >= MIN && g.base.length >= MIN;
+      const shifted = enough && [change, outChange].some((x) => x !== undefined && Math.abs(x) >= 33);
+      return [
+        key,
+        {
+          thinkTokensPerCall: { recent, baseline: base },
+          outTokensPerCall: out,
+          calls: { recent: g.recent.length, baseline: g.base.length },
+          ...(change === undefined ? {} : { changePct: change }),
+          ...(outChange === undefined ? {} : { outChangePct: outChange }),
+          ...(shifted ? { shifted: true } : {}),
+        },
+      ];
     }),
   );
 }
