@@ -468,6 +468,30 @@ export function tokenFor(options: { oauthToken: string; accountToken?: (account:
 export const sdkEnv = (oauthToken: string) => ({ DISABLE_TELEMETRY: "1", CLAUDE_CODE_ATTRIBUTION_HEADER: "0", ...process.env, CLAUDE_CODE_OAUTH_TOKEN: oauthToken });
 
 /**
+ * Claude Code's advisor tool: the session's model consults a stronger model (server-side, it reads the whole transcript) at
+ * decision points it picks itself: before committing to an approach, on a recurring error, before calling a task done. A
+ * session that never calls it costs nothing extra, and toggling it keeps the main model's cache. Only Opus sessions get one
+ * (Fable by default; RHOBOT_ADVISOR=off or another model id overrides): a lighter session doing automation would spend the
+ * stronger model on routine work. The advisor needs Claude Code's fetched feature flags, which DISABLE_TELEMETRY turns off,
+ * so such a session runs without it; the reason that variable is set (Claude-drafted feedback through the SendFeedback
+ * tool) is already shut out there, since a thread's `tools` list offers no SendFeedback.
+ */
+export function advisorFor(model: string | undefined, env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
+  const wanted = env.RHOBOT_ADVISOR?.trim();
+  if (wanted === "off" || wanted === "0" || wanted === "false") return undefined;
+  // No model: the CLI default, which for rhobot's threads is Opus (DEFAULT_AGENT).
+  if (model !== undefined && !model.toLowerCase().includes("opus")) return undefined;
+  return wanted === undefined || wanted === "" ? "fable" : wanted;
+}
+
+/** The environment of a session with an advisor: feature flags fetched (DISABLE_TELEMETRY dropped), the rest as given. */
+export function withAdvisorEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  if (process.env.DISABLE_TELEMETRY !== undefined) return env; // the operator's own value wins
+  const { DISABLE_TELEMETRY: _off, ...rest } = env;
+  return rest;
+}
+
+/**
  * Opt-in raw request capture for cache debugging: thread runs dump every Messages API request/response
  * (OTEL_LOG_RAW_API_BODIES=file:<dir>) so the cache prefix of two sessions can be diffed. On when the operator sets
  * RHOBOT_CAPTURE_API_BODIES=<absolute dir>, or (the operator asked rhobot to run it itself) while
@@ -686,6 +710,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const shown = slash && pinned !== undefined ? pinned.shown : fresh;
       // Its hash goes with the first call's cache usage into the usage ledger, so a cache miss can be blamed on a prompt change.
       const promptHash = createHash("sha1").update(systemPrompt).digest("hex").slice(0, 12);
+      // A guest's session (someone else using the bot) does not spend the stronger model on the user's account.
+      const advisor = guest ? undefined : advisorFor(agent?.model);
       // Opened last, right before the query; a throw before the run's own try/finally closes them here.
       const domainRoutes = routes === undefined ? [] : [...byDomain].map(([name, list]) => ({ name, route: routes.open(list) }));
       const closeRoutes = () => { for (const { route } of domainRoutes) route.close(); };
@@ -757,7 +783,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           permissionMode: self ? "default" : "dontAsk",
           settingSources: [],
           cwd: options.cwd,
-          env: threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir),
+          ...(advisor === undefined ? {} : { settings: { advisorModel: advisor } }),
+          env: advisor === undefined ? threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir) : withAdvisorEnv(threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir)),
         },
       });
       } catch (error) {

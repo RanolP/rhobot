@@ -7,11 +7,20 @@ import type { Event } from "../../src/orchestrator/event.ts";
 import type { Interface } from "../../src/interfaces/interface.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { existsSync } from "node:fs";
-import { BACKEND, createAgentThread, REDELIVERY_NOTE, type AgentBackend } from "../../src/threads/agent-thread.ts";
+import { advisorFor, BACKEND, createAgentThread, REDELIVERY_NOTE, type AgentBackend } from "../../src/threads/agent-thread.ts";
 import { tmp, unspecifiedFile, logs, until, readAll, routed, router, orchestrator, finish } from "./fixture.ts";
 
 let passed = false;
 try {
+  // Advisor: Opus sessions (and the CLI default) consult Fable; lighter models do not; RHOBOT_ADVISOR overrides or turns it off.
+  assert.equal(advisorFor("opus", {}), "fable");
+  assert.equal(advisorFor(undefined, {}), "fable");
+  assert.equal(advisorFor("claude-opus-5-5", {}), "fable");
+  assert.equal(advisorFor("sonnet", {}), undefined);
+  assert.equal(advisorFor("haiku", {}), undefined);
+  assert.equal(advisorFor("opus", { RHOBOT_ADVISOR: "off" }), undefined);
+  assert.equal(advisorFor("opus", { RHOBOT_ADVISOR: "claude-fable-5-2" }), "claude-fable-5-2");
+
   // Agents over a fake backend (our own seam, not a mock of the SDK).
   const FINAL = "FINAL-TEXT-NOT-FOR-THE-USER";
   const calls: { threadId: string; prompt: string; sessionId: string | undefined }[] = [];
