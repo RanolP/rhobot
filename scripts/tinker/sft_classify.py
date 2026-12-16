@@ -30,50 +30,62 @@ def user_text(row):
     return f"feed: {row.get('feed') or '?'}\ntitle: {row['title']}"
 
 
-def make_renderer(tokenizer):
-    """Inkling's own chat renderer when tml-renderers has it, else the tokenizer's chat template."""
-    try:
+def to_list(x):
+    return x.tolist() if hasattr(x, "tolist") else list(x)
+
+
+class Inkling:
+    """Thinking Machines models refuse trainer.get_tokenizer(); tml-renderers is the supported way to render prompts, SFT examples and
+    stops for them (https://tinker-docs.thinkingmachines.ai/cookbook/inkling/tml-renderers/). effort 0 keeps the base model's
+    thinking short, the same for training and sampling."""
+
+    def __init__(self, system):
         from tml_renderers import chat, renderers
+        from tml_renderers import tinker as tml_tinker
 
-        renderer = renderers.Inkling2()
+        self.chat = chat
+        self.adapt = tml_tinker
+        self.renderer = renderers.Inkling2(effort=0.0)
+        self.tokenizer = self.renderer.tokenizer
+        self.system = system
+        self.stop = [int(t) for t in to_list(self.renderer.stop())]
+        log("renderer: tml_renderers Inkling2, stop tokens", self.stop)
 
-        def prompt_tokens(system, user):
-            msgs = chat.OpenAIMessage.from_openai_chat_dicts([{"role": "system", "content": system}, {"role": "user", "content": user}])
-            spans, _parser = renderer.render_for_completion(msgs)
-            tokens = []
-            for span in spans:
-                inner = getattr(span, "span", span)
-                tokens.extend(list(inner.tokens))
-            return tokens
+    def _msgs(self, user, answer=None):
+        dicts = [{"role": "system", "content": self.system}, {"role": "user", "content": user}]
+        if answer is not None:
+            dicts.append({"role": "assistant", "content": answer})
+        return self.chat.OpenAIMessage.from_openai_chat_dicts(dicts)
 
-        stops = renderer.stop()
-        stop_tokens = []
-        for s in stops if isinstance(stops, (list, tuple)) else [stops]:
-            if isinstance(s, int):
-                stop_tokens = [s]
-                break
-            if isinstance(s, (list, tuple)) and s and isinstance(s[0], int):
-                stop_tokens = list(s)
-                break
-            if isinstance(s, str):
-                stop_tokens = tokenizer.encode(s, add_special_tokens=False)
-                break
-        log("renderer: tml_renderers Inkling2, stop tokens", stop_tokens)
-        return prompt_tokens, stop_tokens
-    except Exception as e:  # noqa: BLE001 - fall back and say why
-        log("tml_renderers unavailable, using chat template:", repr(e))
+    def prompt(self, user):
+        """(ModelInput, parser) for sampling."""
+        spans, parser = self.renderer.render_for_completion(self._msgs(user))
+        return self.adapt.token_spans_to_tinker_model_input(spans), parser
 
-        def prompt_tokens(system, user):
-            return tokenizer.apply_chat_template(
-                [{"role": "system", "content": system}, {"role": "user", "content": user}], add_generation_prompt=True, tokenize=True, return_dict=False
-            )
+    def datum(self, user, answer):
+        """Cookbook convention: weights align with the rendered tokens; shift both by one for next-token targets."""
+        example = self.renderer.render_for_sft(self._msgs(user, answer))[-1]
+        model_input, weights = self.adapt.training_example_to_tinker_model_input_and_weights(example)
+        tokens = to_list(model_input.to_ints())
+        weights = [float(w) for w in to_list(weights)]
+        return types.Datum(
+            model_input=types.ModelInput.from_ints(tokens[:-1]), loss_fn_inputs={"target_tokens": tokens[1:], "weights": weights[1:]}
+        )
 
-        eos = tokenizer.eos_token_id
-        return prompt_tokens, [eos] if eos is not None else []
+    def answer_text(self, parser, tokens):
+        """The model's final text: parsed messages when the reply is well formed, else the raw decode after the last thinking."""
+        try:
+            parsed = parser.parse_tokens(tokens)
+            texts = [m.content.text for m in parsed.messages if isinstance(getattr(m, "content", None), self.chat.Text)]
+            if texts:
+                return texts[-1]
+        except Exception as e:  # noqa: BLE001 - a cut-off reply is scored as unparsed below
+            log("parse failed:", type(e).__name__)
+        return ""
 
 
 def parse_label(text):
-    m = re.findall(r"[0-3]", text.split("</think>")[-1])
+    m = re.findall(r"[0-3]", text)
     return int(m[0]) if m else None
 
 
@@ -108,19 +120,11 @@ async def main():
 
     service = tinker.ServiceClient(display_name=CFG["name"])
     trainer = await service.create_lora_training_client(base_model=CFG["base_model"], rank=CFG["rank"])
-    tokenizer = trainer.get_tokenizer()
-    prompt_tokens, stop_tokens = make_renderer(tokenizer)
-    system = CFG["system"]
-
-    def datum(row):
-        p = prompt_tokens(system, user_text(row))
-        c = tokenizer.encode(str(row["label"]), add_special_tokens=False) + stop_tokens
-        full = p + c
-        weights = [0.0] * (len(p) - 1) + [1.0] * len(c)
-        return types.Datum(model_input=types.ModelInput.from_ints(full[:-1]), loss_fn_inputs={"target_tokens": full[1:], "weights": weights})
-
-    data = [datum(r) for r in train]
-    log("example prompt:", tokenizer.decode(prompt_tokens(system, user_text(train[0]))[-60:]))
+    ink = Inkling(CFG["system"])
+    data = [ink.datum(user_text(r), str(r["label"])) for r in train]
+    d0 = data[0]
+    trained = [t for t, w in zip(d0.loss_fn_inputs["target_tokens"].tolist(), d0.loss_fn_inputs["weights"].tolist()) if w > 0]
+    log("example trained tokens:", trained, repr(ink.tokenizer.decode(trained)))
     bs = CFG["batch_size"]
     step = 0
     losses = []
@@ -149,15 +153,18 @@ async def main():
     tuned = await service.create_sampling_client(model_path=ckpt.path)
 
     async def predict(client, row, max_tokens):
-        p = prompt_tokens(system, user_text(row))
-        res = await client.sample(prompt=types.ModelInput.from_ints(p), num_samples=1, sampling_params=types.SamplingParams(max_tokens=max_tokens, temperature=0.0))
-        text = tokenizer.decode(res.sequences[0].tokens, skip_special_tokens=True)
-        return parse_label(text), text[-120:]
+        prompt, parser = ink.prompt(user_text(row))
+        res = await client.sample(
+            prompt=prompt, num_samples=1, sampling_params=types.SamplingParams(max_tokens=max_tokens, temperature=0.0, stop=ink.stop)
+        )
+        tokens = list(res.sequences[0].tokens)
+        text = ink.answer_text(parser, tokens)
+        return parse_label(text), (text or ink.tokenizer.decode(tokens))[-120:]
 
     result = {"checkpoint": ckpt.path, "config": {k: v for k, v in CFG.items() if k != "system"}, "losses": losses, "eval": {}, "rows": []}
     for split_name, split in (("test", test), ("dev", dev)):
         base_preds = await asyncio.gather(*[predict(base, r, 512) for r in split])
-        tuned_preds = await asyncio.gather(*[predict(tuned, r, 16) for r in split])
+        tuned_preds = await asyncio.gather(*[predict(tuned, r, 64) for r in split])
         result["eval"][split_name] = {
             "base": metrics([(r["label"], b[0]) for r, b in zip(split, base_preds)]),
             "lora": metrics([(r["label"], t[0]) for r, t in zip(split, tuned_preds)]),

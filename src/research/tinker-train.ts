@@ -78,7 +78,7 @@ export async function startTrain(memoryRoot: string, key: string | undefined, ar
   const config = { base_model: TINKER_FREE_MODEL, name: id, system: args.system, epochs: args.epochs ?? 3, learning_rate: args.learning_rate ?? 2e-4, rank: args.rank ?? 16, batch_size: args.batch_size ?? 32 };
   await writeFile(join(dir, "config.json"), JSON.stringify(config, null, 2));
   const log = openSync(join(dir, "log.txt"), "a");
-  const child = spawn(uv.cmd, [...uv.args, "run", "--no-project", "--python", "3.12", "--with", "tinker", "--with", "tml-renderers", "python", SCRIPT, dir], {
+  const child = spawn(uv.cmd, [...uv.args, "run", "--no-project", "--python", "3.12", "--with", "tinker", "--with", "tml-renderers", "--with", "torch>=2.11", "python", SCRIPT, dir], {
     cwd: dir,
     detached: true,
     stdio: ["ignore", log, log],
