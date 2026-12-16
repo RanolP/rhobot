@@ -10,7 +10,7 @@ import type { Interface } from "../src/interfaces/interface.ts";
 import type { ThreadHandler } from "../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../src/router/scripted.ts";
 import { isoWeek } from "../src/durable/journal.ts";
-import { toParts } from "../src/media/desktop.ts";
+import { resultParts, toParts } from "../src/media/desktop.ts";
 
 // cua tool: CuaDriver's MCP content keeps its text and images; unknown blocks become a note, not a crash.
 assert.deepEqual(toParts([{ type: "text", text: "ok" }, { type: "image", data: "AAA", mimeType: "image/png" }, { type: "resource" }]), [
@@ -18,6 +18,9 @@ assert.deepEqual(toParts([{ type: "text", text: "ok" }, { type: "image", data: "
   { type: "image", data: "AAA", mimeType: "image/png" },
   { type: "text", text: "[resource block]" },
 ]);
+// cua tool: ids that only live in structuredContent (a bound browser's tab_id) reach the caller.
+assert.ok(resultParts([{ type: "text", text: "bound target bt-1 with 1 tab(s)" }], { target_id: "bt-1", tabs: [{ tab_id: "t-9" }] }).some((p) => p.type === "text" && p.text.includes("t-9")));
+assert.deepEqual(resultParts([{ type: "text", text: "ok" }], undefined), [{ type: "text", text: "ok" }]);
 import { existsSync, lstatSync, mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { readdir } from "node:fs/promises";
