@@ -3,6 +3,7 @@ import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
 import { publicLeak } from "./discord-dm.ts";
 import { SLACK } from "../threads/guest.ts";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export { SLACK };
 const API = "https://slack.com/api";
@@ -203,7 +204,26 @@ export type SlackOptions = {
   botToken: string; appToken: string; ownerId?: string; log: (message: string) => void;
   /** Lounge channels: the bot joins them, posts the weekday AI news there and now and then joins their chatter, bots' included. */
   lounge?: string[];
+  /** The mentions already taken (channel:ts → when), kept across restarts so a catch-up or Slack's retry is not answered twice. */
+  heardFile?: string;
 };
+
+/** On every (re)connect the bot looks this far back for mentions it missed while it was down, instead of waiting for Slack's retry. */
+export const CATCHUP_MS = 10 * 60_000;
+
+/**
+ * The mentions a catch-up still owes an answer: messages that mention the bot, from a person, not yet taken, and with no bot
+ * reply after them in their thread. `thread` is every message of that thread (or just the message, when it has none).
+ */
+export function missedMentions(msgs: Json[], thread: (m: Json) => Json[], botId: string, botAppId: string | undefined, heard: (ts: string) => boolean): Json[] {
+  const byBot = (m: Json) => m["user"] === botId || (botAppId !== undefined && m["app_id"] === botAppId);
+  return msgs.filter((m) => {
+    const ts = String(m["ts"]);
+    if (typeof m["user"] !== "string" || m["bot_id"] !== undefined || m["subtype"] !== undefined || byBot(m)) return false;
+    if (!String(m["text"] ?? "").includes(`<@${botId}>`) || heard(ts)) return false;
+    return !thread(m).some((r) => byBot(r) && Number(r["ts"]) > Number(ts));
+  });
+}
 
 /**
  * Slack over Socket Mode (a WebSocket the app opens, so no public URL): the owner's DMs become slack.message events, and a
@@ -256,6 +276,31 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
 
   /** DM messages still wearing the "seen" 👀, per channel: it comes off once the answer is written. */
   const seen = new Map<string, Set<string>>();
+  /** Mentions taken, by channel:ts (see heardFile): one answer each, whether it came live, by Slack's retry or by a catch-up. */
+  const heard = new Map<string, number>();
+  if (options.heardFile !== undefined && existsSync(options.heardFile)) {
+    try {
+      for (const [k, at] of Object.entries(JSON.parse(readFileSync(options.heardFile, "utf8")) as Record<string, number>)) heard.set(k, at);
+    } catch {}
+  }
+  /** Takes a mention: false when it was already taken (by this process or the one before the restart). */
+  const take = (channel: string, ts: string): boolean => {
+    const key = `${channel}:${ts}`;
+    if (heard.has(key)) return false;
+    const now = Date.now();
+    heard.set(key, now);
+    for (const [k, at] of heard) if (now - at > 2 * CATCHUP_MS) heard.delete(k);
+    if (options.heardFile !== undefined) {
+      try {
+        const tmp = `${options.heardFile}.tmp`;
+        writeFileSync(tmp, JSON.stringify(Object.fromEntries(heard)));
+        renameSync(tmp, options.heardFile);
+      } catch (e) {
+        options.log(`slack: heard file not written: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return true;
+  };
   /** Per DM channel: the thread the owner's last message is in (or starts, when it was top-level), where the answers go. */
   const dmThread = new Map<string, string>();
   const iface: Interface = {
@@ -402,13 +447,14 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       const r = await call("conversations.replies", { channel, ts: e["thread_ts"], limit: THREAD_CONTEXT + 1 }).catch(() => undefined);
       const msgs = Array.isArray(r?.["messages"]) ? r["messages"].filter(isRecord) : [];
       const parent = msgs[0];
-      if (parent !== undefined && (parent["user"] === botId || (botAppId !== undefined && parent["app_id"] === botAppId))) {
+      if (parent !== undefined && (parent["user"] === botId || (botAppId !== undefined && parent["app_id"] === botAppId)) && take(channel, ts)) {
         const context = await threadContext(channel, e["thread_ts"], ts);
         submit(SLACK, { type: "slack.mention", payload: { channel, threadTs: e["thread_ts"], messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, replyToBot: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
       }
       return;
     }
     if (e["type"] === "app_mention") {
+      if (!take(channel, ts)) return;
       const threadTs = typeof e["thread_ts"] === "string" ? e["thread_ts"] : ts;
       const context = typeof e["thread_ts"] === "string" ? await threadContext(channel, e["thread_ts"], ts) : [];
       submit(SLACK, { type: "slack.mention", payload: { channel, threadTs, messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
@@ -439,6 +485,37 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       if (submit(SLACK, { type: "user.input", payload: { requestId: id, text } }) !== false) return;
     }
     submit(SLACK, { type: "slack.message", payload: { channel, userId: user, messageId: ts, text } });
+  };
+
+  /**
+   * A mention sent while no socket was open (a restart, a reconnect) reaches the bot only by Slack's retry about a minute
+   * later. On each connect the public channels the bot is in are read back CATCHUP_MS for mentions nobody answered; they go
+   * through onEvent as app_mention, and take() keeps the later retry from being answered again.
+   */
+  const catchUp = async (submit: Submit) => {
+    if (botId === undefined) return;
+    const me = botId;
+    const oldest = String((Date.now() - CATCHUP_MS) / 1000);
+    const list = await call("users.conversations", { types: "public_channel", exclude_archived: true, limit: 200 });
+    let found = 0;
+    for (const c of (Array.isArray(list["channels"]) ? list["channels"] : []).filter(isRecord)) {
+      const channel = String(c["id"]);
+      const h = await call("conversations.history", { channel, oldest, limit: 100 }).catch(() => undefined);
+      const top = (Array.isArray(h?.["messages"]) ? h["messages"] : []).filter(isRecord);
+      const threads = new Map<string, Json[]>();
+      for (const m of top) {
+        if (m["latest_reply"] === undefined) continue;
+        const r = await call("conversations.replies", { channel, ts: String(m["ts"]), limit: 100 }).catch(() => undefined);
+        threads.set(String(m["ts"]), (Array.isArray(r?.["messages"]) ? r["messages"] : []).filter(isRecord));
+      }
+      const all = [...top, ...[...threads.values()].flat().filter((m) => m["thread_ts"] !== m["ts"] && Number(m["ts"]) * 1000 >= Date.now() - CATCHUP_MS)];
+      const missed = missedMentions(all, (m) => threads.get(String(m["thread_ts"] ?? m["ts"])) ?? [m], me, botAppId, (ts) => heard.has(`${channel}:${ts}`));
+      for (const m of missed) {
+        found++;
+        await onEvent(submit, { ...m, type: "app_mention", channel });
+      }
+    }
+    if (found > 0) options.log(`slack: caught up ${found} mention(s) missed while disconnected`);
   };
 
   /** A decision button in the owner's DM: answers its request, then the message shows the pick and loses its buttons (a link button needs nothing). */
@@ -475,7 +552,10 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       }
       // Every envelope is acknowledged at once, or Slack retries it.
       if (typeof frame["envelope_id"] === "string") ws.send(JSON.stringify({ envelope_id: frame["envelope_id"] }));
-      if (frame["type"] === "hello") options.log("slack: connected");
+      if (frame["type"] === "hello") {
+        options.log("slack: connected");
+        void catchUp(submit).catch((e: unknown) => options.log(`slack: catch-up failed: ${e instanceof Error ? e.message : String(e)}`));
+      }
       else if (frame["type"] === "disconnect" && !stopped) ws.close();
       else if (frame["type"] === "events_api" && isRecord(frame["payload"]) && isRecord(frame["payload"]["event"])) {
         void onEvent(submit, frame["payload"]["event"]).catch((e: unknown) => options.log(`slack: event failed: ${e instanceof Error ? e.message : String(e)}`));

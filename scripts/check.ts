@@ -5251,6 +5251,18 @@ try {
       assert.deepEqual(parsePermalink("https://team.slack.com/archives/C0ABC/p1797394048410839"), { channel: "C0ABC", ts: "1797394048.410839" });
       assert.deepEqual(parsePermalink("https://team.slack.com/archives/C0ABC/p1797394048410839?thread_ts=1797390000.000100&cid=C0ABC"), { channel: "C0ABC", ts: "1797394048.410839", threadTs: "1797390000.000100" });
       assert.equal(parsePermalink("https://team.slack.com/messages/general"), undefined);
+      // A mention sent while the bot was restarting is caught up on connect: unanswered ones only, never twice.
+      const { missedMentions } = await import("../src/interfaces/slack.ts");
+      const ms = [
+        { ts: "10.0", user: "U1", text: "<@UBOT> 안녕" },
+        { ts: "11.0", user: "U2", text: "<@UBOT> 답한 거" },
+        { ts: "12.0", user: "U3", text: "멘션 아님" },
+        { ts: "13.0", user: "U4", text: "<@UBOT> 이미 받은 거" },
+        { ts: "14.0", user: "UBOT", text: "<@UBOT> 나" },
+      ];
+      const replied = { ts: "11.5", user: "UBOT", text: "네" };
+      const missed = missedMentions(ms, (m) => (m["ts"] === "11.0" ? [ms[1]!, replied] : [m]), "UBOT", undefined, (ts) => ts === "13.0");
+      assert.deepEqual(missed.map((m) => m["ts"]), ["10.0"]);
       const rule = slackRule(() => "main-1", () => {});
       const mention = rule.evaluate({ id: "e1", type: "slack.mention", source: "Slack", payload: { channel: "C1", threadTs: "1.2", guest: true, text: "q" }, createdAt: "" } as Event);
       assert.deepEqual(mention, { route: { newThread: { interface: "Slack", address: "guest:C1:1.2" } } });
