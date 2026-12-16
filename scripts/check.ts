@@ -93,7 +93,7 @@ import { createServer } from "node:http";
 import { FileWatcher, fileDebounce } from "../src/sources/files.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "../src/supervisor/deploy-route.ts";
 import { coalesceQueue } from "../src/supervisor/batch.ts";
-import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../src/supervisor/tier.ts";
+import { appendOnlyFiles, areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../src/supervisor/tier.ts";
 import { createWebChat } from "../src/interfaces/web-chat.ts";
 import { Watch, discoverFeed, htmlToText, nextSeen, parseFeed, type WatchSource } from "../src/sources/watch.ts";
 {
@@ -3768,6 +3768,20 @@ try {
     assert.equal(classifyTier(["src/drive/drive.ts"], 10, undefined, tainted).tier, "human");
     assert.match(tierLine(classifyTier(["src/drive/drive.ts"], 10, undefined, tainted)), /외부 입력을 읽은 스레드: github\.notification, rss\.item/);
     assert.equal(classifyTier(["src/drive/drive.ts"], 10, undefined, []).tier, "review");
+    // A bug fix with its regression check (only lines added to the check script) goes to AI review, not to the user;
+    // a check-script diff that deletes a line, or any other build file, stays core.
+    {
+      const fix = ["src/papers/pdf.ts", "scripts/check.ts"];
+      assert.equal(classifyTier(fix, 60, undefined, [], ["scripts/check.ts"]).tier, "review");
+      assert.equal(classifyTier(fix, 60, undefined, [], []).tier, "human");
+      assert.match(tierLine(classifyTier(fix, 60)), /코어: 빌드·검사/);
+      assert.equal(classifyTier(["package.json"], 2, undefined, [], ["package.json"]).tier, "human");
+      assert.equal(classifyTier(fix, 60, undefined, ["rss.item"], ["scripts/check.ts"]).tier, "human");
+      const numstat = "14\t0\tscripts/check.ts\n3\t15\tsrc/papers/papers.ts\n2\t0\tpackage.json\n-\t-\tdocs/x.png\n";
+      const fake = async () => ({ code: 0, output: numstat });
+      assert.deepEqual(await appendOnlyFiles(fake as never, "/tmp", "a", "b"), ["scripts/check.ts", "package.json"]);
+      assert.deepEqual(await appendOnlyFiles((async () => ({ code: 1, output: "" })) as never, "/tmp", "a", "b"), []);
+    }
     // The mark counts the current session only: a handoff starts from the document alone (the rewind), so an RSS item read
     // before it no longer taints the thread; one read after it still does.
     {
