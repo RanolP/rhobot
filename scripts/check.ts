@@ -4678,7 +4678,8 @@ try {
       assert.deepEqual(codeToolPermission("/w", "Edit", { file_path: "/w/src/a.ts" }).behavior, "allow");
       assert.deepEqual(codeToolPermission("/w", "Write", { file_path: "/etc/x" }).behavior, "deny");
       assert.deepEqual(codeToolPermission("/w", "Edit", { file_path: "/w/.git/config" }).behavior, "deny");
-      assert.deepEqual(codeToolPermission("/w", "Bash", { command: "rm -rf /" }).behavior, "deny");
+      assert.deepEqual(codeToolPermission("/w", "Bash", { command: "rm -rf /", dangerouslyDisableSandbox: true }).behavior, "deny", "an unsandboxed retry is refused");
+      assert.deepEqual(codeToolPermission("/w", "Bash", { command: "T=$PWD/.tools; npm install --prefix $T/pnpm pnpm > $T/npm.log 2>&1" }).behavior, "allow", "a sandboxed command the SDK would not auto-run still runs inside the sandbox");
       assert.deepEqual(coderEnv({ PATH: "/bin", HOME: "/h", LC_ALL: "C", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CODE_MESSAGING_TOKEN: "m", DATABASE_URL: "postgres://u:p@h", SENTRY_DSN: "x", NPM_TOKEN: "n", JAVA_HOME: "/j" }),
         { PATH: "/bin", HOME: "/h", LC_ALL: "C", CLAUDE_CODE_OAUTH_TOKEN: "t", JAVA_HOME: "/j" }, "code task env is an allowlist: innocuous-named credentials stay out");
       await rm(cdir, { recursive: true, force: true });

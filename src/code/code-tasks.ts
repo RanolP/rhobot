@@ -740,6 +740,8 @@ export function codeToolPermission(dir: string, name: string, input: Record<stri
   const path = input["file_path"] ?? input["path"];
   const write = (name === "Edit" || name === "Write") && blockedPath === undefined && typeof path === "string" && insideDir(dir, path) && !insideDir(join(dir, ".git"), path);
   if (write) return { behavior: "allow", updatedInput: input };
+  // The SDK asks here about sandboxed commands it will not auto-run (compound commands, redirects, installers); the OS sandbox still bounds them (writes, network), so they run. Only an unsandboxed retry is refused.
+  if (name === "Bash" && input["dangerouslyDisableSandbox"] !== true) return { behavior: "allow", updatedInput: input };
   if (name === "Bash") return { behavior: "deny", message: "this command cannot run in the sandbox; unsandboxed commands are off. Report what you needed instead." };
   return { behavior: "deny", message: `${name} is allowed only inside ${dir}` };
 }
