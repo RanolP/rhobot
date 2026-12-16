@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -45,6 +46,19 @@ export function supervisorCoreEnv(): SupervisorCoreEnv {
 /** The environment a user-installed CLI (ego-browser) runs with: this process's own plus ~/.local/bin, where such installers put commands. */
 export function userCliEnv(): NodeJS.ProcessEnv {
   return { ...process.env, PATH: `${join(homedir(), ".local", "bin")}:${process.env["PATH"] ?? ""}` };
+}
+
+/** mise, the user's tool manager: a CLI rhobot needs (uv, python, …) comes from mise before any other install. */
+export function miseBin(): string | undefined {
+  const fromEnv = process.env["MISE_EXE"];
+  for (const p of [fromEnv, join(homedir(), ".local", "bin", "mise"), "/opt/homebrew/bin/mise", "/usr/local/bin/mise"]) if (p && existsSync(p)) return p;
+  return undefined;
+}
+
+/** argv prefix that runs `tool` through mise (`mise exec tool@version -- tool`; mise installs it on first use), or undefined without mise. */
+export function miseExec(tool: string, version = "latest"): { cmd: string; args: string[] } | undefined {
+  const mise = miseBin();
+  return mise ? { cmd: mise, args: ["exec", `${tool}@${version}`, "--", tool] } : undefined;
 }
 
 /** The environment a supervisor core is spawned with: this process's own plus the launcher's wiring. */

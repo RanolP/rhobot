@@ -10,7 +10,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultPaths, userCliEnv } from "../config/paths.ts";
+import { defaultPaths, miseExec, userCliEnv } from "../config/paths.ts";
 import { TINKER_FREE_MODEL } from "./tinker.ts";
 
 export type LabelRow = { title: string; feed?: string; label: number; split: "train" | "test"; source?: string; reason?: string; synthetic?: boolean; link?: string };
@@ -47,7 +47,7 @@ export type TrainArgs = { notes: string[]; system: string; name: string; epochs?
 const jobsDir = () => join(defaultPaths().dataDir, "tinker-jobs");
 const SCRIPT = fileURLToPath(new URL("../../scripts/tinker/sft_classify.py", import.meta.url));
 
-/** uv where installers put it; the server process's PATH is not a login shell's. */
+/** uv where installers put it, only when mise is missing (mise comes first); the server process's PATH is not a login shell's. */
 function findUv(): string | undefined {
   for (const p of [join(homedir(), ".local", "bin", "uv"), join(homedir(), ".cargo", "bin", "uv"), "/opt/homebrew/bin/uv", "/usr/local/bin/uv"]) if (existsSync(p)) return p;
   return undefined;
@@ -55,8 +55,10 @@ function findUv(): string | undefined {
 
 export async function startTrain(memoryRoot: string, key: string | undefined, args: TrainArgs): Promise<Record<string, unknown>> {
   if (!key?.trim()) throw new Error('Tinker API key is not stored: ask for it with secret_request name "tinker-api-key"');
-  const uv = findUv();
-  if (!uv) throw new Error("uv is not installed (looked in ~/.local/bin, ~/.cargo/bin, /opt/homebrew/bin, /usr/local/bin): install it with `curl -LsSf https://astral.sh/uv/install.sh | sh`");
+  const viaMise = miseExec("uv");
+  const bare = viaMise ? undefined : findUv();
+  if (!viaMise && !bare) throw new Error("neither mise nor uv found (mise in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin): ask the user to install mise");
+  const uv = viaMise ?? { cmd: bare!, args: [] };
   const texts: string[] = [];
   for (const p of args.notes) {
     const full = normalize(join(memoryRoot, p));
@@ -76,7 +78,7 @@ export async function startTrain(memoryRoot: string, key: string | undefined, ar
   const config = { base_model: TINKER_FREE_MODEL, name: id, system: args.system, epochs: args.epochs ?? 3, learning_rate: args.learning_rate ?? 2e-4, rank: args.rank ?? 16, batch_size: args.batch_size ?? 32 };
   await writeFile(join(dir, "config.json"), JSON.stringify(config, null, 2));
   const log = openSync(join(dir, "log.txt"), "a");
-  const child = spawn(uv, ["run", "--no-project", "--python", "3.12", "--with", "tinker", "--with", "tml-renderers", "python", SCRIPT, dir], {
+  const child = spawn(uv.cmd, [...uv.args, "run", "--no-project", "--python", "3.12", "--with", "tinker", "--with", "tml-renderers", "python", SCRIPT, dir], {
     cwd: dir,
     detached: true,
     stdio: ["ignore", log, log],
