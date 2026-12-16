@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { defaultPaths } from "../config/paths.ts";
 import { createHash } from "node:crypto";
@@ -284,6 +284,41 @@ export function stopDecision(input: { lastText: string | undefined; reached: boo
  * "no visible output" nag; the line answering that nag is not sent back again (otherwise every quiet turn costs two extra rounds). */
 export function stopSpent(spent: boolean, lastText: string | undefined, blockedNow: boolean): boolean {
   return spent || blockedNow || (lastText ?? "").trim() === "";
+}
+
+/** Whether the latest user entry of a session transcript (JSONL tail) is the SDK's "no visible output" nag. The SDK nags an
+ * empty end without running the Stop hook, so stopSpent never sees that end; the transcript is where the nag shows. */
+export function answersNag(transcriptTail: string): boolean {
+  // Walk back past the closing answer (assistant entries), then read what came between it and the assistant entry before.
+  const lines = transcriptTail.split("\n");
+  let pastAnswer = false;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]?.trim();
+    if (!line) continue;
+    let entry: unknown;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (typeof entry !== "object" || entry === null) continue;
+    const isAssistant = (entry as { type?: unknown }).type === "assistant";
+    if (isAssistant) { if (pastAnswer) return false; continue; }
+    pastAnswer = true;
+    if (line.includes("no visible output")) return true;
+  }
+  return false;
+}
+
+/** The last bytes of a file ("" when it cannot be read). */
+function fileTail(path: string | undefined, bytes = 65_536): string {
+  if (path === undefined) return "";
+  try {
+    const size = statSync(path).size;
+    const fd = openSync(path, "r");
+    try {
+      const length = Math.min(bytes, size);
+      const buf = Buffer.alloc(length);
+      readSync(fd, buf, 0, length, size - length);
+      return buf.toString("utf8");
+    } finally { closeSync(fd); }
+  } catch { return ""; }
 }
 
 /** The text a steering hook hands the model: the user's messages that came in during the turn; undefined when there are none. */
@@ -621,6 +656,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
             const text = steerText(tools.steer?.() ?? []);
             if (text !== undefined) return { decision: "block" as const, reason: text };
             if (textIsReport === true) return {};
+            if (!stopBlocked && answersNag(fileTail(input.transcript_path))) stopBlocked = true;
             const verdict = stopDecision({ lastText: input.last_assistant_message, reached, active: input.stop_hook_active, blocked: stopBlocked });
             stopBlocked = stopSpent(stopBlocked, input.last_assistant_message, verdict !== undefined);
             return verdict ?? {};

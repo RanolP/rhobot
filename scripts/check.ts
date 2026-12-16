@@ -41,7 +41,7 @@ import { askedHere, cadence, occurrences, renderDeploy, renderLog, renderMonth, 
 import { gitPush, gitShow, gitStatus } from "../src/panel/git.ts";
 import { validateA2ui } from "../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../src/threads/message-lint.ts";
-import { stopDecision, stopSpent, tokenFor } from "../src/threads/agent-thread.ts";
+import { answersNag, stopDecision, stopSpent, tokenFor } from "../src/threads/agent-thread.ts";
 import { ANNOTATE_DEFAULTS, annotatable, createAnnotator, parseAnnotate, renderAnnotation } from "../src/annotator/annotator.ts";
 import { ThreadRegistry } from "../src/orchestrator/threads.ts";
 import { Supervisor, type Child, type ChildMessage } from "../src/supervisor/supervisor.ts";
@@ -2686,6 +2686,17 @@ try {
       assert.equal(stopSpent(false, "hi", false), false);
       spent = stopSpent(false, "hi", true);
       assert.equal(spent, true);
+    }
+    // The SDK nags an empty end without running Stop, so the nag is read from the transcript: the line answering it is not blocked
+    {
+      const tool = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "x" }] } });
+      const result = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "ok" }] } });
+      const nag = JSON.stringify({ type: "user", message: { content: "[Your previous response had no visible output. Please continue and produce a user-visible response.]" } });
+      const answer = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "기다리는 중이야." }] } });
+      assert.equal(answersNag([tool, result, nag, answer].join("\n")), true);
+      assert.equal(answersNag([tool, result, answer].join("\n")), false);
+      assert.equal(answersNag([nag, tool, result, answer].join("\n")), false);
+      assert.equal(answersNag(""), false);
     }
     // Annotator: only chat messages long enough; settings validation; shadow logs in the background, inject waits and renders
     assert.equal(annotatable({ type: "telegram.message", payload: { text: "좋은듯" } }, 8), undefined);
