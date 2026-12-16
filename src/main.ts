@@ -98,6 +98,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, watch, writeFileSync
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
 import { Requests } from "./requests/requests.ts";
+import { STAGE_MARK } from "./requests/stage.ts";
 import { SECRET_NAMES, cachedKeyringGet, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
 import { randomBytes } from "node:crypto";
 import { coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
@@ -201,6 +202,8 @@ const slack = slackBot && slackApp ? createSlack({ botToken: slackBot, appToken:
 const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
 /** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */
 const releaseRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.release(id, note), discord?.release(id, note)]);
+/** A held decision's progress line (where the AI review is) rewritten in place wherever it was asked (never throws). */
+const stageRequest = (id: string, stage: string): Promise<unknown> => Promise.all([telegram?.stage(id, stage), discord?.stage(id, stage)]);
 const jiraAuth = new JiraAuth({ store: keyringStore() });
 const jiraMcp = new JiraMcp({ auth: jiraAuth });
 const jira = new JiraReads(jiraMcp);
@@ -737,7 +740,11 @@ const activate = async () => {
       const tier = files === undefined ? undefined : classifyTier(files, await changedLines(runCommand, worktree, good, sha), areaStreaks(readDeployHistory(dataDir, 500)), untrustedInputs(transcript.incomingTypes(threadId)), await appendOnlyFiles(runCommand, worktree, good, sha));
       // The review tier holds the buttons back: the AI reviewer answers first, and only a verdict it will not approve hands it to the user.
       const aiReview = tier?.tier === "review";
-      const tierText = `${tier === undefined ? "리뷰 등급: 사람(diff 확인 실패)" : tierLine(tier)}${aiReview ? "\n🤖 AI 리뷰 중…" : ""}`;
+      const round = carried.length + 1;
+      // The stage line says which step the review is at, not just "in review": the reviewer reading a first diff, a fixed
+      // layer, or rhobot's written rebuttal; deploy.reviewed below rewrites it while rhobot answers.
+      const reading = round === 1 ? "리뷰어가 diff를 읽는 중" : carried.at(-1)?.sha === sha ? "rhobot의 반박을 리뷰어가 다시 보는 중" : "rhobot이 고친 층을 리뷰어가 다시 보는 중";
+      const tierText = `${tier === undefined ? "리뷰 등급: 사람(diff 확인 실패)" : tierLine(tier)}${aiReview ? `\n${STAGE_MARK}AI 리뷰 ${round}/${REVIEW_MAX_ROUNDS}라운드: ${reading}…` : ""}`;
       const approvalRequest = approve(top === undefined ? `rhobot self-deploy\n${log.join("\n")}\n${tierText}` : `rhobot self-deploy 스택 ${layers.length + 1}층 (●를 승인하면 아래 층도 함께 배포돼)\n${log.join("\n")}\n${tierText}`, aiReview);
       stagePendingDeploy(dataDir, approvalRequest, { sha, reason: message, threadId, ...(top === undefined ? {} : { base: top.sha }), ...(stat === "" ? {} : { stat }) });
       if (tier !== undefined) recordDeploy(dataDir, approvalRequest, { step: "tiered", tier: tier.tier, areas: [...new Set(tier.files.map(areaOf))], ...(tier.adaptive ? { adaptive: true as const } : {}) });
@@ -752,7 +759,6 @@ const activate = async () => {
       // An unsafe one goes to the agent first, like review comments to a PR's author (deploy.reviewed with the round): it fixes
       // (a new layer) or answers (self_deploy with review_reply), and the reviewer judges again with the discussion so far.
       // Only after REVIEW_MAX_ROUNDS without agreement, or when no thread is there to answer, does the user get the buttons.
-      const round = carried.length + 1;
       if (aiReview) {
         const waiting = () => readDeployQueue(dataDir).some((item) => item.box === "pending" && item.id === approvalRequest);
         void deployReviewer(runCommand, worktree, good, sha, carried).then((verdict) => {
@@ -787,6 +793,7 @@ const activate = async () => {
           }
           logRound("to-agent");
           reviewRounds.set(threadId, rounds);
+          void stageRequest(approvalRequest, `${STAGE_MARK}AI 리뷰 ${round}/${REVIEW_MAX_ROUNDS}라운드: 지적 ${verdict.findings.length}개${verdict.safe ? "" : "(unsafe)"} → rhobot이 고치거나 반박하는 중…\n${verdict.findings.map((f) => `• ${f.length > 140 ? `${f.slice(0, 140)}…` : f}`).join("\n")}`);
           toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: false, ...verdict, next: "지적마다 코드로 확인해: 맞으면 고쳐 self_deploy, 틀리면 고치지 말고 같은 message와 review_reply(지적별 반박과 file:line 근거)로 self_deploy. 사용자에게 알리지 않는다." });
         }, (error: unknown) => {
           console.error(`deploy review ${approvalRequest} failed: ${error instanceof Error ? error.message : String(error)}`);

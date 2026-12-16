@@ -92,6 +92,7 @@ assert.ok(ffBinary("ffprobe", () => false), "the bundled @ffprobe-installer bina
 import { closeSupersededDeploys, deliverOutcomes, pendingLayers, readDeployHistory, recordNotice, readDeployQueue, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../src/supervisor/state.ts";
 import { changedSymbols, ensureThreadWorktree, forkBeforeWrite, insideDir, isAncestor, removeThreadWorktree, selfCheck, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../src/supervisor/self.ts";
 import { Requests } from "../src/requests/requests.ts";
+import { STAGE_MARK, withStage } from "../src/requests/stage.ts";
 import { parseAnswer } from "../src/interfaces/console.ts";
 import { isRule, orderRules, Pipeline, type Rule } from "../src/orchestrator/pipeline.ts";
 import { fileURLToPath } from "node:url";
@@ -1363,6 +1364,14 @@ try {
   assert.deepEqual(schedOc2.history(oc.id).map((r) => [r.by, r.ok, r.note]), [["manual", false, "login expired"]]);
   assert.equal(schedOc2.list("thr")[0]?.runs?.[0]?.note, "login expired");
   schedOc2.stop();
+
+  // av5. Regression caught: a held deploy approval's AI-review stage line piles up (each step appended) instead of being
+  // replaced, or eats the stack log above it.
+  const staged0 = `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}AI 리뷰 1/3라운드: 리뷰어가 diff를 읽는 중…`;
+  const staged1 = withStage(staged0, `${STAGE_MARK}AI 리뷰 1/3라운드: 지적 2개 → rhobot이 고치거나 반박하는 중…\n• a\n• b`);
+  assert.equal(staged1, `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}AI 리뷰 1/3라운드: 지적 2개 → rhobot이 고치거나 반박하는 중…\n• a\n• b`);
+  assert.equal(withStage(staged1, `${STAGE_MARK}x`), `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}x`);
+  assert.equal(withStage("plain", `${STAGE_MARK}x`), `plain\n${STAGE_MARK}x`);
 
   // aw. Regression caught: a request_decision answer does not come back to the requesting thread (or asks the router), or schedule.fired misses its thread.
   const awPrompts: { prompt: string; sessionId?: string }[] = [];

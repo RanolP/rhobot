@@ -7,6 +7,7 @@ import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
 import { SECRETS } from "../supervisor/tree-guard.ts";
 import { currentPrivateTerms } from "../guard/outbound.ts";
+import { withStage } from "../requests/stage.ts";
 
 export const DISCORD = "DiscordDM";
 const API = "https://discord.com/api/v10";
@@ -187,6 +188,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
   stop(): void;
   retire(requestId: string, note: string): Promise<void>;
   release(requestId: string, note: string): Promise<void>;
+  stage(requestId: string, stage: string): Promise<void>;
   dispatch(t: string, d: unknown, ack?: 5 | 6): void;
 } {
   const headers = { Authorization: `Bot ${options.token}`, "Content-Type": "application/json" };
@@ -476,6 +478,18 @@ export function createDiscordDm(options: DiscordDmOptions): {
       forget(messageId);
       if (at.channel === undefined || at.content === undefined) return;
       await edit(messageId, at, `${at.content}\n⏭ ${note}`, []).catch((e: unknown) => options.log(`discord: retiring ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
+    },
+    /** A held decision's progress (where the AI review is): its stage section is rewritten in place, still without buttons. Never throws. */
+    async stage(requestId, stage) {
+      const found = findAsked(requestId);
+      if (found === undefined) return;
+      const [messageId, at] = found;
+      if (at.channel === undefined || at.content === undefined || at.held !== true) return;
+      const content = withStage(at.content, stage).slice(0, MAX_LEN);
+      if (content === at.content) return;
+      asked.set(messageId, { ...at, content });
+      saveAsked();
+      await edit(messageId, at, content, []).catch((e: unknown) => options.log(`discord: staging ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
     },
     /** A held decision now needs the user: the note joins the message and its buttons appear. Never throws. */
     async release(requestId, note) {

@@ -5,6 +5,7 @@ import type { Holding } from "../orchestrator/resources.ts";
 import type { Interface, Submit } from "./interface.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Event } from "../orchestrator/event.ts";
+import { withStage } from "../requests/stage.ts";
 
 const MAX_TEXT = 4096;
 /** Between the blocks of a draft several threads hold at once. */
@@ -300,7 +301,7 @@ export function telegramMainRule(main: () => string | undefined, unclaimed?: (ev
 }
 
 /** Telegram DM: messages from allowed users become events; a message delivered here goes to the chat id in its address. */
-export function createTelegramDm(options: TelegramDmOptions): { iface: Interface; stickers: ReturnType<typeof telegramStickers>; start(submit: Submit): void; stop(): void; pollOnce(submit: Submit, signal?: AbortSignal): Promise<void>; retire(requestId: string, note: string): Promise<void>; release(requestId: string, note: string): Promise<void>; verifyInitData(initData: string, maxAgeS?: number): number | undefined; setMenuApp(url: string): Promise<void> } {
+export function createTelegramDm(options: TelegramDmOptions): { iface: Interface; stickers: ReturnType<typeof telegramStickers>; start(submit: Submit): void; stop(): void; pollOnce(submit: Submit, signal?: AbortSignal): Promise<void>; retire(requestId: string, note: string): Promise<void>; release(requestId: string, note: string): Promise<void>; stage(requestId: string, stage: string): Promise<void>; verifyInitData(initData: string, maxAgeS?: number): number | undefined; setMenuApp(url: string): Promise<void> } {
   const allowed = new Set(options.allowedUserIds);
   const told = new Set<number>();
   const abort = new AbortController();
@@ -1042,6 +1043,21 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
         await call(options, "editMessageText", { chat_id: at.chatId, message_id: at.messageId, text: `${at.text}\n\n⏭ ${note}`.slice(0, MAX_TEXT) });
       } catch (error) {
         options.log(`telegram: retiring ${requestId} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+    /** A held decision's progress (where the AI review is): its stage section is rewritten in place, still without buttons. Never throws. */
+    async stage(requestId, stage) {
+      try {
+        const state = await load();
+        const at = state.sent[requestId];
+        if (at === undefined || state.decisions[requestId] === undefined) return;
+        const text = withStage(at.text, stage).slice(0, MAX_TEXT);
+        if (text === at.text) return;
+        at.text = text;
+        await save();
+        await call(options, "editMessageText", { chat_id: at.chatId, message_id: at.messageId, text });
+      } catch (error) {
+        options.log(`telegram: staging ${requestId} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     },
     /** A held decision (request.held) now needs the user: the note joins the message and its buttons appear. Never throws. */
