@@ -29,6 +29,23 @@ const RQQ = {
 };
 
 /**
+ * A message command (Apps → "rhobot에게 묻기" on a message): a user install cannot read a channel it is not in, so the
+ * message the owner picks is the context, carried in the interaction's resolved data. Same one-shot flow as /rqq.
+ */
+const ASK = { name: "rhobot에게 묻기", type: 3, contexts: [0, 1, 2], integration_types: [0, 1] };
+
+/** The picked message as the question: who wrote it, its text quoted, and its attachments' links. */
+export function askText(data: Json): string {
+  const resolved = isRecord(data["resolved"]) && isRecord(data["resolved"]["messages"]) ? data["resolved"]["messages"] : {};
+  const m = typeof data["target_id"] === "string" && isRecord(resolved[data["target_id"]]) ? (resolved[data["target_id"]] as Json) : {};
+  const author = isRecord(m["author"]) ? String(m["author"]["global_name"] ?? m["author"]["username"] ?? "?") : "?";
+  const content = typeof m["content"] === "string" ? m["content"] : "";
+  const files = Array.isArray(m["attachments"]) ? m["attachments"].filter(isRecord).map((a) => String(a["url"] ?? "")).filter(Boolean) : [];
+  const quoted = content === "" ? "> (글 없음)" : content.split("\n").map((l) => `> ${l}`).join("\n");
+  return [`Discord 메시지를 골라 물었어. 이 메시지를 읽고 답해 줘(작성자: ${author}).`, quoted, ...files.map((f) => `첨부: ${f}`)].join("\n");
+}
+
+/**
  * Outside the DM with the bot, a /rqq answer is read by everyone in that channel. What must never land there, even when the
  * owner asks: credentials and the operator's work and private words (private/terms.md). Such an answer goes to the owner's
  * DM instead and the public reply only says so. A code check, because a prompt rule alone is talked around.
@@ -405,9 +422,9 @@ export function createDiscordDm(options: DiscordDmOptions): {
       }
       return void callback({ type: 7, data: { content: `${content}\n→ **${choice}**`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
     }
-    if (data["name"] !== RQQ.name) return void reply("모르는 명령이야.", true);
+    if (data["name"] !== RQQ.name && data["name"] !== ASK.name) return void reply("모르는 명령이야.", true);
     const option = Array.isArray(data["options"]) ? data["options"].filter(isRecord).find((o) => o["name"] === "prompt") : undefined;
-    const text = typeof option?.["value"] === "string" ? option["value"] : "";
+    const text = data["name"] === ASK.name ? askText(data) : typeof option?.["value"] === "string" ? option["value"] : "";
     // Deferred: Discord shows "생각 중…" under the command (which already shows the question) until the answer replaces it.
     void callback({ type: 5 });
     // context 1: the DM with the bot. Anywhere else (a server, another DM, a group DM) other people read the answer.
@@ -529,7 +546,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
         }
         // A user install (no shared server needed) for the slash commands: the owner opens this link once.
         options.log(`discord: user install link https://discord.com/oauth2/authorize?client_id=${app["id"]}&integration_type=1&scope=applications.commands`);
-        await rest("PUT", `/applications/${app["id"]}/commands`, [RQQ])
+        await rest("PUT", `/applications/${app["id"]}/commands`, [RQQ, ASK])
           .then((r: unknown) => {
             // What Discord actually stored, so a command missing from autocomplete can be told apart from a client cache.
             const cmds = Array.isArray(r) ? r : [];

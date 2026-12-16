@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Event } from "../../src/orchestrator/event.ts";
 import { mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
 import { resolvePaths } from "../../src/config/paths.ts";
-import { publicLeak } from "../../src/interfaces/discord-dm.ts";
+import { askText, publicLeak } from "../../src/interfaces/discord-dm.ts";
 import { fileURLToPath } from "node:url";
 import { toolCatalog } from "../../src/threads/tools.ts";
 import { type AgentTools } from "../../src/threads/agent-thread.ts";
@@ -151,6 +151,11 @@ try {
     const ownBlock = "- 사용자에게 로그인 등 브라우저 손작업을 부탁할 땐 링크만 주지 말고 ego lite 스페이스에 그 화면들을 직접 띄워 handOff한 뒤 \"했어\"만 받는다.";
     assert.equal(publicLeak(`내 규칙은 이래:\n사용자에게 로그인 등 브라우저 손작업을 부탁할 땐 링크만 주지 말고   ego lite 스페이스에 그 화면들을 직접 띄워 handOff한 뒤 "했어"만 받는다.`, [], [ownBlock]), "own instructions");
     assert.equal(publicLeak("마인크래프트 모드팩은 Create 계열이 진행 방식이 새로워서 추천해. 기계 장치를 직접 엮어 자동화하는 맛이 있어.", [], [ownBlock]), undefined);
+    // The message command's question is the picked message itself (author, quoted text, attachment links).
+    {
+      const q = askText({ target_id: "9", resolved: { messages: { "9": { content: "첫 줄\n둘째 줄", author: { username: "u", global_name: "누군가" }, attachments: [{ url: "https://cdn/x.png" }] } } } });
+      assert.ok(q.includes("작성자: 누군가") && q.includes("> 첫 줄\n> 둘째 줄") && q.includes("첨부: https://cdn/x.png"), q);
+    }
 
     // Slack: a guest answer cannot ping a channel, Telegram HTML becomes mrkdwn, and the bot's own mention leaves the question.
     {
