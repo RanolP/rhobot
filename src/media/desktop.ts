@@ -45,7 +45,18 @@ export function toParts(content: unknown): Part[] {
   });
 }
 
+const STRUCTURED_MAX = 8000;
+
+/** Pure: content blocks plus structuredContent. CuaDriver puts ids the next call needs (a bound browser's tab_id, target ids) only in structuredContent, so it is passed on as JSON text; too large, only its keys. */
+export function resultParts(content: unknown, structured: unknown): Part[] {
+  const parts = toParts(content);
+  if (structured === undefined || structured === null) return parts;
+  const json = JSON.stringify(structured);
+  const text = json.length <= STRUCTURED_MAX ? json : `{keys: ${typeof structured === "object" ? Object.keys(structured).join(", ") : typeof structured}} (${json.length} chars, omitted)`;
+  return [...parts, { type: "text", text: `structuredContent: ${text}` }];
+}
+
 export async function cuaCall(tool: string, args: Record<string, unknown>): Promise<{ parts: Part[]; isError: boolean }> {
   const res = await (await connect()).callTool({ name: tool, arguments: args }, undefined, { timeout: 110_000 });
-  return { parts: toParts(res.content), isError: res.isError === true };
+  return { parts: resultParts(res.content, res.structuredContent), isError: res.isError === true };
 }

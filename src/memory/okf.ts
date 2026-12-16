@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
 /** The concept fields this memory writes: OKF v0.1 frontmatter (type is the only required field, the rest optional). */
@@ -113,6 +113,23 @@ export class OkfMemory {
     return top.map(({ doc, covered }) => ({ path: doc.path, ...frontmatter(doc.text), tokens: Math.ceil(Buffer.byteLength(doc.text, "utf8") / 4), matched: `${covered}/${words.length}`, lines: matchLines(doc.text, words) }));
   }
 
+  /**
+   * Every concept under a folder (prefix ending in "/", e.g. news/2026-12-12/), in path order, with its frontmatter and
+   * cost: a sweep over a folder (re-check every note of a day) cannot rely on word search, which misses notes worded
+   * differently.
+   */
+  list(prefix: string): (MemoryConcept & { path: string; tokens: number })[] {
+    const dir = prefix.replace(/^\/+/, "");
+    if (!dir.endsWith("/")) throw new Error(`memory list needs a folder ending in "/": ${prefix}`);
+    const full = resolve(this.#root, dir);
+    if (full !== this.#root && !full.startsWith(this.#root + sep)) throw new Error(`memory folder must be inside the memory: ${prefix}`);
+    if (!existsSync(full) || !statSync(full).isDirectory()) return [];
+    return this.#all(full).map((path) => {
+      const text = readFileSync(join(this.#root, path), "utf8");
+      return { path, ...frontmatter(text), tokens: Math.ceil(Buffer.byteLength(text, "utf8") / 4) };
+    });
+  }
+
   /** The full text of one concept file (frontmatter and body), as stored. track: log the read as an agent's open (rank-eval's label). */
   read(path: string, track?: AccessTrack): string {
     const text = readFileSync(this.#file(path), "utf8");
@@ -150,6 +167,23 @@ export class OkfMemory {
     if (isBlockPath(path)) throw new Error(`${path} is a memory block: change it with memory_block_append / memory_block_replace / memory_block_rethink`);
     if (isSkillPath(path)) throw new Error(`${path} is a skill: change it with skill_write / skill_patch`);
     this.#put(path, concept, body, {}, now);
+  }
+
+  /**
+   * Deletes one concept. A wrong or superseded note keeps steering every reader that finds it, and a "do not" note added
+   * next to it only adds a second thing to read, so removal must be as easy as writing. The removed text is kept under
+   * .history/<path>/<time>.deleted (not .md, so search never sees it) with the reason, to restore it if needed.
+   */
+  remove(path: string, why: string, now: Date = new Date()): string {
+    if (isBlockPath(path)) throw new Error(`${path} is a memory block: delete lines with memory_block_replace (empty new_content)`);
+    if (isSkillPath(path)) throw new Error(`${path} is a skill: change it with skill_patch`);
+    const file = this.#file(path);
+    if (!existsSync(file)) throw new Error(`no memory concept at ${path}`);
+    const dir = join(this.#root, HISTORY_DIR, path.replace(/^\.?\//, "").replace(/\.md$/, ""));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${now.toISOString().replace(/[:.]/g, "-")}.deleted`), `why: ${why}\n\n${readFileSync(file, "utf8")}`);
+    unlinkSync(file);
+    return `Deleted ${path}.`;
   }
 
   #put(path: string, concept: MemoryConcept, body: string, extra: Record<string, unknown>, now: Date = new Date()): void {

@@ -66,6 +66,12 @@ async function coalesce(run: Runner, cwd: string, dataDir: string): Promise<void
   const members: BatchMember[] = [];
   const kept: typeof taken = [];
   for (const t of taken) {
+    if (t.request.solo === true) {
+      // Retrying alone after its batch failed: back to the queue as itself.
+      requeue(dataDir, t.name, t.request);
+      rmSync(t.file, { force: true });
+      continue;
+    }
     const merged = await mergeCommit(run, cwd, tip, t.request.sha);
     if (merged === undefined) {
       const ahead = members.map((m) => m.reason);

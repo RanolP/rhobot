@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, relative, resolve, isAbsolute } from "node:path";
+import { join, relative, resolve, isAbsolute, sep } from "node:path";
+import { homedir } from "node:os";
 import { gate, releaseDir, type Runner } from "./releases.ts";
 import { readState } from "./state.ts";
 
@@ -176,7 +177,43 @@ export async function selfDelta(run: Runner, worktree: string, good: string | un
   const range = good === undefined ? ["-1", sha] : [`${good}..${sha}`];
   const log = await must(run, ["log", "--oneline", ...range], worktree);
   const stat = good === undefined ? "" : await must(run, ["diff", "--stat", good, sha], worktree);
-  return [log, stat].filter((part) => part !== "").join("\n");
+  const diff = good === undefined ? "" : (await run("git", ["diff", "-U0", good, sha, "--", "*.ts", "*.tsx"], worktree)).output;
+  const symbols = changedSymbols(diff);
+  return [log, stat, symbols === "" ? "" : `changed symbols:\n${symbols}`].filter((part) => part !== "").join("\n");
+}
+
+// Top-level only (no indent): a local const inside a function is noise; its enclosing function comes from the hunk header.
+const DECL = /^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum|const|let)\s+([A-Za-z_$][\w$]*)/;
+
+/**
+ * Per TypeScript file, the declarations a unified diff touches (declared, removed, or enclosing a changed hunk), one line per
+ * file like "src/x.ts: foo, Bar", so a reviewer sees which functions and types moved without reading the whole diff.
+ */
+export function changedSymbols(diff: string, maxFiles = 15, maxNames = 8): string {
+  const files = new Map<string, Set<string>>();
+  let names: Set<string> | undefined;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) {
+      const path = line.slice(4).replace(/^b\//, "");
+      names = path === "/dev/null" ? undefined : new Set();
+      if (names !== undefined) files.set(path, names);
+    } else if (line.startsWith("--- ") || names === undefined) {
+      continue;
+    } else if (line.startsWith("@@")) {
+      const m = DECL.exec(line.replace(/^@@[^@]*@@ ?/, ""));
+      if (m?.[1] !== undefined) names.add(m[1]);
+    } else if (line.startsWith("+") || line.startsWith("-")) {
+      const m = DECL.exec(line.slice(1));
+      if (m?.[1] !== undefined) names.add(m[1]);
+    }
+  }
+  const rows = [...files].filter(([, set]) => set.size > 0);
+  const out = rows.slice(0, maxFiles).map(([path, set]) => {
+    const list = [...set];
+    return `${path}: ${list.slice(0, maxNames).join(", ")}${list.length > maxNames ? ` +${list.length - maxNames}` : ""}`;
+  });
+  if (rows.length > maxFiles) out.push(`+${rows.length - maxFiles} files`);
+  return out.join("\n");
 }
 
 /**
@@ -252,12 +289,15 @@ export async function selfRestack(run: Runner, worktree: string, drop: { base: s
  * directories), except under a node_modules symlink, which the SDK resolves to outside the worktree: those reads are allowed
  * here. Edit and Write pass inside the worktree, outside its .git, and not flagged by the SDK (blockedPath, e.g. a symlink
  * resolving elsewhere; a write under node_modules forks the link into a real directory first, so it is not flagged).
+ * Read and Grep may also open a tool result the SDK spilled to a file because it was too large for the context
+ * (<projects>/<session>/tool-results/…): that file is this session's own output, and without it the result is lost.
  * Everything else, Glob or Read outside the worktree included, is denied.
  */
-export function selfToolPermission(worktree: string, name: string, input: Record<string, unknown>, blockedPath?: string): { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string } {
+export function selfToolPermission(worktree: string, name: string, input: Record<string, unknown>, blockedPath?: string, projects = join(homedir(), ".claude", "projects")): { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string } {
   const path = input["file_path"] ?? input["path"];
   const modules = join(worktree, "node_modules");
-  const read = (name === "Read" || name === "Glob" || name === "Grep") && typeof path === "string" && insideDir(modules, path);
+  const spilled = (name === "Read" || name === "Grep") && typeof path === "string" && isAbsolute(path) && insideDir(projects, path) && relative(projects, resolve(path)).split(sep).includes("tool-results");
+  const read = spilled || ((name === "Read" || name === "Glob" || name === "Grep") && typeof path === "string" && insideDir(modules, path));
   const write = (name === "Edit" || name === "Write") && blockedPath === undefined && typeof path === "string" && insideDir(worktree, path) && !insideDir(join(worktree, ".git"), path);
   return read || write
     ? { behavior: "allow", updatedInput: input }

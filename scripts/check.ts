@@ -10,7 +10,7 @@ import type { Interface } from "../src/interfaces/interface.ts";
 import type { ThreadHandler } from "../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../src/router/scripted.ts";
 import { isoWeek } from "../src/durable/journal.ts";
-import { toParts } from "../src/media/desktop.ts";
+import { resultParts, toParts } from "../src/media/desktop.ts";
 
 // cua tool: CuaDriver's MCP content keeps its text and images; unknown blocks become a note, not a crash.
 assert.deepEqual(toParts([{ type: "text", text: "ok" }, { type: "image", data: "AAA", mimeType: "image/png" }, { type: "resource" }]), [
@@ -18,6 +18,9 @@ assert.deepEqual(toParts([{ type: "text", text: "ok" }, { type: "image", data: "
   { type: "image", data: "AAA", mimeType: "image/png" },
   { type: "text", text: "[resource block]" },
 ]);
+// cua tool: ids that only live in structuredContent (a bound browser's tab_id) reach the caller.
+assert.ok(resultParts([{ type: "text", text: "bound target bt-1 with 1 tab(s)" }], { target_id: "bt-1", tabs: [{ tab_id: "t-9" }] }).some((p) => p.type === "text" && p.text.includes("t-9")));
+assert.deepEqual(resultParts([{ type: "text", text: "ok" }], undefined), [{ type: "text", text: "ok" }]);
 import { existsSync, lstatSync, mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { readdir } from "node:fs/promises";
@@ -84,7 +87,7 @@ assert.equal(ffBinary("ffmpeg", () => false, () => "/bundled/ffmpeg"), "/bundled
 assert.ok(ffBinary("ffmpeg", () => false), "the bundled @ffmpeg-installer binary is installed for this platform");
 assert.ok(ffBinary("ffprobe", () => false), "the bundled @ffprobe-installer binary is installed for this platform");
 import { closeSupersededDeploys, deliverOutcomes, pendingLayers, readDeployHistory, recordNotice, readDeployQueue, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../src/supervisor/state.ts";
-import { ensureThreadWorktree, forkBeforeWrite, insideDir, isAncestor, removeThreadWorktree, selfCheck, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../src/supervisor/self.ts";
+import { changedSymbols, ensureThreadWorktree, forkBeforeWrite, insideDir, isAncestor, removeThreadWorktree, selfCheck, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../src/supervisor/self.ts";
 import { Requests } from "../src/requests/requests.ts";
 import { parseAnswer } from "../src/interfaces/console.ts";
 import { isRule, orderRules, Pipeline, type Rule } from "../src/orchestrator/pipeline.ts";
@@ -93,7 +96,7 @@ import { createServer } from "node:http";
 import { FileWatcher, fileDebounce } from "../src/sources/files.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "../src/supervisor/deploy-route.ts";
 import { coalesceQueue } from "../src/supervisor/batch.ts";
-import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../src/supervisor/tier.ts";
+import { appendOnlyFiles, areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../src/supervisor/tier.ts";
 import { createWebChat } from "../src/interfaces/web-chat.ts";
 import { Watch, discoverFeed, htmlToText, nextSeen, parseFeed, type WatchSource } from "../src/sources/watch.ts";
 {
@@ -115,7 +118,7 @@ import { createTelegramDm, telegramStickers } from "../src/interfaces/telegram-d
 import { parseRuleVerdict } from "../src/memory/rule-critic.ts";
 import { critiqueSharedPromptWrites, gateMemoryWrites, guardSharedPromptWrites,ToolImage, toolCatalog, toolResult } from "../src/threads/tools.ts";
 import { sharedWriteApprovals } from "../src/memory/shared-write-approvals.ts";
-import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REDELIVERY_NOTE, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../src/threads/agent-thread.ts";
+import { BACKEND, CONTINUE_EVENT, CONTINUE_PROMPT, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REDELIVERY_NOTE, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../src/threads/agent-thread.ts";
 import { Transcript, eventText } from "../src/memory/transcript.ts";
 import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, modelNote, parseAgent } from "../src/agents/agents.ts";
 import { RelayClient } from "../src/relay/client.ts";
@@ -1062,6 +1065,35 @@ try {
   assert.equal(ao.usageRequests().length, 2);
   assert.equal((ao.usageRequests()[1]?.state.payload as { sessionId: string }).sessionId, "ao-s2");
   await ao.orch.stop();
+  // ao2. Regression caught: after the agent's own handoff the new session waited for the next outside event, so the work the
+  // document handed over (its next steps) stalled until the user wrote again.
+  {
+    const hcPrompts: { prompt: string; sessionId?: string }[] = [];
+    let hcCreated = 0;
+    const hcBackend: AgentBackend = {
+      async run({ prompt, sessionId, tools }) {
+        hcPrompts.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }) });
+        const id = sessionId ?? `hc-s${++hcCreated}`;
+        if (prompt.includes("usage.threshold")) tools.handoff("HC-DOC: next step G9");
+        return { sessionId: id, text: "", usage: {} };
+      },
+    };
+    const hcDir = join(tmp, "handoff-continue");
+    const hcRouter = new ScriptedRouter(() => { const [open] = hcOrch.threads.list(); return open === undefined ? "새 스레드" : `thread:${open.id}`; });
+    const hcOrch: Orchestrator = new Orchestrator({ router: hcRouter, interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(hcBackend, { continueAfterHandoff: (threadId) => hcOrch.submit("HandoffContinue", { type: CONTINUE_EVENT, threadId, payload: {} }) }), unspecifiedFile: join(hcDir, "u.jsonl"), dataDir: hcDir, log: (m) => logs.push(m) });
+    hcOrch.start();
+    hcOrch.submit("Console", { type: "stdin", payload: "hello" });
+    await hcOrch.idle();
+    const [hcThread] = hcOrch.threads.list();
+    assert.ok(hcThread);
+    hcOrch.submit("UsageObserver", { type: "usage.threshold", threadId: hcThread.id, payload: { threadId: hcThread.id, ratio: 0.9 } });
+    await hcOrch.idle();
+    const hcLast = hcPrompts.at(-1);
+    assert.equal(hcPrompts.length, 3, "the handoff did not start the new session at once");
+    assert.equal(hcLast?.sessionId, undefined);
+    assert.ok(hcLast?.prompt.includes("HC-DOC: next step G9") && hcLast.prompt.includes(CONTINUE_PROMPT), "the continue turn lacks the document or the continue prompt");
+    await hcOrch.stop();
+  }
   // aq. Regression caught: 65% (below observer.usageThreshold 0.7) raises an event.
   const aq = await usageScenario("aq", { usedTokens: 65, contextWindow: 100 });
   assert.equal(aq.usageRequests().length, 0);
@@ -1818,6 +1850,8 @@ try {
   const page: WatchSource = { url: `${siteBase}/page`, kind: "page", everyMin: 1 };
   const feed: WatchSource = { url: `${siteBase}/feed`, kind: "rss", everyMin: 1 };
   assert.equal(htmlToText("<style>x{}</style><h1>A&amp;B</h1><p>one  <b>two</b></p><script>1</script>"), "A&B\none two");
+  // A JS-rendered page's list in <noscript> is what a no-JS watcher must diff, not just the page chrome.
+  assert.equal(htmlToText('<div id="app"></div><noscript><p><a href="/c/1">2026-12-19 Winter event</a></p></noscript><footer>Bot</footer>'), "2026-12-19 Winter event\nBot");
 
   // bi. Regression caught: the first poll emits the whole page as a change, an unchanged page emits again, or a restart re-emits (state not persisted).
   site["/page"] = { type: "text/html", body: "<p>price 10</p><p>stock ok</p>" };
@@ -3655,6 +3689,13 @@ try {
       [allowed("Edit", { file_path: join(wt, "src/x.ts") }), allowed("Write", { file_path: join(wt, ".git") }), allowed("Write", { file_path: join(wt, "link") }, "/etc/passwd"), allowed("Glob", { pattern: "/Users/*/.ssh/*", path: wt }), allowed("Read", { file_path: "/etc/passwd" }), allowed("Write", { file_path: "/tmp/x" })],
       ["allow", "deny", "deny", "deny", "deny", "deny"],
     );
+    // A tool result the SDK spilled to a file (too large for the context) stays readable; nothing else under projects is.
+    const projects = "/home/u/.claude/projects";
+    const spill = (name: string, path: string) => selfToolPermission(wt, name, { file_path: path, path }, undefined, projects).behavior;
+    assert.deepEqual(
+      [spill("Read", `${projects}/slug/sess/tool-results/abc.txt`), spill("Grep", `${projects}/slug/sess/tool-results`), spill("Read", `${projects}/slug/sess.jsonl`), spill("Read", `${projects}/slug/tool-results/../../../.ssh/id`), spill("Glob", `${projects}/slug/sess/tool-results`), spill("Write", `${projects}/slug/sess/tool-results/x.txt`)],
+      ["allow", "allow", "deny", "deny", "deny", "deny"],
+    );
 
     // Diverged: the agent's commit is not on main, and the user deployed their own commit since. self_deploy keeps both.
     await writeFile(join(wt, "agent.txt"), "agent\n");
@@ -3684,6 +3725,27 @@ try {
     const rejected = await selfCommit(runCommand, wt, dir, "change A");
     await writeFile(join(wt, "loose.txt"), "uncommitted\n");
     assert.match(await selfDelta(runCommand, wt, resolved.sha, rejected.sha), /change A[\s\S]*rejected\.txt/);
+    // The approval names the functions and types a layer touches, not only file and line counts.
+    assert.equal(
+      changedSymbols(
+        [
+          "diff --git a/src/x.ts b/src/x.ts",
+          "--- a/src/x.ts",
+          "+++ b/src/x.ts",
+          "@@ -10,2 +10,3 @@ export async function selfDelta(run: Runner) {",
+          "+  const extra = 1;",
+          "@@ -40,0 +41,2 @@",
+          "+export interface Tier {",
+          "+}",
+          "--- a/notes.md",
+          "+++ b/notes.md",
+          "@@ -1 +1 @@",
+          "-old",
+          "+new",
+        ].join("\n"),
+      ),
+      "src/x.ts: selfDelta, Tier",
+    );
     await selfDiscard(runCommand, wt, resolved.sha);
     await writeFile(join(wt, "typo.txt"), "B\n");
     const next = await selfCommit(runCommand, wt, dir, "fix typo");
@@ -3766,6 +3828,20 @@ try {
     assert.equal(classifyTier(["src/drive/drive.ts"], 10, undefined, tainted).tier, "human");
     assert.match(tierLine(classifyTier(["src/drive/drive.ts"], 10, undefined, tainted)), /외부 입력을 읽은 스레드: github\.notification, rss\.item/);
     assert.equal(classifyTier(["src/drive/drive.ts"], 10, undefined, []).tier, "review");
+    // A bug fix with its regression check (only lines added to the check script) goes to AI review, not to the user;
+    // a check-script diff that deletes a line, or any other build file, stays core.
+    {
+      const fix = ["src/papers/pdf.ts", "scripts/check.ts"];
+      assert.equal(classifyTier(fix, 60, undefined, [], ["scripts/check.ts"]).tier, "review");
+      assert.equal(classifyTier(fix, 60, undefined, [], []).tier, "human");
+      assert.match(tierLine(classifyTier(fix, 60)), /코어: 빌드·검사/);
+      assert.equal(classifyTier(["package.json"], 2, undefined, [], ["package.json"]).tier, "human");
+      assert.equal(classifyTier(fix, 60, undefined, ["rss.item"], ["scripts/check.ts"]).tier, "human");
+      const numstat = "14\t0\tscripts/check.ts\n3\t15\tsrc/papers/papers.ts\n2\t0\tpackage.json\n-\t-\tdocs/x.png\n";
+      const fake = async () => ({ code: 0, output: numstat });
+      assert.deepEqual(await appendOnlyFiles(fake as never, "/tmp", "a", "b"), ["scripts/check.ts", "package.json"]);
+      assert.deepEqual(await appendOnlyFiles((async () => ({ code: 1, output: "" })) as never, "/tmp", "a", "b"), []);
+    }
     // The mark counts the current session only: a handoff starts from the document alone (the rewind), so an RSS item read
     // before it no longer taints the thread; one read after it still does.
     {
@@ -3904,12 +3980,19 @@ try {
     assert.deepEqual(events.slice(1).map((e) => [e.type, e.threadId, e.payload.id]), [["deploy.succeeded", "T1", "rx"], ["deploy.succeeded", "T2", "ry"], ["deploy.succeeded", "T4", "rw"]]);
     const rows = new Map(readDeployHistory(dir).map((r) => [r.id, r.status]));
     assert.deepEqual([rows.get("rx"), rows.get("rw"), rows.get("rz")], ["succeeded", "succeeded", "failed"]);
+    // A failed batch fails no member: each retries alone (solo) and is never batched again, so only the culprit hears.
+    writeOutcome(dir, { result: "failed", sha: again[0]!.sha, id: again[0]!.id, stage: "check", reason: "boom" });
+    deliver();
+    assert.equal(events.length, 4, "a failed batch sends no deploy.failed to its members");
+    await coalesceQueue(runCommand, repo, dir, (m) => assert.fail(m));
+    const solos = readDeployQueue(dir).filter((q) => q.box === "requests" && q.solo === true);
+    assert.deepEqual(solos.map((q) => q.id).sort(), ["rw", "rx", "ry"], "each member queued alone, not re-batched");
     // A waiting rollback keeps the queue as it is.
     writeDeployRequest(dir, { sha: good, reason: "back", rollback: true, id: "rb" });
     await tick();
     writeDeployRequest(dir, { sha: x, reason: "X2", id: "rx2" });
     await coalesceQueue(runCommand, repo, dir, (m) => assert.fail(m));
-    assert.deepEqual(readDeployQueue(dir).filter((q) => q.box === "requests").map((q) => q.id), [again[0]!.id, "rb", "rx2"]);
+    assert.deepEqual(readDeployQueue(dir).filter((q) => q.box === "requests" && q.solo !== true).map((q) => q.id), [again[0]!.id, "rb", "rx2"]);
   }
 
   // bx. Regression caught: threads share one self worktree (an edit or commit in one shows up in another); node_modules is a
@@ -4627,7 +4710,8 @@ try {
       assert.deepEqual(codeToolPermission("/w", "Edit", { file_path: "/w/src/a.ts" }).behavior, "allow");
       assert.deepEqual(codeToolPermission("/w", "Write", { file_path: "/etc/x" }).behavior, "deny");
       assert.deepEqual(codeToolPermission("/w", "Edit", { file_path: "/w/.git/config" }).behavior, "deny");
-      assert.deepEqual(codeToolPermission("/w", "Bash", { command: "rm -rf /" }).behavior, "deny");
+      assert.deepEqual(codeToolPermission("/w", "Bash", { command: "rm -rf /", dangerouslyDisableSandbox: true }).behavior, "deny", "an unsandboxed retry is refused");
+      assert.deepEqual(codeToolPermission("/w", "Bash", { command: "T=$PWD/.tools; npm install --prefix $T/pnpm pnpm > $T/npm.log 2>&1" }).behavior, "allow", "a sandboxed command the SDK would not auto-run still runs inside the sandbox");
       assert.deepEqual(coderEnv({ PATH: "/bin", HOME: "/h", LC_ALL: "C", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CODE_MESSAGING_TOKEN: "m", DATABASE_URL: "postgres://u:p@h", SENTRY_DSN: "x", NPM_TOKEN: "n", JAVA_HOME: "/j" }),
         { PATH: "/bin", HOME: "/h", LC_ALL: "C", CLAUDE_CODE_OAUTH_TOKEN: "t", JAVA_HOME: "/j" }, "code task env is an allowlist: innocuous-named credentials stay out");
       await rm(cdir, { recursive: true, force: true });
@@ -5024,6 +5108,13 @@ try {
     mkdirSync(join(tmp, "mr-memory", "taste", ".git"), { recursive: true });
     writeFileSync(join(tmp, "mr-memory", "taste", ".git", "trap.md"), "---\ntype: note\n---\n휠 step");
     assert.deepEqual(mem.search("휠").map((h) => h.path), ["taste/device/mouse.md"]);
+    // A folder listing finds every note under it whatever its wording, and skips .git like search does.
+    mem.write("taste/device/keyboard.md", { type: "device", title: "키보드", basis: "told" }, "축");
+    assert.deepEqual(mem.list("taste/device/").map((h) => [h.path, h.basis]), [["taste/device/keyboard.md", "told"], ["taste/device/mouse.md", undefined]]);
+    assert.deepEqual(mem.list("taste/").map((h) => h.path), ["taste/device/keyboard.md", "taste/device/mouse.md"]);
+    assert.deepEqual(mem.list("nowhere/"), []);
+    assert.throws(() => mem.list("taste/device"), /ending in/);
+    assert.throws(() => mem.list("../"), /inside the memory/);
     const calls: string[][] = [];
     const repos = new MemoryRepos(mem.root, { gh: async (a) => (calls.push(a), { code: 0, stdout: "", stderr: "" }), git: async () => ({ code: 0, stdout: "", stderr: "" }) });
     await assert.rejects(repos.link("../out", "me/x"), /one lowercase folder/);
@@ -5033,6 +5124,42 @@ try {
     await assert.rejects(repos.link("full", "me/x"), /already has files/);
     assert.equal(calls.length, 0);
     await assert.rejects(repos.push("nolink", "m"), /not linked/);
+  }
+
+  // md. A superseded note could not be deleted (only overwritten), so stale instructions stayed searchable and a "do not"
+  // note got added beside them. memory_delete removes it from search, keeps the text in history, and leaves blocks alone.
+  {
+    const { OkfMemory } = await import("../src/memory/okf.ts");
+    const mem = new OkfMemory(join(tmp, "md-memory"));
+    mem.write("notes/old-way.md", { type: "note" }, "웹으로 연다");
+    assert.equal(mem.remove("notes/old-way.md", "superseded"), "Deleted notes/old-way.md.");
+    assert.deepEqual(mem.search("웹으로").map((h) => h.path), []);
+    assert.ok(listDir(join(tmp, "md-memory", ".history", "notes", "old-way")).some((n) => n.endsWith(".deleted")));
+    assert.throws(() => mem.remove("notes/old-way.md", "again"), /no memory concept/);
+    mem.blocks();
+    assert.throws(() => mem.remove("blocks/human.md", "x"), /memory block/);
+  }
+
+  // ms. Notes only accumulated: a note describing the old way kept being found after a new one replaced it. supersede()
+  // hands the nearest older notes to the judge and deletes what it names, never the new note, a block or a non-candidate.
+  {
+    const { OkfMemory } = await import("../src/memory/okf.ts");
+    const { supersede, parseSuperseded } = await import("../src/memory/supersede.ts");
+    const mem = new OkfMemory(join(tmp, "ms-memory"));
+    mem.write("notes/discord-web.md", { type: "note", title: "Discord 웹 읽기" }, "웹 브라우저로 Discord를 연다");
+    mem.write("notes/discord-log.md", { type: "stream", title: "Discord 읽기 기록" }, "12-15 읽음");
+    mem.write("notes/discord-app.md", { type: "note", title: "Discord 앱 읽기" }, "Discord는 데스크톱 앱으로만 읽는다");
+    let seen: string[] = [];
+    const gone = await supersede(mem, "notes/discord-app.md", async (note, older) => {
+      seen = older.map((o) => o.path);
+      assert.equal(note.path, "notes/discord-app.md");
+      return [{ path: "notes/discord-web.md", why: "replaced" }];
+    });
+    assert.deepEqual(gone.map((g) => g.path), ["notes/discord-web.md"]);
+    assert.ok(seen.includes("notes/discord-log.md") && !seen.includes("notes/discord-app.md"));
+    assert.deepEqual(mem.search("discord").map((h) => h.path).sort(), ["notes/discord-app.md", "notes/discord-log.md"]);
+    assert.deepEqual(parseSuperseded('{"delete":[{"path":"blocks/human.md","why":"x"},{"path":"a.md"}]}', new Set(["a.md"])), [{ path: "a.md", why: "" }]);
+    assert.deepEqual(parseSuperseded("no json", new Set(["a.md"])), []);
   }
 
   // mb. Regression caught: the default memory blocks are missing, an edit goes over the char limit or hits an ambiguous/absent
@@ -5148,6 +5275,11 @@ try {
       assert.equal(slackDecision({ type: "block_actions", user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "9.9" }, actions: [{ action_id: "link", block_id: "link:1" }] }), undefined);
       assert.equal(htmlToSlack("<b>결론</b> <a href=\"https://x.dev/a\">글</a> <code>x</code> &lt;3 <!channel> <!here|here> <!subteam^S1>"), "*결론* <https://x.dev/a|글> `x` &lt;3 @channel @here @group");
       assert.equal(slackToPlain("<@UBOT> 이거 <https://a.dev|봐> &amp; 요약", "UBOT"), "이거 봐 (https://a.dev) & 요약");
+      // A permalink names its message: p + 16 digits is the ts with the dot after ten; thread_ts names the thread a reply sits in.
+      const { parsePermalink } = await import("../src/interfaces/slack.ts");
+      assert.deepEqual(parsePermalink("https://team.slack.com/archives/C0ABC/p1797394048410839"), { channel: "C0ABC", ts: "1797394048.410839" });
+      assert.deepEqual(parsePermalink("https://team.slack.com/archives/C0ABC/p1797394048410839?thread_ts=1797390000.000100&cid=C0ABC"), { channel: "C0ABC", ts: "1797394048.410839", threadTs: "1797390000.000100" });
+      assert.equal(parsePermalink("https://team.slack.com/messages/general"), undefined);
       const rule = slackRule(() => "main-1", () => {});
       const mention = rule.evaluate({ id: "e1", type: "slack.mention", source: "Slack", payload: { channel: "C1", threadTs: "1.2", guest: true, text: "q" }, createdAt: "" } as Event);
       assert.deepEqual(mention, { route: { newThread: { interface: "Slack", address: "guest:C1:1.2" } } });
@@ -5245,6 +5377,20 @@ try {
     await assert.rejects(async () => git.run({ command: "log", args: ["--output=/tmp/x"] }), /not allowed/);
     await assert.rejects(async () => git.run({ command: "branch", args: ["newbranch"] }), /only listing/);
     assert.ok(!cat.some((t) => t.name === "git"), "git needs a worktree");
+  }
+
+  // w2b. Regression caught: pdf_read page_image fails on a Mac without poppler (pdftoppm ENOENT) instead of rendering with PDFKit.
+  if (process.platform === "darwin") {
+    const { pdfPageImage } = await import("../src/papers/pdf.ts");
+    const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>"];
+    let pdf = "%PDF-1.4\n";
+    const offsets = objs.map((o, i) => { const at = pdf.length; pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; return at; });
+    const xref = pdf.length;
+    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    const img = await pdfPageImage(new TextEncoder().encode(pdf), 1);
+    assert.equal(img.mimeType, "image/png");
+    assert.equal(Buffer.from(img.data, "base64").subarray(1, 4).toString(), "PNG");
+    await assert.rejects(() => pdfPageImage(new TextEncoder().encode(pdf), 5));
   }
 
   // w3. Regression caught: a read-only turn (drive.prepare) can still send, write Jira or deploy, or its tool list changes (prompt cache).
@@ -5395,6 +5541,23 @@ try {
     const byId = localBookmarks(f2, { query: "2130937311437484291" });
     assert.equal(byId.matched, 1);
     assert.equal(byId.rows[0]!.id, "2130937311437484291");
+    // The bookmark inbox lists only what is still on X: a removed bookmark leaves it, the copy keeps it marked.
+    const { inboxBookmarks, markRemoved } = await import("../src/relay/x-bookmarks-import.ts");
+    assert.equal(inboxBookmarks(f2, {}).left, 2);
+    assert.deepEqual(markRemoved(f2, ["2130937311437484291", "999"]), { marked: 1, unknown: ["999"] });
+    const inbox = inboxBookmarks(f2, {});
+    assert.deepEqual([inbox.left, inbox.rows.map((r) => r.id)], [1, ["2118893726189945216"]]);
+    assert.equal(localBookmarks(f2, { query: "2130937311437484291" }).rows[0]!.removed, true);
+    assert.equal(markRemoved(f2, ["2130937311437484291"]).marked, 0);
+    // Korean drafts: Korean posts are skipped, a post the model leaves out is not asked again in the same run (no endless loop).
+    const { translateBookmarks } = await import("../src/relay/x-bookmarks-translate.ts");
+    const f3 = join(dir, "t.jsonl");
+    await importBookmarks(f3, async () => ({ posts: [{ url: "https://x.com/a/status/1", text: "hello world" }, { url: "https://x.com/b/status/2", text: "안녕 세상" }, { url: "https://x.com/c/status/3", text: "skip me" }] }), { pages: 1 });
+    let calls = 0;
+    const tr = await translateBookmarks(f3, async (items) => { calls++; return Object.fromEntries(items.filter((i) => i.id !== "3").map((i) => [i.id, `KO:${i.text}`])); });
+    assert.deepEqual([tr.done, calls], [2, 1]);
+    assert.deepEqual(inboxBookmarks(f3, {}).rows.map((r) => r.ko), ["KO:hello world", undefined, undefined]);
+    assert.equal(inboxBookmarks(f3, { query: "KO:hello" }).matched, 1);
     await rm(dir, { recursive: true, force: true });
   }
 

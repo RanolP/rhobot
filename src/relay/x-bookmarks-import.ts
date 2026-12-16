@@ -12,9 +12,49 @@ type ImportState = { next?: string; done?: boolean; updatedAt?: string };
 
 const idOf = (url: string) => /status\/(\d+)/.exec(url)?.[1];
 
-export function readBookmarks(file: string): (XPost & { id: string })[] {
+/** A row of the copy; removedAt: when it was taken off X (triaged), so the copy stays as the record but leaves the inbox. */
+type Saved = XPost & { id: string; removedAt?: string; ko?: string };
+
+/** Stores Korean drafts by id (src/relay/x-bookmarks-translate.ts); "" means the post is already Korean. */
+export function setKorean(file: string, ko: Record<string, string>): number {
+  const all = readBookmarks(file);
+  let set = 0;
+  for (const b of all) if (b.id in ko) { b.ko = ko[b.id]!; set++; }
+  if (set > 0) writeAtomic(file, all.map((b) => JSON.stringify(b)).join("\n") + "\n");
+  return set;
+}
+
+export function readBookmarks(file: string): Saved[] {
   if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as XPost & { id: string });
+  return readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Saved);
+}
+
+/** Records that these bookmarks are no longer on X (removed through x_bookmark_edit, or earlier by hand); unknown ids come back. */
+export function markRemoved(file: string, ids: string[], at: string = new Date().toISOString()): { marked: number; unknown: string[] } {
+  const all = readBookmarks(file);
+  const want = new Set(ids);
+  let marked = 0;
+  for (const b of all) {
+    if (!want.has(b.id)) continue;
+    want.delete(b.id);
+    if (b.removedAt === undefined) { b.removedAt = at; marked++; }
+  }
+  if (marked > 0) writeAtomic(file, all.map((b) => JSON.stringify(b)).join("\n") + "\n");
+  return { marked, unknown: [...want] };
+}
+
+/**
+ * The untriaged bookmarks (still on X), newest first, a page at a time: what the bookmark inbox Mini App lists.
+ * query keeps rows whose id, author, name or text contains every word.
+ */
+export function inboxBookmarks(file: string, options: { offset?: number; limit?: number; query?: string }): { left: number; matched: number; rows: { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string }[] } {
+  const open = readBookmarks(file).filter((b) => b.removedAt === undefined);
+  const words = (options.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = words.length === 0 ? open : open.filter((b) => words.every((w) => `${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""} ${b.ko ?? ""}`.toLowerCase().includes(w)));
+  const offset = Math.max(0, options.offset ?? 0);
+  const limit = Math.max(1, Math.min(100, options.limit ?? 50));
+  const rows = hits.slice(offset, offset + limit).map((b) => ({ id: b.id, url: b.url, author: b.author, name: b.name, date: b.date, text: (b.text ?? "").slice(0, 600), ...(b.ko ? { ko: b.ko.slice(0, 800) } : {}) }));
+  return { left: open.length, matched: hits.length, rows };
 }
 
 /**
@@ -22,7 +62,7 @@ export function readBookmarks(file: string): (XPost & { id: string })[] {
  * copy in one context (grouping): rows drop url and date (the url is x.com/<author>/status/<id>) and the text is
  * whitespace-collapsed and cut to that many characters, so 1,000+ rows fit where full rows overflow the tool result.
  */
-export function localBookmarks(file: string, options: { offset?: number; limit?: number; query?: string; chars?: number }): { total: number; matched: number; rows: { i: number; id: string; url?: string; author?: string; date?: string; text: string }[] } {
+export function localBookmarks(file: string, options: { offset?: number; limit?: number; query?: string; chars?: number }): { total: number; matched: number; rows: { i: number; id: string; url?: string; author?: string; date?: string; text: string; removed?: true }[] } {
   const all = readBookmarks(file);
   const words = (options.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   const hits = all.map((b, i) => ({ b, i })).filter(({ b }) => words.every((w) => `${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""}`.toLowerCase().includes(w)));
@@ -32,7 +72,8 @@ export function localBookmarks(file: string, options: { offset?: number; limit?:
   const skim = chars < 280;
   const rows = hits.slice(offset, offset + limit).map(({ b, i }) => {
     const text = skim ? (b.text ?? "").replace(/\s+/g, " ").trim().slice(0, chars) : (b.text ?? "").slice(0, 280);
-    return skim ? { i, id: b.id, author: b.author, text } : { i, id: b.id, url: b.url, author: b.author, date: b.date, text };
+    const removed = b.removedAt === undefined ? {} : { removed: true as const };
+    return skim ? { i, id: b.id, author: b.author, text, ...removed } : { i, id: b.id, url: b.url, author: b.author, date: b.date, text, ...removed };
   });
   return { total: all.length, matched: hits.length, rows };
 }

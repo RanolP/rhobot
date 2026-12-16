@@ -108,6 +108,14 @@ export function slackToPlain(text: string, botId: string | undefined): string {
     .trim();
 }
 
+/** A Slack permalink's channel and message ts (p1797394048410839 → 1797394048.410839), and the thread it sits in when the link says so. */
+export function parsePermalink(url: string): { channel: string; ts: string; threadTs?: string } | undefined {
+  const m = /\/archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})/.exec(url);
+  if (!m) return undefined;
+  const threadTs = /[?&]thread_ts=(\d+\.\d+)/.exec(url)?.[1];
+  return { channel: m[1] as string, ts: `${m[2]}.${m[3]}`, ...(threadTs === undefined ? {} : { threadTs }) };
+}
+
 function chunks(text: string): string[] {
   const out: string[] = [];
   let rest = text;
@@ -208,7 +216,7 @@ export type SlackOptions = {
  * mention of the bot in a channel by anyone becomes a slack.mention (a guest question). What a thread sends goes back to
  * the DM or into the Slack thread of the mention.
  */
-export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void } {
+export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string): Promise<unknown> } {
   let appToken = options.appToken;
   const call = async (method: string, body: Json, token = options.botToken): Promise<Json> => {
     const res = await fetch(`${API}/${method}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
@@ -518,6 +526,31 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       socket?.close();
     },
     /** A new app-level token was stored: the next connection uses it (closing the socket makes the close handler reconnect). */
+    async read(permalink) {
+      const at = parsePermalink(permalink);
+      if (!at) throw new Error("not a Slack message permalink (…/archives/<channel>/p<ts>)");
+      const root = at.threadTs ?? at.ts;
+      const r = await call("conversations.replies", { channel: at.channel, ts: root, limit: 50 });
+      const raw = (Array.isArray(r["messages"]) ? r["messages"] : []).filter(isRecord);
+      const names = new Map<string, string>();
+      const nameOf = async (user: string): Promise<string> => {
+        if (!names.has(user)) {
+          const info = await call("users.info", { user }).catch(() => undefined);
+          const u = info && isRecord(info["user"]) ? info["user"] : undefined;
+          const profile = u && isRecord(u["profile"]) ? u["profile"] : undefined;
+          names.set(user, String(profile?.["display_name"] || u?.["real_name"] || u?.["name"] || user));
+        }
+        return names.get(user) as string;
+      };
+      const messages = [];
+      for (const m of raw) {
+        const user = typeof m["user"] === "string" ? await nameOf(m["user"]) : String(m["username"] ?? m["bot_id"] ?? "?");
+        const ts = String(m["ts"] ?? "");
+        const files = Array.isArray(m["files"]) ? m["files"].filter(isRecord).map((f) => String(f["name"] ?? f["title"] ?? "file")) : [];
+        messages.push({ user, at: new Date(Number(ts) * 1000).toISOString(), ...(ts === at.ts ? { linked: true } : {}), text: slackToPlain(String(m["text"] ?? ""), undefined), ...(files.length > 0 ? { files } : {}) });
+      }
+      return { channel: at.channel, messages };
+    },
     useAppToken(token) {
       appToken = token;
       options.log("slack: app token replaced, reconnecting");

@@ -61,6 +61,10 @@ export type PanelDeps = {
   modelId?: (name: string) => string;
   schedules: () => ScheduleRow[];
   requests: () => { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] }[];
+  /** The user's own to-dos (memory notes under todo/, one per item), listed under 할 일 beside what threads ask. */
+  userTodos?: () => { path: string; title: string; description?: string }[];
+  /** Marks one of the user's to-dos done (the note leaves memory; history keeps it); false when no such to-do. */
+  todoDone?: (path: string) => boolean;
   /** Answers an open request: an input's text, or a decision's option text; false when no open request takes that answer (answered 409). */
   answer: (id: string, text: string) => boolean;
   /** Closes an open request without answering it, and drops what hangs on it (a pending deploy); false when it is not open (answered 409). */
@@ -1453,7 +1457,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     const forest = threadForest(options.deps.threads().map((t) => withTitle(options.deps, t)), options.deps.endedThreads().map((t) => withTitle(options.deps, t)), waiting, dispatches);
     const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
     const main = options.deps.mainThread?.() ?? [];
-    return JSON.stringify({ ...forest, main, todos, waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] });
+    const mine = options.deps.userTodos?.() ?? [];
+    return JSON.stringify({ ...forest, main, todos, mine, waiting: Object.fromEntries(waiting), busy: [...options.deps.busy(), ...running] });
   };
   // What a thread's view is drawn from, cheaply: it moves whenever /api/threads/<id>/view would answer differently.
   // Tool calls are read only while a turn runs (they change without the log changing only then).
@@ -1638,7 +1643,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       }
       if (req.method === "GET" && url.pathname === "/api/github/repos") return void send(res, 200, "application/json", JSON.stringify(await (options.deps.githubRepos?.() ?? Promise.resolve([])).catch(() => [])));
       if (req.method === "GET" && url.pathname === "/api/state")return void send(res, 200, "application/json", JSON.stringify(await snapshot(options.deps)));
-      if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/threads/close", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/threads/close", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
         const body = await readJson(req, url.pathname === "/api/chat/send" ? MAX_UPLOAD : MAX_BODY);
@@ -1702,6 +1707,10 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             const result = options.deps.closeThread(id);
             if (!result) return void send(res, 409, "text/plain", `thread ${id} is not open`);
             return void ok({ result });
+          }
+          if (url.pathname === "/api/todos/done") {
+            if (!options.deps.todoDone?.(id)) return void send(res, 409, "text/plain", `to-do ${id} is not open`);
+            return void ok();
           }
           if (url.pathname === "/api/requests/close") {
             if (!options.deps.close(id)) return void send(res, 409, "text/plain", `request ${id} is not open`);
