@@ -1082,6 +1082,12 @@ const activate = async () => {
           threads:() => { const parents = orchestrator.threadParents(); return orchestrator.threads.list().map((t) => ({ id: t.id, origin: t.origin, agent: t.agent, createdAt: t.createdAt, ...(parents.has(t.id) ? { parent: parents.get(t.id) as string } : {}),...(t.cause === undefined ? {} : { causeType: t.cause.type }),...(t.auto ? { auto: true } : {}), ...(orchestrator.threads.lastActivity(t.id) === undefined ? {} : { lastActivity: orchestrator.threads.lastActivity(t.id) as string }), ...(usageObserver.usage(t.id) === undefined ? {} : { usageRatio: (usageObserver.usage(t.id) as { ratio: number }).ratio }), ...(() => { const r = orchestrator.threads.rollovers(t.id); return r && r.count > 0 ? { rollovers: r } : {}; })() })); },
           schedules: () => scheduler.listAll(),
           requests: () => requests.awaitingUser(),
+          userTodos: () => memory.list("todo/").map((c) => ({ path: c.path, title: c.title ?? c.path, ...(c.description === undefined ? {} : { description: c.description }) })),
+          todoDone: (path) => {
+            if (!path.startsWith("todo/") || !memory.list("todo/").some((c) => c.path === path)) return false;
+            memory.remove(path, "사용자가 패널에서 끝냄");
+            return true;
+          },
           answer: (id, text) => {
             const request = requests.get(id);
             const input = requests.answerInput(id, text);
