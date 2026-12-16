@@ -84,7 +84,7 @@ assert.equal(ffBinary("ffmpeg", () => false, () => "/bundled/ffmpeg"), "/bundled
 assert.ok(ffBinary("ffmpeg", () => false), "the bundled @ffmpeg-installer binary is installed for this platform");
 assert.ok(ffBinary("ffprobe", () => false), "the bundled @ffprobe-installer binary is installed for this platform");
 import { closeSupersededDeploys, deliverOutcomes, pendingLayers, readDeployHistory, recordNotice, readDeployQueue, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../src/supervisor/state.ts";
-import { ensureThreadWorktree, forkBeforeWrite, insideDir, isAncestor, removeThreadWorktree, selfCheck, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../src/supervisor/self.ts";
+import { changedSymbols, ensureThreadWorktree, forkBeforeWrite, insideDir, isAncestor, removeThreadWorktree, selfCheck, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../src/supervisor/self.ts";
 import { Requests } from "../src/requests/requests.ts";
 import { parseAnswer } from "../src/interfaces/console.ts";
 import { isRule, orderRules, Pipeline, type Rule } from "../src/orchestrator/pipeline.ts";
@@ -3686,6 +3686,27 @@ try {
     const rejected = await selfCommit(runCommand, wt, dir, "change A");
     await writeFile(join(wt, "loose.txt"), "uncommitted\n");
     assert.match(await selfDelta(runCommand, wt, resolved.sha, rejected.sha), /change A[\s\S]*rejected\.txt/);
+    // The approval names the functions and types a layer touches, not only file and line counts.
+    assert.equal(
+      changedSymbols(
+        [
+          "diff --git a/src/x.ts b/src/x.ts",
+          "--- a/src/x.ts",
+          "+++ b/src/x.ts",
+          "@@ -10,2 +10,3 @@ export async function selfDelta(run: Runner) {",
+          "+  const extra = 1;",
+          "@@ -40,0 +41,2 @@",
+          "+export interface Tier {",
+          "+}",
+          "--- a/notes.md",
+          "+++ b/notes.md",
+          "@@ -1 +1 @@",
+          "-old",
+          "+new",
+        ].join("\n"),
+      ),
+      "src/x.ts: selfDelta, Tier",
+    );
     await selfDiscard(runCommand, wt, resolved.sha);
     await writeFile(join(wt, "typo.txt"), "B\n");
     const next = await selfCommit(runCommand, wt, dir, "fix typo");
