@@ -959,6 +959,13 @@ ${IDLE_OVER}
 - Not over: ${IDLE_SAVE} Exact values the thread will act on (ids, paths, figures) survive a summary poorly, so the memory gets the ones it lacks. Then, as your last text, answer "compact:" followed by what the compacted summary must keep for this thread to go on, in your own judgement (whatever later turns will act on or the user will refer back to); everything else may go.
 Call no user-facing tool.`;
 
+/**
+ * The event that starts the new session right after an agent's own handoff (main.ts submits it). Without it the new session
+ * waited for the next outside event, so work the old session handed over mid-way (its document's next steps) stalled.
+ */
+export const CONTINUE_EVENT = "thread.continue";
+export const CONTINUE_PROMPT = `[handoff continue] The previous session just handed this thread off to you mid-work; no new message came. Go on with the next steps of the handoff document above now. If they only wait on an outside event (a user reply, task.done, a deploy result), end the turn without messaging the user.`;
+
 /** The prompt of an idle handoff: the session ends the thread when it is over; otherwise saves what lasts and writes its handoff; nothing reaches the user. */
 export const IDLE_HANDOFF_PROMPT = `[idle handoff] The conversation has gone quiet and this session's context is large, so this session ends now: either the thread ends, or the next event starts a fresh session from your handoff document. The user is not waiting and must not be messaged.
 ${IDLE_OVER}
@@ -1033,7 +1040,7 @@ export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: Promp
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   const selfWithdraw = options.selfWithdraw;
   let taskSeq = 0;
@@ -1221,7 +1228,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       // The type is part of the prompt: the agent acts on some kinds (usage.threshold) by what they are, not by their payload.
       // A compaction runs the CLI's own /compact in the same session with the same tools and system prompt, so it reads the
       // context from the still-warm cache and the next wake reads only the summary.
-      let prompt = compacting ? IDLE_JUDGE_PROMPT : retiring ? IDLE_HANDOFF_PROMPT : `${marker} ${event.type}\n${render(event.payload)}`;
+      let prompt = compacting ? IDLE_JUDGE_PROMPT : retiring ? IDLE_HANDOFF_PROMPT : event.type === CONTINUE_EVENT ? `${marker} ${CONTINUE_PROMPT}` : `${marker} ${event.type}\n${render(event.payload)}`;
       // The idle judge decides from what it remembers, and a self_deploy approved minutes ago is easy to forget: hand it the
       // facts of what still points at this thread, so the judgement stays the agent's but is not made blind.
       if (idleWake) prompt = `${prompt}\n${idleHoldsLine(threadId, options.scheduler, options.requests)}`;
@@ -1440,6 +1447,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         // changed agent, which the next event hands off by force anyway. An idle handoff keeps the agent.
         if (!retiring && need !== undefined && thread.reassignAgent) await thread.reassignAgent(need, handoff);
         thread.recordSession({ backend: BACKEND, handoff, reason: retiring ? "idle" : "agent", at: new Date().toISOString(), ...(live?.sessionId === undefined ? {} : { from: live.sessionId }) });
+        // An agent's handoff is a transition mid-work, not a sleep: the new session starts now. An idle handoff is a sleep.
+        if (!retiring && !exit) options.continueAfterHandoff?.(threadId);
       } else if (run.sessionId !== live?.sessionId) {
         thread.recordSession({ backend: run.backend ?? BACKEND, sessionId: run.sessionId, ...(live?.sessionId === undefined && live?.handoff !== undefined ? { handoff: live.handoff } : {}), ...(wantedSnap === undefined ? {} : { agent: wantedSnap }) });
       }

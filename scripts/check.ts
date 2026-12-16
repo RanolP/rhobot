@@ -118,7 +118,7 @@ import { createTelegramDm, telegramStickers } from "../src/interfaces/telegram-d
 import { parseRuleVerdict } from "../src/memory/rule-critic.ts";
 import { critiqueSharedPromptWrites, gateMemoryWrites, guardSharedPromptWrites,ToolImage, toolCatalog, toolResult } from "../src/threads/tools.ts";
 import { sharedWriteApprovals } from "../src/memory/shared-write-approvals.ts";
-import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REDELIVERY_NOTE, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../src/threads/agent-thread.ts";
+import { BACKEND, CONTINUE_EVENT, CONTINUE_PROMPT, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REDELIVERY_NOTE, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../src/threads/agent-thread.ts";
 import { Transcript, eventText } from "../src/memory/transcript.ts";
 import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, modelNote, parseAgent } from "../src/agents/agents.ts";
 import { RelayClient } from "../src/relay/client.ts";
@@ -1065,6 +1065,35 @@ try {
   assert.equal(ao.usageRequests().length, 2);
   assert.equal((ao.usageRequests()[1]?.state.payload as { sessionId: string }).sessionId, "ao-s2");
   await ao.orch.stop();
+  // ao2. Regression caught: after the agent's own handoff the new session waited for the next outside event, so the work the
+  // document handed over (its next steps) stalled until the user wrote again.
+  {
+    const hcPrompts: { prompt: string; sessionId?: string }[] = [];
+    let hcCreated = 0;
+    const hcBackend: AgentBackend = {
+      async run({ prompt, sessionId, tools }) {
+        hcPrompts.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }) });
+        const id = sessionId ?? `hc-s${++hcCreated}`;
+        if (prompt.includes("usage.threshold")) tools.handoff("HC-DOC: next step G9");
+        return { sessionId: id, text: "", usage: {} };
+      },
+    };
+    const hcDir = join(tmp, "handoff-continue");
+    const hcRouter = new ScriptedRouter(() => { const [open] = hcOrch.threads.list(); return open === undefined ? "새 스레드" : `thread:${open.id}`; });
+    const hcOrch: Orchestrator = new Orchestrator({ router: hcRouter, interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(hcBackend, { continueAfterHandoff: (threadId) => hcOrch.submit("HandoffContinue", { type: CONTINUE_EVENT, threadId, payload: {} }) }), unspecifiedFile: join(hcDir, "u.jsonl"), dataDir: hcDir, log: (m) => logs.push(m) });
+    hcOrch.start();
+    hcOrch.submit("Console", { type: "stdin", payload: "hello" });
+    await hcOrch.idle();
+    const [hcThread] = hcOrch.threads.list();
+    assert.ok(hcThread);
+    hcOrch.submit("UsageObserver", { type: "usage.threshold", threadId: hcThread.id, payload: { threadId: hcThread.id, ratio: 0.9 } });
+    await hcOrch.idle();
+    const hcLast = hcPrompts.at(-1);
+    assert.equal(hcPrompts.length, 3, "the handoff did not start the new session at once");
+    assert.equal(hcLast?.sessionId, undefined);
+    assert.ok(hcLast?.prompt.includes("HC-DOC: next step G9") && hcLast.prompt.includes(CONTINUE_PROMPT), "the continue turn lacks the document or the continue prompt");
+    await hcOrch.stop();
+  }
   // aq. Regression caught: 65% (below observer.usageThreshold 0.7) raises an event.
   const aq = await usageScenario("aq", { usedTokens: 65, contextWindow: 100 });
   assert.equal(aq.usageRequests().length, 0);
