@@ -46,9 +46,16 @@ const CORE_PATHS: { re: RegExp; why: string }[] = [
 ];
 
 /**
+ * Core paths that drop to the AI review tier when the diff only adds lines to them. A bug fix comes with a regression check
+ * (the self-deploy rule), so treating every check-script edit as core sent each such fix to the user. Deleting or changing a
+ * line can weaken the gate and stays core; added lines go to the reviewer, whose prompt already rejects a weakened check.
+ */
+const APPEND_REVIEW_PATHS: RegExp[] = [/^scripts\/check\.ts$/];
+
+/**
  * Adaptive widening: core paths that may move down to the AI review tier once their area has a run of incident-free deploys.
  * The policy itself (src/supervisor/), approval and permission code, the build and the check script are not here and never
- * widen. Widening is earned per area from the deploy history and lost at once: one failed deploy (check, probe, crash loop)
+ * widen (an append-only check-script diff goes to review through APPEND_REVIEW_PATHS, not through a streak). Widening is earned per area from the deploy history and lost at once: one failed deploy (check, probe, crash loop)
  * or one discard of a change touching the area resets its streak to zero, so the next change there goes to the user again.
  */
 const WIDENABLE_PATHS: RegExp[] = [/^src\/main\.ts$/, /^relay\/[\w./-]+\.(ts|json|toml)$/];
@@ -94,14 +101,16 @@ export function areaStreaks(newestFirst: AreaOutcome[]): Map<string, number> {
  * lines: changed lines (added + deleted) of the whole diff; without it the middle tier is never offered.
  * streaks: incident-free deploys per area (areaStreaks); without it nothing widens.
  * tainted: external event types the requesting thread read (untrustedInputs); any of them sends the stack to the user.
+ * appendOnly: files whose diff only adds lines (appendOnlyFiles); APPEND_REVIEW_PATHS among them count as ordinary source.
  */
-export function classifyTier(files: string[], lines?: number, streaks?: Map<string, number>, tainted: string[] = []): ReviewTier {
+export function classifyTier(files: string[], lines?: number, streaks?: Map<string, number>, tainted: string[] = [], appendOnly: string[] = []): ReviewTier {
   if (tainted.length > 0) return { tier: "human", files, blocking: files, tainted };
   const blocking = files.filter((file) => !AUTO_PATHS.some((re) => re.test(file)));
   if (files.length > 0 && blocking.length === 0) return { tier: "auto", files, blocking };
+  const appended = (file: string) => appendOnly.includes(file) && APPEND_REVIEW_PATHS.some((re) => re.test(file));
   const fits = files.length > 0 && files.length <= REVIEW_MAX_FILES && lines !== undefined && lines <= REVIEW_MAX_LINES && !files.some((file) => file.includes(".."));
-  const onReviewPaths = blocking.every((file) => REVIEW_PATHS.some((re) => re.test(file)) || WIDENABLE_PATHS.some((re) => re.test(file)));
-  const core = files.filter((file) => CORE_PATHS.some((c) => c.re.test(file)));
+  const onReviewPaths = blocking.every((file) => REVIEW_PATHS.some((re) => re.test(file)) || WIDENABLE_PATHS.some((re) => re.test(file)) || appended(file));
+  const core = files.filter((file) => CORE_PATHS.some((c) => c.re.test(file)) && !appended(file));
   // Cooldown (Amazon, 2026-03: after a run of high-blast-radius incidents, AI-assisted changes went back to a human sign-off):
   // an area whose newest deploy failed or was discarded gets the user once more; the next clean deploy there lifts it.
   const cooling = [...new Set(blocking.map(areaOf))].filter((area) => streaks?.get(area) === 0);
@@ -149,6 +158,17 @@ export async function changedLines(run: Runner, worktree: string, base: string |
     total += Number(added) + Number(deleted);
   }
   return total;
+}
+
+/** Files the diff from base to sha only adds lines to (no deleted line, text only); empty when git cannot tell. */
+export async function appendOnlyFiles(run: Runner, worktree: string, base: string | undefined, sha: string): Promise<string[]> {
+  const r = await run("git", ["diff", "--numstat", "--no-renames", base ?? `${sha}^`, sha], worktree);
+  if (r.code !== 0) return [];
+  return r.output
+    .split("\n")
+    .map((line) => line.split("\t"))
+    .filter(([added, deleted, file]) => file !== undefined && added !== "-" && deleted === "0" && Number(added) > 0)
+    .map(([, , ...file]) => file.join("\t").trim());
 }
 
 export type ReviewVerdict = { safe: boolean; confidence: number; summary: string; findings: string[] };

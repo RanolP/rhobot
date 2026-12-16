@@ -72,25 +72,13 @@ export async function fetchImage(url: string): Promise<{ data: string; mimeType:
   return { data: bytes.toString("base64"), mimeType };
 }
 
-/** One PDF page rendered to PNG with pdftoppm (poppler), for papers without an HTML version. */
+/** One PDF page rendered to PNG, for papers without an HTML version. */
 export async function renderPdfPage(input: string, page: number): Promise<{ data: string; mimeType: string }> {
-  const { execFile } = await import("node:child_process");
-  const { mkdtemp, readFile, readdir, rm, writeFile } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
   const id = paperId(input);
   const res = await fetch(`https://arxiv.org/pdf/${id}`, { redirect: "follow", signal: AbortSignal.timeout(60_000) });
   if (!res.ok) throw new Error(`PDF fetch failed: ${res.status}`);
-  const dir = await mkdtemp(join(tmpdir(), "paper-"));
-  try {
-    await writeFile(join(dir, "p.pdf"), Buffer.from(await res.arrayBuffer()));
-    await new Promise<void>((resolve, reject) => execFile("pdftoppm", ["-png", "-r", "110", "-f", String(page), "-l", String(page), join(dir, "p.pdf"), join(dir, "out")], (e) => (e ? reject(new Error(`pdftoppm failed (is poppler installed?): ${e.message}`)) : resolve())));
-    const file = (await readdir(dir)).find((f) => f.startsWith("out") && f.endsWith(".png"));
-    if (!file) throw new Error(`Page ${page} not found.`);
-    return { data: (await readFile(join(dir, file))).toString("base64"), mimeType: "image/png" };
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  const { pdfPageImage } = await import("./pdf.ts");
+  return pdfPageImage(new Uint8Array(await res.arrayBuffer()), page);
 }
 
 const tag = (xml: string, name: string) => new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`).exec(xml)?.[1]?.replace(/\s+/g, " ").trim();

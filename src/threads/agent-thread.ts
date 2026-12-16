@@ -388,7 +388,7 @@ export function splitPrompt(base: string, full: string): string | string[] {
 export const CORE_TOOLS: ReadonlySet<string> = new Set([
   "start_message", "send_message", "react", "progress", "request_input", "request_decision",
   "exit", "handoff", "schedule",
-  "memory_write", "memory_block_append", "memory_block_replace", "recall",
+  "memory_write", "memory_delete", "memory_block_append", "memory_block_replace", "recall",
   "agenda_add", "agenda_assess", "agenda_close", "agenda_list",
   "skill_read", "self_check", "self_deploy", "self_deploy_withdraw", "git",
 ]);

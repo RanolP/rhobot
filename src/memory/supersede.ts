@@ -1,0 +1,98 @@
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
+import { sdkEnv } from "../threads/agent-thread.ts";
+import type { OkfMemory } from "./okf.ts";
+
+export type SupersedeNote = { path: string; text: string };
+export type Superseded = { path: string; why: string };
+/** Which of the older notes the new note makes wrong or obsolete. */
+export type SupersedeJudge = (note: SupersedeNote, older: SupersedeNote[]) => Promise<Superseded[]>;
+
+/** How many nearest older notes one write is checked against. */
+const CANDIDATES = 6;
+
+/**
+ * Agents only add. Asked to change how something is done, the writer adds the new way (or a "do not" note) and the old note
+ * that describes the old way stays, keeps being found and keeps being followed; a delete tool does not fix that, because
+ * the writer does not think of calling it. So the writer stays append-only and the memory does the deleting: after each
+ * note write, the nearest older notes go to a separate judge, and those the new note contradicts or replaces are removed
+ * (kept in history, so it is reversible). Skips blocks and skills (they have their own edit review).
+ */
+export function supersedePrompt(note: SupersedeNote, older: SupersedeNote[]): string {
+  return [
+    "An AI agent's long-term memory is a folder of markdown notes. A new note was just written. Decide which of the older notes below it makes wrong or obsolete, so they can be deleted.",
+    "Delete an older note only when keeping it would mislead a later reader: it states a fact the new note contradicts (newer information wins), or it describes a way of doing something the new note replaces, or the new note fully covers it.",
+    "Keep notes that are merely related, add detail the new note lacks, are about another subject, or record history on purpose (logs, ledgers, streams of dated entries). When unsure, keep.",
+    'Answer with JSON only: {"delete": [{"path": "...", "why": "one line"}]} (an empty list when nothing should go).',
+    "",
+    `<new_note path="${note.path}">`,
+    note.text.slice(0, 8_000),
+    "</new_note>",
+    "",
+    ...older.flatMap((o) => [`<older_note path="${o.path}">`, o.text.slice(0, 4_000), "</older_note>", ""]),
+  ].join("\n");
+}
+
+export function parseSuperseded(text: string, allowed: ReadonlySet<string>): Superseded[] {
+  const match = /\{[\s\S]*\}/.exec(text);
+  if (match === null) return [];
+  try {
+    const raw = JSON.parse(match[0]) as { delete?: unknown };
+    if (!Array.isArray(raw.delete)) return [];
+    return raw.delete.flatMap((d) => {
+      const { path, why } = (d ?? {}) as { path?: unknown; why?: unknown };
+      return typeof path === "string" && allowed.has(path) ? [{ path, why: typeof why === "string" ? why : "" }] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** The judge on a fast model, no tools, one turn. A judge that fails deletes nothing. */
+export function claudeSupersedeJudge(options: { oauthToken: string; model?: string; onStats?: (stats: RunStats) => void }): SupersedeJudge {
+  return async (note, older) => {
+    if (older.length === 0) return [];
+    try {
+      let text = "";
+      for await (const message of query({ prompt: supersedePrompt(note, older), options: { model: options.model ?? "sonnet", tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: sdkEnv(options.oauthToken) } })) {
+        if (message.type !== "result") continue;
+        const stats = statsOf(message);
+        if (stats !== undefined) options.onStats?.(stats);
+        if ("result" in message && typeof message.result === "string") text = message.result;
+      }
+      return parseSuperseded(text, new Set(older.map((o) => o.path)));
+    } catch {
+      return [];
+    }
+  };
+}
+
+/** The search words of a note: its path segments, title, description and tags. */
+function noteWords(path: string, text: string): string {
+  const head = text.startsWith("---") ? text.slice(0, Math.max(0, text.indexOf("\n---", 3))) : "";
+  const pick = (key: string) => new RegExp(`^${key}: (.*)$`, "m").exec(head)?.[1] ?? "";
+  const words = [path.replace(/\.md$/, "").split(/[/_-]/), pick("title"), pick("description"), pick("tags")].flat().join(" ");
+  return words.replace(/["[\],.:()]/g, " ").split(/\s+/).filter((w) => w.length >= 2).slice(0, 24).join(" ");
+}
+
+/** Checks one just-written note against its nearest older notes and deletes the superseded ones. Returns what it deleted. */
+export async function supersede(memory: OkfMemory, path: string, judge: SupersedeJudge): Promise<Superseded[]> {
+  const text = memory.read(path);
+  const words = noteWords(path, text);
+  if (words === "") return [];
+  const older = memory.search(words, CANDIDATES + 1)
+    .map((h) => h.path)
+    .filter((p) => p !== path && !p.startsWith("blocks/") && !p.startsWith("skills/"))
+    .slice(0, CANDIDATES)
+    .map((p) => ({ path: p, text: memory.read(p) }));
+  const gone: Superseded[] = [];
+  for (const s of await judge({ path, text }, older)) {
+    try {
+      memory.remove(s.path, `superseded by ${path}: ${s.why}`);
+      gone.push(s);
+    } catch {
+      // already gone (another write's check removed it)
+    }
+  }
+  return gone;
+}

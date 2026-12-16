@@ -50,16 +50,41 @@ export async function pdfText(bytes: Uint8Array, pages?: string, maxChars = 60_0
   return all.length > maxChars ? `${all.slice(0, maxChars)}\n\n[truncated at ${maxChars} of ${all.length} chars; pass pages to read the rest]` : all;
 }
 
-/** One page as a PNG via pdftoppm (poppler). */
+const DPI = 110;
+
+/** JXA (JavaScript for Automation, in every macOS) rendering one page with PDFKit: argv = pdf path, page (1-based), out png path, dpi. */
+const PDFKIT_RENDER = `ObjC.import("PDFKit"); ObjC.import("AppKit");
+function run(argv) {
+  const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));
+  if (doc.isNil()) throw new Error("cannot open the PDF");
+  const index = Number(argv[1]) - 1;
+  if (index < 0 || index >= doc.pageCount) throw new Error("page not found");
+  const page = doc.pageAtIndex(index);
+  const box = page.boundsForBox(0);
+  const scale = Number(argv[3]) / 72;
+  const image = page.thumbnailOfSizeForBox($.NSMakeSize(box.size.width * scale, box.size.height * scale), 0);
+  const png = $.NSBitmapImageRep.imageRepWithData(image.TIFFRepresentation).representationUsingTypeProperties(4, $.NSDictionary.dictionary);
+  if (!png.writeToFileAtomically(argv[2], true)) throw new Error("cannot write the PNG");
+}`;
+
+/** One page as a PNG: pdftoppm (poppler) when installed, else PDFKit through osascript on macOS. */
 export async function pdfPageImage(bytes: Uint8Array, page: number): Promise<{ data: string; mimeType: string }> {
   const { execFile } = await import("node:child_process");
   const { mkdtemp, readFile, readdir, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
+  const run = (cmd: string, args: string[]) => new Promise<void>((resolve, reject) => execFile(cmd, args, { timeout: 60_000 }, (e, _out, err) => (e ? reject(Object.assign(new Error(`${cmd}: ${String(err).trim() || e.message}`), { code: (e as NodeJS.ErrnoException).code })) : resolve())));
   const dir = await mkdtemp(join(tmpdir(), "pdf-"));
   try {
-    await writeFile(join(dir, "p.pdf"), bytes);
-    await new Promise<void>((resolve, reject) => execFile("pdftoppm", ["-png", "-r", "110", "-f", String(page), "-l", String(page), join(dir, "p.pdf"), join(dir, "out")], (e) => (e ? reject(new Error(`pdftoppm failed (is poppler installed? brew install poppler): ${e.message}`)) : resolve())));
+    const pdf = join(dir, "p.pdf");
+    await writeFile(pdf, bytes);
+    try {
+      await run("pdftoppm", ["-png", "-r", String(DPI), "-f", String(page), "-l", String(page), pdf, join(dir, "out")]);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT" || process.platform !== "darwin") throw e;
+      await writeFile(join(dir, "render.js"), PDFKIT_RENDER);
+      await run("osascript", ["-l", "JavaScript", join(dir, "render.js"), pdf, String(page), join(dir, "out.png"), String(DPI)]);
+    }
     const file = (await readdir(dir)).find((f) => f.startsWith("out") && f.endsWith(".png"));
     if (!file) throw new Error(`Page ${page} not found.`);
     return { data: (await readFile(join(dir, file))).toString("base64"), mimeType: "image/png" };

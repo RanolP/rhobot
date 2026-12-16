@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { XMLParser } from "fast-xml-parser";
 import type { EventInput } from "../orchestrator/event.ts";
@@ -32,11 +32,15 @@ type State = { [url: string]: { hash: string; text: string } | { seen: string[] 
 
 const ENTITIES: { [name: string]: string } = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
-/** HTML to lines of text: scripts, styles and comments go, block tags break lines, entities decode, blank lines vanish. */
+/**
+ * HTML to lines of text: scripts, styles and comments go, block tags break lines, entities decode, blank lines vanish.
+ * <noscript> content stays: the watcher fetches without JavaScript, and a JS-rendered page often puts its real list
+ * (events, posts) there for such clients, so dropping it leaves only the page chrome to diff.
+ */
 export function htmlToText(html: string): string {
   return html
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style|template)\b[\s\S]*?<\/\1>/gi, "")
     .replace(/<\/?(p|div|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|nav|blockquote|pre|hr)\b[^>]*>/gi, "\n")
     .replace(/<[^>]+>/g, "")
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
@@ -187,8 +191,11 @@ export class Watch {
   #state: State;
   #stopped = false;
 
-  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; subscriptionsFile?: string }) {
+  readonly #itemLog: string | undefined;
+
+  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; subscriptionsFile?: string; itemLogFile?: string }) {
     this.#file = options.stateFile;
+    this.#itemLog = options.itemLogFile;
     this.#emit = options.emit;
     this.#log = options.log;
     this.#fetch = options.fetch ?? fetch;
@@ -379,8 +386,23 @@ export class Watch {
     const known = new Set(seen);
     const fresh = seen ? items.filter((item) => !known.has(item.id)) : [];
     // Feeds list the newest first; events go oldest first.
-    for (const item of fresh.reverse()) this.#emit({ type: "rss.item", payload: { url, title: item.title, link: item.link, ...(item.published === undefined ? {} : { published: item.published }) } });
+    for (const item of fresh.reverse()) {
+      const payload = { url, title: item.title, link: item.link, ...(item.published === undefined ? {} : { published: item.published }) };
+      this.#emit({ type: "rss.item", payload });
+      this.#logItem(payload);
+    }
     if (!seen || fresh.length > 0) this.#save(url, { seen: nextSeen(seen ?? [], items) });
+  }
+
+  /** Every emitted feed item, one JSON line each, kept whole: the conversation archive clips batches, and this is the item list a relevance filter learns from. */
+  #logItem(payload: { url: string; title: string; link: string; published?: string }): void {
+    if (this.#itemLog === undefined) return;
+    try {
+      mkdirSync(dirname(this.#itemLog), { recursive: true });
+      appendFileSync(this.#itemLog, `${JSON.stringify({ at: new Date().toISOString(), ...payload })}\n`);
+    } catch (error) {
+      this.#log(`watch item log ${this.#itemLog}: ${(error as Error).message}`);
+    }
   }
 
   #save(url: string, entry: State[string]): void {

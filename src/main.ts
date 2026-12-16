@@ -56,6 +56,7 @@ import { GithubReads } from "./github/reads.ts";
 import { GRANT_CHOICES, GithubGrants } from "./github/grants.ts";
 import { SHARED_WRITE_CHOICES, sharedWriteApprovals } from "./memory/shared-write-approvals.ts";
 import { claudeRuleCritic } from "./memory/rule-critic.ts";
+import { claudeSupersedeJudge } from "./memory/supersede.ts";
 import { McpHub } from "./mcp/hub.ts";
 import { ElicitGate } from "./mcp/elicit.ts";
 import { claudeAutoMode } from "./mcp/auto-mode.ts";
@@ -73,7 +74,8 @@ import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
-import { type BookmarkPage, importBookmarks, localBookmarks } from "./relay/x-bookmarks-import.ts";
+import { type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved } from "./relay/x-bookmarks-import.ts";
+import { claudeTranslate, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
 import { XSearch } from "./relay/x-search.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
@@ -99,7 +101,7 @@ import { Requests } from "./requests/requests.ts";
 import { SECRET_NAMES, cachedKeyringGet, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
 import { randomBytes } from "node:crypto";
 import { coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
-import { areaOf, areaStreaks, changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, untrustedInputs, type ReviewRound } from "./supervisor/tier.ts";
+import { appendOnlyFiles, areaOf, areaStreaks, changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, untrustedInputs, type ReviewRound } from "./supervisor/tier.ts";
 import { claudeDeployReviewer } from "./supervisor/reviewer.ts";
 import { DeployReviewLog } from "./supervisor/review-log.ts";
 
@@ -239,7 +241,7 @@ const exitAsked = new Promise<void>((resolve) => (exitRequested = resolve));
 const activate = async () => {
   let annotateConfig = settings.annotate;
   const fileWatcher = new FileWatcher({ emit: (input) => orchestrator.submit(FILE_SOURCE, input), log: (message) => console.error(message) });
-  const watcher = new Watch({ stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });
+  const watcher = new Watch({ stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, itemLogFile: `${dataDir}/rss-items.jsonl`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });
   const jiraWatch = new JiraWatch({ stateFile: `${dataDir}/jira-state.json`, emit: (input) => orchestrator.submit(JIRA_SOURCE, input), log: (message) => console.error(message), search: (jql, fields, max) => jira.searchRaw(jql, fields, max) });
   const githubWatch = new GithubWatch({ stateFile: `${dataDir}/github-state.json`, emit: (input) => orchestrator.submit(GITHUB_SOURCE, input), log: (message) => console.error(message) });
   const fastmailWatch = new FastmailWatch({
@@ -417,6 +419,7 @@ const activate = async () => {
   const reviewLog = new DeployReviewLog(`${dataDir}/deploy-reviews.jsonl`);
   const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
   const ruleCritic = claudeRuleCritic({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "rule.critic", ...stats }) });
+  const supersedeJudge = claudeSupersedeJudge({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "memory.supersede", ...stats }) });
   const codeTasks = new CodeTasks({ dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
   // X search through the user's Grok Bot (src/relay/x-search.ts): a routine webhook out, its result back through the relay's /x/done.
@@ -443,6 +446,11 @@ const activate = async () => {
       return { ok: true, message: statusText?.() ?? "아직 시작 중이야." };
     },
     onWidget: (initData, id) => widgets.open(initData, id),
+    // The relay's /xb: the bookmarks not yet triaged (still on X), listed like a mail inbox, for the allowed user only.
+    onXBookmarks: (initData, page) => {
+      if (telegram?.verifyInitData(initData) === undefined) return { ok: false, message: "텔레그램 안에서 허용된 사용자만 열 수 있어." };
+      return { ok: true, message: JSON.stringify(inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { ...page, limit: 50 })) };
+    },
     onReady: (url) => void telegram?.setMenuApp(`${url}/app`),
   });
   const mcpLogin = new McpLogin({ hub });
@@ -473,7 +481,13 @@ const activate = async () => {
       setup: () => xSearch.setupPrompt(),
       search: (query: string, options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }) => xSearch.search(query, options),
       bookmarks: (options: { folderId?: string; next?: string; max?: number; folders?: boolean }) => xSearch.bookmarks(options),
-      editBookmarks: (edit: Parameters<XSearch["editBookmarks"]>[0]) => xSearch.editBookmarks(edit),
+      editBookmarks: async (edit: Parameters<XSearch["editBookmarks"]>[0]) => {
+        const result = await xSearch.editBookmarks(edit);
+        // A removed bookmark is triaged: it leaves the inbox, the local copy keeps it.
+        if (edit.action === "remove" && /"bookmarked"\s*:\s*false/.test(JSON.stringify(result))) markRemoved(`${dataDir}/x-bookmarks.jsonl`, [edit.tweetId]);
+        return result;
+      },
+      markRemoved: (ids: string[]) => markRemoved(`${dataDir}/x-bookmarks.jsonl`, ids),
       importBookmarks: (pages: number) => importBookmarks(`${dataDir}/x-bookmarks.jsonl`, async (next, waitMs) => (await xSearch.bookmarks({ max: 50, waitMs, ...(next ? { next } : {}) })) as BookmarkPage, { pages }),
       localBookmarks: (options: { offset?: number; limit?: number; query?: string; chars?: number }) => localBookmarks(`${dataDir}/x-bookmarks.jsonl`, options),
     },
@@ -507,7 +521,7 @@ const activate = async () => {
   const intent = createIntentGuard({ classify: batchClassify, transcript, logFile: `${dataDir}/intent-guard.jsonl` });
   // The Gemini app's native protocol over Google OAuth (opencode-gemini-app); the credential is in the keychain.
   const geminiApp = geminiAppAuth(keyringStore());
-  const toolDeps = { memory, ruleCritic, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub: { callTool: (name: string, args: Record<string, unknown>) => hub.callTool(name, args) }, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}) };
+  const toolDeps = { memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub: { callTool: (name: string, args: Record<string, unknown>) => hub.callTool(name, args) }, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}) };
   // Codex agents (a gpt-*/o-series model): their own working directory, the only place Codex may write; the hub is attached as for Claude.
   const codex = await codexBackend({ cwd: `${dataDir}/codex-cwd`, systemPromptFile: settings.prompts.agentThread, hub: hubServer.config, hubBind: hubServer.bind, deps: toolDeps });
   // Gemini app agents (model gemini-app*): rhobot runs the tool loop itself over that protocol (src/threads/gemini-app-backend.ts).
@@ -718,7 +732,7 @@ const activate = async () => {
       const files = await changedFiles(runCommand, worktree, good, sha);
       // Adaptive widening: areas with a run of incident-free deploys may move a small core change down to AI review.
       // A thread that read third-party text (an RSS item, a GitHub notification) never approves itself: prompt injection.
-      const tier = files === undefined ? undefined : classifyTier(files, await changedLines(runCommand, worktree, good, sha), areaStreaks(readDeployHistory(dataDir, 500)), untrustedInputs(transcript.incomingTypes(threadId)));
+      const tier = files === undefined ? undefined : classifyTier(files, await changedLines(runCommand, worktree, good, sha), areaStreaks(readDeployHistory(dataDir, 500)), untrustedInputs(transcript.incomingTypes(threadId)), await appendOnlyFiles(runCommand, worktree, good, sha));
       // The review tier holds the buttons back: the AI reviewer answers first, and only a verdict it will not approve hands it to the user.
       const aiReview = tier?.tier === "review";
       const tierText = `${tier === undefined ? "리뷰 등급: 사람(diff 확인 실패)" : tierLine(tier)}${aiReview ? "\n🤖 AI 리뷰 중…" : ""}`;
@@ -848,6 +862,10 @@ const activate = async () => {
     }
   }
   orchestrator.start();
+  // Korean drafts for the bookmark inbox, filled in the background on a cheap model; a restart resumes where it stopped.
+  void translateBookmarks(`${dataDir}/x-bookmarks.jsonl`, claudeTranslate({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "bookmark.translate", ...stats }) }), { log: (message) => console.error(message) })
+    .then((r) => { if (r.done > 0) console.error(`bookmark translate: ${r.done} drafted${r.failed ? `, stopped: ${r.failed}` : ""}`); })
+    .catch((error) => console.error(`bookmark translate: ${error instanceof Error ? error.message : String(error)}`));
   // Code tasks a restart cut off: their threads hear so (code_send resumes them).
   codeTasks.recover();
   // Dispatches (delegate_task) a restart cut off: their threads would otherwise wait forever for the task.done.

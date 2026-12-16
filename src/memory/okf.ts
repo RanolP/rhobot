@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
 /** The concept fields this memory writes: OKF v0.1 frontmatter (type is the only required field, the rest optional). */
@@ -150,6 +150,23 @@ export class OkfMemory {
     if (isBlockPath(path)) throw new Error(`${path} is a memory block: change it with memory_block_append / memory_block_replace / memory_block_rethink`);
     if (isSkillPath(path)) throw new Error(`${path} is a skill: change it with skill_write / skill_patch`);
     this.#put(path, concept, body, {}, now);
+  }
+
+  /**
+   * Deletes one concept. A wrong or superseded note keeps steering every reader that finds it, and a "do not" note added
+   * next to it only adds a second thing to read, so removal must be as easy as writing. The removed text is kept under
+   * .history/<path>/<time>.deleted (not .md, so search never sees it) with the reason, to restore it if needed.
+   */
+  remove(path: string, why: string, now: Date = new Date()): string {
+    if (isBlockPath(path)) throw new Error(`${path} is a memory block: delete lines with memory_block_replace (empty new_content)`);
+    if (isSkillPath(path)) throw new Error(`${path} is a skill: change it with skill_patch`);
+    const file = this.#file(path);
+    if (!existsSync(file)) throw new Error(`no memory concept at ${path}`);
+    const dir = join(this.#root, HISTORY_DIR, path.replace(/^\.?\//, "").replace(/\.md$/, ""));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${now.toISOString().replace(/[:.]/g, "-")}.deleted`), `why: ${why}\n\n${readFileSync(file, "utf8")}`);
+    unlinkSync(file);
+    return `Deleted ${path}.`;
   }
 
   #put(path: string, concept: MemoryConcept, body: string, extra: Record<string, unknown>, now: Date = new Date()): void {

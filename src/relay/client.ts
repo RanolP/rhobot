@@ -9,6 +9,7 @@ export type RelayRequest =
   | { id: string; type: "secret"; envelope: unknown }
   | { id: string; type: "app"; initData: string }
   | { id: string; type: "widget"; initData: string; widget: string }
+  | { id: string; type: "xbookmarks"; initData: string; offset?: number; query?: string }
   | { id: string; type: "remote"; query: string; body: unknown }
   | { id: string; type: "xsearch"; query: string; body: unknown };
 export type RelayReply = { ok: boolean; message?: string };
@@ -27,6 +28,8 @@ export type RelayClientOptions = {
   onApp?: (initData: string) => Promise<RelayReply>;
   /** A generative UI widget page (the relay's /w, src/relay/widgets.ts): initData proves the user; the reply's message is {title, html}. */
   onWidget?: (initData: string, id: string) => RelayReply | Promise<RelayReply>;
+  /** The X bookmark inbox Mini App (the relay's /xb): initData proves the user; the reply's message is one page as JSON. */
+  onXBookmarks?: (initData: string, page: { offset?: number; query?: string }) => RelayReply | Promise<RelayReply>;
   /** A cloud session's report (/remote/done, src/relay/remote.ts): its query (task id and key) and JSON body. */
   onRemote?: (query: string, body: unknown) => RelayReply | Promise<RelayReply>;
   /** A Grok Bot routine's X search result (/x/done, src/relay/x-search.ts): its query (request id and token) and JSON body. */
@@ -113,6 +116,7 @@ export class RelayClient {
     if (request.type === "secret") return this.#options.onSecret ? this.#options.onSecret(request.envelope) : { ok: false, message: "시크릿 입력을 받지 않아." };
     if (request.type === "app") return this.#options.onApp && typeof request.initData === "string" ? this.#options.onApp(request.initData) : { ok: false, message: "앱을 열 수 없어." };
     if (request.type === "widget") return this.#options.onWidget && typeof request.initData === "string" && typeof request.widget === "string" ? this.#options.onWidget(request.initData, request.widget) : { ok: false, message: "위젯을 열 수 없어." };
+    if (request.type === "xbookmarks") return this.#options.onXBookmarks && typeof request.initData === "string" ? this.#options.onXBookmarks(request.initData, { ...(typeof request.offset === "number" ? { offset: request.offset } : {}), ...(typeof request.query === "string" ? { query: request.query } : {}) }) : { ok: false, message: "북마크 인박스를 열 수 없어." };
     if (request.type === "remote") return this.#options.onRemote && typeof request.query === "string" ? this.#options.onRemote(request.query, request.body) : { ok: false, message: "remote tasks are off" };
     if (request.type === "xsearch") return this.#options.onXSearch && typeof request.query === "string" ? this.#options.onXSearch(request.query, request.body) : { ok: false, message: "x search is off" };
     return { ok: false, message: "unknown request" };
