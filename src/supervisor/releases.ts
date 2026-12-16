@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -56,19 +56,40 @@ const refusal = (rev: string) =>
   `${rev} brings in what may never be committed, in its own tree or in a commit before it: rewrite the commits that added it (git reset, git commit --amend, or a rebase that drops it) and keep it ignored; a removal commit on top is not enough, since the history still carries the files and GitHub refuses it. A self-deploying thread with no layer waiting only edits it out and calls self_deploy again: its undeployed history is squashed into one fresh commit on the running version`;
 
 /**
+ * tsc's incremental state, at the root of a checkout (gitignored). Its paths are relative to the checkout, so a copy from the
+ * running release lets a new release re-check only the files that changed instead of the whole tree.
+ */
+export const TS_BUILD_INFO = ".tsbuildinfo";
+
+/** Seeds dir with from's incremental typecheck state when dir has none; a missing or unreadable one only means a full check. */
+export function seedBuildInfo(from: string, dir: string): void {
+  const source = join(from, TS_BUILD_INFO);
+  const target = join(dir, TS_BUILD_INFO);
+  if (!existsSync(source) || existsSync(target)) return;
+  try {
+    copyFileSync(source, target);
+  } catch {
+    // a full typecheck is the fallback
+  }
+}
+
+/**
  * The candidate's history beyond origin and known (the good version) must be clean of node_modules and huge files (checked
  * first), then it must type-check, pass the check script, and wire up in --probe mode; stops at the first failure.
+ * timings, when given, gets each stage's wall time in ms.
  */
-export async function gate(run: Runner, node: string, dir: string, stages?: readonly string[], known: readonly string[] = []): Promise<{ ok: true } | { ok: false; stage: string; reason: string }> {
+export async function gate(run: Runner, node: string, dir: string, stages?: readonly string[], known: readonly string[] = [], timings?: Record<string, number>): Promise<{ ok: true } | { ok: false; stage: string; reason: string }> {
   const steps: [string, string, string[]][] = [
     ["tree", node, [TREE_GUARD, dir, "HEAD", ...known]],
-    ["typecheck", join(dir, "node_modules", ".bin", "tsc"), ["--noEmit", "-p", "."]],
+    ["typecheck", join(dir, "node_modules", ".bin", "tsc"), ["--noEmit", "-p", ".", "--incremental", "--tsBuildInfoFile", TS_BUILD_INFO]],
     ["check", node, ["scripts/check.ts"]],
     ["probe", node, ["src/main.ts", "--probe"]],
   ];
   for (const [stage, command, args] of steps) {
     if (stages !== undefined && !stages.includes(stage)) continue;
+    const started = Date.now();
     const result = await run(command, args, dir);
+    if (timings !== undefined) timings[stage] = Date.now() - started;
     if (result.code === 1 && stage === "tree") return { ok: false, stage, reason: `${refusal("HEAD")}\n${result.output.trim().slice(0, 1800)}` };
     if (result.code !== 0) return { ok: false, stage, reason: failure(`${stage} (${[command, ...args].join(" ")})`, result) };
   }

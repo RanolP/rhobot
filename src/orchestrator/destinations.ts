@@ -39,6 +39,7 @@ export function buildDestinations(input: {
     criteria[label] = describe;
   };
   for (const iface of input.interfaces ?? []) {
+    if (iface.addressedOnly === true) continue; // reached only by replying where it was spoken to, never picked
     add(iface.name, { kind: "interface", iface, ...(iface.defaultAddress === undefined ? {} : { address: iface.defaultAddress }) }, iface.describe);
   }
   for (const thread of input.threads) {

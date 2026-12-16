@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { gate, prepareRelease, pruneReleases, releaseLog, treeCheck, type Runner } from "./releases.ts";
+import { gate, prepareRelease, pruneReleases, releaseDir, releaseLog, seedBuildInfo, treeCheck, type Runner } from "./releases.ts";
 import { claimRequest, finishRequest, readState, recordDeploy, takeInflight, writeOutcome, writeState, type DeployRequest, type DeployState, type DeployStep } from "./state.ts";
 
 /** What a child reports over IPC: standby once it can be activated, active (with its panel port) once it serves, drained once its work is done. */
@@ -129,11 +129,21 @@ export class Supervisor {
     const record = (step: DeployStep) => {
       if (id !== undefined) recordDeploy(this.#o.dataDir, id, step);
     };
+    // Wall time of each stage, carried on the outcome so the deploy.* event says where a slow deploy spent its time.
+    const timings: Record<string, number> = {};
+    const timed = async <T>(stage: string, work: () => Promise<T>): Promise<T> => {
+      const started = this.#o.now();
+      try {
+        return await work();
+      } finally {
+        timings[stage] = this.#o.now() - started;
+      }
+    };
     const fail = (stage: string, reason: string, logTail?: string) => {
       this.#o.log(`supervisor: deploy ${sha} failed at ${stage}: ${reason.slice(0, 500)}`);
       this.#save({ lastDeploy: { sha, at: at(), result: "failed", stage, reason: reason.slice(0, 2000) } });
       record({ step: "failed", sha, stage, reason: reason.slice(0, 2000) });
-      writeOutcome(this.#o.dataDir, { result: "failed", sha, stage, reason, ...(logTail === undefined ? {} : { logTail }), ...tag });
+      writeOutcome(this.#o.dataDir, { result: "failed", sha, stage, reason, ...(logTail === undefined ? {} : { logTail }), ...tag, timings });
     };
     this.#o.log(`supervisor: deploying ${sha} (${request.reason})`);
     record({ step: "started" });
@@ -155,15 +165,16 @@ export class Supervisor {
     // Before anything of the candidate runs (pnpm install included): nothing it brings in beyond origin and the running good
     // version may be node_modules or a huge blob, in its tip tree or in any commit before it.
     const known = good === undefined ? [] : [good];
-    const tree = await treeCheck(this.#o.run, this.#o.node, this.#o.repo, sha, known);
+    const tree = await timed("history", () => treeCheck(this.#o.run, this.#o.node, this.#o.repo, sha, known));
     if (!tree.ok) return (fail("tree", tree.reason), "done");
-    const prepared = await prepareRelease(this.#o.run, this.#o.repo, this.#o.dataDir, sha);
+    const prepared = await timed("prepare", () => prepareRelease(this.#o.run, this.#o.repo, this.#o.dataDir, sha));
     if (!prepared.ok) return (fail("prepare", prepared.reason), "done");
-    const checked = await gate(this.#o.run, this.#o.node, prepared.dir, undefined, known);
+    if (good !== undefined) seedBuildInfo(releaseDir(this.#o.dataDir, good), prepared.dir);
+    const checked = await gate(this.#o.run, this.#o.node, prepared.dir, undefined, known, timings);
     if (!checked.ok) return (fail(checked.stage, checked.reason), "done");
     if (this.#stopping) return "interrupted";
 
-    const switched = await this.#handover(sha, prepared.dir, { watchExit: false, currentBad: false });
+    const switched = await timed("handover", () => this.#handover(sha, prepared.dir, { watchExit: false, currentBad: false }));
     if (this.#stopping) return "interrupted";
     // A candidate that never reached standby leaves the running version untouched: nothing to roll back.
     if (!switched.ok && switched.untouched) return (fail(switched.stage, switched.reason, this.#o.logTail(releaseLog(this.#o.dataDir, sha))), "done");
@@ -172,7 +183,7 @@ export class Supervisor {
       this.#crashes = [];
       this.#save({ previousGood: this.#state.good, good: sha, lastDeploy: { sha, at: at(), result: "ok", ...(threadId === undefined ? {} : { threadId }) } });
       record({ step: "succeeded", sha });
-      writeOutcome(this.#o.dataDir, { result: "ok", sha, ...tag });
+      writeOutcome(this.#o.dataDir, { result: "ok", sha, ...tag, timings });
       this.#o.log(`supervisor: ${sha} is good`);
       await pruneReleases(this.#o.run, this.#o.repo, this.#o.dataDir, new Set([this.#state.current, this.#state.good, this.#state.previousGood, this.#o.pinned].filter((s): s is string => s !== undefined)));
       this.#o.onGood?.(sha);
