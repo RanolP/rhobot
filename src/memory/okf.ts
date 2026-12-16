@@ -113,6 +113,23 @@ export class OkfMemory {
     return top.map(({ doc, covered }) => ({ path: doc.path, ...frontmatter(doc.text), tokens: Math.ceil(Buffer.byteLength(doc.text, "utf8") / 4), matched: `${covered}/${words.length}`, lines: matchLines(doc.text, words) }));
   }
 
+  /**
+   * Every concept under a folder (prefix ending in "/", e.g. news/2026-12-12/), in path order, with its frontmatter and
+   * cost: a sweep over a folder (re-check every note of a day) cannot rely on word search, which misses notes worded
+   * differently.
+   */
+  list(prefix: string): (MemoryConcept & { path: string; tokens: number })[] {
+    const dir = prefix.replace(/^\/+/, "");
+    if (!dir.endsWith("/")) throw new Error(`memory list needs a folder ending in "/": ${prefix}`);
+    const full = resolve(this.#root, dir);
+    if (full !== this.#root && !full.startsWith(this.#root + sep)) throw new Error(`memory folder must be inside the memory: ${prefix}`);
+    if (!existsSync(full) || !statSync(full).isDirectory()) return [];
+    return this.#all(full).map((path) => {
+      const text = readFileSync(join(this.#root, path), "utf8");
+      return { path, ...frontmatter(text), tokens: Math.ceil(Buffer.byteLength(text, "utf8") / 4) };
+    });
+  }
+
   /** The full text of one concept file (frontmatter and body), as stored. track: log the read as an agent's open (rank-eval's label). */
   read(path: string, track?: AccessTrack): string {
     const text = readFileSync(this.#file(path), "utf8");

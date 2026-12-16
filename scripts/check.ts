@@ -5068,6 +5068,13 @@ try {
     mkdirSync(join(tmp, "mr-memory", "taste", ".git"), { recursive: true });
     writeFileSync(join(tmp, "mr-memory", "taste", ".git", "trap.md"), "---\ntype: note\n---\n휠 step");
     assert.deepEqual(mem.search("휠").map((h) => h.path), ["taste/device/mouse.md"]);
+    // A folder listing finds every note under it whatever its wording, and skips .git like search does.
+    mem.write("taste/device/keyboard.md", { type: "device", title: "키보드", basis: "told" }, "축");
+    assert.deepEqual(mem.list("taste/device/").map((h) => [h.path, h.basis]), [["taste/device/keyboard.md", "told"], ["taste/device/mouse.md", undefined]]);
+    assert.deepEqual(mem.list("taste/").map((h) => h.path), ["taste/device/keyboard.md", "taste/device/mouse.md"]);
+    assert.deepEqual(mem.list("nowhere/"), []);
+    assert.throws(() => mem.list("taste/device"), /ending in/);
+    assert.throws(() => mem.list("../"), /inside the memory/);
     const calls: string[][] = [];
     const repos = new MemoryRepos(mem.root, { gh: async (a) => (calls.push(a), { code: 0, stdout: "", stderr: "" }), git: async () => ({ code: 0, stdout: "", stderr: "" }) });
     await assert.rejects(repos.link("../out", "me/x"), /one lowercase folder/);
