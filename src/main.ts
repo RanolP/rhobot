@@ -10,7 +10,7 @@ import { toolCatalog } from "./threads/tools.ts";
 import { toolEntry } from "./panel/storybook.ts";
 import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
 import { createDiscordDm, discordMainRule } from "./interfaces/discord-dm.ts";
-import { createSlack, slackRule } from "./interfaces/slack.ts";
+import { createSlack, slackRule, type SlackSearchOptions } from "./interfaces/slack.ts";
 import { checkTelegramToken, createTelegramDm, telegramMainRule, telegramNewThreadRule, type FeedbackOutcome } from "./interfaces/telegram-dm.ts";
 import { createTokenUsageObserver } from "./observers/token-usage.ts";
 import { createBudget } from "./observers/budget.ts";
@@ -523,7 +523,7 @@ const activate = async () => {
   const intent = createIntentGuard({ classify: batchClassify, transcript, logFile: `${dataDir}/intent-guard.jsonl` });
   // The Gemini app's native protocol over Google OAuth (opencode-gemini-app); the credential is in the keychain.
   const geminiApp = geminiAppAuth(keyringStore());
-  const toolDeps = { memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub: { callTool: (name: string, args: Record<string, unknown>) => hub.callTool(name, args) }, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack: { read: (url: string) => slack.read(url) } } : {}) };
+  const toolDeps = { memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub: { callTool: (name: string, args: Record<string, unknown>) => hub.callTool(name, args) }, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, ...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack: { read: (url: string, query?: string) => slack.read(url, query), search: (query: string, opts?: SlackSearchOptions) => slack.search(query, opts) } } : {}) };
   // Codex agents (a gpt-*/o-series model): their own working directory, the only place Codex may write; the hub is attached as for Claude.
   const codex = await codexBackend({ cwd: `${dataDir}/codex-cwd`, systemPromptFile: settings.prompts.agentThread, hub: hubServer.config, hubBind: hubServer.bind, deps: toolDeps });
   // Gemini app agents (model gemini-app*): rhobot runs the tool loop itself over that protocol (src/threads/gemini-app-backend.ts).

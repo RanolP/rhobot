@@ -78,7 +78,7 @@ export type ToolDeps = {
     file(fileId: string): Promise<{ kind: "image"; data: string; mimeType: string } | { kind: "text"; text: string }>;
   };
   /** Slack permalink reads through the company bot (src/interfaces/slack.ts): present when the Slack bot is on. */
-  slack?: { read(permalink: string): Promise<unknown> };
+  slack?: { read(permalink: string, query?: string): Promise<unknown>; search?(query: string, opts?: { channel?: string; after?: number; before?: number; limit?: number }): Promise<unknown[]> };
   /** Present only where a run may commit and deploy rhobot's own source (the worktree it names). */
   deploy?: { worktree: string; ensure?(): Promise<unknown>; run(message: string, reviewReply?: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; check?(): Promise<unknown>; withdraw?(requestId: string, why: string): Promise<{ withdrawn: boolean }> };
   /** Self-review data the host keeps outside the agent's reach: model usage and cost, deploys, the feedback classifier's verdicts. */
@@ -388,7 +388,8 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
     ...(deps.relay?.mcpConfirm ? [mcpConfirmTool(deps.relay.mcpConfirm, tools)] : []),
     ...(deps.telegram ? telegramTools(deps.telegram) : []),
-    ...(deps.slack ? [def("slack_read", "Read a Slack message the user links (a permalink like https://<team>.slack.com/archives/C…/p…, thread_ts kept): the message and its thread replies (user, time, text), through the company Slack bot. It reads only channels the bot is a member of (not_in_channel otherwise: ask the user to add the bot or paste the text; never join a channel on your own). Work content: never repeat it outside the company.", { url: STR }, ({ url }) => deps.slack!.read(url))] : []),
+    ...(deps.slack ? [def("slack_read", "Read a Slack message the user links (a permalink like https://<team>.slack.com/archives/C…/p…, thread_ts kept): the message and its thread replies (user, time, text), through the company Slack bot. A public channel the bot is not in is read through Slack search as the user instead (viaSearch: the message and a few around it, no full thread); query: words from the message when that search needs them (default *). A private channel the bot is not in stays unreadable: ask the user to add the bot or paste the text; never join a channel on your own. Work content: never repeat it outside the company.", { url: STR, query: STR.optional() }, ({ url, query }) => deps.slack!.read(url, query)),
+      ...(deps.slack.search ? [def("slack_search", "Search the company Slack's public channels as the user (Slack Real-time Search; works where the bot is not a member). query: keywords, or a natural-language question for semantic search; channel: a channel id to favour; after/before: unix seconds. Each hit: user, ts, text, channel, permalink, and messages before/after it. Needs the user to have DMed or mentioned the bot since rhobot started. Work content: never repeat it outside the company.", { query: STR, channel: STR.optional(), after: z.number().optional(), before: z.number().optional(), limit: z.number().int().min(1).max(20).optional() }, ({ query, ...opts }) => deps.slack!.search!(query, opts))] : [])] : []),
     ...(deps.review ? [reviewTool(deps.review)] : []),
     ...(deps.watch ? watchTools(deps.watch) : []),
     ...(deps.routing ? routingTools(deps.routing, threadId) : []),

@@ -292,7 +292,9 @@ export function missedMentions(msgs: Json[], thread: (m: Json) => Json[], botId:
  * mention of the bot in a channel by anyone becomes a slack.mention (a guest question). What a thread sends goes back to
  * the DM or into the Slack thread of the mention.
  */
-export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string): Promise<unknown> } {
+export type SlackSearchOptions = { channel?: string; after?: number; before?: number; limit?: number };
+
+export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]> } {
   let appToken = options.appToken;
   const call = async (method: string, body: Json, token = options.botToken): Promise<Json> => {
     const encoded = slackBody(body);
@@ -325,6 +327,11 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   let stopped = false;
   /** The owner's last free-text question: their next DM answers it while fresh. */
   let asking: { id: string; at: number } | undefined;
+  /**
+   * The owner's latest action_token (it rides on their DM and mention events). Slack's Real-time Search API takes a bot
+   * token only with one, and searches as that user: public channels the bot is not in become readable.
+   */
+  let actionToken: string | undefined;
   const names = new Map<string, string>();
   const nameOf = async (user: string): Promise<string> => {
     const known = names.get(user);
@@ -509,6 +516,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     const user = e["user"];
     const channel = e["channel"];
     const ts = String(e["ts"]);
+    if (user === options.ownerId && typeof e["action_token"] === "string") actionToken = e["action_token"];
     const text = slackToPlain(typeof e["text"] === "string" ? e["text"] : "", botId);
     // A reply in the thread of the bot's own channel post is said to the bot, mention or not: it answers in that thread.
     // (A mention arrives as app_mention too and is answered there.)
@@ -644,6 +652,23 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     });
   };
 
+  /** Slack's Real-time Search as the owner (their action_token): public channels, the bot need not be in them. */
+  const search = async (query: string, opts: SlackSearchOptions = {}): Promise<unknown[]> => {
+    if (actionToken === undefined) throw new Error("slack search needs the owner to have DMed or mentioned the bot since rhobot started (Slack hands the search token out with those events)");
+    const r = await call("assistant.search.context", {
+      query, action_token: actionToken, channel_types: "public_channel", content_types: "messages", include_context_messages: true, limit: opts.limit ?? 10,
+      ...(opts.channel === undefined ? {} : { context_channel_id: opts.channel }),
+      ...(opts.after === undefined ? {} : { after: opts.after }), ...(opts.before === undefined ? {} : { before: opts.before }),
+    });
+    const results = isRecord(r["results"]) && Array.isArray(r["results"]["messages"]) ? r["results"]["messages"].filter(isRecord) : [];
+    const line = (m: Json) => ({ user: String(m["author_name"] ?? m["user_id"] ?? "?"), ts: String(m["message_ts"] ?? m["ts"] ?? ""), text: slackToPlain(String(m["content"] ?? m["text"] ?? ""), undefined) });
+    return results.map((m) => {
+      const ctx = isRecord(m["context_messages"]) ? m["context_messages"] : {};
+      const around = (k: string) => (Array.isArray(ctx[k]) ? (ctx[k] as unknown[]).filter(isRecord).map(line) : []);
+      return { ...line(m), channel: String(m["channel_name"] ?? m["channel_id"] ?? ""), permalink: String(m["permalink"] ?? ""), ...(m["thread_ts"] !== undefined ? { threadTs: String(m["thread_ts"]) } : {}), before: around("before"), after: around("after") };
+    });
+  };
+
   return {
     iface,
     async start(submit) {
@@ -668,12 +693,21 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       stopped = true;
       socket?.close();
     },
-    /** A new app-level token was stored: the next connection uses it (closing the socket makes the close handler reconnect). */
-    async read(permalink) {
+    search,
+    async read(permalink, query) {
       const at = parsePermalink(permalink);
       if (!at) throw new Error("not a Slack message permalink (…/archives/<channel>/p<ts>)");
       const root = at.threadTs ?? at.ts;
-      const r = await call("conversations.replies", { channel: at.channel, ts: root, limit: 50 });
+      const r = await call("conversations.replies", { channel: at.channel, ts: root, limit: 50 }).catch(async (e: unknown) => {
+        // A public channel the bot is not in: search as the owner instead, held to the linked message's second.
+        if (!(e instanceof Error && e.message.includes("not_in_channel"))) throw e;
+        const sec = Math.floor(Number(at.ts));
+        const found = await search(query ?? "*", { channel: at.channel, after: sec - 1, before: sec + 1, limit: 20 }).catch((s: unknown) => {
+          throw new Error(`${e.message}; search fallback failed too: ${s instanceof Error ? s.message : String(s)}`);
+        });
+        return { ok: true, viaSearch: found } as Json;
+      });
+      if (Array.isArray(r["viaSearch"])) return { channel: at.channel, viaSearch: true, messages: r["viaSearch"] };
       const raw = (Array.isArray(r["messages"]) ? r["messages"] : []).filter(isRecord);
       const names = new Map<string, string>();
       const nameOf = async (user: string): Promise<string> => {
