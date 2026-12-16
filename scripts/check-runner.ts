@@ -87,7 +87,14 @@ export function changedSince(root: string, rev: string): string[] | undefined {
   }
 }
 
-type Outcome = { name: string; code: number; ms: number; output: string };
+/**
+ * Check files at once on a machine with cores: half of them. The gate runs the probe and typecheck beside the check, on a
+ * host that also runs the live version; one process per core starved them all (a sandbox check hit its wall-clock limit,
+ * the probe took 4x as long, a plugin watcher read a half-written file).
+ */
+export const checkConcurrency = (cores: number) => Math.max(1, Math.floor(cores / 2));
+
+type Outcome ={ name: string; code: number; ms: number; output: string };
 
 function runOne(dir: string, name: string): Promise<Outcome> {
   const started = Date.now();
@@ -110,7 +117,7 @@ export async function runChecks(dir: string, since: string | undefined): Promise
   const { names, why } = selectChecks(files, changed, changed === undefined ? new Map() : srcGraph(root));
   const queue = [...names];
   const outcomes: Outcome[] = [];
-  const workers = Array.from({ length: Math.min(availableParallelism(), names.length) }, async () => {
+  const workers = Array.from({ length: Math.min(checkConcurrency(availableParallelism()), names.length) }, async () => {
     for (let name = queue.shift(); name !== undefined; name = queue.shift()) outcomes.push(await runOne(dir, name));
   });
   await Promise.all(workers);

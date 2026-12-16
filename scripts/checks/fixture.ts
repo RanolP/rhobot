@@ -1,6 +1,6 @@
 // Shared fixture of the check files: temp dirs, the plugin directory and an orchestrator. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
@@ -60,13 +60,20 @@ export const router = new ScriptedRouter(({ state, criteria }) => {
   }
 });
 
+// Written aside and renamed in: under load the directory watcher read a half-written echo.js and logged it as not loaded.
+async function writePlugin(name: string, text: string): Promise<void> {
+  const aside = join(tmp, `.${name}.tmp`);
+  await writeFile(aside, text);
+  await rename(aside, join(pluginDir, name));
+}
+
 export const plugins = new PluginDirectory(pluginDir, (message) => logs.push(message));
 export const orchestrator = new Orchestrator({ router, interfaces: () => plugins.interfaces, threadHandler: handler, unspecifiedFile, dataDir: join(tmp, "data"), log: (m) => logs.push(m) });
 
 // The setup every check file ran before its own scenarios (and the orchestrator basics a-e it asserts).
 {
   await plugins.start();
-  await writeFile(join(pluginDir, "echo.js"), echoPlugin("echo v1", "event.payload"));
+  await writePlugin("echo.js", echoPlugin("echo v1", "event.payload"));
   await until(() => plugins.interfaces.length === 1, "plugin to load");
 
   orchestrator.start();
@@ -110,7 +117,7 @@ export const orchestrator = new Orchestrator({ router, interfaces: () => plugins
   orchestrator.submit("check", { type: "message", payload: "hi", target: { interface: "Orchestrator" } });
   await orchestrator.idle();
   assert.deepEqual(seenByPlugin.at(-1), { describe: "echo v1", payload: "hi" });
-  await writeFile(join(pluginDir, "echo.js"), echoPlugin("echo version two", "String(event.payload).toUpperCase()"));
+  await writePlugin("echo.js", echoPlugin("echo version two", "String(event.payload).toUpperCase()"));
   await until(() => plugins.interfaces.some((i) => i.describe === "echo version two"), "hot reload");
   orchestrator.submit("check", { type: "message", payload: "hi", target: { interface: "Orchestrator" } });
   await orchestrator.idle();
