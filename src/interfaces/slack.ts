@@ -79,6 +79,36 @@ export function htmlToSlack(html: string): string {
     .replace(/<!subteam\^[^>]*>/gi, "@group");
 }
 
+/**
+ * Slack's mrkdwn does not render a style touching a letter ("_한글_조사"), and a zero-width space does not help. flank()
+ * marks those spots with one; a part that has one goes as a rich_text block, which styles text spans with no word rule.
+ * Undefined when the part has no such spot (plain mrkdwn renders it as is).
+ */
+export function slackRichText(mrkdwn: string): Json | undefined {
+  if (!mrkdwn.includes("​")) return undefined;
+  const src = mrkdwn.replace(/​/g, "");
+  const elements: Json[] = [];
+  const text = (t: string, style?: Json) => { if (t !== "") elements.push(style === undefined ? { type: "text", text: t } : { type: "text", text: t, style }); };
+  const re = /```([\s\S]*?)```|`([^`\n]+)`|<@(U[A-Z0-9]+)>|<#(C[A-Z0-9]+)(?:\|[^>]*)?>|<(https?:[^|>]+)(?:\|([^>]*))?>|\*([^*\n]+)\*|_([^_\n]+)_|~([^~\n]+)~/g;
+  let at = 0;
+  for (const m of src.matchAll(re)) {
+    text(src.slice(at, m.index));
+    at = m.index + m[0].length;
+    if (m[1] !== undefined) text(m[1], { code: true });
+    else if (m[2] !== undefined) text(m[2], { code: true });
+    else if (m[3] !== undefined) elements.push({ type: "user", user_id: m[3] });
+    else if (m[4] !== undefined) elements.push({ type: "channel", channel_id: m[4] });
+    else if (m[5] !== undefined) elements.push(m[6] === undefined ? { type: "link", url: m[5] } : { type: "link", url: m[5], text: m[6] });
+    else if (m[7] !== undefined) text(m[7], { bold: true });
+    else if (m[8] !== undefined) text(m[8], { italic: true });
+    else if (m[9] !== undefined) text(m[9], { strike: true });
+  }
+  text(src.slice(at));
+  // Slack's own entities stay escaped in mrkdwn; rich_text text is literal.
+  for (const e of elements) if (typeof e["text"] === "string") e["text"] = (e["text"] as string).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  return { type: "rich_text", elements: [{ type: "rich_text_section", elements }] };
+}
+
 /** The app_id a Socket Mode URL carries (wss://…/link/?ticket=…&app_id=A…), if any. */
 export function socketAppId(url: string): string | undefined {
   try {
@@ -379,10 +409,15 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       const last = parts.at(-1) ?? "";
       // The buttons ride on the last part, its text in a section block (max 3000); a longer last part gets a buttons-only message after it.
       const withBlocks = buttons !== undefined && last.length <= SECTION_MAX;
-      for (const part of withBlocks ? parts.slice(0, -1) : parts) await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: part, unfurl_links: false, unfurl_media: false });
+      for (const part of withBlocks ? parts.slice(0, -1) : parts) {
+        const rich = slackRichText(part);
+        await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: part.replace(/​/g, ""), ...(rich === undefined ? {} : { blocks: [rich] }), unfurl_links: false, unfurl_media: false });
+      }
       if (buttons !== undefined) {
         const shown = withBlocks ? last : "⬇️";
-        await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: shown, blocks: [...(shown.trim() === "" ? [] : [{ type: "section", text: { type: "mrkdwn", text: shown } }]), buttons], unfurl_links: false, unfurl_media: false });
+        const rich = slackRichText(shown);
+        const head = shown.trim() === "" ? [] : [rich ?? { type: "section", text: { type: "mrkdwn", text: shown } }];
+        await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: shown.replace(/​/g, ""), blocks: [...head, buttons], unfurl_links: false, unfurl_media: false });
       }
       if (request !== undefined && opts.length === 0 && !guest) asking = { id: request["id"] as string, at: Date.now() };
       return { where: guest ? `slack thread ${channel} ${m[3]}` : `slack DM ${channel}` };

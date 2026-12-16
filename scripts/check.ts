@@ -5241,7 +5241,7 @@ try {
 
     // Slack: a guest answer cannot ping a channel, Telegram HTML becomes mrkdwn, and the bot's own mention leaves the question.
     {
-      const { htmlToSlack, slackToPlain, slackRule, slackButtons, slackDecision, loungeDue, seoulClock, LOUNGE_COOLDOWN_MS, loungeNewsMinute, missingScopes } = await import("../src/interfaces/slack.ts");
+      const { htmlToSlack, slackRichText,slackToPlain, slackRule, slackButtons, slackDecision, loungeDue, seoulClock, LOUNGE_COOLDOWN_MS, loungeNewsMinute, missingScopes } = await import("../src/interfaces/slack.ts");
       // A restart names every missing scope at once: the token seen on the day the lounge could not join lacked these two.
       const seenScopes = "app_mentions:read,chat:write,im:write,reactions:write,im:history,im:read,channels:history,groups:history,users:read";
       assert.deepEqual(missingScopes(seenScopes, true), ["chat:write.customize", "channels:join", "channels:read"]);
@@ -5279,6 +5279,10 @@ try {
       assert.equal(slackDecision({ type: "block_actions", user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "9.9" }, actions: [{ action_id: "link", block_id: "link:1" }] }), undefined);
       assert.equal(htmlToSlack("<i>한글</i>조사 <b>굵게</b>는 **둘**도"), "_한글_​조사 *굵게*​는 *둘*​도");
       assert.equal(htmlToSlack("앞<b>뒤</b>"), "앞​*뒤*");
+      assert.equal(slackRichText("*굵게* 그대로"), undefined);
+      assert.deepEqual(slackRichText(htmlToSlack("<i>한글</i>조사 &lt;3 <a href=\"https://x.dev\">글</a>")), { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
+        { type: "text", text: "한글", style: { italic: true } }, { type: "text", text: "조사 <3 " }, { type: "link", url: "https://x.dev", text: "글" },
+      ] }] });
       assert.equal(htmlToSlack("<b>결론</b> <a href=\"https://x.dev/a\">글</a> <code>x</code> &lt;3 <!channel> <!here|here> <!subteam^S1>"), "*결론* <https://x.dev/a|글> `x` &lt;3 @channel @here @group");
       assert.equal(slackToPlain("<@UBOT> 이거 <https://a.dev|봐> &amp; 요약", "UBOT"), "이거 봐 (https://a.dev) & 요약");
       // A permalink names its message: p + 16 digits is the ts with the dot after ten; thread_ts names the thread a reply sits in.
