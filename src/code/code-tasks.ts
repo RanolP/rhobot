@@ -753,7 +753,8 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
     const abort = new AbortController();
     signal.addEventListener("abort", () => abort.abort(), { once: true });
     const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
-      PreToolUse: [{ hooks: [async (input) => {
+      // onFailure "block": this hook is the push/credential policy, so if it throws the tool call is refused instead of going ahead (callback hooks fail open by default).
+      PreToolUse: [{ onFailure: "block", hooks: [async (input) => {
         if (input.hook_event_name !== "PreToolUse") return {};
         // A hook that throws counts as a non-blocking failure and the tool call goes ahead (fail-open), so a throwing activity callback must not skip the deny below.
         try { onActivity(`${input.tool_name} ${activityOf(input.tool_input)}`); } catch { /* activity is display only */ }
