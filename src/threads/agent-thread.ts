@@ -223,7 +223,7 @@ export type ClaudeAgentSdkOptions = {
   /** Read-only GitHub (gh CLI): the github_* tools are offered only when present; reads is built over grants.allowed. */
   github?: { reads: GithubReads; grants: GithubGrants };
   /** Telegram sticker reads: the telegram_sticker_* tools are offered only when present. */
-  telegram?: ToolDeps["telegram"];
+  telegram?: ToolDeps["telegram"]; slack?: ToolDeps["slack"];
   /** The relay (src/relay): mcp_login and secret_request are offered only when present. */
   relay?: ToolDeps["relay"];
   /** Self-review data: self_review_data is offered only when present. */
@@ -537,7 +537,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           ...(options.relay ? { relay: options.relay } : {}),
           ...(options.jira ? { jira: options.jira } : {}),
           ...(options.github ? { github: options.github } : {}),
-          ...(options.telegram ? { telegram: options.telegram } : {}),
+          ...(options.telegram ? { telegram: options.telegram } : {}), ...(options.slack ? { slack: options.slack } : {}),
           ...(options.review ? { review: options.review } : {}),
           ...(options.watch ? { watch: options.watch } : {}),
           ...(options.routing ? { routing: options.routing } : {}),
