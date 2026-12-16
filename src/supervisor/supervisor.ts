@@ -174,7 +174,7 @@ export class Supervisor {
     if (!checked.ok) return (fail(checked.stage, checked.reason), "done");
     if (this.#stopping) return "interrupted";
 
-    const switched = await timed("handover", () => this.#handover(sha, prepared.dir, { watchExit: false, currentBad: false }));
+    const switched = await timed("handover", () => this.#handover(sha, prepared.dir, { watchExit: false, currentBad: false, timings }));
     if (this.#stopping) return "interrupted";
     // A candidate that never reached standby leaves the running version untouched: nothing to roll back.
     if (!switched.ok && switched.untouched) return (fail(switched.stage, switched.reason, this.#o.logTail(releaseLog(this.#o.dataDir, sha))), "done");
@@ -245,11 +245,20 @@ export class Supervisor {
    * exits, requests hold at the proxy, next activates and, healthy, becomes the proxy target. A failure at standby leaves
    * current untouched (untouched: true); a later one leaves next as this.#child for the caller to replace.
    */
-  async #handover(sha: string, dir: string, how: { watchExit: boolean; currentBad: boolean }): Promise<{ ok: true; child: Child; port: number } | { ok: false; stage: string; reason: string; untouched: boolean }> {
+  async #handover(sha: string, dir: string, how: { watchExit: boolean; currentBad: boolean; timings?: Record<string, number> }): Promise<{ ok: true; child: Child; port: number } | { ok: false; stage: string; reason: string; untouched: boolean }> {
     if (!Supervisor.#speaksProtocol(dir)) return { ok: false, stage: "protocol", reason: "release predates the standby/IPC protocol", untouched: true };
+    // The handover's parts timed apart: boot (next starting while current still serves) costs the user nothing, drain and
+    // activate (requests held at the proxy) are the downtime a blue-green switch should shrink.
+    let mark = this.#o.now();
+    const lap = (stage: string) => {
+      const now = this.#o.now();
+      if (how.timings !== undefined) how.timings[stage] = now - mark;
+      mark = now;
+    };
     const next = this.#o.launch(dir, releaseLog(this.#o.dataDir, sha));
     const within = <T>(promise: Promise<T>, ms: number) => Promise.race([promise, this.#o.sleep(ms).then(() => undefined)]);
     const standby = await within(next.waitFor("standby"), this.#o.healthTimeoutMs);
+    lap("handover.boot");
     if (standby === undefined) {
       next.kill("SIGKILL");
       return { ok: false, stage: "standby", reason: `no standby within ${this.#o.healthTimeoutMs} ms (or it exited)`, untouched: true };
@@ -270,6 +279,7 @@ export class Supervisor {
         await current.exited;
       }
     }
+    lap("handover.drain");
     this.#o.setTarget(undefined);
     this.#child = next;
     this.#save({ current: sha });
@@ -288,6 +298,7 @@ export class Supervisor {
       healthy = await this.#o.healthy(port).catch(() => false);
       if (!healthy) await this.#o.sleep(1_000);
     }
+    lap("handover.activate");
     if (!healthy) return { ok: false, stage: "health", reason: `no /healthz 200 within ${this.#o.healthTimeoutMs} ms`, untouched: false };
     return { ok: true, child: next, port };
   }

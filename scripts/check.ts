@@ -92,6 +92,7 @@ assert.ok(ffBinary("ffprobe", () => false), "the bundled @ffprobe-installer bina
 import { closeSupersededDeploys, deliverOutcomes, pendingLayers, readDeployHistory, recordNotice, readDeployQueue, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../src/supervisor/state.ts";
 import { changedSymbols, ensureThreadWorktree, forkBeforeWrite, insideDir, isAncestor, removeThreadWorktree, selfCheck, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../src/supervisor/self.ts";
 import { Requests } from "../src/requests/requests.ts";
+import { STAGE_MARK, withStage } from "../src/requests/stage.ts";
 import { parseAnswer } from "../src/interfaces/console.ts";
 import { isRule, orderRules, Pipeline, type Rule } from "../src/orchestrator/pipeline.ts";
 import { fileURLToPath } from "node:url";
@@ -1363,6 +1364,14 @@ try {
   assert.deepEqual(schedOc2.history(oc.id).map((r) => [r.by, r.ok, r.note]), [["manual", false, "login expired"]]);
   assert.equal(schedOc2.list("thr")[0]?.runs?.[0]?.note, "login expired");
   schedOc2.stop();
+
+  // av5. Regression caught: a held deploy approval's AI-review stage line piles up (each step appended) instead of being
+  // replaced, or eats the stack log above it.
+  const staged0 = `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}AI 리뷰 1/3라운드: 리뷰어가 diff를 읽는 중…`;
+  const staged1 = withStage(staged0, `${STAGE_MARK}AI 리뷰 1/3라운드: 지적 2개 → rhobot이 고치거나 반박하는 중…\n• a\n• b`);
+  assert.equal(staged1, `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}AI 리뷰 1/3라운드: 지적 2개 → rhobot이 고치거나 반박하는 중…\n• a\n• b`);
+  assert.equal(withStage(staged1, `${STAGE_MARK}x`), `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}x`);
+  assert.equal(withStage("plain", `${STAGE_MARK}x`), `plain\n${STAGE_MARK}x`);
 
   // aw. Regression caught: a request_decision answer does not come back to the requesting thread (or asks the router), or schedule.fired misses its thread.
   const awPrompts: { prompt: string; sessionId?: string }[] = [];
@@ -3438,6 +3447,9 @@ try {
     assert.deepEqual(log, ["launch:bbb", "standby:bbb", "drain:aaa", "drained:aaa", "target:undefined", "exitmsg:aaa", "exit:aaa", "target:undefined", "activate:bbb", "target:9002"]);
     drain([]);
     assert.deepEqual([events[1]?.type, "threadId" in (events[1] ?? {})], ["deploy.succeeded", false]);
+    // Regression caught: the handover was one number, so the requests-held part (drain, activate) could not be told from the
+    // boot that happens while the old version still serves.
+    assert.deepEqual(["handover.boot", "handover.drain", "handover.activate"].map((k) => typeof events[1]?.payload.timings?.[k]), ["number", "number", "number"]);
 
     // A candidate that never reaches standby leaves the running version and the proxy target alone.
     noStandby.add("ddd");
@@ -5419,6 +5431,23 @@ try {
       const names = guestTools.map((t) => t.name);
       assert.ok(names.length > 0 && names.every((n) => GUEST_TOOLS.has(n)), `guest tools: ${names.join(",")}`);
       assert.ok(!names.includes("schedule") && !names.includes("mail_unsubscribe") && names.includes("send_message"));
+      // A guest reads Slack only in its own channel, and a wish to improve rhobot becomes an agenda item the owner decides on.
+      {
+        const added: { implementable?: boolean }[] = [];
+        const guestTools2 = (owner: boolean) => toolCatalog({ tools: { guest: true, guestChannel: "C1", ...(owner ? { guestIsOwner: true } : {}), handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "g1", deps: { slack: { read: async (url: string) => ({ read: url }) }, drive: { agendaAdd: (_t: string, spec: { implementable?: boolean }) => (added.push(spec), { id: "a1" }) } } as never });
+        const read = guestTools2(false).find((t) => t.name === "slack_read");
+        assert.ok(read !== undefined);
+        assert.deepEqual(await read.run({ url: "https://x.slack.com/archives/C1/p1797394048410839" }), { read: "https://x.slack.com/archives/C1/p1797394048410839" });
+        assert.ok("error" in (await read.run({ url: "https://x.slack.com/archives/C2/p1797394048410839" }) as object));
+        await guestTools2(false).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
+        await guestTools2(true).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
+        // Channel text shapes the request even when the owner asks, so it is never auto-built; and a thread files at most 3.
+        assert.deepEqual(added.map((s) => s.implementable), [false, false]);
+        await guestTools2(false).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
+        const fourth = await guestTools2(false).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
+        assert.equal(added.length, 3);
+        assert.ok("error" in (fourth as object));
+      }
       // The user's company Slack DM is work-only: personal memory and other chats stay out, unless shared from another chat.
       const { isWorkOrigin, isPersonalPath } = await import("../src/threads/guest.ts");
       const { workRecall } = await import("../src/threads/tools.ts");

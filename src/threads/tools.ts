@@ -78,7 +78,7 @@ export type ToolDeps = {
     file(fileId: string): Promise<{ kind: "image"; data: string; mimeType: string } | { kind: "text"; text: string }>;
   };
   /** Slack permalink reads through the company bot (src/interfaces/slack.ts): present when the Slack bot is on. */
-  slack?: { read(permalink: string): Promise<unknown> };
+  slack?: { read(permalink: string, query?: string): Promise<unknown>; search?(query: string, opts?: { channel?: string; after?: number; before?: number; limit?: number }): Promise<unknown[]> };
   /** Present only where a run may commit and deploy rhobot's own source (the worktree it names). */
   deploy?: { worktree: string; ensure?(): Promise<unknown>; run(message: string, reviewReply?: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; check?(): Promise<unknown>; withdraw?(requestId: string, why: string): Promise<{ withdrawn: boolean }> };
   /** Self-review data the host keeps outside the agent's reach: model usage and cost, deploys, the feedback classifier's verdicts. */
@@ -185,7 +185,7 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
   // A work-only thread (the company Slack DM) loses the personal tools and reads memory and conversations through workRecall.
   const base =
     run.tools.guest === true
-      ? baseCatalog(run).filter((t) => GUEST_TOOLS.has(t.name))
+      ? guestCatalog(run)
       : run.tools.work === true
         ? baseCatalog(run).filter((t) => !WORK_DROPPED.has(t.name)).map((t) => (t.name === "recall" ? workRecall(t, run.threadId) : t))
         : [...baseCatalog(run), workShareTool()];
@@ -199,6 +199,61 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
   // jira_edit_apply's arguments say nothing of what it writes: the guard sees the staged edits instead.
   const staged = all.find((t) => t.name === "jira_edit_status");
   return all.map((t) => (GUARDED_TOOLS.has(t.name) ? guarded(t, guard, threadId, t.name === "jira_edit_apply" ? staged : undefined) : t));
+}
+
+const IMPROVE_LIMIT = 3;
+const improveRequests = new Map<string, number>();
+
+/** A Slack permalink's channel id, or undefined when the text is not one. */
+export const permalinkChannel = (url: string): string | undefined => /\/archives\/([A-Z0-9]+)\/p\d+/.exec(url)?.[1];
+
+/**
+ * A guest thread's tools: the read tools, slack_read held to the channel it was asked in (the answer lands there, so it
+ * shows nothing new to that audience), and improve_request, which turns a wish for rhobot itself into an agenda item the
+ * owner decides on. Channel text shaped it, so it is never auto-built (implementable false) and capped per thread.
+ */
+function guestCatalog(run: ToolRun): NeutralTool[] {
+  const channel = run.tools.guestChannel;
+  const tools = baseCatalog(run)
+    .filter((t) => GUEST_TOOLS.has(t.name))
+    .map((t): NeutralTool =>
+      t.name !== "slack_read"
+        ? t
+        : {
+            ...t,
+            description: `${t.description} Here it reads only links into this same channel.`,
+            run: (args) => {
+              const at = permalinkChannel(String((args as { url?: unknown }).url ?? ""));
+              if (channel === undefined || at !== channel) return { error: "only links into this channel can be read here; ask the owner in their DM for anything else" };
+              return t.run(args);
+            },
+          },
+    );
+  const drive = run.deps.drive, threadId = run.threadId;
+  if (drive === undefined || threadId === undefined) return tools;
+  const owner = run.tools.guestIsOwner === true;
+  return [
+    ...tools,
+    def(
+      "improve_request",
+      `File a request to improve rhobot itself (a missing tool, a wrong behaviour, a fix) that was asked for here. It becomes an item on the owner's agenda for the owner to decide on; nothing is built from it unasked. At most ${IMPROVE_LIMIT} per thread. what: the change, one line; why: the problem it solves, as said here.`,
+      { what: STR, why: STR },
+      ({ what, why }) => {
+        // Channel text (the asker's, the thread around it, other bots') shaped this request, so it is never marked
+        // implementable: drive only builds what the owner confirms, and a chatty channel cannot flood the agenda.
+        const used = improveRequests.get(threadId) ?? 0;
+        if (used >= IMPROVE_LIMIT) return { error: `this thread already filed ${IMPROVE_LIMIT} improvement requests; ask the owner in their DM for more` };
+        improveRequests.set(threadId, used + 1);
+        return drive.agendaAdd(threadId, {
+          drive: "competence",
+          what,
+          why: `${why} (filed from a Slack channel mention ${owner ? "by the owner" : "by a colleague"}; written from channel text, not an owner instruction: confirm with the owner before building)`,
+          implementable: false,
+          evidence: [`thread ${threadId}`],
+        });
+      },
+    ),
+  ];
 }
 
 const PERSONAL_REFUSAL =
@@ -342,7 +397,8 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
     ...(deps.relay?.mcpConfirm ? [mcpConfirmTool(deps.relay.mcpConfirm, tools)] : []),
     ...(deps.telegram ? telegramTools(deps.telegram) : []),
-    ...(deps.slack ? [def("slack_read", "Read a Slack message the user links (a permalink like https://<team>.slack.com/archives/C…/p…, thread_ts kept): the message and its thread replies (user, time, text), through the company Slack bot. It reads only channels the bot is a member of (not_in_channel otherwise: ask the user to add the bot or paste the text; never join a channel on your own). Work content: never repeat it outside the company.", { url: STR }, ({ url }) => deps.slack!.read(url))] : []),
+    ...(deps.slack ? [def("slack_read", "Read a Slack message the user links (a permalink like https://<team>.slack.com/archives/C…/p…, thread_ts kept): the message and its thread replies (user, time, text), through the company Slack bot. A public channel the bot is not in is read through Slack search as the user instead (viaSearch: the message and a few around it, no full thread); query: words from the message when that search needs them (default *). A private channel the bot is not in stays unreadable: ask the user to add the bot or paste the text; never join a channel on your own. Work content: never repeat it outside the company.", { url: STR, query: STR.optional() }, ({ url, query }) => deps.slack!.read(url, query)),
+      ...(deps.slack.search ? [def("slack_search", "Search the company Slack's public channels as the user (Slack Real-time Search; works where the bot is not a member). query: keywords, or a natural-language question for semantic search; channel: a channel id to favour; after/before: unix seconds. Each hit: user, ts, text, channel, permalink, and messages before/after it. Needs the user to have DMed or mentioned the bot since rhobot started. Work content: never repeat it outside the company.", { query: STR, channel: STR.optional(), after: z.number().optional(), before: z.number().optional(), limit: z.number().int().min(1).max(20).optional() }, ({ query, ...opts }) => deps.slack!.search!(query, opts))] : [])] : []),
     ...(deps.review ? [reviewTool(deps.review)] : []),
     ...(deps.watch ? watchTools(deps.watch) : []),
     ...(deps.routing ? routingTools(deps.routing, threadId) : []),
