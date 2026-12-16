@@ -85,12 +85,24 @@ export async function gate(run: Runner, node: string, dir: string, stages?: read
     ["check", node, ["scripts/check.ts"]],
     ["probe", node, ["src/main.ts", "--probe"]],
   ];
-  for (const [stage, command, args] of steps) {
-    if (stages !== undefined && !stages.includes(stage)) continue;
+  const runStep = async ([stage, command, args]: [string, string, string[]]) => {
     const started = Date.now();
     const result = await run(command, args, dir);
     if (timings !== undefined) timings[stage] = Date.now() - started;
-    if (result.code === 1 && stage === "tree") return { ok: false, stage, reason: `${refusal("HEAD")}\n${result.output.trim().slice(0, 1800)}` };
+    return { stage, command, args, result };
+  };
+  const chosen = steps.filter(([stage]) => stages === undefined || stages.includes(stage));
+  // The tree guard runs alone first: nothing of the candidate runs before its history is known clean.
+  const treeStep = chosen.find(([stage]) => stage === "tree");
+  if (treeStep !== undefined) {
+    const { result } = await runStep(treeStep);
+    if (result.code === 1) return { ok: false, stage: "tree", reason: `${refusal("HEAD")}\n${result.output.trim().slice(0, 1800)}` };
+    if (result.code !== 0) return { ok: false, stage: "tree", reason: failure(`tree (${[treeStep[1], ...treeStep[2]].join(" ")})`, result) };
+  }
+  // typecheck, check and probe read the release and write only their own temp state, so they run side by side: the gate
+  // takes the slowest stage's time instead of the sum. A failure reports the first failing stage in gate order.
+  const results = await Promise.all(chosen.filter(([stage]) => stage !== "tree").map(runStep));
+  for (const { stage, command, args, result } of results) {
     if (result.code !== 0) return { ok: false, stage, reason: failure(`${stage} (${[command, ...args].join(" ")})`, result) };
   }
   return { ok: true };
