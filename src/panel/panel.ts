@@ -1383,9 +1383,7 @@ form button,.ui-button.primary{background:var(--accent);border-color:var(--accen
 nav li button,.ui-button.borderless,.ui-tab{border:0;background:none}
 input,select,textarea,.surface input,.surface textarea{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:.4rem .6rem}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
-form{border-color:var(--border);padding:.75rem 1.25rem 1rem}form>div{align-items:flex-end}form textarea{border-radius:var(--radius);padding:.6rem .8rem;resize:none;max-height:40dvh}
-.hl-back{background:var(--surface);color:var(--text)}
-table{border:1px solid var(--border);border-radius:var(--radius);border-collapse:separate;border-spacing:0;overflow:hidden;background:var(--surface);font-size:13.5px}
+form{border-color:var(--border);padding:.75rem 1.25rem 1rem}form>div{align-items:flex-end}form textarea{border-radius:var(--radius);padding:.6rem .8rem;resize:none;max-height:40dvh}table{border:1px solid var(--border);border-radius:var(--radius);border-collapse:separate;border-spacing:0;overflow:hidden;background:var(--surface);font-size:13.5px}
 td,th{border:0;border-bottom:1px solid var(--border);padding:.45rem .7rem;word-break:normal;overflow-wrap:break-word}th{white-space:nowrap}nav li a{word-break:normal;overflow-wrap:anywhere}tr:last-child td{border-bottom:0}th{background:var(--sunken);font-weight:600;font-size:12.5px;color:var(--muted)}
 main{padding:.5rem 1.25rem 1.5rem}main h2{margin:1.5rem 0 .5rem}
 .ui-tabbar{border-color:var(--border)}.ui-tab.on{background:var(--accent-soft);color:var(--accent)}
@@ -1405,7 +1403,7 @@ div.msg.sys{max-width:100%;margin:.3rem auto;padding:0;border:0;text-align:cente
 form>div{align-items:stretch}form button{border-radius:var(--radius);padding:0 1.1rem}form textarea:focus{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent)}
 #log>.meta.thinking{text-align:center}
 form .attach{display:flex;flex-wrap:wrap;gap:.4rem}form .attach:not(:empty){margin-bottom:.5rem}form .attach button{padding:0;border:1px solid var(--border);border-radius:var(--radius-sm);background:none;overflow:hidden;cursor:pointer}form .attach button:hover{border-color:var(--danger)}form .attach img{display:block;height:4rem;width:auto;max-width:8rem;object-fit:cover}
-form button{flex:none;white-space:nowrap}.hl-wrap{flex:1 1 0}
+form button{flex:none;white-space:nowrap}
 form>div>button{position:relative;z-index:2;min-width:max-content}
 #log,#reqs,form#send{padding-inline:max(1.25rem,calc((100% - 48rem)/2))}#log{padding-block:1.5rem}
 .msg.out{background:none;border:0;border-radius:0;padding:0;max-width:100%;margin:.25rem 0 1.25rem;line-height:1.65}
@@ -1419,9 +1417,7 @@ form#send>div:not(.attach){gap:.25rem;align-items:flex-end;background:var(--surf
 form#send>div:not(.attach):focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 form#send textarea,form#send textarea:focus{border-color:transparent;box-shadow:none;background:transparent;padding:.375rem .5rem}
 form#send>div:not(.attach){flex-direction:column;align-items:stretch}
-form#send .bar{display:flex;align-items:center;justify-content:flex-end;gap:.75rem;position:relative;z-index:2}
-form#send .hl-wrap{flex:none}
-form#send .composer-foot{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+form#send .bar{display:flex;align-items:center;justify-content:flex-end;gap:.75rem;position:relative;z-index:2}form#send .composer-foot{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 form#send .composer-foot .model{color:var(--text);opacity:.8}form#send .composer-foot b{font-weight:600}
 form#send .composer-foot>span{display:inline-flex;align-items:center;gap:.3rem}
 form#send .composer-foot .provider{width:14px;height:14px}form#send .composer-foot .ring{flex:none}
