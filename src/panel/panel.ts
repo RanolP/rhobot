@@ -1643,7 +1643,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       }
       if (req.method === "GET" && url.pathname === "/api/github/repos") return void send(res, 200, "application/json", JSON.stringify(await (options.deps.githubRepos?.() ?? Promise.resolve([])).catch(() => [])));
       if (req.method === "GET" && url.pathname === "/api/state")return void send(res, 200, "application/json", JSON.stringify(await snapshot(options.deps)));
-      if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/threads/close", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/threads/close", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
         const body = await readJson(req, url.pathname === "/api/chat/send" ? MAX_UPLOAD : MAX_BODY);
