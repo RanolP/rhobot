@@ -50,7 +50,8 @@ const CORE_PATHS: { re: RegExp; why: string }[] = [
  * (the self-deploy rule), so treating every check-script edit as core sent each such fix to the user. Deleting or changing a
  * line can weaken the gate and stays core; added lines go to the reviewer, whose prompt already rejects a weakened check.
  */
-const APPEND_REVIEW_PATHS: RegExp[] = [/^scripts\/check\.ts$/];
+// The check files, not the runner (scripts/check.ts, check-runner.ts) or the shared fixture: added lines there can skip checks.
+const APPEND_REVIEW_PATHS: RegExp[] = [/^scripts\/checks\/(?!fixture\.ts$)[\w-]+\.ts$/];
 
 /**
  * Adaptive widening: core paths that may move down to the AI review tier once their area has a run of incident-free deploys.

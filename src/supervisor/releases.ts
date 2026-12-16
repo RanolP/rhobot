@@ -82,7 +82,8 @@ export async function gate(run: Runner, node: string, dir: string, stages?: read
   const steps: [string, string, string[]][] = [
     ["tree", node, [TREE_GUARD, dir, "HEAD", ...known]],
     ["typecheck", join(dir, "node_modules", ".bin", "tsc"), ["--noEmit", "-p", ".", "--incremental", "--tsBuildInfoFile", TS_BUILD_INFO]],
-    ["check", node, ["scripts/check.ts"]],
+    // Against the running good version only the check files the change can reach run (scripts/check-runner.ts).
+    ["check", node, ["scripts/check.ts", ...(known[0] === undefined ? [] : ["--since", known[0]])]],
     ["probe", node, ["src/main.ts", "--probe"]],
   ];
   const runStep = async ([stage, command, args]: [string, string, string[]]) => {
@@ -91,6 +92,7 @@ export async function gate(run: Runner, node: string, dir: string, stages?: read
     if (timings !== undefined) timings[stage] = Date.now() - started;
     return { stage, command, args, result };
   };
+  const gateStarted = Date.now();
   const chosen = steps.filter(([stage]) => stages === undefined || stages.includes(stage));
   // The tree guard runs alone first: nothing of the candidate runs before its history is known clean.
   const treeStep = chosen.find(([stage]) => stage === "tree");
@@ -102,6 +104,7 @@ export async function gate(run: Runner, node: string, dir: string, stages?: read
   // typecheck, check and probe read the release and write only their own temp state, so they run side by side: the gate
   // takes the slowest stage's time instead of the sum. A failure reports the first failing stage in gate order.
   const results = await Promise.all(chosen.filter(([stage]) => stage !== "tree").map(runStep));
+  if (timings !== undefined) timings.gate = Date.now() - gateStarted; // wall time of the whole gate, the stages overlapping
   for (const { stage, command, args, result } of results) {
     if (result.code !== 0) return { ok: false, stage, reason: failure(`${stage} (${[command, ...args].join(" ")})`, result) };
   }

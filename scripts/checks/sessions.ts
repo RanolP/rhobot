@@ -1,0 +1,469 @@
+// Checks: sessions. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Orchestrator, quotaPool } from "../../src/orchestrator/orchestrator.ts";
+import type { Event } from "../../src/orchestrator/event.ts";
+import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
+import { ScriptedRouter } from "../../src/router/scripted.ts";
+import { existsSync, lstatSync } from "node:fs";
+import { createConsole } from "../../src/interfaces/console.ts";
+import { tokenFor } from "../../src/threads/agent-thread.ts";
+import { ThreadRegistry } from "../../src/orchestrator/threads.ts";
+import { releaseDir, runCommand } from "../../src/supervisor/releases.ts";
+import { writeState } from "../../src/supervisor/state.ts";
+import { ensureThreadWorktree, forkBeforeWrite, removeThreadWorktree, selfCommit } from "../../src/supervisor/self.ts";
+import { toolCatalog } from "../../src/threads/tools.ts";
+import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../../src/threads/agent-thread.ts";
+import { Transcript, eventText } from "../../src/memory/transcript.ts";
+import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, modelNote, parseAgent } from "../../src/agents/agents.ts";
+import { tmp, unspecifiedFile, logs, until, router, finish } from "./fixture.ts";
+
+let passed = false;
+try {
+  // bx. Regression caught: threads share one self worktree (an edit or commit in one shows up in another); node_modules is a
+  // private copy from the start, or stays a link after a write under it (the write then lands in the shared release);
+  // archiving leaves the worktree or branch behind.
+  {
+    const dir = await mkdtemp(join(tmp, "bx-"));
+    const repo = join(dir, "repo");
+    await mkdir(repo);
+    const git = (cwd: string, ...args: string[]) => runCommand("git", ["-c", "commit.gpgsign=false", "-c", "user.name=user", "-c", "user.email=user@localhost", ...args], cwd);
+    await git(repo, "init", "-q", "-b", "main");
+    await writeFile(join(repo, "a.txt"), "one\n");
+    await git(repo, "add", "-A");
+    await git(repo, "commit", "-q", "-m", "base");
+    const good = (await git(repo, "rev-parse", "HEAD")).output.trim();
+    // A good release with installed dependencies, which new worktrees link to.
+    const shared = join(releaseDir(dir, good), "node_modules");
+    await mkdir(join(shared, "dep"), { recursive: true });
+    await writeFile(join(shared, "dep", "index.js"), "shared\n");
+    writeState(dir, { good });
+
+    const a = await ensureThreadWorktree(runCommand, repo, dir, "ta");
+    const b = await ensureThreadWorktree(runCommand, repo, dir, "tb");
+    assert.notEqual(a, b);
+    assert.equal((await git(a, "rev-parse", "--abbrev-ref", "HEAD")).output.trim(), "rhobot/thread/ta");
+    assert.equal((await git(b, "rev-parse", "--abbrev-ref", "HEAD")).output.trim(), "rhobot/thread/tb");
+    await writeFile(join(a, "only-a.txt"), "a\n");
+    await selfCommit(runCommand, a, dir, "a only");
+    assert.equal(existsSync(join(b, "only-a.txt")), false);
+    assert.equal((await git(repo, "branch", "--list", "rhobot/thread/tb")).output.includes("rhobot/thread/tb"), true);
+    // Asking again returns the same worktree, keeping the agent's commit.
+    assert.equal(await ensureThreadWorktree(runCommand, repo, dir, "ta"), a);
+    assert.equal(existsSync(join(a, "only-a.txt")), true);
+    // The link is not part of the thread's changes.
+    assert.equal((await git(a, "status", "--porcelain")).output.trim(), "");
+
+    // node_modules: a link to the release until a write under it, then a private real directory; the shared release is untouched.
+    assert.equal(lstatSync(join(a, "node_modules")).isSymbolicLink(), true);
+    assert.equal(await readFile(join(a, "node_modules", "dep", "index.js"), "utf8"), "shared\n");
+    await forkBeforeWrite(runCommand, a, join(a, "package.json")); // not under node_modules: stays shared
+    assert.equal(lstatSync(join(a, "node_modules")).isSymbolicLink(), true);
+    await forkBeforeWrite(runCommand, a, join(a, "node_modules", "dep", "index.js"));
+    assert.equal(lstatSync(join(a, "node_modules")).isSymbolicLink(), false);
+    await writeFile(join(a, "node_modules", "dep", "index.js"), "patched\n");
+    assert.equal(await readFile(join(shared, "dep", "index.js"), "utf8"), "shared\n");
+    assert.equal(lstatSync(join(b, "node_modules")).isSymbolicLink(), true);
+
+    // Archive removes the worktree and the branch, and leaves the shared release alone.
+    await removeThreadWorktree(runCommand, repo, dir, "tb");
+    assert.equal(existsSync(b), false);
+    assert.equal((await git(repo, "branch", "--list", "rhobot/thread/tb")).output.trim(), "");
+    assert.equal(await readFile(join(shared, "dep", "index.js"), "utf8"), "shared\n");
+    assert.equal(existsSync(a), true);
+  }
+
+  // br. Regression caught: the background review runs in the live session instead of a fork, on every turn instead of every
+  // n-th user turn, can reach the user, records its fork as the thread's session, or a failing review breaks the thread.
+  {
+    const brRuns: { prompt: string; sessionId?: string; fork?: boolean }[] = [];
+    const brShown: string[] = [];
+    let brReviewTried: string | undefined;
+    const brBackend: AgentBackend = {
+      async run({ prompt, sessionId, fork, tools }) {
+        brRuns.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }), ...(fork === undefined ? {} : { fork }) });
+        if (prompt === REVIEW_PROMPT) {
+          try { tools.sendMessage("leak"); } catch (error) { brReviewTried = String(error); }
+          if (brRuns.filter((r) => r.prompt === REVIEW_PROMPT).length === 2) throw new Error("review boom");
+          return { sessionId: "br-fork", text: "", usage: {} };
+        }
+        tools.sendMessage("ok");
+        return { sessionId: "br-s", text: "", usage: {} };
+      },
+    };
+    const brDir = join(tmp, "review-br");
+    const brLogs: string[] = [];
+    const brOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole((s) => brShown.push(s))], threadHandler: createAgentThread(brBackend, { review: { every: 2, log: (m) => brLogs.push(m) } }), unspecifiedFile: join(brDir, "u.jsonl"), dataDir: brDir, log: (m) => logs.push(m) });
+    brOrch.start();
+    const settle = async () => { await new Promise((r) => setTimeout(r, 30)); await brOrch.idle(); };
+    brOrch.submit("Console", { type: "stdin", payload: "one" });
+    await brOrch.idle();
+    const [brThread] = brOrch.threads.list();
+    assert.ok(brThread);
+    await settle();
+    assert.equal(brRuns.some((r) => r.prompt === REVIEW_PROMPT), false); // first user turn: no review yet
+    brOrch.submit("Console", { type: "stdin", payload: "two", threadId: brThread.id });
+    await brOrch.idle();
+    await settle();
+    const reviews = brRuns.filter((r) => r.prompt === REVIEW_PROMPT);
+    assert.deepEqual(reviews, [{ prompt: REVIEW_PROMPT, sessionId: "br-s", fork: true }]);
+    assert.ok(brReviewTried?.includes("background review"));
+    assert.equal(brShown.some((s) => s.includes("leak")), false);
+    assert.equal(brOrch.threads.session(brThread.id)?.sessionId, "br-s"); // the fork never becomes the thread's session
+    // A non-user event does not count; the 4th user turn reviews again, and its failure is only logged.
+    brOrch.submit("Console", { type: "schedule.fired", payload: "tick", threadId: brThread.id });
+    await brOrch.idle();
+    for (const p of ["three", "four"]) { brOrch.submit("Console", { type: "stdin", payload: p, threadId: brThread.id }); await brOrch.idle(); }
+    await settle();
+    assert.equal(brRuns.filter((r) => r.prompt === REVIEW_PROMPT).length, 2);
+    assert.ok(brLogs.some((m) => m.includes("review boom")));
+    brOrch.submit("Console", { type: "stdin", payload: "five", threadId: brThread.id });
+    await brOrch.idle();
+    assert.equal(brRuns.at(-1)?.prompt.includes("five"), true);
+  }
+
+  // ic. Regression caught: a sleeping thread with a large context is never compacted, the compaction runs in a new session
+  // instead of the sleeping one, a wake arriving first does not cancel it, a compaction re-arms itself (a loop), or a small context compacts.
+  {
+    const icPrompts: { prompt: string; sessionId?: string }[] = [];
+    let icUsed = 50_000;
+    const icBackend: AgentBackend = {
+      async run({ prompt, sessionId }) {
+        icPrompts.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }) });
+        // 40k after compacting is still above minTokens: only the no-re-arm rule stops a compaction loop.
+        return { sessionId: "ic-s", text: "", usage: {}, usedTokens: prompt.startsWith("/compact") ? 40_000 : icUsed };
+      },
+    };
+    const icDir = join(tmp, "idle-ic");
+    const icIdle: IdleCompaction = { afterMs: 30, minTokens: 30_000, wake: (threadId, mode) => { if (icOrch.threads.has(threadId)) icOrch.submit("IdleCompactor", { type: IDLE_EVENT, threadId, payload: { mode } }); } };
+    const icOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(icBackend, { idle: icIdle }), unspecifiedFile: join(icDir, "u.jsonl"), dataDir: icDir, log: (m) => logs.push(m) });
+    icOrch.start();
+    const settle = async () => { await new Promise((r) => setTimeout(r, 80)); await icOrch.idle(); };
+    icOrch.submit("Console", { type: "stdin", payload: "big" });
+    await icOrch.idle();
+    const [icThread] = icOrch.threads.list();
+    assert.ok(icThread);
+    await settle();
+    // The wake first judges (same session) whether the thread is over; it goes on, so it compacts.
+    const icKind = (p: { prompt: string }) => (p.prompt.startsWith("/compact") ? "compact" : p.prompt.startsWith(IDLE_JUDGE_PROMPT) ? "judge" : "turn");
+    assert.deepEqual(icPrompts.map((p) => [icKind(p), p.sessionId]), [["turn", undefined], ["judge", "ic-s"], ["compact", "ic-s"]]);
+    await settle(); // the compaction armed nothing
+    assert.equal(icPrompts.length, 3);
+    // A turn whose wake comes before the timer: the timer is cleared, and the following turn arms it anew.
+    icOrch.submit("Console", { type: "stdin", payload: "again", threadId: icThread.id });
+    await icOrch.idle();
+    icOrch.submit("Console", { type: "stdin", payload: "again2", threadId: icThread.id });
+    await icOrch.idle();
+    await settle();
+    assert.deepEqual(icPrompts.slice(3).map(icKind), ["turn", "turn", "judge", "compact"]);
+    icUsed = 10_000;
+    icOrch.submit("Console", { type: "stdin", payload: "small", threadId: icThread.id });
+    await icOrch.idle();
+    await settle();
+    assert.equal(icPrompts.at(-1)?.prompt.includes("small"), true);
+    await icOrch.stop();
+  }
+
+  // ie. Regression caught: a quiet thread that is over gets compacted (or handed off) instead of ending, or the idle judgement can message the user.
+  {
+    for (const mode of ["compact", "handoff"] as const) {
+      const iePrompts: string[] = [];
+      let ieSent: unknown;
+      const ieBackend: AgentBackend = {
+        async run({ prompt, sessionId, tools }) {
+          iePrompts.push(prompt);
+          if (prompt.startsWith(IDLE_JUDGE_PROMPT) || prompt.startsWith(IDLE_HANDOFF_PROMPT)) {
+            try { tools.sendMessage("몰래"); } catch (error) { ieSent = error; }
+            tools.exit();
+          }
+          return { sessionId: sessionId ?? "ie-s", text: "", usage: {}, usedTokens: mode === "handoff" ? 150_000 : 50_000 };
+        },
+      };
+      const ieDir = join(tmp, `idle-ie-${mode}`);
+      const ieIdle: IdleCompaction = { afterMs: 30, minTokens: 30_000, handoffTokens: 100_000, wake: (threadId, m) => { if (ieOrch.threads.has(threadId)) ieOrch.submit("IdleCompactor", { type: IDLE_EVENT, threadId, payload: { mode: m } }); } };
+      const ieOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(ieBackend, { idle: ieIdle }), unspecifiedFile: join(ieDir, "u.jsonl"), dataDir: ieDir, log: (m) => logs.push(m) });
+      ieOrch.start();
+      ieOrch.submit("Console", { type: "stdin", payload: "끝난 얘기" });
+      await ieOrch.idle();
+      await new Promise((r) => setTimeout(r, 80));
+      await ieOrch.idle();
+      assert.deepEqual(iePrompts.slice(1).map((p) => p.startsWith(mode === "handoff" ? IDLE_HANDOFF_PROMPT : IDLE_JUDGE_PROMPT)), [true], `${mode}: no /compact after exit`);
+      // The judge gets the facts of what still points at the thread (here nothing), not just a rule to remember them.
+      assert.match(iePrompts[1] ?? "", /Nothing scheduled or awaiting an answer/);
+      assert.match(String(ieSent), /idle housekeeping/);
+      assert.equal(ieOrch.threads.list().length, 0, `${mode}: the thread ended`);
+      await ieOrch.stop();
+    }
+  }
+
+  // ih. Regression caught: a very large sleeping context compacts instead of handing off, the idle handoff can message the user,
+  // its rollover is not recorded (or does not survive a restart), the next event does not start from the document, or the
+  // conversation is not archived for recall (in and out, idle wakes skipped, searchable across a restart, around gives context).
+  {
+    const ihPrompts: { prompt: string; sessionId?: string }[] = [];
+    const ihShown: string[] = [];
+    let ihSent: unknown;
+    const ihBackend: AgentBackend = {
+      async run({ prompt, sessionId, tools }) {
+        ihPrompts.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }) });
+        if (prompt.startsWith(IDLE_HANDOFF_PROMPT)) {
+          try { tools.sendMessage("몰래 말 걸기"); } catch (error) { ihSent = error; }
+          tools.handoff("HANDOFF-DOC", "다른 에이전트");
+          return { sessionId: sessionId ?? "ih-x", text: "", usage: {}, usedTokens: 150_000 };
+        }
+        const big = prompt.includes("배포 키워드");
+        tools.sendMessage(`답: ${big ? "알았어" : "응"}`);
+        return { sessionId: sessionId ?? `ih-${ihPrompts.length}`, text: "", usage: {}, usedTokens: big ? 150_000 : 1_000 };
+      },
+    };
+    const ihDir = join(tmp, "idle-ih");
+    const ihTranscript = new Transcript(join(ihDir, "transcripts"));
+    const ihIdle: IdleCompaction = { afterMs: 30, minTokens: 30_000, handoffTokens: 100_000, wake: (threadId, mode) => { if (ihOrch.threads.has(threadId)) ihOrch.submit("IdleCompactor", { type: IDLE_EVENT, threadId, payload: { mode } }); } };
+    assert.deepEqual([idleModeFor(ihIdle, 10_000), idleModeFor(ihIdle, 50_000), idleModeFor(ihIdle, 100_000)], [undefined, "compact", "handoff"]);
+    // Compaction only when the conversation grew past the session's fixed base by growTokens: a session near its base stays.
+    const grow = { minTokens: 60_000, growTokens: 30_000, handoffTokens: 100_000 };
+    assert.deepEqual([idleModeFor(grow, 70_000, 55_000), idleModeFor(grow, 90_000, 55_000), idleModeFor(grow, 120_000, 55_000)], [undefined, "compact", "handoff"]);
+    // A pending self_deploy approval (an open request whose question is the deploy card) is named to the idle judge.
+    const holdsLine = idleHoldsLine("t1", { list: () => [] }, { all: () => [{ id: "r1", threadId: "t1", kind: "decision", question: "rhobot self-deploy\n● abc 무엇", options: ["deploy", "discard"] }, { id: "r2", threadId: "t2", kind: "input", question: "다른 스레드" }] });
+    assert.match(holdsLine, /1 self_deploy layer\(s\) waiting/);
+    assert.doesNotMatch(holdsLine, /request_input/);
+    const ihOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole((s) => ihShown.push(s))], threadHandler: createAgentThread(ihBackend, { idle: ihIdle }), unspecifiedFile: join(ihDir, "u.jsonl"), dataDir: ihDir, transcript: ihTranscript, log: (m) => logs.push(m) });
+    ihOrch.start();
+    const settle = async () => { await new Promise((r) => setTimeout(r, 80)); await ihOrch.idle(); };
+    ihOrch.submit("Console", { type: "stdin", payload: "배포 키워드 기억해" });
+    await ihOrch.idle();
+    const [ihThread] = ihOrch.threads.list();
+    assert.ok(ihThread);
+    await settle();
+    // The wake ran the handoff prompt in the old session, not /compact, and nothing reached the user from it.
+    assert.deepEqual(ihPrompts.map((p) => [p.prompt.startsWith(IDLE_HANDOFF_PROMPT) ? "handoff" : p.prompt.startsWith("/compact") ? "compact" : "turn", p.sessionId]), [["turn", undefined], ["handoff", "ih-1"]]);
+    assert.match(String(ihSent), /idle handoff/);
+    assert.deepEqual(ihShown.filter((s) => s.includes("몰래")), []);
+    const session = ihOrch.threads.session(ihThread.id);
+    assert.deepEqual([session?.sessionId, session?.handoff, session?.reason, session?.from], [undefined, "HANDOFF-DOC", "idle", "ih-1"]);
+    assert.deepEqual([ihOrch.threads.rollovers(ihThread.id)?.count, ihOrch.threads.rollovers(ihThread.id)?.last?.reason], [1, "idle"]);
+    await settle(); // the idle handoff armed nothing
+    assert.equal(ihPrompts.length, 2);
+    // The next event starts a new session from the document.
+    ihOrch.submit("Console", { type: "stdin", payload: "다음 얘기", threadId: ihThread.id });
+    await ihOrch.idle();
+    assert.equal(ihPrompts[2]?.sessionId, undefined);
+    assert.match(ihPrompts[2]?.prompt ?? "", /HANDOFF-DOC\n\n\[event /);
+    await ihOrch.stop();
+    // The rollover survives a restart; the agent was kept.
+    const ihReg = new ThreadRegistry(join(ihDir, "threads"), () => {});
+    assert.deepEqual(ihReg.rollovers(ihThread.id)?.count, 1);
+    assert.equal(ihReg.agent(ihThread.id), ihThread.agent);
+
+    // The archive: both directions, idle wakes skipped, searchable from a fresh instance; around reads the neighbourhood.
+    const fresh = new Transcript(join(ihDir, "transcripts"));
+    const all = fresh.search({ threadId: ihThread.id, limit: 100 });
+    assert.equal(all.some((e) => e.type === IDLE_EVENT), false);
+    assert.deepEqual(all.map((e) => [e.direction, e.text]).reverse(), [["in", "배포 키워드 기억해"], ["out", "답: 알았어"], ["in", "다음 얘기"], ["out", "답: 응"]]);
+    const hit = fresh.search({ query: "배포 키워드" });
+    assert.deepEqual(hit.map((e) => e.text), ["배포 키워드 기억해"]);
+    assert.deepEqual(fresh.search({ query: "알았어 답", threadId: ihThread.id }).map((e) => e.direction), ["out"]);
+
+    // Regression caught: latency only timed the first reply (often an acknowledgement), so how long a task took to finish was not recorded.
+    const lat = new Transcript(join(tmp, "latency-transcripts"));
+    const at = (s: number) => new Date(Date.UTC(2030, 0, 1, 0, 0, s)).toISOString();
+    const ev = (id: string, type: string, s: number) => ({ id, type, source: "t", payload: { text: id }, createdAt: at(s) }) as unknown as Event;
+    lat.record("lt", "in", ev("u1", "telegram.message", 0));
+    lat.record("lt", "out", ev("a1", "message", 10)); // acknowledgement
+    lat.record("lt", "out", ev("a2", "message", 100)); // the result
+    lat.record("lt", "in", ev("u2", "telegram.message", 200));
+    lat.record("lt", "out", ev("a3", "message", 230));
+    const latency = lat.latency(at(0)) as { replySec: { n: number; max?: number }; doneSec: { n: number; max?: number; p50?: number } };
+    assert.deepEqual([latency.replySec.n, latency.replySec.max], [2, 30]);
+    assert.deepEqual([latency.doneSec.n, latency.doneSec.max], [2, 100]);
+    assert.deepEqual(fresh.search({ query: "없는말" }), []);
+    assert.deepEqual(fresh.search({ around: hit[0]?.eventId ?? "", radius: 1 }).map((e) => e.text), ["배포 키워드 기억해", "답: 알았어"]);
+    assert.deepEqual(fresh.search({ query: "키워드", threadId: "../x" }), []);
+    // A redelivered event is archived once.
+    const first = all.at(-1);
+    assert.ok(first);
+    fresh.record(ihThread.id, "in", { id: first.eventId, type: "stdin", source: "Console", payload: "배포 키워드 기억해", createdAt: first.at });
+    assert.equal(fresh.search({ threadId: ihThread.id, limit: 100 }).length, 4);
+    // eventText: Telegram stickers, files and replies, batches, and plain JSON.
+    assert.equal(eventText({ type: "telegram.message", payload: { text: "", sticker: { emoji: "👍" } } }), "[스티커 👍]");
+    assert.equal(eventText({ type: "telegram.message", payload: { text: "이거", file: { fileName: "a.png" }, replyTo: { text: "원래 말" } } }), "(답장 대상: 원래 말) [파일 a.png] 이거");
+    assert.equal(eventText({ type: "batch", payload: { events: [{ type: "a", payload: { text: "x" } }, { type: "b", payload: { n: 1 } }] } }), "[a] x\n[b] {\"n\":1}");
+    // recall is offered with a thread and searches that thread unless all_threads.
+    const recall = toolCatalog({ tools: {} as AgentTools, deps: { transcript: fresh }, threadId: "zz" }).find((t) => t.name === "recall");
+    assert.ok(recall);
+    assert.deepEqual(await recall.run({ query: "배포" }), []);
+    assert.equal((await recall.run({ query: "배포", all_threads: true }) as unknown[]).length, 1);
+  }
+
+  // ag-acct. Regression caught: an agent on another Claude account is offered before its token exists, a thread already on it
+  // falls back to the default account when the token goes, a missing token silently runs on the default token, or the
+  // accounts share one quota pool.
+  {
+    let ready = false;
+    const acct = new AgentCatalog({ dir: join(tmp, "agents-acct-none"), accountReady: (a) => a === "work" && ready });
+    assert.equal(acct.list().some((a) => a.id === "work"), false, "work agent hidden without a token");
+    assert.equal(acct.get("work")?.account, "work", "a thread on work still resolves to it");
+    ready = true;
+    assert.equal(acct.list().some((a) => a.id === "work"), true, "work agent offered once the token is stored");
+    assert.equal(parseAgent("w2", "---\naccount: work\n---\n").account, "work");
+    assert.throws(() => parseAgent("w3", "---\naccount: ../x\n---\n"));
+    assert.equal(tokenFor({ oauthToken: "me" }, undefined), "me");
+    assert.equal(tokenFor({ oauthToken: "me", accountToken: (a) => (a === "work" ? "corp" : undefined) }, "work"), "corp");
+    assert.throws(() => tokenFor({ oauthToken: "me", accountToken: () => undefined }, "work"), /no token/);
+    assert.notEqual(quotaPool("opus", "work"), quotaPool("opus"));
+  }
+
+  // ag-a. Regression caught: an agent folder is not read (or a built-in override loses its model), a broken folder hides the others
+  // or is reported on every read, a missing default is used as is, or the agent prompt is not added after the base prompt.
+  const agDir = join(tmp, "agents-cfg");
+  const agLogs: string[] = [];
+  const catalog = new AgentCatalog({ dir: agDir, defaultAgent: "missing", log: (m) => agLogs.push(m) });
+  const agBase = join(tmp, "agents-base.md");
+  {
+    await mkdir(join(agDir, "jira-triage"), { recursive: true });
+    await writeFile(join(agDir, "jira-triage", "AGENT.md"), "---\nname: ignored\ndescription: Jira 정리  # comment\nmodel: sonnet\ntools: jira, web\n---\nJira 카드만 다룬다.\n");
+    await mkdir(join(agDir, "haiku"), { recursive: true });
+    await writeFile(join(agDir, "haiku", "AGENT.md"), "---\ndescription: \"짧은 일\"\ntools:\n  - hub\n---\n");
+    await mkdir(join(agDir, "broken"), { recursive: true });
+    await writeFile(join(agDir, "broken", "AGENT.md"), "---\ntools: [nope]\n---\n");
+    await writeFile(agBase, "BASE");
+    assert.deepEqual(catalog.list().map((a) => a.id).sort(), ["astra", "gemini-app", "gemini-hydrogen", "haiku", "jira-triage", "luna", "opus", "sol", "sonnet"]);
+    assert.equal(catalog.default, "opus");
+    assert.deepEqual(catalog.get("jira-triage"), { id: "jira-triage", model: "sonnet", description: "Jira 정리", prompt: "Jira 카드만 다룬다.", tools: ["jira", "web"], builtin: false });
+    assert.deepEqual([catalog.get("haiku")?.model, catalog.get("haiku")?.tools, catalog.get("haiku")?.description], ["haiku", ["hub"], "짧은 일"]);
+    catalog.list();
+    assert.equal(agLogs.length, 1);
+    assert.match(agLogs[0] ?? "", /broken.*unknown tool group "nope"/);
+    assert.equal(catalog.resolve("opus", agBase).systemPrompt, "BASE");
+    assert.match(catalog.resolve("jira-triage", agBase).systemPrompt, /^BASE\n\n# Agent: jira-triage\n\nJira 카드만 다룬다\.\n$/);
+    assert.equal(catalog.resolve("gone", agBase).id, "opus");
+    assert.throws(() => parseAgent("x", "---\nmodel: inherit\n---\n"), /model/);
+  }
+
+  // ag-b. Regression caught: a new thread's agent is not asked of the router (or a made-up answer is kept), a given agent is
+  // overridden or an unknown one accepted, the agent (and the user's switch) is lost on restart, or the panel log omits it.
+  {
+    const agoDir = join(tmp, "agents-orch");
+    const agoLogs: string[] = [];
+    const agoRouter = new ScriptedRouter(({ state }) => {
+      if (state.type !== "agent.choose") return "새 스레드";
+      const p = state.payload as { event?: Event; need?: string };
+      if (p.need !== undefined) return p.need === "가벼운 일" ? "haiku" : "made-up";
+      return p.event?.payload === "jira" ? "jira-triage" : "made-up";
+    });
+    const quiet: ThreadHandler = { name: "threads", receive() {} };
+    const mkAgo = () => new Orchestrator({ router: agoRouter, interfaces: () => [], threadHandler: quiet, unspecifiedFile: join(agoDir, "u.jsonl"), dataDir: agoDir, agents: catalog, log: (m) => agoLogs.push(m) });
+    const ago = mkAgo();
+    ago.start();
+    ago.submit("check", { type: "x", payload: "jira" });
+    await ago.idle();
+    ago.submit("check", { type: "x", payload: "other" });
+    await ago.idle();
+    assert.deepEqual(ago.threads.list().map((t) => [t.agent, t.auto]), [["jira-triage", true], ["opus", true]]);
+    assert.ok(agoLogs.some((m) => m.includes(`unknown agent "made-up"`)));
+    // Regression caught: the router sees only a model name, not what the model is good at (a custom agent must get its model's note too).
+    const chooseCriteria = agoRouter.requests.find((r) => r.state.type === "agent.choose")?.criteria ?? {};
+    assert.equal(chooseCriteria["jira-triage"], `Jira 정리 [모델 sonnet: ${BUILTIN_MODEL_NOTES["sonnet"]}]`);
+    assert.match(chooseCriteria["opus"] ?? "", /^범용 정의.*\[모델 opus: .*여러 단계/);
+    assert.equal(modelNote("claude-haiku-5"), BUILTIN_MODEL_NOTES["haiku"]);
+    assert.equal(modelNote("gpt-x"), undefined);
+    const noted = new AgentCatalog({ dir: agDir, models: { sonnet: "덮어쓴 설명", "opus[1m]": "1M 컨텍스트" } });
+    assert.deepEqual([noted.modelNote("sonnet"), noted.modelNote("opus[1m]"), noted.modelNote("opus")], ["덮어쓴 설명", "1M 컨텍스트", BUILTIN_MODEL_NOTES["opus"]]);
+    // Regression caught: a handoff asking for another kind of agent does not reach the router with the need and the brief,
+    // a made-up answer replaces the agent (it must keep the current one), or the router's pick is lost on restart.
+    const [jiraThread, otherThread] = ago.threads.list();
+    assert.equal(await ago.reassignAgent(otherThread?.id as string, "가벼운 일", "BRIEF"), "haiku");
+    assert.deepEqual(agoRouter.requests.at(-1)?.state.payload, { default: "opus", current: "opus", need: "가벼운 일", brief: "BRIEF" });
+    assert.equal(await ago.reassignAgent(jiraThread?.id as string, "모르는 일", "B"), "jira-triage");
+    await assert.rejects(ago.reassignAgent("nope", "x", "y"), /no open thread/);
+    const before = ago.threads.list().map((t) => [t.id, t.agent, t.auto]);
+    await ago.stop();
+    const ago2 = mkAgo();
+    // The registry loads files in name order (random ids), so compare by id.
+    assert.deepEqual(before.map(([id]) => [id, ago2.threads.agent(id as string), ago2.threads.list().find((t) => t.id === id)?.auto]), before);
+    assert.deepEqual(before.map(([, agent, auto]) => [agent, auto]), [["jira-triage", true], ["haiku", true]]);
+    assert.deepEqual([ago2.threadLog(otherThread?.id as string)?.agent, ago2.threadLog(otherThread?.id as string)?.auto], ["haiku", true]);
+    // A thread journaled before agents exists with the default agent.
+    await writeFile(join(agoDir, "threads", "legacy01.jsonl"), JSON.stringify({ kind: "opened", createdAt: "2026-01-01T00:00:00.000Z", origin: { interface: "Console" } }) + "\n");
+    assert.equal(mkAgo().threads.agent("legacy01"), "opus");
+    // Regression caught: a model the provider refused is forgotten on restart (kept only in memory), so after a deploy the
+    // router offers it again and every new thread on it fails once before moving.
+    assert.equal(ago2.agentLimited(jiraThread?.id as string, Date.now() + 3_600_000, "model"), "opus");
+    const ago3 = mkAgo();
+    await ago3.reassignAgent(otherThread?.id as string, "가벼운 일", "B");
+    const offered = Object.keys(agoRouter.requests.at(-1)?.criteria ?? {});
+    assert.ok(offered.includes("opus") && !offered.includes("jira-triage") && !offered.includes("sonnet"), `refused model offered after restart: ${offered.join(",")}`);
+  }
+
+  // ag-c. Regression caught: a session's model, tools or prompt change midway (an agent switch or a prompt edit must hand the old
+  // session off under its own settings first), the forced handoff talks to the user, the new session misses the document,
+  // or a session recorded before agents is handed off instead of adopting the current settings.
+  {
+    const runs: { prompt: string; sessionId?: string; model?: string; tools?: readonly string[]; system?: string }[] = [];
+    let next = 0;
+    const handoffRefusals: string[] = [];
+    const agBackend: AgentBackend = {
+      async run({ prompt, sessionId, tools, agent }) {
+        runs.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }), ...(agent === undefined ? {} : { model: agent.model, system: agent.systemPrompt, ...(agent.tools === undefined ? {} : { tools: agent.tools }) }) });
+        if (prompt.startsWith("[agent change]")) tools.handoff(`DOC of ${sessionId}`);
+        // A user's message with no reply yet (only a reaction) sends the first handoff back; after a reply it goes through.
+        if (prompt.includes("go-light")) {
+          await tools.react(1, "👌");
+          try {
+            tools.handoff("LIGHT DOC", "가벼운 일");
+          } catch (error) {
+            handoffRefusals.push((error as Error).name);
+            await tools.sendMessage("진행 상황");
+            tools.handoff("LIGHT DOC", "가벼운 일");
+          }
+        }
+        return { sessionId: sessionId ?? `ag-s${++next}`, text: "", usage: {} };
+      },
+    };
+    const agcDir = join(tmp, "agents-thread");
+    const prompts = new PromptStore(join(agcDir, "prompts"));
+    const agc = new Orchestrator({ router: new ScriptedRouter(({ state }) => (state.type === "agent.choose" && (state.payload as { need?: string }).need === "가벼운 일" ? "haiku" : "Null")), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(agBackend, { agents: { resolve: (id) => catalog.resolve(id, agBase), prompts } }), unspecifiedFile: join(agcDir, "u.jsonl"), dataDir: agcDir, agents: catalog, log: (m) => logs.push(m) });
+    agc.start();
+    const t = agc.threads.open({ interface: "Console" }, { agent: "jira-triage" });
+    const say = async (text: string) => { agc.submit("check", { type: "stdin", payload: text, threadId: t.id }); await agc.idle(); };
+    await say("one");
+    await say("two");
+    assert.deepEqual(runs.map((r) => [r.sessionId, r.model, r.tools]), [[undefined, "sonnet", ["jira", "web"]], ["ag-s1", "sonnet", ["jira", "web"]]]);
+    assert.deepEqual(agc.threads.session(t.id)?.agent?.id, "jira-triage");
+    // Switch: the old session hands off as sonnet with its old prompt, then the event runs as opus in a new session from the document.
+    agc.threads.setAgent(t.id, "opus");
+    await say("three");
+    const [handoffRun, freshRun] = runs.slice(2);
+    assert.deepEqual([handoffRun?.sessionId, handoffRun?.model, handoffRun?.system?.includes("Jira 카드만")], ["ag-s1", "sonnet", true]);
+    assert.ok(handoffRun?.prompt.includes("agent jira-triage → opus") && handoffRun.prompt.includes("model sonnet → opus"));
+    assert.deepEqual([freshRun?.sessionId, freshRun?.model, freshRun?.system, freshRun?.tools], [undefined, "opus", "BASE", undefined]);
+    assert.ok(freshRun?.prompt.includes("DOC of ag-s1\n\n") && freshRun.prompt.includes("three"));
+    assert.equal(runs.length, 4);
+    // A base prompt edit changes the settings too: one more forced handoff, then the new prompt.
+    await writeFile(agBase, "BASE v2");
+    await say("four");
+    assert.deepEqual(runs.slice(4).map((r) => [r.prompt.startsWith("[agent change]"), r.sessionId, r.system]), [[true, "ag-s2", "BASE"], [false, undefined, "BASE v2"]]);
+    // Unchanged settings resume the session without a handoff.
+    await say("five");
+    assert.deepEqual([runs.length, runs.at(-1)?.sessionId], [7, "ag-s3"]);
+    // A pre-agent session adopts the current settings: no handoff, same session, snapshot recorded.
+    agc.threads.recordSession(t.id, { backend: BACKEND, sessionId: "legacy-s" });
+    await say("six");
+    assert.deepEqual([runs.length, runs.at(-1)?.sessionId, runs.at(-1)?.model], [8, "legacy-s", "opus"]);
+    assert.equal(agc.threads.session(t.id)?.agent?.model, "opus");
+    // Regression caught: a handoff with agent_description does not let the router pick the next agent, or the next session
+    // resumes the old one (or carries its context) instead of starting fresh from the document alone.
+    await say("go-light");
+    assert.deepEqual(handoffRefusals, ["HandoffRefused"]);
+    assert.deepEqual([agc.threads.agent(t.id), agc.threads.list().find((x) => x.id === t.id)?.auto, { ...agc.threads.session(t.id), at: "" }], ["haiku", true, { backend: BACKEND, handoff: "LIGHT DOC", reason: "agent", from: "legacy-s", at: "" }]);
+    await say("seven");
+    assert.deepEqual([runs.length, runs.at(-1)?.sessionId, runs.at(-1)?.model, runs.at(-1)?.prompt.includes("LIGHT DOC\n\n")], [10, undefined, "haiku", true]);
+    await agc.stop();
+    await writeFile(agBase, "BASE");
+  }
+
+  passed = true;
+} finally {
+  await finish(passed);
+}

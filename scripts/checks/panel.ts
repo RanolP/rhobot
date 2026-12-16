@@ -1,0 +1,210 @@
+// Checks: panel. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { startPanel } from "../../src/panel/panel.ts";
+import { tmp, logs, until, finish } from "./fixture.ts";
+
+let passed = false;
+try {
+  // bt1b. Regression caught: the agent's browser holds the panel cookie, so a write to a loopback host from it approves deploys, pushes or posts as the user.
+  {
+    const { loopbackWriteBlocked } = await import("../../src/browser/hub.ts");
+    for (const u of ["http://127.0.0.1:4317/api/deploy/decide", "http://localhost:9/api/chat/send", "http://[::1]:4317/api/git/push", "http://panel.localhost/api/requests/answer"]) assert.ok(loopbackWriteBlocked(u, "POST"), u);
+    assert.ok(loopbackWriteBlocked("http://127.0.0.1:4317/api/threads/close", "put"));
+    assert.ok(!loopbackWriteBlocked("http://127.0.0.1:4317/api/state", "GET"));
+    assert.ok(!loopbackWriteBlocked("https://example.com/form", "POST"));
+    assert.ok(!loopbackWriteBlocked("not a url", "POST"));
+  }
+
+  // bt2. Regression caught: the agent's GitHub reads issue anything but a GET, let a path escape the contents endpoint (.. segments) or a malformed repo through, fail to decode base64 file text, dump binary files, or lose the directory/tree listing.
+  {
+    const { GithubReads } = await import("../../src/github/reads.ts");
+    const calls: string[][] = [];
+    const answers: Record<string, unknown> = {
+      "repos/o/r": { default_branch: "main" },
+      "repos/o/r/git/trees/main": { tree: [{ path: "docs", type: "tree" }, { path: "docs/frev.md", type: "blob", size: 5 }, { path: "src/a.ts", type: "blob", size: 9 }] },
+      "repos/o/r/contents/docs/frev.md": { type: "file", encoding: "base64", content: Buffer.from("헬로 frev").toString("base64") },
+      "repos/o/r/contents/docs?ref=dev": [{ name: "frev.md", type: "file", size: 5 }, { name: "img", type: "dir" }],
+      "repos/o/r/contents/bin": { type: "file", encoding: "base64", content: Buffer.from([1, 0, 2]).toString("base64") },
+      "search/code": { total_count: 1, items: [{ path: "docs/frev.md", repository: { full_name: "o/r" } }] },
+    };
+    const reads = new GithubReads({
+      gh: async (args) => {
+        calls.push(args);
+        const endpoint = args[3] ?? "";
+        return endpoint in answers ? { code: 0, stdout: JSON.stringify(answers[endpoint]), stderr: "" } : { code: 1, stdout: "", stderr: "HTTP 404: Not Found" };
+      },
+    });
+    const tree = await reads.tree("https://github.com/o/r.git", undefined, "docs");
+    assert.match(tree, /o\/r@main under docs\/: 2 entries/);
+    assert.ok(tree.includes("docs/frev.md  (5 B)") && !tree.includes("src/a.ts"));
+    assert.equal(await reads.read("o/r", "/docs/frev.md"), "헬로 frev");
+    assert.match(await reads.read("o/r", "docs", "dev"), /directory, 2 entries\)\nfrev.md {2}\(5 B\)\nimg\//);
+    assert.match(await reads.read("o/r", "bin"), /binary/);
+    assert.match(await reads.search("frev", "o/r"), /1 result\(s\) for frev repo:o\/r\no\/r {2}docs\/frev.md/);
+    assert.ok(!(await reads.search("frev", "o/r")).includes("incomplete"));
+    // A search GitHub cut short (incomplete_results) must not read as the whole answer: "not found" there is not "absent".
+    answers["search/code"] = { total_count: 1, incomplete_results: true, items: [{ path: "docs/frev.md", repository: { full_name: "o/r" } }] };
+    assert.match(await reads.search("frev", "o/r"), /incomplete/);
+    answers["search/code"] = { total_count: 1, items: [{ path: "docs/frev.md", repository: { full_name: "o/r" } }] };
+    await assert.rejects(reads.read("o/r", "docs/../../../user"), /"\." or "\.\." segments/);
+    await assert.rejects(reads.read("o/r --method POST", "x"), /owner\/name/);
+    await assert.rejects(reads.read("o/r", "missing"), /exited 1: HTTP 404/);
+    assert.ok(calls.every((a) => a[0] === "api" && a[1] === "--method" && a[2] === "GET"));
+    assert.ok(calls.find((a) => a[3] === "search/code")?.includes("q=frev repo:o/r"));
+
+    // Per-repo grants: nothing reaches gh for an unallowed repo, search must stay inside one allowed repo, and a grant survives a restart.
+    const { GithubGrants } = await import("../../src/github/grants.ts");
+    const { GithubGrantNeeded } = await import("../../src/github/reads.ts");
+    const grantFile = join(tmp, "github-grants.json");
+    const grants = new GithubGrants(grantFile);
+    const gated = new GithubReads({ gh: async (args) => { calls.push(args); const e = args[3] ?? ""; return e in answers ? { code: 0, stdout: JSON.stringify(answers[e]), stderr: "" } : { code: 1, stdout: "", stderr: "404" }; }, allowed: (r) => grants.allowed(r) });
+    const before = calls.length;
+    await assert.rejects(gated.read("O/R", "docs/frev.md"), (e: unknown) => e instanceof GithubGrantNeeded && e.repo === "O/R");
+    await assert.rejects(gated.search("frev"), /name the repo/);
+    assert.equal(calls.length, before);
+    grants.stage("req-1", "O/R");
+    assert.equal(grants.pendingFor("o/r"), "req-1");
+    assert.equal(grants.resolve("other", true), undefined);
+    assert.equal(grants.resolve("req-1", false), "o/r");
+    assert.equal(grants.allowed("o/r"), false);
+    grants.stage("req-2", "o/r");
+    grants.resolve("req-2", true);
+    const reloaded = new GithubGrants(grantFile);
+    assert.ok(reloaded.allowed("O/r") && reloaded.pendingFor("o/r") === undefined);
+    assert.equal(await gated.read("o/r", "docs/frev.md"), "헬로 frev");
+    await assert.rejects(gated.search("frev org:other", "o/r"), /qualifier/);
+    await assert.rejects(gated.read("o/other", "x"), GithubGrantNeeded);
+    // A self-assessed grant (no user question) allows the repo and keeps its reason across a restart.
+    grants.grant("O/Other", "the user's own repo, named in the task");
+    const reread = new GithubGrants(grantFile);
+    assert.ok(reread.allowed("o/other") && reread.allowed("o/r"));
+    assert.equal(reread.reason("o/OTHER"), "the user's own repo, named in the task");
+    assert.equal(reread.reason("o/r"), undefined);
+
+    // Per-repo sandbox domains: bad hosts are refused, widening applies only on approval, narrowing at once, and the list survives a restart.
+    const { RepoNetwork } = await import("../../src/code/network.ts");
+    const netFile = join(tmp, "code-network.json");
+    const net = new RepoNetwork(netFile);
+    assert.throws(() => net.missing("o/r", ["https://x.com/path"]), /not a domain/);
+    assert.throws(() => net.missing("o/r", ["com"]), /not a domain/);
+    assert.throws(() => net.missing("o/r", ["*"]), /not a domain/);
+    assert.deepEqual(net.missing("O/R", ["NPM.Corp.com", "*.corp.com", "npm.corp.com"]), ["npm.corp.com", "*.corp.com"]);
+    net.stage("n-1", "O/R", ["npm.corp.com"]);
+    assert.deepEqual(net.resolve("n-1", false), { repo: "o/r", domains: ["npm.corp.com"] });
+    assert.deepEqual(net.domains("o/r"), []);
+    net.stage("n-2", "o/r", ["npm.corp.com", "*.corp.com"]);
+    assert.equal(net.resolve("other", true), undefined);
+    net.resolve("n-2", true);
+    assert.deepEqual(new RepoNetwork(netFile).domains("O/r"), ["npm.corp.com", "*.corp.com"]);
+    assert.deepEqual(net.missing("o/r", ["npm.corp.com", "api.corp.com"]), ["api.corp.com"]);
+    assert.deepEqual(net.remove("o/r", ["*.corp.com"]), ["npm.corp.com"]);
+    net.remove("o/r", ["npm.corp.com"]);
+    assert.deepEqual(net.list(), {});
+  }
+
+  // bu. Regression caught: the panel's Jira login runs without the cookie, lets a second login start while one is running, skips the site choice (or saves the wrong site), never leaves waiting-for-browser after the 5 min timeout, or the client keeps the old site/session after login.
+  {
+    const { JiraLogin } = await import("../../src/jira/login.ts");
+    const saved: Record<string, unknown>[] = [];
+    let releaseLogin = undefined as (() => void) | undefined;
+    const forced: (boolean | undefined)[] = [];
+    let resets = 0;
+    const fakeAuth = {
+      async login(o: { openBrowser: (url: string) => void | Promise<void>; force?: boolean; timeoutMs?: number }) {
+        forced.push(o.force);
+        await o.openBrowser("https://auth.example/authorize?x=1");
+        await new Promise<void>((resolve, reject) => {
+          releaseLogin = resolve;
+          setTimeout(() => reject(new Error("no authorization code arrived in time")), o.timeoutMs);
+        });
+        return { client_id: "c", endpoints: { register: "r", authorize: "a", token: "t" } };
+      },
+      async credentials() { return saved.at(-1) as never; },
+      async save(c: Record<string, unknown>) { saved.push(c); },
+    };
+    const loginLogs: string[] = []; // the timeout cases fail on purpose and log it
+    const release = () => releaseLogin?.();
+    const opened: string[] = [];
+    const mkLogin = (sites: { id: string; url: string }[], timeoutMs = 5000) => new JiraLogin({ auth: fakeAuth as never, sites: async () => sites, openBrowser: (u) => opened.push(u), reset: () => { resets++; }, timeoutMs, log: (m) => loginLogs.push(m) });
+    const one = mkLogin([{ id: "cloud-1", url: "https://one.atlassian.net" }]);
+    const baseDeps = { inbox: () => [], sendParked: () => "", dropParked: () => {}, threads: () => [], schedules: () => [], requests: () => [], answer: () => false, close: () => false, journal: () => [], mcp: () => [], mcpLogin: { state: () => ({ state: "idle" as const }), start: () => undefined }, sources: () => [], jira: async () => ({ state: "not-logged-in" as const }), conversation: () => undefined, uiAction: () => false, endedThreads: () => [], closeThread: () => undefined, toolCalls: async () => new Map(), composing: () => false, busy: () => new Set<string>(), chatSend: () => "" };
+    const pj = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, jiraLogin: one }, log: (m) => logs.push(m) });
+    const postJ = (path: string, body: unknown, cookie = true) => fetch(`http://127.0.0.1:${pj.port}${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: "rhobot_panel=tok" } : {}) }, body: JSON.stringify(body) });
+    const stateJ = async () => ((await (await fetch(`http://127.0.0.1:${pj.port}/api/state`, { headers: { Cookie: "rhobot_panel=tok" } })).json()) as { connections: { jira: { login: { state: string; url?: string; site?: string; sites?: unknown[]; error?: string } } } }).connections.jira.login;
+    assert.equal((await postJ("/api/jira/login", {}, false)).status, 401);
+    assert.equal((await stateJ()).state, "idle");
+    assert.equal((await postJ("/api/jira/login", { force: true })).status, 200);
+    assert.deepEqual([(await stateJ()).state, (await stateJ()).url], ["waiting-for-browser", "https://auth.example/authorize?x=1"]);
+    assert.deepEqual(opened, ["https://auth.example/authorize?x=1"]);
+    assert.equal((await postJ("/api/jira/login", {})).status, 409); // one login at a time
+    assert.equal(forced[0], true);
+    releaseLogin?.();
+    await until(() => one.state().state === "ok", "the one-site login to finish");
+    assert.deepEqual(await stateJ(), { state: "ok", site: "https://one.atlassian.net" });
+    assert.equal(saved.at(-1)?.["cloud_id"], "cloud-1");
+    assert.ok(resets >= 2);
+    assert.equal((await postJ("/api/jira/login", {})).status, 200); // a finished login can be followed by another
+    releaseLogin?.();
+    await until(() => one.state().state === "ok", "the second login");
+    await pj.close();
+
+    const many = mkLogin([{ id: "c-a", url: "https://a.atlassian.net" }, { id: "c-b", url: "https://b.atlassian.net" }]);
+    const pm = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, jiraLogin: many }, log: (m) => logs.push(m) });
+    const postM = (path: string, body: unknown) => fetch(`http://127.0.0.1:${pm.port}${path}`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: "rhobot_panel=tok" }, body: JSON.stringify(body) });
+    assert.equal((await postM("/api/jira/site", { siteId: "c-a" })).status, 409); // nothing to choose yet
+    assert.equal((await postM("/api/jira/login", {})).status, 200);
+    releaseLogin?.();
+    await until(() => many.state().state === "choose-site", "the site choice");
+    assert.equal((await postM("/api/jira/login", {})).status, 409);
+    assert.equal((await postM("/api/jira/site", { siteId: "nope" })).status, 409);
+    assert.equal((await postM("/api/jira/site", { siteId: "c-b" })).status, 200);
+    await until(() => many.state().state === "ok", "the chosen site to be saved");
+    assert.equal(saved.at(-1)?.["cloud_id"], "c-b");
+    await pm.close();
+    // The panel's answer buttons reach the request store: the open request takes its option, anything else is refused.
+    const answered: string[] = [];
+    const pa = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, threads: () => [{ id: "t1", origin: { interface: "cli" } }] as never, jiraLogin: one, requests: () => [{ id: "r1", threadId: "t1", kind: "decision" as const, question: "deploy?", options: ["deploy", "discard"] }], answer: (id, text) => id === "r1" && ["deploy", "discard"].includes(text) && answered.push(`${id}:${text}`) > 0 }, log: (m) => logs.push(m) });
+    const postA = (body: unknown) => fetch(`http://127.0.0.1:${pa.port}/api/requests/answer`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: "rhobot_panel=tok" }, body: JSON.stringify(body) });
+    assert.deepEqual(((await (await fetch(`http://127.0.0.1:${pa.port}/api/sidebar`, { headers: { Cookie: "rhobot_panel=tok" } })).json()) as { waiting: Record<string, number> }).waiting, { t1: 1 }); // the sidebar only counts; answering happens on the thread's chat page
+    assert.equal((await postA({ id: "r1", text: "discard" })).status, 200);
+    assert.equal((await postA({ id: "r9", text: "discard" })).status, 409);
+    assert.equal((await postA({ id: "r1" })).status, 400);
+    assert.deepEqual(answered, ["r1:discard"]);
+    await pa.close();
+    // A busy thread shows "thinking..." in its chat view and a mark in the sidebar; both go when the turn ends.
+    const busySet = new Set<string>(["t1"]);
+    const pb = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, threads: () => [{ id: "t1", origin: { interface: "cli" } }] as never, conversation: (id: string) => (id === "t1" ? { open: true, log: [] } : undefined) as never, jiraLogin: one, busy: () => busySet }, log: (m) => logs.push(m) });
+    const getB = async (path: string) => (await fetch(`http://127.0.0.1:${pb.port}${path}`, { headers: { Cookie: "rhobot_panel=tok" } })).json() as Promise<{ log?: string; busy?: string[] }>;
+    assert.match((await getB("/api/threads/t1/view")).log ?? "", /thinking\.\.\./);
+    assert.deepEqual((await getB("/api/sidebar")).busy, ["t1"]);
+    busySet.delete("t1");
+    assert.doesNotMatch((await getB("/api/threads/t1/view")).log ?? "", /thinking\.\.\./);
+    assert.deepEqual((await getB("/api/sidebar")).busy, []);
+    await pb.close();
+    // The close button reaches the store: an open request closes (200), an unknown one is refused (409).
+    const closedIds: string[] = [];
+    const pc = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, jiraLogin: one, close: (id) => id === "r1" && closedIds.push(id) > 0 }, log: (m) => logs.push(m) });
+    const postC = (body: unknown) => fetch(`http://127.0.0.1:${pc.port}/api/requests/close`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: "rhobot_panel=tok" }, body: JSON.stringify(body) });
+    assert.equal((await postC({ id: "r1" })).status, 200);
+    assert.equal((await postC({ id: "r9" })).status, 409);
+    assert.deepEqual(closedIds, ["r1"]);
+    await pc.close();
+
+    const slow = mkLogin([{ id: "x", url: "u" }], 50);
+    slow.start(false);
+    await until(() => slow.state().state === "failed", "the login timeout");
+    assert.match((slow.state() as { error: string }).error, /in time/);
+    const undecided = mkLogin([{ id: "a", url: "a" }, { id: "b", url: "b" }], 80);
+    releaseLogin = undefined;
+    undecided.start(false);
+    await until(() => releaseLogin !== undefined, "the login to wait for its code");
+    release();
+    await until(() => undecided.state().state === "choose-site", "the choice");
+    await until(() => undecided.state().state === "failed", "the unanswered site choice to time out");
+  }
+
+  passed = true;
+} finally {
+  await finish(passed);
+}

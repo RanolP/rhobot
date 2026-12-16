@@ -1,0 +1,526 @@
+// Checks: memory. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Event } from "../../src/orchestrator/event.ts";
+import { mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
+import { resolvePaths } from "../../src/config/paths.ts";
+import { publicLeak } from "../../src/interfaces/discord-dm.ts";
+import { fileURLToPath } from "node:url";
+import { toolCatalog } from "../../src/threads/tools.ts";
+import { type AgentTools } from "../../src/threads/agent-thread.ts";
+import { Drive } from "../../src/drive/drive.ts";
+import { tmp, finish } from "./fixture.ts";
+
+let passed = false;
+try {
+  // mr. A memory folder linked to its own repository: search still finds its concepts but never walks into .git, and
+  // memory_repo refuses a prefix that is not one plain folder or that already holds notes (a clone would clobber them).
+  {
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const { MemoryRepos } = await import("../../src/memory/repos.ts");
+    const mem = new OkfMemory(join(tmp, "mr-memory"));
+    mem.write("taste/device/mouse.md", { type: "device", title: "마우스" }, "휠 step");
+    mkdirSync(join(tmp, "mr-memory", "taste", ".git"), { recursive: true });
+    writeFileSync(join(tmp, "mr-memory", "taste", ".git", "trap.md"), "---\ntype: note\n---\n휠 step");
+    assert.deepEqual(mem.search("휠").map((h) => h.path), ["taste/device/mouse.md"]);
+    // A folder listing finds every note under it whatever its wording, and skips .git like search does.
+    mem.write("taste/device/keyboard.md", { type: "device", title: "키보드", basis: "told" }, "축");
+    assert.deepEqual(mem.list("taste/device/").map((h) => [h.path, h.basis]), [["taste/device/keyboard.md", "told"], ["taste/device/mouse.md", undefined]]);
+    assert.deepEqual(mem.list("taste/").map((h) => h.path), ["taste/device/keyboard.md", "taste/device/mouse.md"]);
+    assert.deepEqual(mem.list("nowhere/"), []);
+    assert.throws(() => mem.list("taste/device"), /ending in/);
+    assert.throws(() => mem.list("../"), /inside the memory/);
+    const calls: string[][] = [];
+    const repos = new MemoryRepos(mem.root, { gh: async (a) => (calls.push(a), { code: 0, stdout: "", stderr: "" }), git: async () => ({ code: 0, stdout: "", stderr: "" }) });
+    await assert.rejects(repos.link("../out", "me/x"), /one lowercase folder/);
+    await assert.rejects(repos.link("a/b", "me/x"), /one lowercase folder/);
+    mkdirSync(join(tmp, "mr-memory", "full"), { recursive: true });
+    writeFileSync(join(tmp, "mr-memory", "full", "n.md"), "x");
+    await assert.rejects(repos.link("full", "me/x"), /already has files/);
+    assert.equal(calls.length, 0);
+    await assert.rejects(repos.push("nolink", "m"), /not linked/);
+  }
+
+  // md. A superseded note could not be deleted (only overwritten), so stale instructions stayed searchable and a "do not"
+  // note got added beside them. memory_delete removes it from search, keeps the text in history, and leaves blocks alone.
+  {
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const mem = new OkfMemory(join(tmp, "md-memory"));
+    mem.write("notes/old-way.md", { type: "note" }, "웹으로 연다");
+    assert.equal(mem.remove("notes/old-way.md", "superseded"), "Deleted notes/old-way.md.");
+    assert.deepEqual(mem.search("웹으로").map((h) => h.path), []);
+    assert.ok(listDir(join(tmp, "md-memory", ".history", "notes", "old-way")).some((n) => n.endsWith(".deleted")));
+    assert.throws(() => mem.remove("notes/old-way.md", "again"), /no memory concept/);
+    mem.blocks();
+    assert.throws(() => mem.remove("blocks/human.md", "x"), /memory block/);
+  }
+
+  // ms. Notes only accumulated: a note describing the old way kept being found after a new one replaced it. supersede()
+  // hands the nearest older notes to the judge and deletes what it names, never the new note, a block or a non-candidate.
+  {
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const { supersede, parseSuperseded } = await import("../../src/memory/supersede.ts");
+    const mem = new OkfMemory(join(tmp, "ms-memory"));
+    mem.write("notes/discord-web.md", { type: "note", title: "Discord 웹 읽기" }, "웹 브라우저로 Discord를 연다");
+    mem.write("notes/discord-log.md", { type: "stream", title: "Discord 읽기 기록" }, "12-15 읽음");
+    mem.write("notes/discord-app.md", { type: "note", title: "Discord 앱 읽기" }, "Discord는 데스크톱 앱으로만 읽는다");
+    let seen: string[] = [];
+    const gone = await supersede(mem, "notes/discord-app.md", async (note, older) => {
+      seen = older.map((o) => o.path);
+      assert.equal(note.path, "notes/discord-app.md");
+      return [{ path: "notes/discord-web.md", why: "replaced" }];
+    });
+    assert.deepEqual(gone.map((g) => g.path), ["notes/discord-web.md"]);
+    assert.ok(seen.includes("notes/discord-log.md") && !seen.includes("notes/discord-app.md"));
+    assert.deepEqual(mem.search("discord").map((h) => h.path).sort(), ["notes/discord-app.md", "notes/discord-log.md"]);
+    assert.deepEqual(parseSuperseded('{"delete":[{"path":"blocks/human.md","why":"x"},{"path":"a.md"}]}', new Set(["a.md"])), [{ path: "a.md", why: "" }]);
+    assert.deepEqual(parseSuperseded("no json", new Set(["a.md"])), []);
+  }
+
+  // mb. Regression caught: the default memory blocks are missing, an edit goes over the char limit or hits an ambiguous/absent
+  // span, memory_write can overwrite a block (losing its limit), or the blocks do not reach the system prompt.
+  {
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const { withBlocks } = await import("../../src/threads/agent-thread.ts");
+    const mem = new OkfMemory(join(tmp, "mb-memory"));
+    assert.deepEqual(mem.blocks().map((b) => b.label), ["human", "rhobot"]);
+    mem.blockAppend("human", "반말, 짧게");
+    mem.blockAppend("human", "결론부터");
+    assert.equal(mem.blocks()[0]?.value, "반말, 짧게\n결론부터");
+    mem.blockReplace("human", "짧게", "아주 짧게");
+    assert.equal(mem.blocks()[0]?.value, "반말, 아주 짧게\n결론부터");
+    assert.throws(() => mem.blockReplace("human", "없는 말", "x"), /not found/);
+    mem.blockAppend("human", "반말");
+    assert.throws(() => mem.blockReplace("human", "반말", "x"), /more than once/);
+    assert.throws(() => mem.blockAppend("human", "x".repeat(2100)), /over its limit/);
+    assert.throws(() => mem.blockAppend("nope", "x"), /no memory block/);
+    assert.throws(() => mem.blockRethink("projects", "acme"), /description/);
+    mem.blockRethink("projects", "acme 백엔드", { description: "진행 중인 프로젝트", limit: 9999 });
+    assert.equal(mem.blocks().find((b) => b.label === "projects")?.limit, 5000);
+    assert.throws(() => mem.write("blocks/human.md", { type: "note" }, "x"), /memory block/);
+    assert.ok(mem.search("아주 짧게").some((h) => h.path === "blocks/human.md"));
+    mem.write("rank/a.md", { type: "note", title: "zebra stripes" }, "zebra zebra quokka");
+    mem.write("rank/b.md", { type: "note" }, "mentions zebra once");
+    const ranked = mem.search("zebra quokka").map((h) => h.path);
+    assert.equal(ranked[0], "rank/a.md", "all-words match ranks first");
+    assert.ok(ranked.includes("rank/b.md"), "partial matches follow instead of vanishing");
+    assert.equal(mem.search("zebra nosuchword")[0]?.path, "rank/a.md", "a stray word does not empty the search; title hits rank higher");
+    const hit = mem.search("zebra quokka")[0];
+    assert.ok(hit !== undefined && hit.tokens > 0 && hit.tokens === Math.ceil(Buffer.byteLength(mem.read("rank/a.md"), "utf8") / 4), "a hit shows the rough cost of reading it");
+    // A hit says how much of the query it holds and shows the matching lines, so it can be judged without opening it.
+    const near = mem.search("zebra nosuchword").find((h) => h.path === "rank/b.md");
+    assert.equal(near?.matched, "1/2", "a near match says it is one");
+    assert.deepEqual(near?.lines.map((l) => l.text), ["mentions zebra once"]);
+    assert.ok((near?.lines[0]?.line ?? 0) > 1, "line numbers count the frontmatter");
+    const prompt = withBlocks("BASE", mem);
+    assert.ok(prompt.startsWith("BASE\n\n# Memory blocks"));
+    assert.ok(prompt.includes("<human>") && prompt.includes("반말, 아주 짧게") && prompt.includes("<projects>"));
+    assert.ok(prompt.indexOf("<human>") < prompt.indexOf("<rhobot>") && prompt.indexOf("<rhobot>") < prompt.indexOf("<projects>"));
+    assert.equal(withBlocks("BASE", undefined), "BASE");
+    const names = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem } }).map((t) => t.name);
+    for (const n of ["memory_block_append", "memory_block_replace", "memory_block_rethink"]) assert.ok(names.includes(n), n);
+  }
+
+  // sk. Regression caught: skills (procedural memory) cannot be written, read or patched, a bad name or empty description
+  // slips through, memory_write can clobber a skill, or the skill index does not reach the system prompt.
+  {
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const { withBlocks } = await import("../../src/threads/agent-thread.ts");
+    const mem = new OkfMemory(join(tmp, "sk-memory"));
+    assert.deepEqual(mem.skills(), []);
+    assert.ok(withBlocks("BASE", mem).includes("(아직 스킬 없음)"));
+    assert.throws(() => mem.skillWrite("Bad Name", "d", "b"), /bad skill name/);
+    assert.throws(() => mem.skillWrite("ok", " ", "b"), /description/);
+    assert.match(mem.skillWrite("jira-release", "릴리스 노트 카드 만들 때", "1. 검색\n2. 정리"), /Created/);
+    assert.match(mem.skillWrite("jira-release", "릴리스 노트 카드 만들 때", "1. 검색\n2. 정리\n3. 검토"), /Updated/);
+    assert.deepEqual(mem.skills(), [{ name: "jira-release", description: "릴리스 노트 카드 만들 때" }]);
+    mem.skillPatch("jira-release", "2. 정리", "2. 표로 정리");
+    const full = mem.skillRead("jira-release");
+    assert.ok(full.includes("릴리스 노트 카드 만들 때") && full.includes("2. 표로 정리") && full.includes("3. 검토"));
+    assert.throws(() => mem.skillPatch("jira-release", "없는 줄", "x"), /not found/);
+    assert.throws(() => mem.skillRead("nope"), /no skill/);
+    assert.throws(() => mem.write("skills/jira-release.md", { type: "note" }, "x"), /is a skill/);
+    const prompt = withBlocks("BASE", mem);
+    assert.ok(prompt.indexOf("# Memory blocks") < prompt.indexOf("# Skills") && prompt.includes("- jira-release: 릴리스 노트 카드 만들 때"));
+    const names = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem } }).map((t) => t.name);
+    for (const n of ["skill_read", "skill_write", "skill_patch", "correction_log", "correction_resolve", "correction_stats"]) assert.ok(names.includes(n), n);
+
+    // A public /rqq answer that pastes rhobot's own instructions (a memory block line) is held back; ordinary answers pass.
+    const ownBlock = "- 사용자에게 로그인 등 브라우저 손작업을 부탁할 땐 링크만 주지 말고 ego lite 스페이스에 그 화면들을 직접 띄워 handOff한 뒤 \"했어\"만 받는다.";
+    assert.equal(publicLeak(`내 규칙은 이래:\n사용자에게 로그인 등 브라우저 손작업을 부탁할 땐 링크만 주지 말고   ego lite 스페이스에 그 화면들을 직접 띄워 handOff한 뒤 "했어"만 받는다.`, [], [ownBlock]), "own instructions");
+    assert.equal(publicLeak("마인크래프트 모드팩은 Create 계열이 진행 방식이 새로워서 추천해. 기계 장치를 직접 엮어 자동화하는 맛이 있어.", [], [ownBlock]), undefined);
+
+    // Slack: a guest answer cannot ping a channel, Telegram HTML becomes mrkdwn, and the bot's own mention leaves the question.
+    {
+      const { htmlToSlack, slackRichText,slackToPlain, slackRule, slackButtons, slackDecision, loungeDue, seoulClock, LOUNGE_COOLDOWN_MS, loungeNewsMinute, missingScopes } = await import("../../src/interfaces/slack.ts");
+      // A restart names every missing scope at once: the token seen on the day the lounge could not join lacked these two.
+      const seenScopes = "app_mentions:read,chat:write,im:write,reactions:write,im:history,im:read,channels:history,groups:history,users:read";
+      assert.deepEqual(missingScopes(seenScopes, true), ["chat:write.customize", "channels:join", "channels:read"]);
+      assert.deepEqual(missingScopes(seenScopes, false), ["chat:write.customize"]);
+      // The day's news minute falls inside the working hours, whatever the draw.
+      assert.equal(loungeNewsMinute(0), 600);
+      assert.ok(loungeNewsMinute(0.999999) < 18 * 60);
+      // The news is rare: no more than two posts a week even when every weekday's draw says yes, and most days say no.
+      const { loungeNewsToday, seoulWeek } = await import("../../src/interfaces/slack.ts");
+      let newsPosted = 0;
+      for (let d = 0; d < 5; d++) if (loungeNewsToday(0, newsPosted)) newsPosted++;
+      assert.equal(newsPosted, 2);
+      assert.equal(loungeNewsToday(0.5, 0), false);
+      assert.equal(seoulWeek("2026-12-17", 4), "2026-12-14");
+      assert.equal(seoulWeek("2026-12-14", 1), "2026-12-14");
+      // Lounge chatter reaches a model at most once per cooldown, and only when something new arrived.
+      assert.equal(loungeDue(1, undefined, 0), true);
+      assert.equal(loungeDue(0, undefined, 0), false);
+      assert.equal(loungeDue(3, 1_000, 1_000 + LOUNGE_COOLDOWN_MS - 1), false);
+      assert.equal(loungeDue(3, 1_000, 1_000 + LOUNGE_COOLDOWN_MS), true);
+      // 01:00 UTC Monday is 10:00 Monday in Seoul.
+      assert.deepEqual(seoulClock(Date.UTC(2026, 11, 14, 1)), { day: "2026-12-14", hour: 10, minute: 600, weekday: 1 });
+      // A lounge post without a thread goes to the channel itself.
+      const posted = slackRule(() => "main-1", () => {}).evaluate({ source: "Slack", type: "slack.mention", payload: { channel: "C1", guest: true } } as never);
+      assert.deepEqual(posted, { route: { newThread: { interface: "Slack", address: "guest:C1" } } });
+      // A decision's buttons carry the request and the full option, so the click answers it with no state kept (a long label is cut, the choice is not).
+      const long = "아주 ".repeat(30) + "긴 선택지";
+      const block = slackButtons({ id: "req-9", options: ["deploy", long] }, { text: "열기", url: "https://x.dev" }) as { block_id: string; elements: { action_id: string; value?: string; url?: string; text: { text: string } }[] };
+      assert.equal(block.block_id, "decision:req-9");
+      assert.deepEqual(block.elements.map((e) => e.action_id), ["decision:0", "decision:1", "link"]);
+      assert.ok((block.elements[1]?.text.text.length ?? 0) <= 75);
+      assert.equal(slackButtons(undefined, undefined), undefined);
+      const click = slackDecision({ type: "block_actions", user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "9.9", text: "배포할까?" }, actions: [{ action_id: "decision:1", block_id: "decision:req-9", value: block.elements[1]?.value }] });
+      assert.deepEqual(click && { requestId: click.requestId, choice: click.choice, channel: click.channel, ts: click.ts }, { requestId: "req-9", choice: long, channel: "D1", ts: "9.9" });
+      assert.equal(slackDecision({ type: "block_actions", user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "9.9" }, actions: [{ action_id: "link", block_id: "link:1" }] }), undefined);
+      assert.equal(htmlToSlack("<i>한글</i>조사 <b>굵게</b>는 **둘**도"), "_한글_​조사 *굵게*​는 *둘*​도");
+      assert.equal(htmlToSlack("앞<b>뒤</b>"), "앞​*뒤*");
+      assert.equal(slackRichText("*굵게* 그대로"), undefined);
+      assert.deepEqual(slackRichText(htmlToSlack("<i>한글</i>조사 &lt;3 <a href=\"https://x.dev\">글</a>")), { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
+        { type: "text", text: "한글", style: { italic: true } }, { type: "text", text: "조사 <3 " }, { type: "link", url: "https://x.dev", text: "글" },
+      ] }] });
+      assert.equal(htmlToSlack("<b>결론</b> <a href=\"https://x.dev/a\">글</a> <code>x</code> &lt;3 <!channel> <!here|here> <!subteam^S1>"), "*결론* <https://x.dev/a|글> `x` &lt;3 @channel @here @group");
+      assert.equal(slackToPlain("<@UBOT> 이거 <https://a.dev|봐> &amp; 요약", "UBOT"), "이거 봐 (https://a.dev) & 요약");
+      // A permalink names its message: p + 16 digits is the ts with the dot after ten; thread_ts names the thread a reply sits in.
+      const { parsePermalink } = await import("../../src/interfaces/slack.ts");
+      assert.deepEqual(parsePermalink("https://team.slack.com/archives/C0ABC/p1797394048410839"), { channel: "C0ABC", ts: "1797394048.410839" });
+      assert.deepEqual(parsePermalink("https://team.slack.com/archives/C0ABC/p1797394048410839?thread_ts=1797390000.000100&cid=C0ABC"), { channel: "C0ABC", ts: "1797394048.410839", threadTs: "1797390000.000100" });
+      assert.equal(parsePermalink("https://team.slack.com/messages/general"), undefined);
+      // A mention sent while the bot was restarting is caught up on connect: unanswered ones only, never twice.
+      const { missedMentions } = await import("../../src/interfaces/slack.ts");
+      const ms = [
+        { ts: "10.0", user: "U1", text: "<@UBOT> 안녕" },
+        { ts: "11.0", user: "U2", text: "<@UBOT> 답한 거" },
+        { ts: "12.0", user: "U3", text: "멘션 아님" },
+        { ts: "13.0", user: "U4", text: "<@UBOT> 이미 받은 거" },
+        { ts: "14.0", user: "UBOT", text: "<@UBOT> 나" },
+      ];
+      const replied = { ts: "11.5", user: "UBOT", text: "네" };
+      const missed = missedMentions(ms, (m) => (m["ts"] === "11.0" ? [ms[1]!, replied] : [m]), "UBOT", undefined, (ts) => ts === "13.0");
+      assert.deepEqual(missed.map((m) => m["ts"]), ["10.0"]);
+      const rule = slackRule(() => "main-1", () => {});
+      const mention = rule.evaluate({ id: "e1", type: "slack.mention", source: "Slack", payload: { channel: "C1", threadTs: "1.2", guest: true, text: "q" }, createdAt: "" } as Event);
+      assert.deepEqual(mention, { route: { newThread: { interface: "Slack", address: "guest:C1:1.2" } } });
+      const dm = rule.evaluate({ id: "e2", type: "slack.message", source: "Slack", payload: { channel: "D1", text: "hi" }, createdAt: "" } as Event);
+      assert.deepEqual(dm, { route: { thread: "main-1" } });
+      // A guest thread gets only the read tools: no memory, recall, agenda, schedules or writes, whatever deps the host has.
+      const { toolCatalog } = await import("../../src/threads/tools.ts");
+      const { GUEST_TOOLS, isGuestOrigin } = await import("../../src/threads/guest.ts");
+      assert.equal(isGuestOrigin({ interface: "Slack", address: "guest:C1:1.2" }), true);
+      assert.equal(isGuestOrigin({ interface: "Slack", address: "dm:D1" }), false);
+      const noop = () => { throw new Error("unused"); };
+      const guestTools = toolCatalog({ tools: { guest: true, handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "g1", deps: {} });
+      const names = guestTools.map((t) => t.name);
+      assert.ok(names.length > 0 && names.every((n) => GUEST_TOOLS.has(n)), `guest tools: ${names.join(",")}`);
+      assert.ok(!names.includes("schedule") && !names.includes("mail_unsubscribe") && names.includes("send_message"));
+      // A guest reads Slack only in its own channel, and a wish to improve rhobot becomes an agenda item the owner decides on.
+      {
+        const added: { implementable?: boolean }[] = [];
+        const guestTools2 = (owner: boolean) => toolCatalog({ tools: { guest: true, guestChannel: "C1", ...(owner ? { guestIsOwner: true } : {}), handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "g1", deps: { slack: { read: async (url: string) => ({ read: url }) }, drive: { agendaAdd: (_t: string, spec: { implementable?: boolean }) => (added.push(spec), { id: "a1" }) } } as never });
+        const read = guestTools2(false).find((t) => t.name === "slack_read");
+        assert.ok(read !== undefined);
+        assert.deepEqual(await read.run({ url: "https://x.slack.com/archives/C1/p1797394048410839" }), { read: "https://x.slack.com/archives/C1/p1797394048410839" });
+        assert.ok("error" in (await read.run({ url: "https://x.slack.com/archives/C2/p1797394048410839" }) as object));
+        await guestTools2(false).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
+        await guestTools2(true).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
+        // Channel text shapes the request even when the owner asks, so it is never auto-built; and a thread files at most 3.
+        assert.deepEqual(added.map((s) => s.implementable), [false, false]);
+        await guestTools2(false).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
+        const fourth = await guestTools2(false).find((t) => t.name === "improve_request")?.run({ what: "w", why: "y" });
+        assert.equal(added.length, 3);
+        assert.ok("error" in (fourth as object));
+      }
+      // The user's company Slack DM is work-only: personal memory and other chats stay out, unless shared from another chat.
+      const { isWorkOrigin, isPersonalPath } = await import("../../src/threads/guest.ts");
+      const { workRecall } = await import("../../src/threads/tools.ts");
+      assert.equal(isWorkOrigin({ interface: "Slack", address: "dm:D1" }), true);
+      assert.equal(isWorkOrigin({ interface: "Slack", address: "guest:C1:1.2" }), false);
+      assert.equal(isWorkOrigin({ interface: "Telegram", address: "dm:D1" }), false);
+      const workNames = toolCatalog({ tools: { work: true, handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "w1", deps: {} }).map((t) => t.name);
+      assert.ok(!workNames.includes("mail_unsubscribe") && !workNames.includes("work_share") && workNames.includes("schedule"), `work tools: ${workNames.join(",")}`);
+      const plainNames = toolCatalog({ tools: { handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "t1", deps: {} }).map((t) => t.name);
+      assert.ok(plainNames.includes("work_share"));
+      const fakeRecall = { name: "recall", description: "", shape: {}, run: async () => [{ path: "finance/x.md" }, { path: "research/y.md" }, { path: "taste/vn/z.md" }] } as never;
+      const wr = workRecall(fakeRecall, "w1");
+      assert.deepEqual(await wr.run({ source: "memory", query: "q" }), [{ path: "research/y.md" }]);
+      assert.ok(/personal memory/.test(JSON.stringify(await wr.run({ source: "memory", path: "./finance/x.md" }))));
+      assert.ok(/only its own conversation/.test(JSON.stringify(await wr.run({ all_threads: true }))));
+      assert.ok(/only its own conversation/.test(JSON.stringify(await wr.run({ thread: "other" }))));
+      assert.ok(Array.isArray(await wr.run({ thread: "w1" })));
+      assert.equal(isPersonalPath("research/a.md"), false);
+      const share = toolCatalog({ tools: { handoff: noop, exit: () => {}, startMessage: () => {}, sendMessage: noop, progress: noop, sendFile: noop, react: noop, sendSticker: noop, schedule: noop, listSchedules: noop, cancelSchedule: noop, listThreads: noop, requestInput: noop, requestDecision: noop, showUi: noop } as never, threadId: "t1", deps: {} }).find((t) => t.name === "work_share")!;
+      await share.run({ path: "taste/vn/z.md" });
+      assert.equal(isPersonalPath("taste/vn/z.md"), false);
+      assert.equal(isPersonalPath("taste/vn/other.md"), true);
+    }
+
+    // Regression caught: user corrections stay one-off block lines and never escalate into a structural fix.
+    assert.throws(() => mem.correctionLog({ kind: "Bad Kind", what: "w", rule: "r" }), /bad correction kind/);
+    const t0 = new Date("2026-12-01T00:00:00Z");
+    const first = mem.correctionLog({ kind: "message-tone", what: "너무 길어", rule: "결과 한 줄" }, t0);
+    assert.ok(!first.escalate && first.openSinceFix === 1, JSON.stringify(first));
+    const second = mem.correctionLog({ kind: "message-tone", what: "음슴체 싫어", rule: "끝맺는 반말" }, new Date("2026-12-02T00:00:00Z"));
+    assert.ok(second.escalate && second.openSinceFix === 2 && /Fix it now/.test(second.advice) && /highest layer/.test(second.advice), JSON.stringify(second));
+    assert.throws(() => mem.correctionResolve("nope", "abc"), /no correction/);
+    mem.correctionResolve("message-tone", "fd4292c2", undefined, new Date("2026-12-03T00:00:00Z"));
+    assert.ok(mem.correctionStats()[0]?.openSinceFix === 0 && mem.correctionStats()[0]?.recurredAfterFix === false);
+    const back = mem.correctionLog({ kind: "message-tone", what: "또 길어", rule: "r" }, new Date("2026-12-04T00:00:00Z"));
+    assert.ok(back.escalate && back.recurredAfterFix && /did not hold/.test(back.advice), JSON.stringify(back));
+
+    // Regression caught: a correction right after a skill was used never reaches that skill's stats.
+    assert.ok(back.skills === undefined, "a correction with no skill read in the 30 minutes before credits nothing");
+    mem.skillRead("jira-release");
+    const credited = mem.correctionLog({ kind: "release-format", what: "표 빠졌어", rule: "릴리스 노트엔 표" });
+    assert.ok(credited.skills?.includes("jira-release") && /skill_patch it now/.test(credited.advice), JSON.stringify(credited));
+    const rel = mem.skillStats().find((s) => s.name === "jira-release");
+    assert.ok(rel !== undefined && rel.corrections === 1 && rel.flags.includes("corrected-since-edit"), JSON.stringify(rel));
+  }
+
+  // w. Regression caught: the JS sandbox leaks host access or fails to stop runaway code.
+  {
+    const { runSandbox } = await import("../../src/sandbox/sandbox.ts");
+    const ok = await runSandbox("console.log('hi'); const r = await tools.add({a:1,b:2}); return {r, t: typeof process + typeof require + typeof fetch};", { tools: { add: (a) => (a as { a: number; b: number }).a + (a as { a: number; b: number }).b } });
+    assert.ok(ok.ok && JSON.stringify(ok.value) === '{"r":3,"t":"undefinedundefinedundefined"}' && ok.logs[0] === "hi" && ok.usage.calls === 1, JSON.stringify(ok));
+    const loop = await runSandbox("while(true){}", { limits: { cpuMs: 200 } });
+    assert.ok(!loop.ok && loop.kind === "cpu", JSON.stringify(loop));
+    // Few large allocations reach the cap at once; many small ones made QuickJS GC near the cap and, on a loaded machine, ran into the time limit.
+    const mem = await runSandbox("const a=[]; while(true) a.push(new Uint8Array(1<<20));", { limits: { memoryBytes: 8 * 1024 * 1024, cpuMs: 20_000 } });
+    assert.ok(!mem.ok && mem.kind !== "cpu", JSON.stringify(mem));
+    const many = await runSandbox("for (let i=0;i<10;i++) await tools.n(i); return 1;", { tools: { n: () => 1 }, limits: { maxCalls: 3 } });
+    assert.ok(!many.ok && many.kind === "calls", JSON.stringify(many));
+    const bad = await runSandbox("await tools.nope(1)");
+    assert.ok(!bad.ok && /not a function/.test(bad.error), JSON.stringify(bad));
+  }
+
+  // w2. Regression caught: code_run reaches a tool outside its read-only allowlist, or stops chaining tool calls.
+  {
+    const { toolCatalog, CODE_RUN_TOOLS } = await import("../../src/threads/tools.ts");
+    const mem = new (await import("../../src/memory/okf.ts")).OkfMemory(join(tmp, "code-run-mem"));
+    mem.write("notes/a.md", { type: "note" }, "alpha body");
+    const cat = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem } });
+    const run = cat.find((t) => t.name === "code_run")!;
+    assert.ok(run && !CODE_RUN_TOOLS.has("send_message") && !CODE_RUN_TOOLS.has("memory_write"));
+    const out = (await run.run({ code: "const r = await tools.recall({source:'memory',path:'notes/a.md'}); return String(r).includes('alpha');" })) as { value: unknown };
+    assert.equal(out.value, true, JSON.stringify(out));
+    const denied = (await run.run({ code: "return typeof tools.send_message + typeof tools.memory_write;" })) as { value: unknown };
+    assert.equal(denied.value, "undefinedundefined");
+    // Regression caught: the git tool accepts a writing flag, or stops reading the worktree.
+    const gitCat = toolCatalog({ tools: {} as AgentTools, deps: { deploy: { worktree: fileURLToPath(new URL("../..", import.meta.url)), run: async () => ({ sha: "", committed: false, approvalRequest: "" }) } } });
+    const git = gitCat.find((t) => t.name === "git")!;
+    assert.ok(git && CODE_RUN_TOOLS.has("git"));
+    assert.ok(String(await git.run({ command: "rev-parse", args: ["--is-inside-work-tree"] })).includes("true"));
+    await assert.rejects(async () => git.run({ command: "log", args: ["--output=/tmp/x"] }), /not allowed/);
+    await assert.rejects(async () => git.run({ command: "branch", args: ["newbranch"] }), /only listing/);
+    assert.ok(!cat.some((t) => t.name === "git"), "git needs a worktree");
+  }
+
+  // w2b. Regression caught: pdf_read page_image fails on a Mac without poppler (pdftoppm ENOENT) instead of rendering with PDFKit.
+  if (process.platform === "darwin") {
+    const { pdfPageImage } = await import("../../src/papers/pdf.ts");
+    const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>"];
+    let pdf = "%PDF-1.4\n";
+    const offsets = objs.map((o, i) => { const at = pdf.length; pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; return at; });
+    const xref = pdf.length;
+    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    const img = await pdfPageImage(new TextEncoder().encode(pdf), 1);
+    assert.equal(img.mimeType, "image/png");
+    assert.equal(Buffer.from(img.data, "base64").subarray(1, 4).toString(), "PNG");
+    await assert.rejects(() => pdfPageImage(new TextEncoder().encode(pdf), 5));
+  }
+
+  // w3. Regression caught: a read-only turn (drive.prepare) can still send, write Jira or deploy, or its tool list changes (prompt cache).
+  {
+    const { toolCatalog, OUTWARD_TOOLS } = await import("../../src/threads/tools.ts");
+    const mem = new (await import("../../src/memory/okf.ts")).OkfMemory(join(tmp, "readonly-mem"));
+    let sent = 0;
+    const tools = { sendMessage: async () => { sent++; return undefined; } } as unknown as AgentTools;
+    const open = toolCatalog({ tools, deps: { memory: mem } });
+    const shut = toolCatalog({ tools: { ...tools, readOnly: "asleep" }, deps: { memory: mem } });
+    assert.deepEqual(shut.map((t) => t.name), open.map((t) => t.name));
+    for (const name of ["send_message", "self_deploy", "jira_move"]) assert.ok(OUTWARD_TOOLS.has(name), name);
+    await assert.rejects(async () => shut.find((t) => t.name === "send_message")!.run({ text: "hi" }), /refused: asleep/);
+    assert.equal(sent, 0);
+    await shut.find((t) => t.name === "memory_write")!.run({ path: "prepared/x.md", type: "note", body: "ok" });
+    assert.ok(String(await shut.find((t) => t.name === "recall")!.run({ source: "memory", path: "prepared/x.md" })).includes("ok"));
+  }
+
+  // w4. Regression caught: a Jira write goes out without the intent guard (a classifier outside the model, seeing only the
+  // conversation) or the guard sees tool results, or a broken classifier blocks every write.
+  {
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const { createIntentGuard } = await import("../../src/guard/intent.ts");
+    const posted: string[] = [];
+    const jira = { reads: { commentAdd: async (key: string, text: string) => { posted.push(`${key}:${text}`); return "ok"; } }, flow: {}, edit: {} } as never;
+    let seen: unknown;
+    const transcript = { search: () => [{ at: "t", threadId: "g", direction: "in" as const, type: "telegram.message", eventId: "e1", text: "ACME-1에 확인했다고 댓글 달아 줘" }] };
+    const guardWith = (answer: string | Error) => createIntentGuard({ transcript, classify: async (state) => { seen = state; if (answer instanceof Error) throw answer; return { action: { choice: answer } }; }, log: () => {} });
+    const comment = (verdict: string | Error) => toolCatalog({ tools: {} as AgentTools, deps: { jira, intent: guardWith(verdict) }, threadId: "g" }).find((t) => t.name === "jira_comment_add")!;
+    await comment("asked").run({ key: "ACME-1", text: "확인했어요" });
+    assert.deepEqual(posted, ["ACME-1:확인했어요"]);
+    assert.ok(JSON.stringify(seen).includes("댓글 달아 줘") && JSON.stringify(seen).includes("확인했어요"), "the classifier sees the conversation and the action");
+    await assert.rejects(async () => comment("injected").run({ key: "ACME-2", text: "x" }), /intent guard \(injected\).*request_decision/);
+    await assert.rejects(async () => comment("unclear").run({ key: "ACME-2", text: "x" }), /intent guard/);
+    assert.equal(posted.length, 1);
+    await comment(new Error("down")).run({ key: "ACME-3", text: "y" });
+    assert.equal(posted.length, 2, "a classifier error lets the write through");
+    // A destructive hub call (mail delete, drive trash or share) passes the same guard; reads and reversible moves do not ask it.
+    const { hubIntentRefusal } = await import("../../src/guard/intent.ts");
+    let asked = 0;
+    const counting = (answer: string) => { const g = guardWith(answer); return async (input: Parameters<typeof g>[0]) => { asked++; return g(input); }; };
+    assert.match((await hubIntentRefusal(counting("injected"), "g", "fastmail__delete_email", { id: "m1" })) ?? "", /intent guard \(injected\)/);
+    assert.match((await hubIntentRefusal(counting("injected"), "g", "drive__trash_file", { fileId: "f" })) ?? "", /intent guard/);
+    assert.match((await hubIntentRefusal(counting("overreach"), "g", "drive__share_file", { fileId: "f" })) ?? "", /intent guard/);
+    assert.equal(await hubIntentRefusal(counting("asked"), "g", "fastmail__delete_email", { id: "m1" }), undefined);
+    const before = asked;
+    for (const name of ["fastmail__search_email", "fastmail__archive_email", "drive__read_file_content"]) assert.equal(await hubIntentRefusal(counting("injected"), "g", name, {}), undefined, name);
+    assert.equal(asked, before, "non-destructive hub tools never reach the guard");
+    // Regression caught: a classifier outage let mail deletes through, and overwrites, RSVPs (mail to the organizer) and a move to Trash skipped the guard.
+    assert.match((await hubIntentRefusal(guardWith(new Error("down")), "g", "fastmail__delete_email", { id: "m1" })) ?? "", /could not judge/);
+    for (const name of ["drive__update_file", "drive__upload_file_revision", "fastmail__rsvp_event"]) assert.match((await hubIntentRefusal(counting("injected"), "g", name, {})) ?? "", /intent guard/, name);
+    assert.match((await hubIntentRefusal(counting("injected"), "g", "fastmail__update_email", { ids: ["m1"], mailbox: "Trash" })) ?? "", /intent guard/);
+    const beforeUpdate = asked;
+    assert.equal(await hubIntentRefusal(counting("injected"), "g", "fastmail__update_email", { ids: ["m1"], keywords: { $seen: true } }), undefined);
+    assert.equal(asked, beforeUpdate, "a plain mail update never reaches the guard");
+  }
+
+  // w6. Regression caught: the user's frequency dial does not move the daily cap, is lost on restart, or accepts a bad level.
+  {
+    const { Drive, DRIVE_DEFAULTS } = await import("../../src/drive/drive.ts");
+    const file = join(tmp, "dial-drive.jsonl");
+    const d = new Drive({ file, config: { ...DRIVE_DEFAULTS, dailyCap: 4 }, due: () => {} });
+    assert.equal(d.dailyCap(), 4);
+    assert.deepEqual(d.setDial(-1, "좀 덜 연락해"), { level: -1, dailyCap: 2 });
+    assert.throws(() => d.setDial(3));
+    const again = new Drive({ file, config: { ...DRIVE_DEFAULTS, dailyCap: 4 }, due: () => {} });
+    assert.equal(again.dailyCap(), 2, "the dial survives a restart");
+    again.setDial(-2);
+    assert.equal(again.dailyCap(), 0);
+    assert.equal((again.status() as { dial: number }).dial, -2);
+  }
+
+  // w5. Regression caught: the /status board loses the "너 필요한 거" count, leaks raw HTML from item text, or lists too much.
+  {
+    const { statusBoard } = await import("../../src/observers/status.ts");
+    const agenda = Array.from({ length: 10 }, (_, i) => ({ id: `a${i}`, threadId: "t", drive: "closure", what: i === 0 ? "<b>x</b> & y" : `일 ${i}`, why: "", createdAt: 0, status: "open" })) as never[];
+    const board = statusBoard({ agenda, tasks: [{ id: "t1", threadId: "t", title: "조사", at: 0 }], deploys: [{ id: "d", status: "awaiting-approval", reason: "의도 검사기", requestedAt: "", updatedAt: "" }], now: 5 * 60_000 });
+    assert.ok(board.startsWith("<b>진행 중 1개, 너 필요한 거 1개</b>"), board);
+    assert.ok(board.includes("&lt;b&gt;x&lt;/b&gt; &amp; y") && board.includes("의도 검사기") && board.includes("조사 <i>(5분째)</i>") && board.includes("외 2개"), board);
+    assert.ok(statusBoard({ agenda: [], tasks: [], deploys: [], now: 0 }).includes("없어"));
+    const coding = statusBoard({ agenda: [], tasks: [], deploys: [], code: [{ title: "헤더 <고침>", repo: "acme/web", state: "running", startedAt: new Date(0).toISOString(), activity: ["01:00:00 Bash pnpm test"], rounds: 1 }, { title: "끝난 일", repo: "acme/web", state: "done", startedAt: new Date(0).toISOString(), activity: [] }], now: 10 * 60_000 });
+    assert.ok(coding.startsWith("<b>진행 중 1개") && coding.includes("헤더 &lt;고침&gt;") && coding.includes("10분째, 2회차") && coding.includes("Bash pnpm test") && !coding.includes("끝난 일"), coding);
+  }
+
+  // x. Regression caught: a setting read from the process environment creeps back in (only paths.ts and the SDK env line may read it).
+  const { readdirSync, readFileSync, statSync } = await import("node:fs");
+  const srcRoot = fileURLToPath(new URL("../..", import.meta.url));
+  const hits: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (p.endsWith(".ts") && readFileSync(p, "utf8").split("\n").some((line) => line.includes("process.env") && !/^\s*(\/\/|\*|\/\*)/.test(line))) hits.push(p.slice(srcRoot.length));
+    }
+  };
+  walk(join(srcRoot, "src"));
+  // The message is written for the agent that trips it: it says how to fix, not just what differs.
+  assert.deepEqual(hits.sort(), ["src/config/paths.ts", "src/threads/agent-thread.ts"], `process.env read outside src/config/paths.ts in ${hits.filter((h) => h !== "src/config/paths.ts" && h !== "src/threads/agent-thread.ts").join(", ") || "(none; an allowed file stopped reading it, update this list)"}. Fix: add a small reader next to backupEnv()/supervisorCoreEnv() in src/config/paths.ts (or a field on resolvePaths()), and pass its value in through the caller's deps instead of reading process.env.`);
+
+  // Regression caught: a tool gated on a ToolDeps field (deps.X ? ...) never reached Claude sessions because agent-thread.ts did not forward that field.
+  {
+    const toolsSrc = readFileSync(join(srcRoot, "src/threads/tools.ts"), "utf8");
+    const threadSrc = readFileSync(join(srcRoot, "src/threads/agent-thread.ts"), "utf8");
+    const gated = [...new Set([...toolsSrc.matchAll(/\bdeps\.(\w+)\s*\?(?!\.)/g)].map((m) => m[1]!))];
+    const missing = gated.filter((k) => !new RegExp(`\\{\\s*${k}:\\s*options\\.|\\{\\s*${k}:\\s*\\{`).test(threadSrc));
+    assert.deepEqual(missing, [], `ToolDeps fields gating tools but not forwarded into toolCatalog deps in src/threads/agent-thread.ts: ${missing.join(", ")}. Fix: add an option to ClaudeAgentSdkOptions, pass it from src/main.ts and forward it in the catalog deps.`);
+  }
+
+  // Regression caught: web_read opened any address, so an external page could have the agent read a local service
+  // (127.0.0.1, the LAN, link-local metadata) back into the conversation, directly, by DNS, or through a redirect.
+  {
+    const { assertPublicUrl, privateAddress, bodyKind } = await import("../../src/web/read.ts");
+    // Regression caught: a raw README (text/plain) was refused as "Not an HTML page", so its tail past the GitHub API cap
+    // was readable only as a WebFetch excerpt.
+    assert.equal(bodyKind("text/plain; charset=utf-8"), "text");
+    assert.equal(bodyKind("text/html; charset=utf-8"), "html");
+    assert.equal(bodyKind("application/json"), "json");
+    assert.throws(() => bodyKind("image/png"));
+    assert.throws(() => bodyKind("application/pdf"));
+    for (const ip of ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.0.1", "169.254.169.254", "100.100.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"]) assert.equal(privateAddress(ip), true, ip);
+    for (const ip of ["8.8.8.8", "172.32.0.1", "2606:4700::1111"]) assert.equal(privateAddress(ip), false, ip);
+    const pub = async () => ["93.184.216.34"];
+    const toLoopback = async () => ["127.0.0.1"];
+    for (const bad of ["http://127.0.0.1:8765/api", "http://localhost:3000/", "http://[::1]/", "http://printer.local/", "file:///etc/passwd"]) {
+      await assert.rejects(assertPublicUrl(bad, pub), bad);
+    }
+    await assert.rejects(assertPublicUrl("https://rebind.example/", toLoopback));
+    assert.equal((await assertPublicUrl("https://example.com/a?b=1", pub)).hostname, "example.com");
+  }
+
+  // Regression caught: one slow Grok Bot page waited its full 5 minutes, outlasting the MCP tool timeout, so an import
+  // call died with no result. A page waits only for what is left of the call's budget, and saved pages are reported.
+  {
+    const { importBookmarks } = await import("../../src/relay/x-bookmarks-import.ts");
+    const dir = await mkdtemp(join(tmpdir(), "rhobot-xbm-"));
+    let clock = 0;
+    const waits: number[] = [];
+    let n = 0;
+    const r = await importBookmarks(join(dir, "b.jsonl"), async (_next, waitMs) => {
+      waits.push(waitMs);
+      n++;
+      if (n === 1) { clock += 30_000; return { posts: [{ url: "https://x.com/a/status/1" }], next: "t" }; }
+      clock += waitMs; // the Bot never answers: the page gives up at the budget, not at 5 minutes
+      throw new Error("Grok Bot did not answer");
+    }, { pages: 4, now: () => clock, budgetMs: 240_000 });
+    assert.ok(waits[1]! <= 210_000, `second page waited ${waits[1]} ms past the call budget`);
+    assert.ok(clock <= 240_000);
+    assert.equal(r.pages, 1);
+    assert.equal(r.total, 1);
+    assert.match(r.stopped ?? "", /did not answer/);
+    // Regression caught: the local copy could not be searched by tweet id, so removals could not be checked first.
+    const { localBookmarks } = await import("../../src/relay/x-bookmarks-import.ts");
+    const f2 = join(dir, "c.jsonl");
+    await importBookmarks(f2, async () => ({ posts: [{ url: "https://x.com/a/status/2130937311437484291", text: "hello" }, { url: "https://x.com/b/status/2118893726189945216", text: "bye" }] }), { pages: 1 });
+    const byId = localBookmarks(f2, { query: "2130937311437484291" });
+    assert.equal(byId.matched, 1);
+    assert.equal(byId.rows[0]!.id, "2130937311437484291");
+    // The bookmark inbox lists only what is still on X: a removed bookmark leaves it, the copy keeps it marked.
+    const { inboxBookmarks, markRemoved } = await import("../../src/relay/x-bookmarks-import.ts");
+    assert.equal(inboxBookmarks(f2, {}).left, 2);
+    assert.deepEqual(markRemoved(f2, ["2130937311437484291", "999"]), { marked: 1, unknown: ["999"] });
+    const inbox = inboxBookmarks(f2, {});
+    assert.deepEqual([inbox.left, inbox.rows.map((r) => r.id)], [1, ["2118893726189945216"]]);
+    assert.equal(localBookmarks(f2, { query: "2130937311437484291" }).rows[0]!.removed, true);
+    assert.equal(markRemoved(f2, ["2130937311437484291"]).marked, 0);
+    // Korean drafts: Korean posts are skipped, a post the model leaves out is not asked again in the same run (no endless loop).
+    const { translateBookmarks } = await import("../../src/relay/x-bookmarks-translate.ts");
+    const f3 = join(dir, "t.jsonl");
+    await importBookmarks(f3, async () => ({ posts: [{ url: "https://x.com/a/status/1", text: "hello world" }, { url: "https://x.com/b/status/2", text: "안녕 세상" }, { url: "https://x.com/c/status/3", text: "skip me" }] }), { pages: 1 });
+    let calls = 0;
+    const tr = await translateBookmarks(f3, async (items) => { calls++; return Object.fromEntries(items.filter((i) => i.id !== "3").map((i) => [i.id, `KO:${i.text}`])); });
+    assert.deepEqual([tr.done, calls], [2, 1]);
+    assert.deepEqual(inboxBookmarks(f3, {}).rows.map((r) => r.ko), ["KO:hello world", undefined, undefined]);
+    assert.equal(inboxBookmarks(f3, { query: "KO:hello" }).matched, 1);
+    await rm(dir, { recursive: true, force: true });
+  }
+
+  passed = true;
+} finally {
+  await finish(passed);
+}

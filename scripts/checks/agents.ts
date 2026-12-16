@@ -1,0 +1,239 @@
+// Checks: agents. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
+import { ResourceBroker } from "../../src/orchestrator/resources.ts";
+import type { Event } from "../../src/orchestrator/event.ts";
+import type { Interface } from "../../src/interfaces/interface.ts";
+import { ScriptedRouter } from "../../src/router/scripted.ts";
+import { existsSync } from "node:fs";
+import { BACKEND, createAgentThread, REDELIVERY_NOTE, type AgentBackend } from "../../src/threads/agent-thread.ts";
+import { tmp, unspecifiedFile, logs, until, readAll, routed, router, orchestrator, finish } from "./fixture.ts";
+
+let passed = false;
+try {
+  // Agents over a fake backend (our own seam, not a mock of the SDK).
+  const FINAL = "FINAL-TEXT-NOT-FOR-THE-USER";
+  const calls: { threadId: string; prompt: string; sessionId: string | undefined }[] = [];
+  let sessionCounter = 0;
+  const fakeBackend: AgentBackend = {
+    async run({ threadId, prompt, sessionId, tools }) {
+      calls.push({ threadId, prompt, sessionId });
+      if (prompt.includes("handoff-please")) tools.handoff("DOC: where we are");
+      if (prompt.includes("exit-please")) tools.exit();
+      tools.startMessage();
+      tools.sendMessage(`reply to ${calls.length}`);
+      return { sessionId: sessionId ?? `s${++sessionCounter}`, text: FINAL, usage: { output_tokens: 7 } };
+    },
+  };
+  const agentRouter = new ScriptedRouter(({ state, criteria }) => {
+    if (state.type === "thread-start") return "새 스레드";
+    if (state.type === "thread-follow") return Object.keys(criteria).find((label) => label.startsWith("thread:")) ?? "Unspecified";
+    return state.type === "message" ? "Spy" : "Null";
+  });
+  const spied: Event[] = [];
+  const spy: Interface = { name: "Spy", describe: "records messages", deliver(event) { spied.push(event); } };
+  const dirH = join(tmp, "durable-h");
+  const agent = new Orchestrator({ router: agentRouter, interfaces: () => [], builtinInterfaces: [spy], threadHandler: createAgentThread(fakeBackend), unspecifiedFile: join(dirH, "u.jsonl"), dataDir: dirH, log: (m) => logs.push(m) });
+  agent.start();
+
+  // o. Regression caught: an event routed to a thread never reaches the backend, or send_message does not come back as a message event from that thread to the interface the router picks for the Orchestrator origin.
+  agent.submit("check", { type: "thread-start", payload: "hello" });
+  await agent.idle();
+  const [agentThreadInfo] = agent.threads.list();
+  assert.ok(agentThreadInfo);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.threadId, agentThreadInfo.id);
+  assert.match(calls[0]?.prompt ?? "", /^\[event [^\]]+\] thread-start\nhello$/);
+  assert.equal(calls[0]?.sessionId, undefined);
+  assert.equal(spied.length, 1);
+  assert.equal(spied[0]?.type, "message");
+  assert.equal(spied[0]?.source, "AgentThread");
+  assert.equal(spied[0]?.threadId, agentThreadInfo.id);
+  assert.deepEqual(spied[0]?.payload, { text: "reply to 1" });
+  assert.deepEqual(spied[0]?.target, { interface: "Spy" });
+  assert.deepEqual(agentRouter.requests.map((r) => r.state.type), ["thread-start", "message"]);
+  assert.equal(agent.threads.session(agentThreadInfo.id)?.sessionId, "s1");
+
+  // p. Regression caught: the next event to a thread starts a fresh backend session instead of resuming the recorded one.
+  agent.submit("check", { type: "thread-follow", payload: "again" });
+  await agent.idle();
+  assert.equal(calls[1]?.sessionId, "s1");
+
+  // q. Regression caught: handoff drops the document, keeps the old session, or opens a new rhobot thread.
+  agent.submit("check", { type: "thread-follow", payload: "handoff-please" });
+  await agent.idle();
+  const { at: handoffAt, ...handoffSession } = agent.threads.session(agentThreadInfo.id) ?? { backend: "" };
+  assert.deepEqual(handoffSession, { backend: BACKEND, handoff: "DOC: where we are", reason: "agent", from: "s1" });
+  assert.match(handoffAt ?? "", /^\d{4}-\d\d-\d\dT/);
+  assert.deepEqual(agent.threads.rollovers(agentThreadInfo.id)?.count, 1);
+  agent.submit("check", { type: "thread-follow", payload: "next" });
+  await agent.idle();
+  assert.equal(calls[3]?.sessionId, undefined);
+  assert.ok(calls[3]?.prompt.includes("DOC: where we are"));
+  assert.equal(agent.threads.session(agentThreadInfo.id)?.sessionId, "s2");
+  assert.equal(agent.threads.list().length, 1);
+  agent.submit("check", { type: "thread-follow", payload: "after" });
+  await agent.idle();
+  assert.equal(calls[4]?.sessionId, "s2");
+  assert.ok(!calls[4]?.prompt.startsWith("DOC"), "handoff document is sent once, to the new session only");
+
+  // r. Regression caught: exit leaves the thread open, or archives before the event is done and throws.
+  agent.submit("check", { type: "thread-follow", payload: "exit-please" });
+  await agent.idle();
+  assert.equal(agent.threads.has(agentThreadInfo.id), false);
+  assert.ok(existsSync(join(dirH, "archive", "threads", `${agentThreadInfo.id}.jsonl`)));
+  assert.equal(existsSync(join(dirH, "threads", `${agentThreadInfo.id}.jsonl`)), false);
+  await agent.stop();
+
+  // d(final text). Regression caught: the agent's final response text leaks to an interface, the journal or Unspecified (only send_message may show the user anything).
+  assert.equal(spied.length, 6);
+  assert.ok(spied.every((e) => !JSON.stringify(e).includes(FINAL)));
+  assert.ok(!(await readAll(join(dirH, "events"))).includes(FINAL));
+  assert.equal(existsSync(join(dirH, "u.jsonl")), false);
+
+  // s. Regression caught: crash after the turn finished but before the session was recorded makes the agent answer (and send) twice.
+  let runsForS = 0;
+  const recovering = createAgentThread({
+    async run() { runsForS++; return { sessionId: "s9", text: "fresh", usage: {} }; },
+    async finishedTurn(sessionId, marker) { return sessionId === "s9" && marker === "[event ev-1]"; },
+  });
+  const emittedForS: unknown[] = [];
+  await recovering.receive(
+    { id: "ev-1", type: "thread-follow", source: "check", payload: "x", threadId: "t1", createdAt: "" },
+    { attempt: 2, emit: (input) => emittedForS.push(input), composing() {}, endThread() {}, thread: { origin: { interface: "Orchestrator" }, session: () => ({ backend: BACKEND, sessionId: "s9" }), recordSession() {}, recordUi() {} } },
+  );
+  assert.equal(runsForS, 0);
+  assert.deepEqual(emittedForS, []);
+
+  // s2. Regression caught: a redelivered event cut mid-turn runs again with no word that its earlier attempt may have acted,
+  // so the agent repeats side effects (a second message, a duplicate comment); a first delivery must not carry the note.
+  const redeliveryPrompts: string[] = [];
+  const redelivering = createAgentThread({
+    async run({ prompt }) { redeliveryPrompts.push(prompt); return { sessionId: "s10", text: "ok", usage: {} }; },
+    async finishedTurn() { return false; },
+  });
+  for (const attempt of [2, 1]) {
+    await redelivering.receive(
+      { id: `ev-r${attempt}`, type: "thread-follow", source: "check", payload: "x", threadId: "t1", createdAt: "" },
+      { attempt, emit() {}, composing() {}, endThread() {}, thread: { origin: { interface: "Orchestrator" }, session: () => ({ backend: BACKEND, sessionId: "s10" }), recordSession() {}, recordUi() {} } },
+    );
+  }
+  assert.equal(redeliveryPrompts.length, 2);
+  assert.ok(redeliveryPrompts[0]!.includes(REDELIVERY_NOTE));
+  assert.ok(!redeliveryPrompts[1]!.includes(REDELIVERY_NOTE));
+
+  // t. Regression caught: an incoming event is offered an interface (or a message a new thread), so the router can bypass the origin rule.
+  for (const request of agentRouter.requests) {
+    const labels = Object.keys(request.criteria);
+    if (request.state.type === "message") assert.ok(labels.includes("Spy") && !labels.includes("새 스레드"));
+    else assert.ok(!labels.includes("Spy") && labels.includes("새 스레드"));
+  }
+
+  // e2. Regression caught: a turn that starts composing and ends without send_message leaves the interface "typing"; or the thread origin address is lost on the way to composing / deliver.
+  const seenByComp: [string, unknown][] = [];
+  const comp: Interface = {
+    name: "Comp", describe: "c",
+    addressOf: (event) => (event.payload as { chat: number }).chat,
+    deliver(_event, ctx) { seenByComp.push(["deliver", ctx.address]); },
+    composing(state, address) { seenByComp.push([state, address]); },
+  };
+  const compBackend: AgentBackend = {
+    async run({ prompt, tools }) {
+      tools.startMessage();
+      if (prompt.includes("send")) tools.sendMessage("hi");
+      return { sessionId: "c1", text: "", usage: {} };
+    },
+  };
+  const dirComp = join(tmp, "durable-comp");
+  const compOrch = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [comp], threadHandler: createAgentThread(compBackend), unspecifiedFile: join(dirComp, "u.jsonl"), dataDir: dirComp, log: (m) => logs.push(m) });
+  compOrch.start();
+  compOrch.submit("Comp", { type: "x", payload: { chat: 5 } });
+  await compOrch.idle();
+  compOrch.submit("Comp", { type: "x", payload: { chat: 6, note: "send" } });
+  await compOrch.idle();
+  // A sent message returns the sender's typing (legacy composing(): stop), whether the turn or the delivery gets there first.
+  assert.deepEqual(seenByComp.slice(0, 3), [["start", 5], ["stop", 5], ["start", 6]]);
+  assert.deepEqual([...seenByComp.slice(3)].sort(), [["deliver", 6], ["stop", 6]]);
+  await compOrch.stop();
+
+  // e3. Regression caught: threads sharing one chat switch each other's typing off, mix their drafts up, or keep a resource after their turn.
+  {
+    const drawn: { kind: string; address: unknown; holders: string[]; texts: unknown[] }[] = [];
+    const spec = (kind: string, policy: "shared" | "mux" | "exclusive") => ({ policy, render: (address: unknown, hs: readonly { holder: string; state: unknown }[]) => { drawn.push({ kind, address, holders: hs.map((h) => h.holder), texts: hs.map((h) => h.state) }); } });
+    const broker = new ResourceBroker({ log: (m) => logs.push(m) });
+    const typingSpec = spec("typing", "shared");
+    const ta = broker.handle(ResourceBroker.key("I", 1, "typing"), typingSpec, 1, "A");
+    const tb = broker.handle(ResourceBroker.key("I", 1, "typing"), typingSpec, 1, "B");
+    ta.use(); tb.use(); ta.use();
+    assert.equal(drawn.length, 1); // shared: only the first take draws
+    ta.release();
+    assert.equal(drawn.length, 1); // B still holds it: stays on
+    tb.release();
+    assert.deepEqual(drawn.at(-1)?.holders, []);
+    drawn.length = 0;
+    const draftSpec = spec("draft", "mux");
+    const da = broker.handle(ResourceBroker.key("I", 1, "draft"), draftSpec, 1, "A");
+    const db = broker.handle(ResourceBroker.key("I", 1, "draft"), draftSpec, 1, "B");
+    da.use({ text: "a1" }); db.use({ text: "b1" }); da.use({ text: "a2" });
+    assert.deepEqual(drawn.at(-1)?.texts, [{ text: "a2" }, { text: "b1" }]); // mux: each holder's latest, in acquisition order
+    broker.releaseAll("A");
+    assert.deepEqual(drawn.at(-1)?.texts, [{ text: "b1" }]);
+    const exSpec = spec("lock", "exclusive");
+    const xa = broker.handle(ResourceBroker.key("I", 0, "lock"), exSpec, 0, "A");
+    const xb = broker.handle(ResourceBroker.key("I", 0, "lock"), exSpec, 0, "B");
+    await xa.acquire();
+    assert.equal(xb.use(), false);
+    let bGot = false;
+    const waiting = xb.acquire().then(() => { bGot = true; });
+    await Promise.resolve();
+    assert.equal(bGot, false);
+    xa.release();
+    await waiting;
+    assert.ok(bGot && xb.held() && !xa.held());
+    broker.stop();
+
+    // Through the orchestrator: two threads on one Telegram-like chat; A's turn ends while B still writes.
+    const seen: string[] = [];
+    const shared: Interface = {
+      name: "Shared", describe: "s",
+      addressOf: (event) => (event.payload as { chat: number }).chat,
+      deliver() {},
+      resources: {
+        typing: { policy: "shared", render: (_a, hs) => { seen.push(`typing:${hs.length}`); } },
+        draft: { policy: "mux", render: (_a, hs) => { seen.push(`draft:${hs.map((h) => (h.state as { text: string }).text).join("|")}`); } },
+      },
+    };
+    let releaseB: () => void = () => {};
+    const bHeld = new Promise<void>((resolve) => { releaseB = resolve; });
+    let gateB: () => void = () => {};
+    const bGate = new Promise<void>((resolve) => { gateB = resolve; });
+    const sharedBackend: AgentBackend = {
+      async run({ prompt, tools }) {
+        tools.startMessage();
+        tools.progress?.(prompt.includes("\"b\"") ? "B step" : "A step");
+        if (prompt.includes("\"b\"")) { releaseB(); await bGate; }
+        return { sessionId: prompt.includes("\"b\"") ? "sb" : "sa", text: "", usage: {} };
+      },
+    };
+    const dirSh = join(tmp, "durable-shared");
+    const shOrch = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [shared], threadHandler: createAgentThread(sharedBackend), unspecifiedFile: join(dirSh, "u.jsonl"), dataDir: dirSh, log: (m) => logs.push(m) });
+    shOrch.start();
+    shOrch.submit("Shared", { type: "x", payload: { chat: 1, who: "b" } });
+    await bHeld;
+    shOrch.submit("Shared", { type: "x", payload: { chat: 1, who: "a" } });
+    await until(() => seen.includes("draft:B step|A step") && seen.at(-1) === "draft:B step", "A's turn to end");
+    assert.ok(!seen.includes("typing:0")); // B still composes: typing never went off
+    assert.equal(shOrch.resources.list().find((r) => r.key.endsWith("typing"))?.holders.length, 1);
+    gateB();
+    await shOrch.idle();
+    assert.ok(seen.includes("typing:0"));
+    assert.equal(seen.at(-1), "draft:");
+    assert.deepEqual(shOrch.resources.list(), []);
+    await shOrch.stop();
+  }
+
+  passed = true;
+} finally {
+  await finish(passed);
+}

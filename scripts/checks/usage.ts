@@ -1,0 +1,551 @@
+// Checks: usage. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
+import { ScriptedRouter } from "../../src/router/scripted.ts";
+import { loadSettings } from "../../src/config/settings.ts";
+import { createConsole } from "../../src/interfaces/console.ts";
+import { createTokenUsageObserver } from "../../src/observers/token-usage.ts";
+import { bandOf, createBudget } from "../../src/observers/budget.ts";
+import { summarizeToolCalls } from "../../src/observers/tool-calls.ts";
+import { parseAt } from "../../src/scheduler/scheduler.ts";
+import { limitResumeAt, modelUnsupported, RESUME_LEAD, resumeChain, transientExhausted } from "../../src/observers/limit-resume.ts";
+import { usageResetAt } from "../../src/threads/gemini-app-usage.ts";
+import { continuationDelta, shrinkOld, trim as trimTranscript, type Message } from "../../src/threads/gemini-app-backend.ts";
+import { Scheduler, type Schedule } from "../../src/scheduler/scheduler.ts";
+import { Requests } from "../../src/requests/requests.ts";
+import { STAGE_MARK, withStage } from "../../src/requests/stage.ts";
+import { parseAnswer } from "../../src/interfaces/console.ts";
+import { createTelegramDm, telegramStickers } from "../../src/interfaces/telegram-dm.ts";
+import { ToolImage, toolResult } from "../../src/threads/tools.ts";
+import { CONTINUE_EVENT, CONTINUE_PROMPT, createAgentThread, type AgentBackend } from "../../src/threads/agent-thread.ts";
+import { parseReviewBlock } from "../../src/code/code-tasks.ts";
+import { tmp, unspecifiedFile, logs, cfgDir, defaultsDir, settingsFile, until, router, finish } from "./fixture.ts";
+
+let passed = false;
+try {
+  // Usage observer scenario: a fake backend that reports its context usage; the agent hands off when it receives usage.threshold.
+  const usageScenario = async (name: string, report: { usedTokens?: number; contextWindow?: number }) => {
+    const sessions: string[] = [];
+    let created = 0;
+    const backend: AgentBackend = {
+      async run({ prompt, sessionId, tools }) {
+        const id = sessionId ?? `${name}-s${++created}`;
+        sessions.push(id);
+        if (prompt.includes("usage.threshold")) tools.handoff("handoff document");
+        return { sessionId: id, text: "", usage: {}, ...report };
+      },
+    };
+    const router = new ScriptedRouter(({ state }) => {
+      // usage.threshold names its thread, so it must reach it without the router (a prompt rule did this before).
+      assert.notEqual(state.type, "usage.threshold", "usage.threshold went to the router");
+      const [open] = orch.threads.list();
+      return open === undefined ? "새 스레드" : `thread:${open.id}`;
+    });
+    const dir = join(tmp, `usage-${name}`);
+    const raised: { state: { type: string; payload?: unknown } }[] = [];
+    const observer = createTokenUsageObserver({ threshold: 0.7, submit: (s, i) => { if (i.type === "usage.threshold") raised.push({ state: i }); orch.submit(s, i); }, log: (m) => logs.push(m) });
+    const orch: Orchestrator = new Orchestrator({ router, interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(backend, { onUsage: (r) => observer.report(r) }), unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m) });
+    orch.start();
+    orch.submit("Console", { type: "stdin", payload: "hello" });
+    await orch.idle();
+    const usageRequests = () => raised;
+    return { orch, sessions, usageRequests };
+  };
+
+  // ao. Regression caught: 75% of the window raises no usage.threshold, the router does not send it to the thread, or the agent's handoff does not start a new session.
+  const ao = await usageScenario("ao", { usedTokens: 75, contextWindow: 100 });
+  const [aoThread] = ao.orch.threads.list();
+  assert.ok(aoThread);
+  assert.equal(ao.usageRequests().length, 1);
+  assert.deepEqual(ao.usageRequests()[0]?.state.payload, { threadId: aoThread.id, sessionId: "ao-s1", ratio: 0.75 });
+  assert.deepEqual(ao.sessions, ["ao-s1", "ao-s1"]); // the event reached the same thread's session, where the agent handed off
+  assert.equal(ao.orch.threads.session(aoThread.id)?.sessionId, undefined);
+  assert.equal(ao.orch.threads.session(aoThread.id)?.handoff, "handoff document");
+  assert.deepEqual(aoThread.origin, { interface: "Console" });
+  // ap. Regression caught: the same backend session reporting 75% again raises a second event (the agent would hand off repeatedly), or the session after a handoff is never observed again.
+  assert.equal(ao.usageRequests().length, 1); // the handoff turn itself reported ao-s1 at 75% again
+  ao.orch.submit("Console", { type: "stdin", payload: "next" });
+  await ao.orch.idle();
+  assert.equal(ao.sessions[2], "ao-s2"); // handoff changed the session id
+  assert.equal(ao.usageRequests().length, 2);
+  assert.equal((ao.usageRequests()[1]?.state.payload as { sessionId: string }).sessionId, "ao-s2");
+  await ao.orch.stop();
+  // ao2. Regression caught: after the agent's own handoff the new session waited for the next outside event, so the work the
+  // document handed over (its next steps) stalled until the user wrote again.
+  {
+    const hcPrompts: { prompt: string; sessionId?: string }[] = [];
+    let hcCreated = 0;
+    const hcBackend: AgentBackend = {
+      async run({ prompt, sessionId, tools }) {
+        hcPrompts.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }) });
+        const id = sessionId ?? `hc-s${++hcCreated}`;
+        if (prompt.includes("usage.threshold")) tools.handoff("HC-DOC: next step G9");
+        return { sessionId: id, text: "", usage: {} };
+      },
+    };
+    const hcDir = join(tmp, "handoff-continue");
+    const hcRouter = new ScriptedRouter(() => { const [open] = hcOrch.threads.list(); return open === undefined ? "새 스레드" : `thread:${open.id}`; });
+    const hcOrch: Orchestrator = new Orchestrator({ router: hcRouter, interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(hcBackend, { continueAfterHandoff: (threadId) => hcOrch.submit("HandoffContinue", { type: CONTINUE_EVENT, threadId, payload: {} }) }), unspecifiedFile: join(hcDir, "u.jsonl"), dataDir: hcDir, log: (m) => logs.push(m) });
+    hcOrch.start();
+    hcOrch.submit("Console", { type: "stdin", payload: "hello" });
+    await hcOrch.idle();
+    const [hcThread] = hcOrch.threads.list();
+    assert.ok(hcThread);
+    hcOrch.submit("UsageObserver", { type: "usage.threshold", threadId: hcThread.id, payload: { threadId: hcThread.id, ratio: 0.9 } });
+    await hcOrch.idle();
+    const hcLast = hcPrompts.at(-1);
+    assert.equal(hcPrompts.length, 3, "the handoff did not start the new session at once");
+    assert.equal(hcLast?.sessionId, undefined);
+    assert.ok(hcLast?.prompt.includes("HC-DOC: next step G9") && hcLast.prompt.includes(CONTINUE_PROMPT), "the continue turn lacks the document or the continue prompt");
+    await hcOrch.stop();
+  }
+  // aq. Regression caught: 65% (below observer.usageThreshold 0.7) raises an event.
+  const aq = await usageScenario("aq", { usedTokens: 65, contextWindow: 100 });
+  assert.equal(aq.usageRequests().length, 0);
+  await aq.orch.stop();
+  // ar. Regression caught: a report without contextWindow raises an event, or goes unlogged.
+  const ar = await usageScenario("ar", { usedTokens: 90 });
+  assert.equal(ar.usageRequests().length, 0);
+  assert.ok(logs.some((m) => m.startsWith("token-usage: thread") && m.includes("not observed")));
+  logs.splice(0, logs.length, ...logs.filter((m) => !m.startsWith("token-usage:")));
+  await ar.orch.stop();
+  // ara. Regression caught: on a 1M window a session at 250k tokens (25%) raises nothing, so busy main conversations grow to 700k per turn before handing off.
+  {
+    const got: unknown[] = [];
+    const capped = createTokenUsageObserver({ threshold: 0.7, maxTokens: 200_000, submit: (_s, i) => got.push(i.payload), log: () => {} });
+    capped.report({ threadId: "t", sessionId: "s", usedTokens: 150_000, contextWindow: 1_000_000 });
+    assert.equal(got.length, 0);
+    capped.report({ threadId: "t", sessionId: "s", usedTokens: 250_000, contextWindow: 1_000_000 });
+    assert.equal(got.length, 1);
+  }
+
+  // arb. Regression caught: the [budget] line shows on every turn (noise, tokens) or never after a band change, a new low share alone
+  // adds a line, utilization in 0-1 or 0-100 is misread, or AgentThread does not append the line to the event prompt.
+  const bud = createBudget({ timeZone: "Asia/Seoul", now: () => Date.parse("2026-12-04T03:00:00Z") });
+  assert.equal(bud.line("s1", 0.3), undefined); // everything in band 0: no line
+  bud.rateLimit({ rateLimitType: "five_hour", utilization: 0.2, resetsAt: Date.parse("2026-12-04T05:00:00Z") / 1000, status: "allowed" });
+  assert.equal(bud.line("s1", 0.3), undefined); // a new share, still band 0
+  assert.equal(bud.line("s1", 0.55), "[budget] ctx 55% · 5h 20% (resets 14:00)");
+  assert.equal(bud.line("s1", 0.6), undefined); // same band
+  bud.rateLimit({ rateLimitType: "five_hour", utilization: 92, status: "allowed_warning" });
+  assert.equal(bud.line("s1", 0.6), "[budget] ctx 60% · 5h 92% (allowed_warning)");
+  bud.rateLimit({ rateLimitType: "seven_day", utilization: 0.5, resetsAt: Date.parse("2026-12-08T00:00:00Z") });
+  assert.equal(bud.line("s1", 0.6), "[budget] ctx 60% · 5h 92% (allowed_warning) · 7d 50% (resets 12-08 09:00)");
+  assert.equal(bud.line("s2", undefined), "[budget] 5h 92% (allowed_warning) · 7d 50% (resets 12-08 09:00)"); // another session has seen nothing yet
+  bud.rateLimit({ rateLimitType: "seven_day", utilization: Number.NaN });
+  assert.equal(bud.line("s1", 0.6), undefined); // a broken report changes nothing
+  {
+    const block = (json: string) => `review text\n\`\`\`rhobot-review\n${json}\n\`\`\`\n`;
+    assert.deepEqual(parseReviewBlock("looks fine, ship"), { verdict: "unrecorded", reason: "no rhobot-review block" });
+    assert.equal(parseReviewBlock(block("{oops")).verdict, "unrecorded");
+    assert.equal(parseReviewBlock(block('{"verdict":"ship","findings":[{"class":"finding","severity":"high"}]}')).verdict, "unrecorded");
+    assert.equal(parseReviewBlock(block('{"verdict":"incomplete","findings":[]}')).verdict, "unrecorded");
+    assert.deepEqual(parseReviewBlock(block('{"verdict":"ship_after_fixes","findings":[{"class":"finding","severity":"medium"},{"class":"finding","severity":"high"},{"class":"candidate","severity":"critical"}]}')), { verdict: "ship_after_fixes", findings: 2, candidates: 1, worst: "high" });
+    assert.deepEqual(parseReviewBlock(block('{"verdict":"ship","findings":[]}')), { verdict: "ship", findings: 0, candidates: 0 });
+  }
+  {
+    const now = Date.parse("2026-12-07T10:00:00Z");
+    const reset = Date.parse("2026-12-07T12:00:00Z");
+    assert.equal(limitResumeAt(new Error("agent run failed (error): network down"), [], now), undefined);
+    assert.equal(limitResumeAt(new Error(`Claude AI usage limit reached|${reset / 1000}`), [], now), reset + 120_000);
+    assert.equal(limitResumeAt(new Error("You've hit your limit"), [{ percent: 100, resetsAt: new Date(reset).toISOString() }, { percent: 40, resetsAt: "2026-12-09T00:00:00Z" }], now), reset + 120_000);
+    assert.equal(limitResumeAt(new Error("usage limit reached"), [], now), now + 30 * 60_000);
+    // A model the account is not offered is no limit to wait out: it is set aside and the thread moves on.
+    assert.equal(modelUnsupported(new Error("The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.")), true);
+    assert.equal(modelUnsupported(new Error("usage limit reached")), false);
+    // A Gemini outage that outlasts its retries moves the thread off the model instead of dropping every new event on it.
+    const outage = new Error("Gemini app 504: NATIVE_TURN_TIMEOUT Native response failed verification");
+    const { attempt: outageAttempt } = resumeChain(`[실제 원인: 사용 한도가 아니라 모델 일시 오류 x] ${RESUME_LEAD}(재시도 2/2). 끊긴 요청: mail.received. recall로 그 요청과 직전 대화를 읽고, 이어서 처리해라.`);
+    assert.equal(transientExhausted(outage, outageAttempt), true);
+    assert.equal(transientExhausted(outage, 0), false);
+    assert.equal(transientExhausted(new Error("usage limit reached"), 5), false);
+    assert.equal(limitResumeAt(new Error("The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account."), [], now), undefined);
+    // A Gemini app limit carries the usage report's reset, and never borrows Claude's windows.
+    assert.equal(limitResumeAt(new Error(`Gemini app 429: NATIVE_QUOTA_EXHAUSTED (resets x)|${reset}`), [], now), reset + 120_000);
+    assert.equal(limitResumeAt(new Error("Gemini app 429: NATIVE_QUOTA_EXHAUSTED"), [{ percent: 100, resetsAt: new Date(reset).toISOString() }], now), now + 30 * 60_000);
+    // An unknown reset backs off per resume; a failed resume is read as a chain, not nested again.
+    assert.equal(limitResumeAt(new Error("usage limit reached"), [], now, 2), now + 120 * 60_000);
+    assert.deepEqual(resumeChain("webchat.message: 왜 멈추냐"), { attempt: 0, original: "webchat.message: 왜 멈추냐" });
+    const once = `schedule.fired: ${RESUME_LEAD}(재시도 1/3). 끊긴 요청: webchat.message: 왜 멈추냐. recall로 그 요청과 직전 대화를 읽고, 이어서 처리해라.`;
+    assert.deepEqual(resumeChain(once), { attempt: 1, original: "webchat.message: 왜 멈추냐" });
+    // Resumes no longer nest, so the count comes from the number each one names.
+    assert.deepEqual(resumeChain(once.replace("1/3", "3/3")), { attempt: 3, original: "webchat.message: 왜 멈추냐" });
+    const nested = `schedule.fired: ${RESUME_LEAD}. 끊긴 요청: schedule.fired: ${RESUME_LEAD}. 끊긴 요청: webchat.message: 임베딩?. recall로 그 요청과 직전…. recall로 그 요청과 직전 대화를 읽고`;
+    assert.deepEqual(resumeChain(nested), { attempt: 2, original: "webchat.message: 임베딩?" });
+    const rows = [{ label: "Pro", percent: 100, refreshAt: new Date(reset).toISOString() }, { label: "Weekly", percent: 40, refreshAt: "2026-12-10T00:00:00Z" }, { label: "Old", percent: 100, refreshAt: "2026-12-07T09:00:00Z" }];
+    assert.equal(usageResetAt(rows, now), reset);
+    assert.equal(usageResetAt([{ label: "Weekly", percent: 40, refreshAt: "2026-12-10T00:00:00Z" }], now), undefined);
+    // "Insufficient" refuses below 100%: the most-used pool binds, not the roomy weekly one.
+    const short = [{ label: "Current", percent: 91, refreshAt: new Date(reset).toISOString() }, { label: "Weekly", percent: 13, refreshAt: "2026-12-10T00:00:00Z" }];
+    assert.equal(usageResetAt(short, now, true), reset);
+    assert.equal(usageResetAt(short, now), undefined);
+    // Earlier turns' tool results go out cut short; the current turn's stay whole.
+    const big = "x".repeat(5000);
+    const sent = shrinkOld([
+      { role: "user", content: "a" }, { role: "tool", tool_call_id: "1", content: big },
+      { role: "user", content: "b" }, { role: "tool", tool_call_id: "2", content: big },
+    ]);
+    assert.ok(sent[1]!.content!.length < 2000);
+    assert.equal(sent[3]!.content, big);
+    // A continued conversation gets only what followed its handle, and only while the prompt and tools are the same.
+    const conv: Message[] = [{ role: "user", content: "a" }, { role: "assistant", content: null, tool_calls: [] }, { role: "tool", tool_call_id: "1", content: "r" }];
+    assert.deepEqual(continuationDelta(conv, { upto: 2, key: "k" }, "k"), [conv[2]]);
+    assert.equal(continuationDelta(conv, { upto: 2, key: "k" }, "other"), undefined);
+    assert.equal(continuationDelta(conv, { upto: 1, key: "k" }, "k"), undefined);
+    assert.equal(continuationDelta(conv, { upto: 3, key: "k" }, "k"), undefined);
+    assert.equal(continuationDelta(conv, undefined, "k"), undefined);
+    // Trimming drops whole earlier turns, but never cuts into one turn longer than the budget (an orphan tool result is a hard 400).
+    const huge = "y".repeat(150_000);
+    const longTurn: Message[] = [{ role: "user", content: "old" }, { role: "assistant", content: "ok" }, { role: "user", content: "now" }];
+    for (let i = 0; i < 4; i++) longTurn.push({ role: "assistant", content: null, tool_calls: [{ id: `c${i}`, type: "function", function: { name: "t", arguments: "{}" } }] }, { role: "tool", tool_call_id: `c${i}`, content: huge });
+    const kept = trimTranscript(longTurn);
+    assert.equal(kept[0]!.role, "user");
+    assert.equal(kept[0]!.content, "now");
+    assert.equal(kept.length, longTurn.length - 2);
+  }
+  {
+    const t0 = Date.parse("2026-12-13T00:00:00Z");
+    const at = (s: number) => new Date(t0 + s * 1000).toISOString();
+    const s = summarizeToolCalls(
+      [
+        { at: at(1), threadId: "a", tool: "x", ms: 1, ok: false },
+        { at: at(2), threadId: "b", tool: "y", ms: 1, ok: true },
+        { at: at(3), threadId: "a", tool: "x", ms: 1, ok: true },
+        { at: at(4), threadId: "b", tool: "y", ms: 1, ok: true },
+      ],
+      t0,
+    );
+    assert.equal(s.tools.find((t) => t.tool === "x")?.retriesAfterError, 1);
+    assert.equal(s.tools.find((t) => t.tool === "y")?.retriesAfterError, undefined);
+    // Repeated hand work: a 3-call run seen in two threads, and a code_run input head seen thrice; one thread alone is not a pattern.
+    const { inputPreview } = await import("../../src/observers/tool-calls.ts");
+    const seq = (thread: string, base: number) => ["recall", "web_read", "memory_write"].map((tool, i) => ({ at: at(base + i), threadId: thread, tool, ms: 1, ok: true }));
+    const runs = [0, 1, 2].map((i) => ({ at: at(50 + i), threadId: `c${i}`, tool: "code_run", ms: 1, ok: true, input: inputPreview("code_run", { code: "const r = await tools.recall({ query: 'x' }); return r.length" }) }));
+    const rep = summarizeToolCalls([...seq("a", 10), ...seq("b", 20), ...seq("solo", 30).map((r) => ({ ...r, tool: `${r.tool}_only` })), ...runs], t0).repeats;
+    assert.deepEqual(rep.sequences, [{ sequence: "recall → web_read → memory_write", count: 2, threads: 2 }]);
+    assert.equal(rep.codeRuns[0]?.count, 3);
+    assert.equal(inputPreview("secret_request", { name: "k" }), undefined, "secret tools keep no input");
+    assert.ok(inputPreview("web_read", { url: "x", token: "ghp_abcdefghijklmnop1234" })?.includes("[secret]") && !inputPreview("web_read", { token: "ghp_abcdefghijklmnop1234" })?.includes("ghp_"), "credentials are masked");
+  }
+  // A bare date (agents often give agenda expires as a day) is 09:00 KST, not an error.
+  assert.equal(parseAt("2027-03-31"), Date.parse("2027-03-31T09:00+09:00"));
+  assert.throws(() => parseAt("next week"));
+  assert.equal(bandOf(49.9), 0);
+  assert.equal(bandOf(75), 75);
+  const budPrompts: string[] = [];
+  const budBackend: AgentBackend = { async run({ prompt }) { budPrompts.push(prompt); return { sessionId: "bud-s", text: "", usage: {} }; } };
+  const budLines = ["[budget] ctx 80%", undefined];
+  const budCalls: (string | undefined)[] = [];
+  const budOrch = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(budBackend, { budgetLine: (_t, s) => { budCalls.push(s); return budLines.shift(); } }), unspecifiedFile: join(tmp, "budget", "u.jsonl"), dataDir: join(tmp, "budget"), log: (m) => logs.push(m) });
+  budOrch.start();
+  budOrch.submit("Console", { type: "stdin", payload: "one" });
+  await budOrch.idle();
+  budOrch.submit("Console", { type: "stdin", payload: "two" });
+  await budOrch.idle();
+  await budOrch.stop();
+  assert.ok(budPrompts[0]?.endsWith("\n\n[budget] ctx 80%"));
+  assert.ok(budPrompts[1] !== undefined && !budPrompts[1].includes("[budget]"));
+  assert.equal(budCalls[0], undefined); // no session yet
+  assert.equal(budCalls.length, 2);
+
+  // as.Regression caught: observer.usageThreshold defaults to something other than 0.7, or an out-of-range value is accepted.
+  await writeFile(settingsFile, JSON.stringify({ router: { backend: "claude", model: "haiku" }, prompts: { routing: "prompts/routing-prompt.md", agentThread: "prompts/agent-thread.md" }, observer: { usageThreshold: 1.5 } }));
+  await assert.rejects(loadSettings({ configDir: cfgDir, defaultsDir }), (e: Error) => e.message.includes("observer.usageThreshold"));
+  await writeFile(settingsFile, JSON.stringify({ router: { backend: "claude", model: "haiku" }, prompts: { routing: "prompts/routing-prompt.md", agentThread: "prompts/agent-thread.md" } }));
+  assert.deepEqual((await loadSettings({ configDir: cfgDir, defaultsDir })).observer, { usageThreshold: 0.7 });
+
+  // au. Regression caught: a schedule never fires when due, fires early, fires twice, or is lost across a restart.
+  let schedClock = Date.parse("2026-12-01T00:00:00+09:00");
+  const firedAt: Schedule[] = [];
+  const schedFile = join(tmp, "sched", "schedules.jsonl");
+  const makeScheduler = () => new Scheduler({ file: schedFile, now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  const sched1 = makeScheduler();
+  const inTen = sched1.add("thr", { in: "10m", text: "ten minutes" });
+  sched1.add("thr", { at: "2026-12-01T09:00", text: "nine KST" });
+  const cancelled = sched1.add("thr", { in: "1h", text: "never" });
+  assert.equal(sched1.cancel("other", cancelled.id), false); // another thread cannot cancel it
+  assert.equal(sched1.cancel("thr", cancelled.id), true);
+  assert.deepEqual(sched1.list("thr").map((s) => [s.text, s.next]), [["ten minutes", "2026-12-01T00:10:00.000+09:00"], ["nine KST", "2026-12-01T09:00:00.000+09:00"]]);
+  sched1.stop();
+  const sched2 = makeScheduler(); // restart
+  schedClock += 9 * 60_000;
+  sched2.tick();
+  assert.equal(firedAt.length, 0);
+  schedClock += 60_000;
+  sched2.tick();
+  sched2.tick();
+  assert.deepEqual(firedAt.map((s) => [s.id, s.threadId, s.text]), [[inTen.id, "thr", "ten minutes"]]);
+  schedClock = Date.parse("2026-12-01T09:00:00+09:00");
+  sched2.tick();
+  assert.deepEqual(firedAt.map((s) => s.text), ["ten minutes", "nine KST"]); // zone-less "at" means Asia/Seoul
+  assert.deepEqual(sched2.list("thr"), []);
+  assert.throws(() => sched2.add("thr", { in: "10m", cron: "* * * * *", text: "x" }), /exactly one/);
+  assert.throws(() => sched2.add("thr", { cron: "not cron", text: "x" }), /cron/);
+  sched2.stop();
+
+  // av. Regression caught: recurrences missed while down are lost, or fire once per missed run instead of once at startup.
+  firedAt.length = 0;
+  schedClock = Date.parse("2026-12-01T00:00:00+09:00");
+  const schedCron = new Scheduler({ file: join(tmp, "sched", "cron.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  schedCron.add("thr", { cron: "0 9 * * *", text: "daily" });
+  schedCron.stop();
+  schedClock = Date.parse("2026-12-04T12:00:00+09:00"); // three 09:00 runs missed
+  const schedCron2 = new Scheduler({ file: join(tmp, "sched", "cron.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  schedCron2.start();
+  schedCron2.tick();
+  assert.equal(firedAt.length, 1);
+  assert.equal(schedCron2.list("thr")[0]?.next, "2026-12-05T09:00:00.000+09:00");
+  schedCron2.stop();
+  const schedCron3 = new Scheduler({ file: join(tmp, "sched", "cron.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  schedCron3.start();
+  assert.equal(firedAt.length, 1); // the fire survived the restart: not repeated
+  schedCron3.stop();
+
+  // av2. Regression caught: a schedule's skill is dropped on persist, or missing from the list / the fired schedule.
+  firedAt.length = 0;
+  schedClock = Date.parse("2026-12-01T00:00:00+09:00");
+  const schedSk = new Scheduler({ file: join(tmp, "sched", "skill.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  schedSk.add("thr", { cron: "0 9 * * *", text: "morning", skill: "morning-digest" });
+  schedSk.add("thr", { in: "1h", text: "plain" });
+  schedSk.stop();
+  schedClock = Date.parse("2026-12-01T10:00:00+09:00");
+  const schedSk2 = new Scheduler({ file: join(tmp, "sched", "skill.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  assert.equal(schedSk2.list("thr").find((s) => s.text === "morning")?.skill, "morning-digest");
+  assert.equal(schedSk2.list("thr").find((s) => s.text === "plain")?.skill, undefined);
+  schedSk2.start();
+  assert.equal(firedAt.find((s) => s.text === "morning")?.skill, "morning-digest");
+  schedSk2.stop();
+
+  // av3. Regression caught: a paused schedule still falls due, the pause is lost on restart, or a resumed cron fires the runs it missed.
+  firedAt.length = 0;
+  schedClock = Date.parse("2026-12-01T00:00:00+09:00");
+  const schedPz = new Scheduler({ file: join(tmp, "sched", "pause.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  const pz = schedPz.add("thr", { cron: "0 9 * * *", text: "daily" });
+  assert.equal(schedPz.pause("other", pz.id, true), false);
+  assert.equal(schedPz.pause("thr", pz.id, true), true);
+  assert.deepEqual([schedPz.list("thr")[0]?.next, schedPz.list("thr")[0]?.paused], [null, true]);
+  schedPz.stop();
+  schedClock = Date.parse("2026-12-03T12:00:00+09:00");
+  const schedPz2 = new Scheduler({ file: join(tmp, "sched", "pause.jsonl"), now: () => schedClock, fire: (s) => firedAt.push(s), log: (m) => logs.push(m) });
+  schedPz2.start();
+  assert.equal(firedAt.length, 0);
+  schedPz2.pause("thr", pz.id, false);
+  schedPz2.tick();
+  assert.equal(firedAt.length, 0);
+  assert.deepEqual([schedPz2.list("thr")[0]?.next, schedPz2.list("thr")[0]?.paused], ["2026-12-04T09:00:00.000+09:00", undefined]);
+  schedPz2.stop();
+
+  // av4. Regression caught: a run's reported outcome is lost on restart, lands on another thread's schedule, or is reported before any run.
+  schedClock = Date.parse("2026-12-01T00:00:00+09:00");
+  const schedOc = new Scheduler({ file: join(tmp, "sched", "outcome.jsonl"), now: () => schedClock, fire: () => {}, log: (m) => logs.push(m) });
+  const oc = schedOc.add("thr", { cron: "0 9 * * *", text: "daily" });
+  assert.equal(schedOc.report("thr", oc.id, false, "login expired"), false);
+  schedOc.run("thr", oc.id);
+  assert.equal(schedOc.report("other", oc.id, false), false);
+  assert.equal(schedOc.report("thr", oc.id, false, "login expired"), true);
+  schedOc.stop();
+  const schedOc2 = new Scheduler({ file: join(tmp, "sched", "outcome.jsonl"), now: () => schedClock, fire: () => {}, log: (m) => logs.push(m) });
+  assert.deepEqual(schedOc2.history(oc.id).map((r) => [r.by, r.ok, r.note]), [["manual", false, "login expired"]]);
+  assert.equal(schedOc2.list("thr")[0]?.runs?.[0]?.note, "login expired");
+  schedOc2.stop();
+
+  // av5. Regression caught: a held deploy approval's AI-review stage line piles up (each step appended) instead of being
+  // replaced, or eats the stack log above it.
+  const staged0 = `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}AI 리뷰 1/3라운드: 리뷰어가 diff를 읽는 중…`;
+  const staged1 = withStage(staged0, `${STAGE_MARK}AI 리뷰 1/3라운드: 지적 2개 → rhobot이 고치거나 반박하는 중…\n• a\n• b`);
+  assert.equal(staged1, `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}AI 리뷰 1/3라운드: 지적 2개 → rhobot이 고치거나 반박하는 중…\n• a\n• b`);
+  assert.equal(withStage(staged1, `${STAGE_MARK}x`), `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}x`);
+  assert.equal(withStage("plain", `${STAGE_MARK}x`), `plain\n${STAGE_MARK}x`);
+
+  // aw. Regression caught: a request_decision answer does not come back to the requesting thread (or asks the router), or schedule.fired misses its thread.
+  const awPrompts: { prompt: string; sessionId?: string }[] = [];
+  const awRequests = new Requests(join(tmp, "aw-requests.jsonl"), (m) => logs.push(m));
+  const awSched = new Scheduler({ file: join(tmp, "aw-sched.jsonl"), now: () => schedClock, fire: (s) => awOrch.submit("Scheduler", { type: "schedule.fired", payload: { scheduleId: s.id, threadId: s.threadId, text: s.text }, threadId: s.threadId }), log: (m) => logs.push(m) });
+  const awShown: string[] = [];
+  const awBackend: AgentBackend = {
+    async run({ prompt, sessionId, tools }) {
+      awPrompts.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }) });
+      if (prompt.includes("] stdin")) {
+        tools.requestDecision("Deploy?", ["yes", "no"]);
+        tools.schedule({ in: "5m", text: "remind me" });
+      }
+      return { sessionId: "aw-s", text: "", usage: {} };
+    },
+  };
+  const awRouter = new ScriptedRouter(({ state }) => (state.type === "stdin" ? "새 스레드" : "Null"));
+  const awDir = join(tmp, "durable-aw");
+  const awOrch: Orchestrator = new Orchestrator({ router: awRouter, interfaces: () => [], builtinInterfaces: [createConsole((s) => awShown.push(s))], threadHandler: createAgentThread(awBackend, { scheduler: awSched, requests: awRequests }), unspecifiedFile: join(awDir, "u.jsonl"), dataDir: awDir, log: (m) => logs.push(m) });
+  awOrch.start();
+  const awClockStart = schedClock;
+  awOrch.submit("Console", { type: "stdin", payload: "go" });
+  await awOrch.idle();
+  const [awThread] = awOrch.threads.list();
+  assert.ok(awThread);
+  const awReq = awShown.join("").match(/\/answer (\S+) /)?.[1];
+  assert.ok(awReq && awShown.join("").includes("1) yes") && awShown.join("").includes("2) no"));
+  assert.equal(awRequests.accept({ type: "user.decision", payload: { requestId: awReq, choice: "maybe" } }), undefined); // not an option
+  const answered = awRequests.accept(awRequests.answerInput(awReq, "2") ?? { type: "none" }); // console form: option number
+  assert.deepEqual(answered, { type: "user.decision", payload: { requestId: awReq, choice: "no" }, threadId: awThread.id });
+  assert.equal(awRequests.accept({ type: "user.decision", payload: { requestId: awReq, choice: "no" } }), undefined); // answered once
+  awOrch.submit("Console", answered as { type: string });
+  await awOrch.idle();
+  assert.equal(awRouter.requests.filter((r) => r.state.type === "user.decision").length, 0);
+  assert.deepEqual(awPrompts.at(-1), { prompt: awPrompts.at(-1)?.prompt ?? "", sessionId: "aw-s" });
+  assert.match(awPrompts.at(-1)?.prompt ?? "", /^\[event [^\]]+\] user\.decision\n[\s\S]*"choice": "no"/);
+  schedClock = awClockStart + 5 * 60_000;
+  awSched.tick();
+  await awOrch.idle();
+  assert.match(awPrompts.at(-1)?.prompt ?? "", /\] schedule\.fired\n[\s\S]*remind me/);
+  assert.equal(awRouter.requests.filter((r) => r.state.type === "schedule.fired").length, 0);
+  assert.equal(awOrch.threads.list().length, 1);
+  await awOrch.stop();
+  awSched.stop();
+  awRequests.stop();
+  assert.equal(logs.filter((m) => m.startsWith("user.decision:")).length, 2); // the refused answers were logged
+  logs.splice(0, logs.length, ...logs.filter((m) => !m.startsWith("user.decision:")));
+  assert.deepEqual(parseAnswer("/answer ab12 hello world"), { id: "ab12", text: "hello world" });
+  assert.equal(parseAnswer("/answer ab12"), undefined);
+
+  // ax. Regression caught: Telegram sends a decision without inline buttons or an input without force_reply, loses the reply->request map on restart, or lets a stranger's button press answer.
+  const axSent: { reply_markup?: { inline_keyboard?: { text: string; callback_data: string }[][]; force_reply?: boolean }; text: string }[] = [];
+  let axUpdates: unknown[] = [];
+  let axMessageId = 100;
+  let axCallbackAnswers = 0;
+  const axEdits: Record<string, unknown>[] = [];
+  const axFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const method = String(url).split("/").pop();
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (method === "getUpdates") return new Response(JSON.stringify({ ok: true, result: axUpdates.filter((u) => (u as { update_id: number }).update_id >= body.offset) }));
+    if (method === "sendMessage") { axSent.push(body); return new Response(JSON.stringify({ ok: true, result: { message_id: ++axMessageId } })); }
+    if (method === "answerCallbackQuery") axCallbackAnswers++;
+    if (method === "editMessageText" || method === "editMessageReplyMarkup") axEdits.push({ method, ...body });
+    return new Response(JSON.stringify({ ok: true, result: {} }));
+  }) as typeof fetch;
+  const axState = join(tmp, "tg", "ax.json");
+  const axSubmitted: { type: string; payload: unknown }[] = [];
+  const axSubmit = (_source: string, input: { type: string; payload?: unknown }) => { axSubmitted.push({ type: input.type, payload: input.payload }); };
+  const axTg = () => createTelegramDm({ token: "TOKEN", allowedUserIds: [7], stateFile: axState, fetch: axFetch, log: (m) => logs.push(m) });
+  const axA = axTg();
+  const ev = (payload: unknown) => ({ id: "ax", type: "message", source: "AgentThread", payload, createdAt: "" });
+  await axA.iface.deliver(ev({ text: "Deploy?", request: { id: "r1", kind: "decision", options: ["yes", "no"] } }), { attempt: 1, address: 9 });
+  await axA.iface.deliver(ev({ text: "Name?", request: { id: "r2", kind: "input" } }), { attempt: 1, address: 9 });
+  assert.deepEqual(axSent[0]?.reply_markup?.inline_keyboard, [[{ text: "yes", callback_data: "d:r1:0" }], [{ text: "no", callback_data: "d:r1:1" }]]);
+  // An input carries no force_reply: clients keep an unanswered one as a sticky reply bar shown on every visit.
+  assert.equal(axSent[1]?.reply_markup?.force_reply, undefined);
+  const axB = axTg(); // restart: the maps come from the state file
+  axUpdates = [
+    { update_id: 1, callback_query: { id: "cb0", from: { id: 99 }, data: "d:r1:0" } },
+    { update_id: 2, callback_query: { id: "cb1", from: { id: 7 }, data: "d:r1:1" } },
+    { update_id: 3, message: { chat: { id: 9 }, from: { id: 7 }, text: "unrelated" } },
+    { update_id: 4, message: { chat: { id: 9 }, from: { id: 7 }, text: "Ranolp", reply_to_message: { message_id: 102 } } },
+  ];
+  await axB.pollOnce(axSubmit);
+  assert.deepEqual(axSubmitted, [
+    { type: "user.decision", payload: { requestId: "r1", choice: "no" } },
+    { type: "telegram.message", payload: { chatId: 9, userId: 7, text: "unrelated" } },
+    { type: "user.input", payload: { requestId: "r2", text: "Ranolp" } },
+  ]);
+  assert.equal(axCallbackAnswers, 2); // every button press stops the spinner, allowed or not
+  // A pressed decision loses its buttons (the text shows the choice); a second press answers nothing and only strips the buttons.
+  await axA.iface.deliver(ev({ text: "Ship?", request: { id: "r3", kind: "decision", options: ["deploy", "discard"] } }), { attempt: 1, address: 9 });
+  const axC = axTg();
+  const axPress = (update_id: number) => ({ update_id, callback_query: { id: `cb${update_id}`, from: { id: 7 }, data: "d:r3:0", message: { message_id: 500, chat: { id: 9 }, text: "Ship?" } } });
+  axUpdates = [axPress(5), axPress(6)];
+  axSubmitted.length = 0;
+  await axC.pollOnce(axSubmit);
+  assert.deepEqual(axSubmitted, [{ type: "user.decision", payload: { requestId: "r3", choice: "deploy" } }]);
+  assert.deepEqual(axEdits, [
+    { method: "editMessageText", chat_id: 9, message_id: 500, text: "Ship?\n\n✅ deploy" },
+    { method: "editMessageReplyMarkup", chat_id: 9, message_id: 500, reply_markup: { inline_keyboard: [] } },
+  ]);
+  // An initiative's message carries 👍/👎/🔕 (after a link button); a press records the outcome, keeps the link and submits nothing; an unknown id is told so.
+  axSent.length = 0;
+  await axA.iface.deliver(ev({ text: "PR 리뷰 밀렸어\nhttps://x.y", body: "PR 리뷰 밀렸어", button: { text: "열기", url: "https://x.y" }, initiative: "i1" }), { attempt: 1, address: 9 });
+  const fbRows = axSent[0]?.reply_markup?.inline_keyboard;
+  assert.deepEqual(fbRows?.[1]?.map((b) => b.callback_data), ["f:i1:accepted", "f:i1:rejected", "f:i1:stop"]);
+  const fbGot: [string, string][] = [];
+  const fbTg = createTelegramDm({ token: "TOKEN", allowedUserIds: [7], stateFile: axState, fetch: axFetch, log: (m) => logs.push(m), onFeedback: (id, outcome) => { if (id !== "i1") throw new Error(`no initiative ${id}`); fbGot.push([id, outcome]); } });
+  const fbMarkup = { inline_keyboard: fbRows };
+  axUpdates = [
+    { update_id: 20, callback_query: { id: "cb20", from: { id: 7 }, data: "f:i1:stop", message: { message_id: 510, chat: { id: 9 }, text: "PR 리뷰 밀렸어", reply_markup: fbMarkup } } },
+    { update_id: 21, callback_query: { id: "cb21", from: { id: 7 }, data: "f:zz:accepted", message: { message_id: 511, chat: { id: 9 }, text: "x" } } },
+  ];
+  axSubmitted.length = 0;
+  axEdits.length = 0;
+  await fbTg.pollOnce(axSubmit);
+  assert.deepEqual(fbGot, [["i1", "stop"]]);
+  assert.deepEqual(axSubmitted, []);
+  assert.deepEqual(axEdits[0], { method: "editMessageText", chat_id: 9, message_id: 510, text: "PR 리뷰 밀렸어\n\n🔕 그만", reply_markup: { inline_keyboard: [fbRows?.[0]] } });
+  assert.equal(axEdits[1]?.["method"], "editMessageReplyMarkup");
+  logs.splice(0, logs.length, ...logs.filter((m) => !m.includes("feedback zz")));
+  // A sticker reaches the agent (emoji, set, ids; an animated one is viewed by its thumbnail); a set lists every sticker; a still file comes back as an image.
+  axUpdates = [{ update_id: 7, message: { message_id: 600, chat: { id: 9 }, from: { id: 7 }, sticker: { file_id: "F1", emoji: "😀", set_name: "Pack", is_animated: true, thumbnail: { file_id: "T1" } } } }];
+  axSubmitted.length = 0;
+  await axC.pollOnce(axSubmit);
+  assert.deepEqual(axSubmitted, [{ type: "telegram.message", payload: { chatId: 9, userId: 7, text: "", sticker: { fileId: "F1", kind: "animated", emoji: "😀", setName: "Pack", viewFileId: "T1" }, messageId: 600 } }]);
+  const stFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (u.endsWith("/getStickerSet")) return new Response(JSON.stringify({ ok: true, result: { name: body.name, title: "My Pack", stickers: [{ file_id: "S0", emoji: "🙂", set_name: body.name }, { file_id: "S1", emoji: "😢", is_video: true, thumbnail: { file_id: "T2" } }] } }));
+    if (u.endsWith("/getFile")) return new Response(JSON.stringify({ ok: true, result: { file_path: body.file_id === "S0" ? "stickers/a.webp" : "stickers/b.tgs" } }));
+    if (u.endsWith("/file/botTOKEN/stickers/a.webp")) return new Response(new Uint8Array([1, 2, 3]));
+    return new Response("nope", { status: 404 });
+  }) as typeof fetch;
+  const st = telegramStickers({ token: "TOKEN", fetch: stFetch });
+  assert.deepEqual(await st.set("Pack"), { name: "Pack", title: "My Pack", stickers: [{ index: 0, fileId: "S0", kind: "static", emoji: "🙂", viewFileId: "S0" }, { index: 1, fileId: "S1", kind: "video", emoji: "😢", viewFileId: "T2" }] });
+  assert.deepEqual(await st.image("S0"), { data: Buffer.from([1, 2, 3]).toString("base64"), mimeType: "image/webp" });
+  await assert.rejects(st.image("S1"), /viewFileId/);
+  // A photo (largest size) or document reaches the agent with its caption as text; a reply names the message it answers.
+  axUpdates = [
+    { update_id: 8, message: { message_id: 601, chat: { id: 9 }, from: { id: 7 }, caption: "look", photo: [{ file_id: "P0", file_size: 10 }, { file_id: "P1", file_size: 99 }] } },
+    { update_id: 9, message: { message_id: 602, chat: { id: 9 }, from: { id: 7 }, document: { file_id: "D1", file_name: "a.log", mime_type: "text/plain" } } },
+    { update_id: 10, message: { message_id: 603, chat: { id: 9 }, from: { id: 7 }, text: "this", reply_to_message: { message_id: 42, text: "earlier", from: { id: 1, is_bot: true } } } },
+  ];
+  axSubmitted.length = 0;
+  await axC.pollOnce(axSubmit);
+  assert.deepEqual(axSubmitted, [
+    { type: "telegram.message", payload: { chatId: 9, userId: 7, text: "look", file: { kind: "photo", fileId: "P1", size: 99 }, messageId: 601 } },
+    { type: "telegram.message", payload: { chatId: 9, userId: 7, text: "", file: { kind: "document", fileId: "D1", fileName: "a.log", mimeType: "text/plain" }, messageId: 602 } },
+    { type: "telegram.message", payload: { chatId: 9, userId: 7, text: "this", replyTo: { messageId: 42, text: "earlier", fromBot: true }, messageId: 603 } },
+  ]);
+  // An outgoing reply carries reply_parameters; a file goes out as multipart sendDocument / sendPhoto.
+  axSent.length = 0;
+  await axA.iface.deliver(ev({ text: "re", replyTo: 603 }), { attempt: 1, address: 9 });
+  assert.deepEqual((axSent[0] as { reply_parameters?: unknown } | undefined)?.reply_parameters, { message_id: 603, allow_sending_without_reply: true });
+  const upForms: { url: string; form: FormData }[] = [];
+  const upTg = createTelegramDm({ token: "TOKEN", allowedUserIds: [7], stateFile: axState, log: (m) => logs.push(m), fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+    if (init?.body instanceof FormData) upForms.push({ url: String(url), form: init.body });
+    return new Response(JSON.stringify({ ok: true, result: {} }));
+  }) as typeof fetch });
+  await upTg.iface.deliver({ id: "f1", type: "file", source: "AgentThread", payload: { content: "hello", fileName: "h.txt", caption: "cap", replyTo: 5 }, createdAt: "" }, { attempt: 1, address: 9 });
+  const upPath = join(tmp, "tg", "pic.png");
+  await writeFile(upPath, new Uint8Array([1, 2]));
+  await upTg.iface.deliver({ id: "f2", type: "file", source: "AgentThread", payload: { path: upPath, asPhoto: true }, createdAt: "" }, { attempt: 1, address: 9 });
+  assert.ok(upForms[0]?.url.endsWith("/sendDocument") && upForms[1]?.url.endsWith("/sendPhoto"));
+  assert.equal(upForms[0]?.form.get("caption"), "cap");
+  assert.equal(upForms[0]?.form.get("reply_parameters"), JSON.stringify({ message_id: 5, allow_sending_without_reply: true }));
+  assert.equal(await (upForms[0]?.form.get("document") as File).text(), "hello");
+  assert.equal((upForms[1]?.form.get("photo") as File).name, "pic.png");
+  // telegram_file_read: an image comes back as one, text as text, binary is refused.
+  const frFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (u.endsWith("/getFile")) return new Response(JSON.stringify({ ok: true, result: { file_path: { I: "photos/x.jpg", T: "documents/a.log", B: "documents/b.bin" }[body.file_id as string] } }));
+    if (u.endsWith("/photos/x.jpg")) return new Response(new Uint8Array([9]));
+    if (u.endsWith("/documents/a.log")) return new Response("line 1\n");
+    if (u.endsWith("/documents/b.bin")) return new Response(new Uint8Array([0xff, 0xfe, 0x00]));
+    return new Response("nope", { status: 404 });
+  }) as typeof fetch;
+  const fr = telegramStickers({ token: "TOKEN", fetch: frFetch });
+  assert.deepEqual(await fr.file("I"), { kind: "image", data: Buffer.from([9]).toString("base64"), mimeType: "image/jpeg" });
+  assert.deepEqual(await fr.file("T"), { kind: "text", text: "line 1\n" });
+  await assert.rejects(fr.file("B"), /cannot be read/);
+  const stImage = await toolResult(() => new ToolImage("AQID", "image/webp"));
+  assert.deepEqual(stImage, { content: [{ type: "image", data: "AQID", mimeType: "image/webp" }] });
+
+  passed = true;
+} finally {
+  await finish(passed);
+}
