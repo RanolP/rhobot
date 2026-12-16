@@ -4658,13 +4658,14 @@ try {
       assert.throws(() => tasks.stageCleanup({ ids: ["ct_nope"] }, () => "x"), /no finished code task/);
       // Goal loop: a judge finds the goal unmet once, so the session goes on by itself; met, code.done says so with the rounds.
       const judged: string[] = [];
+      const judgedWorktrees: (string | undefined)[] = [];
       const goalDone: CodeDone[] = [];
       const goalPrompts: string[] = [];
       const goalNetworks: (string[] | undefined)[] = [];
       const goalTasks = new CodeTasks({
         dir: join(cdir, "code-goal"), run: runCommand, clone: async (_repo, path) => { await git(["clone", "-q", origin, path], cdir); },
         coder: async ({ prompt, onSession, network }) => { goalPrompts.push(prompt); goalNetworks.push(network); onSession("g1"); return { ok: true, text: `round ${goalPrompts.length}` }; },
-        judge: async (goal, report) => { judged.push(`${goal}|${report}`); return report === "round 1" ? { met: false, reason: "tests not run" } : { met: true, reason: "tests pass" }; },
+        judge: async (goal, report, worktree) => { judged.push(`${goal}|${report}`); judgedWorktrees.push(worktree); return report === "round 1" ? { met: false, reason: "tests not run" } : { met: true, reason: "tests pass" }; },
         network: (repo) => (repo === "acme/web" ? ["npm.acme.dev"] : []),
         onDone: (_t, d) => goalDone.push(d),
       });
@@ -4674,6 +4675,9 @@ try {
       assert.ok(goalPrompts[0]?.includes("Done when: pnpm test passes") && goalPrompts[1]?.includes("tests not run"));
       assert.deepEqual(goalDone[0]?.goal, { met: true, reason: "tests pass", rounds: 1 });
       assert.deepEqual(judged, ["pnpm test passes|round 1", "pnpm test passes|round 2"]);
+      // The judge checks the report against the worktree (commits, diff), not the report alone; the continuation audits, it does not narrow the goal.
+      assert.ok(judgedWorktrees.every((w) => w !== undefined && /commits:/.test(w) && /diffstat:/.test(w) && /uncommitted:/.test(w)), String(judgedWorktrees[0]));
+      assert.ok(/only authority/.test(goalPrompts[1] ?? "") && /narrower/.test(goalPrompts[1] ?? "") && /requirement/.test(goalPrompts[1] ?? ""), goalPrompts[1]);
       assert.deepEqual(goalNetworks, [["npm.acme.dev"], ["npm.acme.dev"]], "the repo's extra domains reach every run");
       // Blocked: the run ends asking a human; no more goal rounds, state blocked, code.done says so.
       const blockedDone: CodeDone[] = [];

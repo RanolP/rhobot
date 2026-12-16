@@ -95,7 +95,7 @@ export type CodeTasksOptions = {
   /** A task is cut off after this long (default 2 hours). */
   timeoutMs?: number;
   /** Reads a run's report against the task's goal; without it goals are not checked. */
-  judge?: (goal: string, report: string) => Promise<GoalVerdict>;
+  judge?: (goal: string, report: string, worktree?: string) => Promise<GoalVerdict>;
   /** Extra rounds a goal may take (default 3). */
   maxRounds?: number;
   /** The repo's extra sandbox domains (src/code/network.ts), read at each run so a newly allowed domain applies on the next code_send. */
@@ -499,13 +499,14 @@ export class CodeTasks {
           return;
         }
         // Goal loop (Amp's /goal): a judge reads the report against the goal; not met, the session goes on by itself, a few rounds at most.
-        const check = r.ok && task.goal !== undefined && this.#o.judge !== undefined ? await this.#judge(task.goal, r.text) : undefined;
+        // The judge also sees what the worktree holds, so a report's claims are checked against the commits and diff rather than taken alone.
+        const check = r.ok && task.goal !== undefined && this.#o.judge !== undefined ? await this.#judge(task.goal, r.text, await this.#worktreeFacts(task)) : undefined;
         if (check !== undefined) task.goalCheck = check.reason;
         if (check !== undefined && !check.met && check.blocked !== true && (task.rounds ?? 0) < (this.#o.maxRounds ?? 3)) {
           task.rounds = (task.rounds ?? 0) + 1;
           this.#save();
           this.#live.delete(task.id);
-          this.#launch(task, `[goal check ${task.rounds}] The goal is not met yet: ${check.reason}\n\nKeep working until it is: ${task.goal}\nIf it cannot be met (blocked, needs a human decision), say exactly why in your report.`);
+          this.#launch(task, goalContinuation(task.rounds, check.reason, task.goal ?? ""));
           return;
         }
         this.#live.delete(task.id);
@@ -517,9 +518,17 @@ export class CodeTasks {
       });
   }
 
-  async #judge(goal: string, report: string): Promise<GoalVerdict | undefined> {
+  /** Commits, diffstat and uncommitted files of a task's worktree against its base, for the goal judge. */
+  async #worktreeFacts(task: CodeTask): Promise<string> {
+    if (!existsSync(task.dir)) return "(worktree missing)";
+    const safe = (args: string[]) => this.#git(args, task.dir).catch((e: unknown) => `(${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
+    const [commits, diffstat, status] = await Promise.all([safe(["log", "--oneline", "--no-decorate", `origin/${task.base}..HEAD`]), safe(["diff", "--stat", `origin/${task.base}...HEAD`]), safe(["status", "--porcelain"])]);
+    return `commits:\n${commits.slice(0, 3_000) || "(none)"}\ndiffstat:\n${diffstat.slice(-3_000) || "(no changes)"}\nuncommitted:\n${status.slice(0, 1_500) || "(clean)"}`;
+  }
+
+  async #judge(goal: string, report: string, worktree: string): Promise<GoalVerdict | undefined> {
     try {
-      return await this.#o.judge?.(goal, report);
+      return await this.#o.judge?.(goal, report, worktree);
     } catch {
       return undefined; // a judge failure ends the loop: the report goes out as it is
     }
@@ -839,6 +848,17 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
   };
 }
 
+/** The prompt that resumes a task whose goal a judge found unmet (Codex /goal continuation): audit against the worktree, do not narrow the goal. */
+export function goalContinuation(round: number, reason: string, goal: string): string {
+  return [
+    `[goal check ${round}] The goal is not met yet: ${reason}`,
+    `Keep working until it is: ${goal}`,
+    "The worktree is the only authority: what the files, commits and commands show now, not what earlier turns or your report said. Do not swap the goal for a narrower or easier one, and do not weaken or skip tests to make it pass.",
+    "Before you report, audit each requirement of the goal one by one and name the evidence for it (a command you ran and what it printed, or the file and line).",
+    "Say blocked only when the same obstacle stopped you after you tried other ways (a human decision, access, credentials, a missing fact), and say exactly what is needed.",
+  ].join("\n\n");
+}
+
 /** The goal judge's answer from model text: the JSON object in it; anything unreadable counts as not met with the text as reason. */
 export function parseVerdict(text: string): GoalVerdict {
   const json = /\{[\s\S]*\}/.exec(text)?.[0];
@@ -855,8 +875,9 @@ export function parseVerdict(text: string): GoalVerdict {
 
 /** A small model, no tools, one turn: does the report show the goal met? Strict: claims without evidence do not count. */
 export function claudeJudge(options: { env: Record<string, string | undefined>; model?: string }) {
-  return async (goal: string, report: string): Promise<GoalVerdict> => {
-    const prompt = `A coding agent was given this goal:\n<goal>\n${goal}\n</goal>\nIts report:\n<report>\n${report.slice(0, 30_000)}\n</report>\nIs the goal met, judged by the evidence in the report (commands run and their output), not by claims alone? If the report says it cannot go on without a human (a decision, access, credentials, a missing fact), answer blocked true: nothing more to do alone. Answer only JSON: {"met": true|false, "blocked": true|false, "reason": "<one sentence: what is missing, what the human must answer, or why it is met>"}`;
+  return async (goal: string, report: string, worktree?: string): Promise<GoalVerdict> => {
+    const facts = worktree === undefined ? "" : `What its worktree actually holds (read by rhobot, not by the agent):\n<worktree>\n${worktree}\n</worktree>\n`;
+    const prompt = `A coding agent was given this goal:\n<goal>\n${goal}\n</goal>\nIts report:\n<report>\n${report.slice(0, 30_000)}\n</report>\n${facts}Is the goal met, judged by the evidence in the report (commands run and their output) and the worktree, not by claims alone? A goal that needs code changes is not met when the worktree shows none, or when the report solved a narrower problem than the goal asks. If the report says it cannot go on without a human (a decision, access, credentials, a missing fact), answer blocked true: nothing more to do alone. Answer only JSON: {"met": true|false, "blocked": true|false, "reason": "<one sentence: what is missing, what the human must answer, or why it is met>"}`;
     let text = "";
     for await (const message of query({ prompt, options: { model: options.model ?? "haiku", tools: [], maxTurns: 1, settingSources: [], env: options.env } })) {
       if (message.type === "result" && "result" in message && typeof message.result === "string") text = message.result;
