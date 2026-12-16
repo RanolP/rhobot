@@ -53,7 +53,15 @@ export function juice(rows: UsageRow[], now = Date.now(), recentDays = 3, baseli
   for (const r of rows) {
     const at = Date.parse(r.at);
     if (!(at >= baseFrom) || !Array.isArray(r.calls)) continue;
-    for (const c of r.calls) calls.push({ ...c, effort: r.effort ?? "default", recent: at >= recentFrom });
+    // A call's sampled out is the usage on its streamed content-block messages, taken before the call finished (single digits), so a call's output is
+    // the run's total output for that model spread over its calls; the sample stands only when the run reported no total for the model.
+    const n = new Map<string, number>();
+    for (const c of r.calls) n.set(c.model, (n.get(c.model) ?? 0) + 1);
+    for (const c of r.calls) {
+      const total = r.models?.[c.model]?.output;
+      const out = typeof total === "number" && total > 0 ? total / (n.get(c.model) ?? 1) : c.out;
+      calls.push({ ...c, out, effort: r.effort ?? "default", recent: at >= recentFrom });
+    }
   }
   const perChar = new Map<string, number>();
   for (const model of new Set(calls.map((c) => c.model))) {

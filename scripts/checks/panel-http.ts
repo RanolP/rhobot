@@ -240,6 +240,19 @@ try {
       const h = juice([hidden(10, 300, 100), hidden(1, 150, 50)], now)["claude-x medium"];
       assert.deepEqual(h?.thinkTokensPerCall, { recent: 0, baseline: 0 });
       assert.equal(h?.shifted, true, "a halved output per call at the same effort is a shift even when thinking is hidden");
+      // Streamed block usage is a tiny early count (8 tokens either way); the run's total output per call is what halved
+      const streamed = (daysAgo: number, total: number) => ({ ...hidden(daysAgo, 8, 50), models: { "claude-x": { input: 0, output: total, cacheRead: 0, cacheCreation: 0, costUsd: 0 } } });
+      const st = juice([streamed(10, 25 * 400), streamed(1, 25 * 200)], now)["claude-x medium"];
+      assert.deepEqual(st?.outTokensPerCall, { recent: 200, baseline: 400 }, "output per call comes from the run total, not the streamed block usage");
+      assert.equal(st?.shifted, true);
+    }
+    // Tinker training rows: jsonl fences of dataset notes, defaults for omitted fields, bad rows counted rather than dropped silently
+    {
+      const { rowsFromNotes } = await import("../../src/research/tinker-train.ts");
+      const note = 'x\n```jsonl\n{"title":"a","label":3,"split":"test"}\n{"title":"b","label":1}\nnot json\n{"title":"c"}\n```\n```json\n{"title":"z","label":0}\n```';
+      const { rows, skipped } = rowsFromNotes([note], { source: "teacher" });
+      assert.deepEqual(rows.map((r) => [r.title, r.split, r.source]), [["a", "test", "teacher"], ["b", "train", "teacher"]]);
+      assert.equal(skipped, 2);
     }
     // Usage ledger: SDK result → stats, summary by kind/model/day and the cache hit rate
     {

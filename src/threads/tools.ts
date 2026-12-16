@@ -436,6 +436,16 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
       const t = await import("../research/tinker.ts");
       return t.tinkerChat({ key: async () => (await import("../config/secrets.ts")).keyringStore().get(t.TINKER_KEY_SECRET) }, { messages: a.messages, ...(a.max_tokens === undefined ? {} : { max_tokens: a.max_tokens }), ...(a.temperature === undefined ? {} : { temperature: a.temperature }), ...(a.checkpoint === undefined ? {} : { checkpoint: a.checkpoint }) });
     }),
+    ...(deps.memory
+      ? [
+          def("tinker_train", "Train a LoRA label classifier (0-3) on Tinker's free Inkling 2 Mini with the Python SDK (uv on this Mac, stored key tinker-api-key) and compare it with the base model. notes: memory paths whose ```jsonl fences hold rows {title, feed?, label 0-3, split train|test, source?, reason?}; defaults: values for fields the notes omit (e.g. {source: \"teacher\"}); drop_reasons: reason codes to leave out; system: the instruction both models get; name: a short run name. It trains on the train split (holding 60 seeded teacher rows out as dev), saves a sampler checkpoint, then labels the test and dev rows with the base model and the adapter. Runs detached in the background (minutes); returns {id, rows, train, test} at once. Read the outcome with tinker_train_status.", { notes: z.array(STR).min(1).max(20), system: STR, name: STR, defaults: z.record(z.string(), z.unknown()).optional(), drop_reasons: z.array(STR).optional(), epochs: z.number().int().min(1).max(10).optional(), learning_rate: z.number().positive().max(1e-2).optional(), rank: z.number().int().min(1).max(128).optional(), batch_size: z.number().int().min(1).max(256).optional() }, async (a) => {
+            const t = await import("../research/tinker-train.ts");
+            const key = await (await import("../config/secrets.ts")).keyringStore().get((await import("../research/tinker.ts")).TINKER_KEY_SECRET);
+            return t.startTrain(deps.memory!.root, key, a as Parameters<typeof t.startTrain>[2]);
+          }),
+          def("tinker_train_status", "A tinker_train job: state (running, done, exited without result), the log tail, and when done result {checkpoint (tinker:// path for tinker_chat), losses, eval {test, dev: {base, lora: {n, exact, mae, posRecall, posPrecision, unparsed}}}, rows}. Without id: the latest jobs.", { id: STR.optional() }, async ({ id }) => (await import("../research/tinker-train.ts")).trainStatus(id)),
+        ]
+      : []),
     ...(deps.hub ? [driveUnzipTool(deps.hub)] : []),
     def("paper_figure","Look at a figure of an arXiv paper as an image. Without figure: lists the figures {index, caption} from the arXiv HTML version. With figure (index from the list): returns that figure's image. With page (and no figure): renders that PDF page as an image (needs poppler), for papers without HTML or for figures embedded in PDF pages.", { id_or_url: STR, figure: z.number().int().optional(), page: z.number().int().optional() }, async ({ id_or_url, figure, page }) => {
       if (figure === undefined && page !== undefined) {
