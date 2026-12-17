@@ -28,11 +28,36 @@ export function stackLog(layers: readonly StackLayer[], options: { html?: boolea
 /** A code task (src/code/code-tasks.ts) as the board shows it: running ones with their latest tool call. */
 export type BoardCodeTask = { title: string; repo: string; state: string; startedAt: string; activity: readonly string[]; rounds?: number };
 
-export function statusBoard(input: { agenda: readonly AgendaItem[]; tasks: readonly RunningTask[]; deploys: readonly DeployRecord[]; stacks?: readonly (readonly StackLayer[])[]; busyThreads?: number; code?: readonly BoardCodeTask[]; now: number }): string {
+/**
+ * The panel's 할 일 as the board shows it: the user's own to-dos (memory todo/, someday wishes apart) and the questions
+ * threads wait on, so the Telegram menu button shows what is on the user's plate, not only what rhobot is doing.
+ */
+export type BoardTodos = { mine: readonly { title: string; someday?: boolean }[]; asks: readonly { question: string }[] };
+
+const TODO_SHOWN = 10;
+
+function todoLines(todos: BoardTodos): string[] {
+  const now = todos.mine.filter((m) => m.someday !== true);
+  const someday = todos.mine.filter((m) => m.someday === true);
+  const lines: string[] = [];
+  const section = (title: string, items: readonly string[]) => {
+    if (items.length === 0) return;
+    lines.push("", `<b>${title} ${items.length}개</b>`);
+    for (const item of items.slice(0, TODO_SHOWN)) lines.push(`• ${esc(clip(item.split("\n")[0] ?? item, 80))}`);
+    if (items.length > TODO_SHOWN) lines.push(`<i>외 ${items.length - TODO_SHOWN}개</i>`);
+  };
+  section("내가 할 것", now.map((m) => m.title));
+  section("답할 것", todos.asks.map((a) => a.question));
+  section("언젠가", someday.map((m) => m.title));
+  return lines;
+}
+
+export function statusBoard(input: { agenda: readonly AgendaItem[]; tasks: readonly RunningTask[]; deploys: readonly DeployRecord[]; stacks?: readonly (readonly StackLayer[])[]; busyThreads?: number; code?: readonly BoardCodeTask[]; todos?: BoardTodos; now: number }): string {
   const waiting = input.deploys.filter((d) => d.status === "awaiting-approval");
   const deploying = input.deploys.filter((d) => d.status === "deploying");
   const coding = (input.code ?? []).filter((c) => c.state === "running");
   const lines: string[] = [`<b>진행 중 ${input.tasks.length + deploying.length + coding.length + (input.busyThreads ?? 0)}개, 너 필요한 거 ${waiting.length}개</b>`];
+  if (input.todos !== undefined) lines.push(...todoLines(input.todos));
   if (coding.length > 0) {
     lines.push("", "<b>코딩 중</b>");
     for (const c of coding) {

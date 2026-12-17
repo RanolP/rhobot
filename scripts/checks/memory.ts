@@ -432,6 +432,9 @@ try {
     assert.ok(statusBoard({ agenda: [], tasks: [], deploys: [], now: 0 }).includes("없어"));
     const coding = statusBoard({ agenda: [], tasks: [], deploys: [], code: [{ title: "헤더 <고침>", repo: "acme/web", state: "running", startedAt: new Date(0).toISOString(), activity: ["01:00:00 Bash pnpm test"], rounds: 1 }, { title: "끝난 일", repo: "acme/web", state: "done", startedAt: new Date(0).toISOString(), activity: [] }], now: 10 * 60_000 });
     assert.ok(coding.startsWith("<b>진행 중 1개") && coding.includes("헤더 &lt;고침&gt;") && coding.includes("10분째, 2회차") && coding.includes("Bash pnpm test") && !coding.includes("끝난 일"), coding);
+    // The menu-button board carries the panel's 할 일: the user's to-dos, the questions waiting on them, someday wishes apart.
+    const todo = statusBoard({ agenda: [], tasks: [], deploys: [], todos: { mine: [{ title: "택배 <반품>" }, { title: "언젠가 여행", someday: true }], asks: [{ question: "배포할까?\n세부" }] }, now: 0 });
+    assert.ok(todo.includes("<b>내가 할 것 1개</b>\n• 택배 &lt;반품&gt;") && todo.includes("<b>답할 것 1개</b>\n• 배포할까?") && !todo.includes("세부") && todo.includes("<b>언젠가 1개</b>\n• 언젠가 여행") && !todo.includes("없어"), todo);
   }
 
   // x. Regression caught: a setting read from the process environment creeps back in (only paths.ts and the SDK env line may read it).

@@ -647,7 +647,7 @@ const activate = async () => {
   const mainThreads = (): string[] => [mainThread(), discordThread(), slackThread(), webMainThread()].filter((id): id is string => id !== undefined);
   // The thread handler's backend (every model's side), kept for what the panel reads of sessions.
   let agentBackend: ReturnType<typeof routedBackend> | undefined;
-  statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), now: Date.now() });
+  statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), todos: { mine: memory.list("todo/").map((c) => ({ title: c.title ?? c.path, ...(c.tags?.includes("someday") ? { someday: true } : {}) })), asks: requests.awaitingUser() }, now: Date.now() });
   const orchestrator = new Orchestrator({
     router,
     mainThreads,
