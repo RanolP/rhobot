@@ -229,7 +229,12 @@ const usageObserver = createTokenUsageObserver({
   log: (message) => console.error(message),
 });
 
-const DRAIN_TIMEOUT_MS = 120_000;
+/**
+ * How long a handover waits for running turns to end. New messages are not dispatched meanwhile (the user waits), and a
+ * turn still running at the cap is cut and replays from its recorded session in the next process anyway. Handover
+ * timings show drains are either near-instant or a long turn that ran into the cap, so a long wait only delays the user.
+ */
+const DRAIN_TIMEOUT_MS = 20_000;
 /** After the turns drain, how long dispatches get to reach a suspension point (within the supervisor's drain timeout). */
 const TASK_SUSPEND_TIMEOUT_MS = 20_000;
 /** How long a self-deploy approval waits for another approval in the same stack before the deploy starts (debounce). */
