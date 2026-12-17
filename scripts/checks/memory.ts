@@ -513,6 +513,16 @@ try {
     assert.deepEqual([inbox.left, inbox.rows.map((r) => r.id)], [1, ["2118893726189945216"]]);
     assert.equal(localBookmarks(f2, { query: "2130937311437484291" }).rows[0]!.removed, true);
     assert.equal(markRemoved(f2, ["2130937311437484291"]).marked, 0);
+    // Batch remove: every id gets its own run, a failing or timing-out id is reported and does not stop the rest.
+    const { removeBookmarks } = await import("../../src/threads/tools.ts");
+    const asked: string[] = [];
+    const batch = await removeBookmarks(["1", "2", "3", "2"], async (id) => {
+      asked.push(id);
+      if (id === "2") throw new Error("Grok Bot did not answer");
+      return { ok: true, steps: [{ data: { data: { bookmarked: id === "3" } } }] };
+    }, 2);
+    assert.deepEqual([asked.sort(), batch.removed, batch.failed.map((f) => f.id).sort()], [["1", "2", "3"], ["1"], ["2", "3"]]);
+    await assert.rejects(removeBookmarks([], async () => ({})));
     // Korean drafts: Korean posts are skipped, a post the model leaves out is not asked again in the same run (no endless loop).
     const { translateBookmarks } = await import("../../src/relay/x-bookmarks-translate.ts");
     const f3 = join(dir, "t.jsonl");
