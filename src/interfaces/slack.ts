@@ -127,7 +127,7 @@ export function appTokenMismatch(botApp: string | undefined, socketApp: string |
 }
 
 /** Every bot scope the features use, so a restart names what is missing at once instead of one failure at a time. */
-export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "chat:write.customize", "im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history"] as const;
+export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "chat:write.customize","im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history"] as const;
 /**
  * The name the bot's messages show. Slack fixes the bot user's display name at install and its manifest refuses non-ASCII
  * there, so a Korean name goes on each message instead (chat.postMessage username, needs chat:write.customize; without
@@ -507,6 +507,14 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     }
   };
 
+  /**
+   * Slack has no typing indicator for bots: an 👀 at once, on every message the bot will answer (a DM, a mention, a reply in
+   * its thread), tells the asker it landed while the answer is written; without it a channel mention looks ignored.
+   */
+  const ack = (channel: string, ts: string) => {
+    void call("reactions.add", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
+  };
+
   const onEvent = async (submit: Submit, e: Json) => {
     if (typeof e["channel"] === "string" && lounge.has(e["channel"]) && e["type"] === "message") {
       await onLounge(submit, e, e["channel"]);
@@ -525,6 +533,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       const msgs = Array.isArray(r?.["messages"]) ? r["messages"].filter(isRecord) : [];
       const parent = msgs[0];
       if (parent !== undefined && (parent["user"] === botId || (botAppId !== undefined && parent["app_id"] === botAppId)) && take(channel, ts)) {
+        ack(channel, ts);
         const context = await threadContext(channel, e["thread_ts"], ts);
         submit(SLACK, { type: "slack.mention", payload: { channel, threadTs: e["thread_ts"], messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, replyToBot: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
       }
@@ -532,6 +541,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     }
     if (e["type"] === "app_mention") {
       if (!take(channel, ts)) return;
+      ack(channel, ts);
       const threadTs = typeof e["thread_ts"] === "string" ? e["thread_ts"] : ts;
       const context = typeof e["thread_ts"] === "string" ? await threadContext(channel, e["thread_ts"], ts) : [];
       submit(SLACK, { type: "slack.mention", payload: { channel, threadTs, messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
@@ -544,8 +554,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       await call("chat.postMessage", { channel, text: "DM은 주인만 쓸 수 있어. 채널에서 나를 멘션해 물어봐 줘." }).catch(() => {});
       return;
     }
-    // Slack has no typing indicator for bots: an 👀 at once tells the owner the message landed while the answer is written.
-    void call("reactions.add", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
+    ack(channel, ts);
     seen.set(channel, (seen.get(channel) ?? new Set()).add(ts));
     // An AI-app DM (Agents & AI Apps on) holds the talk in a thread of its Chat tab: the answer goes there, or it lands in History.
     if (typeof e["thread_ts"] === "string") {
