@@ -343,6 +343,12 @@ export class OkfMemory {
     return `# skill ${name}\n${typeof f["description"] === "string" ? f["description"] : ""}\n\n${body(text)}`;
   }
 
+  /** Skills one thread read since a time, newest first (a new session after a handoff starts without the procedures its predecessor followed). */
+  skillsReadBy(threadId: string, sinceMs: number): string[] {
+    const reads = this.#ledger().filter((e) => e.kind === "read" && e.threadId === threadId && Date.parse(e.at) >= sinceMs);
+    return [...new Set(reads.reverse().map((e) => e.skill))];
+  }
+
   // Skill evaluation (after SkillRL's utility tracking, SkillForge's evidence-based verification, and "Do Self-Evolving Skills
   // Generalize to Held-Out Tasks?": an edit's gain on the case that prompted it says little, so edits carry evidence and
   // skills are scored on what they say, not on how they were learned). The ledger is append-only JSONL at the bundle root.

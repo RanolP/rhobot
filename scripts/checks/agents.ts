@@ -43,7 +43,7 @@ try {
   const spied: Event[] = [];
   const spy: Interface = { name: "Spy", describe: "records messages", deliver(event) { spied.push(event); } };
   const dirH = join(tmp, "durable-h");
-  const agent = new Orchestrator({ router: agentRouter, interfaces: () => [], builtinInterfaces: [spy], threadHandler: createAgentThread(fakeBackend), unspecifiedFile: join(dirH, "u.jsonl"), dataDir: dirH, log: (m) => logs.push(m) });
+  const agent = new Orchestrator({ router: agentRouter, interfaces: () => [], builtinInterfaces: [spy], threadHandler: createAgentThread(fakeBackend, { skillsRead: () => ["shopping"] }), unspecifiedFile: join(dirH, "u.jsonl"), dataDir: dirH, log: (m) => logs.push(m) });
   agent.start();
 
   // o. Regression caught: an event routed to a thread never reaches the backend, or send_message does not come back as a message event from that thread to the interface the router picks for the Orchestrator origin.
@@ -80,6 +80,9 @@ try {
   await agent.idle();
   assert.equal(calls[3]?.sessionId, undefined);
   assert.ok(calls[3]?.prompt.includes("DOC: where we are"));
+  // Regression caught: the session after a handoff answered a follow-up without the skill its predecessor followed, and repeated a direction the user had rejected there.
+  assert.ok(calls[3]?.prompt.includes("읽은 스킬: shopping"), "a session opened from a handoff is told which skills the thread read");
+  assert.ok(!calls[4]?.prompt.includes("읽은 스킬"), "the skill reminder rides only on the new session's first prompt");
   assert.equal(agent.threads.session(agentThreadInfo.id)?.sessionId, "s2");
   assert.equal(agent.threads.list().length, 1);
   agent.submit("check", { type: "thread-follow", payload: "after" });

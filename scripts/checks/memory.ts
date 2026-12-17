@@ -294,6 +294,8 @@ try {
     mem.skillRead("jira-release");
     const credited = mem.correctionLog({ kind: "release-format", what: "표 빠졌어", rule: "릴리스 노트엔 표" });
     assert.ok(credited.skills?.includes("jira-release") && /skill_patch it now/.test(credited.advice), JSON.stringify(credited));
+    mem.skillRead("jira-release", { threadId: "t-a" });
+    assert.deepEqual([mem.skillsReadBy("t-a", 0), mem.skillsReadBy("t-b", 0), mem.skillsReadBy("t-a", Date.now() + 60_000)], [["jira-release"], [], []]);
     const rel = mem.skillStats().find((s) => s.name === "jira-release");
     assert.ok(rel !== undefined && rel.corrections === 1 && rel.flags.includes("corrected-since-edit"), JSON.stringify(rel));
   }
