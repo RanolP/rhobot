@@ -261,8 +261,10 @@ export function createDiscordDm(options: DiscordDmOptions): {
       return isRecord(event.payload) ? rqqAddress(event.payload) : undefined;
     },
     async deliver(event, ctx) {
-      const address = typeof ctx.address === "string" ? ctx.address : undefined;
-      if (address === undefined) throw new Error("discord: no DM channel address");
+      // A thread not opened from Discord (drive, an event) that sends here has no address: like Telegram's defaultAddress,
+      // that means the owner's DM. Discord's DM channel id is not the user id, so it is looked up rather than a static default.
+      const address = typeof ctx.address === "string" ? ctx.address : await dmChannel();
+      if (address === undefined) throw new Error("discord: no DM channel address (owner DM channel not resolved)");
       const p = event.payload;
       const one = /^rqq:([^:]+):(.+)$/.exec(address);
       const channel = one?.[2] ?? address;
