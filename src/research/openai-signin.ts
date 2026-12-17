@@ -38,6 +38,21 @@ async function postForm(body: Record<string, string>, doFetch: typeof fetch): Pr
   return JSON.parse(raw) as Record<string, unknown>;
 }
 
+/**
+ * The org-related claims of the id_token (https://api.openai.com/auth), without the token itself, emails or names:
+ * which organization the API-key exchange will use and why it may lack one (onboarding, ownership, org list).
+ */
+export function orgClaimsSummary(idToken: string): string {
+  try {
+    const payload = JSON.parse(Buffer.from(idToken.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, unknown>;
+    const auth = (payload["https://api.openai.com/auth"] ?? {}) as Record<string, unknown>;
+    const orgs = Array.isArray(auth.organizations) ? (auth.organizations as Record<string, unknown>[]).map((o) => ({ id: o.id, role: o.role, is_default: o.is_default, title_len: typeof o.title === "string" ? o.title.length : undefined })) : auth.organizations;
+    return JSON.stringify({ organization_id: auth.organization_id ?? null, project_id: auth.project_id ?? null, completed_platform_onboarding: auth.completed_platform_onboarding, is_org_owner: auth.is_org_owner, chatgpt_plan_type: auth.chatgpt_plan_type, organizations: orgs, keys: Object.keys(auth) });
+  } catch (error) {
+    return `unreadable (${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
 let running: Server | undefined;
 
 /**
@@ -67,6 +82,7 @@ export async function startChatgptSignin(save: (apiKey: string) => Promise<void>
         const tokens = await postForm({ grant_type: "authorization_code", code, redirect_uri: `http://127.0.0.1:${port}/auth/callback`, client_id: CLIENT_ID, code_verifier: verifier }, doFetch);
         const idToken = tokens.id_token;
         if (typeof idToken !== "string") throw new Error("no id_token");
+        onDone(`claims: ${orgClaimsSummary(idToken)}`);
         const exchanged = await postForm({ grant_type: "urn:ietf:params:oauth:grant-type:token-exchange", client_id: CLIENT_ID, requested_token: "openai-api-key", subject_token: idToken, subject_token_type: "urn:ietf:params:oauth:token-type:id_token" }, doFetch);
         const key = exchanged.access_token;
         if (typeof key !== "string" || !key) throw new Error("no API key in the exchange");
