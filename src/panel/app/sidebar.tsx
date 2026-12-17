@@ -56,9 +56,20 @@ const PLATFORM: Record<string, Platform> = {
 const PAGES = [
   { path: "/todo", label: "할 일" },
   { path: "/news", label: "What's New" },
-  { path: "/status", label: "Status" },
-  { path: "/settings", label: "Settings" },
   { path: "/storybook", label: "Storybook" },
+];
+
+/** Status and Settings are tools, not places the user works in: icon buttons at the sidebar's foot (Lucide activity and settings, stroked). */
+const FOOT = [
+  { path: "/status", label: "Status", d: ["M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"] },
+  {
+    path: "/settings",
+    label: "Settings",
+    d: [
+      "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z",
+      "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+    ],
+  },
 ];
 
 /** The thread list: lives for the whole app, so its scroll, folds and the ended section survive every view change. */
@@ -206,6 +217,17 @@ export function Sidebar() {
           </ul>
         </Show>
       </details>
+      <div class="side-foot">
+        <For each={FOOT}>
+          {(f) => (
+            <a href={href(f.path)} class={{ icon: true, current: route() === f.path }} aria-current={route() === f.path ? "page" : undefined} title={f.label} aria-label={f.label}>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <For each={f.d}>{(d) => <path d={d} />}</For>
+              </svg>
+            </a>
+          )}
+        </For>
+      </div>
     </nav>
   );
 }
