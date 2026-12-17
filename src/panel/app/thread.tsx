@@ -25,9 +25,9 @@ function modelName(model: string): string {
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** Bare links in messages show the linked page's title once the panel server has read it (the short URL stays on failure). */
-type Preview = { title: string | null; author: string | null };
+type Preview = { title: string | null; author: string | null; ko?: string | null };
 const linkTitles = new Map<string, Promise<Preview | undefined>>();
-/** A tweet reads like a quoted chat line: "<b>@user</b>: words". */
+/** A tweet reads like a quoted chat line: "<b>@user</b>: words", in Korean when translated (the original on hover). */
 function titleLinks(root: HTMLElement) {
   root.querySelectorAll<HTMLAnchorElement>("a[data-autolink]").forEach((a) => {
     const href = a.getAttribute("href") ?? "";
@@ -41,8 +41,9 @@ function titleLinks(root: HTMLElement) {
       if (p.author) {
         const who = document.createElement("b");
         who.textContent = p.author;
-        a.replaceChildren(who, `: ${p.title}`);
+        a.replaceChildren(who, `: ${p.ko || p.title}`);
         a.classList.add("quote-link");
+        if (p.ko) a.title = `${p.title}\n${href}`;
       } else a.textContent = p.title;
     });
   });

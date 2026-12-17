@@ -62,7 +62,7 @@ import { ElicitGate } from "./mcp/elicit.ts";
 import { claudeAutoMode } from "./mcp/auto-mode.ts";
 import { AgentCatalog, PromptStore, accountSecret } from "./agents/agents.ts";
 import { JiraAuth } from "./jira/auth.ts";
-import { startPanel, titleOf } from "./panel/panel.ts";
+import { fileLinkPreviewStore, startPanel, titleOf } from "./panel/panel.ts";
 
 /** Sidebar titles of threads, read once from each thread's journal (a thread's first message does not change). */
 const threadTitles = new Map<string, string>();
@@ -75,7 +75,7 @@ import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved } from "./relay/x-bookmarks-import.ts";
-import { claudeTranslate, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
+import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
 import { XSearch } from "./relay/x-search.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
@@ -1084,6 +1084,11 @@ const activate = async () => {
   const panel = settings.panel.enabled
     ? await startPanel({
         uploadDir: `${dataDir}/uploads`,
+        // Tweets linked in chat show in Korean; each translation is one small Haiku call, kept on disk by URL.
+        linkPreviews: fileLinkPreviewStore(`${dataDir}/link-previews.json`, (() => {
+          const translate = claudeTranslate({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "link.translate", ...stats }) });
+          return async (text: string) => (isKorean(text) ? "" : (await translate([{ id: "t", text }]))["t"]?.trim() || undefined);
+        })()),
         // Under the supervisor the panel takes a free port and the supervisor's proxy owns settings.panel.port.
         port: supervised ? 0 : settings.panel.port,
         // One token kept in the keychain, so the browser cookie survives service restarts; `pnpm panel` opens it.

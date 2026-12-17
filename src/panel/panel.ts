@@ -1,6 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -1175,20 +1174,60 @@ const unescapeHtml = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;|&#x
  * The page title of a public http(s) link (og:title, else <title>), for showing a chat link by its title instead of the
  * raw URL. Private and loopback hosts are never fetched; a failure or an untitled page gives undefined. Cached per URL.
  */
-export function linkTitle(raw: string): Promise<LinkPreview | undefined> {
+export function linkTitle(raw: string, store?: LinkPreviewStore): Promise<LinkPreview | undefined> {
   let url: URL;
   try { url = new URL(raw); } catch { return Promise.resolve(undefined); }
   if (!/^https?:$/.test(url.protocol) || PRIVATE_HOST.test(url.hostname)) return Promise.resolve(undefined);
   const hit = linkTitles.get(url.href);
   if (hit) return hit;
-  const job: Promise<LinkPreview | undefined> = (isTweet(url) ? tweetPreview(url) : pageTitle(url).then((title) => (title === undefined ? undefined : { title }))).catch(() => undefined);
+  const kept = store?.get(url.href);
+  if (kept) return Promise.resolve(kept);
+  const job: Promise<LinkPreview | undefined> = (isTweet(url) ? tweetPreview(url, store?.translate) : pageTitle(url).then((title) => (title === undefined ? undefined : { title })))
+    .then((p: LinkPreview | undefined) => {
+      // Only a translated (or already Korean) tweet is kept on disk, so one whose translation failed is tried again next time.
+      if (p !== undefined && (p.author === undefined || p.ko !== undefined)) store?.set(url.href, p);
+      return p;
+    })
+    .catch(() => undefined);
   if (linkTitles.size > 2000) linkTitles.clear();
   linkTitles.set(url.href, job);
   return job;
 }
 
-/** How a chat link is shown: a page by its title; a tweet like a quoted chat line, its author then its words. */
-export type LinkPreview = { title: string; author?: string };
+/**
+ * How a chat link is shown: a page by its title; a tweet like a quoted chat line, its author then its words.
+ * ko: the tweet's words in Korean ("" when they already are Korean).
+ */
+export type LinkPreview = { title: string; author?: string; ko?: string };
+
+/** Previews kept across restarts (a tweet's translation costs a model call), and the translator for tweets. */
+export type LinkPreviewStore = { get: (url: string) => LinkPreview | undefined; set: (url: string, preview: LinkPreview) => void; translate?: (text: string) => Promise<string | undefined> };
+// translate: Korean for the words, "" when they already are Korean, undefined on failure.
+
+/** A JSON file of previews by URL, written whole through tmp+rename; the newest 5000 are kept. */
+export function fileLinkPreviewStore(file: string, translate?: (text: string) => Promise<string | undefined>): LinkPreviewStore {
+  let cache: Map<string, LinkPreview> | undefined;
+  const load = () => {
+    if (cache) return cache;
+    try { cache = new Map(Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, LinkPreview>)); } catch { cache = new Map(); }
+    return cache;
+  };
+  return {
+    get: (url) => load().get(url),
+    set: (url, preview) => {
+      const c = load();
+      c.delete(url);
+      c.set(url, preview);
+      while (c.size > 5000) c.delete(c.keys().next().value as string);
+      try {
+        const tmp = `${file}.${process.pid}.tmp`;
+        writeFileSync(tmp, JSON.stringify(Object.fromEntries(c)));
+        renameSync(tmp, file);
+      } catch { /* the in-memory copy still serves this run */ }
+    },
+    ...(translate === undefined ? {} : { translate }),
+  };
+}
 const isTweet = (url: URL) => /^(mobile\.)?(x|twitter)\.com$/i.test(url.hostname.replace(/^www\./, "")) && /^\/[^/]+\/status\/\d+/.test(url.pathname);
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
@@ -1196,7 +1235,7 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
  * A tweet's author and words from X's public embed syndication (x.com pages give crawlers no text, and oEmbed is paid).
  * The token is the one X's own embed script derives from the id.
  */
-async function tweetPreview(url: URL): Promise<LinkPreview | undefined> {
+async function tweetPreview(url: URL, translate?: (text: string) => Promise<string | undefined>): Promise<LinkPreview | undefined> {
   const id = /\/status\/(\d+)/.exec(url.pathname)?.[1];
   if (id === undefined) return undefined;
   const token = ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
@@ -1206,7 +1245,11 @@ async function tweetPreview(url: URL): Promise<LinkPreview | undefined> {
   if (typeof o.text !== "string" || o.user?.screen_name === undefined) return undefined;
   const shown = o.display_text_range === undefined ? o.text : [...o.text].slice(o.display_text_range[0], o.display_text_range[1]).join("");
   const text = unescapeHtml(shown).replace(/\s*https:\/\/t\.co\/\S+/g, "").replace(/\s+/g, " ").trim();
-  return { title: clip(text === "" ? "(미디어)" : text, 160), author: `@${o.user.screen_name}` };
+  const preview: LinkPreview = { title: clip(text === "" ? "(미디어)" : text, 160), author: `@${o.user.screen_name}` };
+  if (text === "") return { ...preview, ko: "" };
+  // The translator answers "" for words already in Korean, undefined when it failed.
+  const ko = await translate?.(text).catch(() => undefined);
+  return ko === undefined ? preview : { ...preview, ko: clip(ko.replace(/\s+/g, " ").trim(), 160) };
 }
 
 async function pageTitle(url: URL): Promise<string | undefined> {
@@ -1523,7 +1566,7 @@ const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8
 <body><div id="root"></div><script>${CONFIRM_SCRIPT}${SURFACE_SCRIPT}${BROWSER_SCRIPT}</script><script type="module" src="/app.js"></script></body></html>`;
 
 /** Starts the panel on 127.0.0.1. Every request needs the cookie that the one-time URL (?token=) sets, except that URL itself. */
-export async function startPanel(options: { port: number; deps: PanelDeps; token?: string; log?: (message: string) => void; uploadDir?: string }): Promise<Panel> {
+export async function startPanel(options: { port: number; deps: PanelDeps; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore }): Promise<Panel> {
   const token = options.token ?? randomBytes(24).toString("base64url");
   // The agent's own browser is logged in too, so it can open the panel, look at it and judge its own UI.
   browserHub.authorize(COOKIE, token);
@@ -1681,8 +1724,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         return void sendPolled(req, res, JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) }));
       }
       if (req.method === "GET" && url.pathname === "/api/link-title") {
-        const preview = await linkTitle(url.searchParams.get("url") ?? "");
-        return void send(res, 200, "application/json", JSON.stringify({ title: preview?.title ?? null, author: preview?.author ?? null }));
+        const preview = await linkTitle(url.searchParams.get("url") ?? "", options.linkPreviews);
+        return void send(res, 200, "application/json", JSON.stringify({ title: preview?.title ?? null, author: preview?.author ?? null, ko: preview?.ko || null }));
       }
       if (req.method === "GET" && url.pathname === "/api/composer") {
         return void sendPolled(req, res, JSON.stringify(composerInfo(options.deps)));

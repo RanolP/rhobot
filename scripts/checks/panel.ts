@@ -16,6 +16,13 @@ try {
     assert.equal(autolink(linked), linked);
     const { linkTitle } = await import("../../src/panel/panel.ts");
     for (const u of ["https://localhost/a/status/1", "http://127.0.0.1:4317/api/state", "http://localhost/", "file:///etc/passwd", "nope"]) assert.equal(await linkTitle(u), undefined, u);
+    // A kept (translated) preview is served from disk after a restart, without fetching or translating again.
+    const { fileLinkPreviewStore } = await import("../../src/panel/panel.ts");
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const file = `${mkdtempSync(`${tmpdir()}/linkprev-`)}/p.json`;
+    fileLinkPreviewStore(file).set("https://x.com/a/status/9", { title: "hi", author: "@a", ko: "안녕" });
+    assert.deepEqual(await linkTitle("https://x.com/a/status/9", fileLinkPreviewStore(file, async () => { throw new Error("translated again"); })), { title: "hi", author: "@a", ko: "안녕" });
   }
 
   // bt1b. Regression caught: the agent's browser holds the panel cookie, so a write to a loopback host from it approves deploys, pushes or posts as the user.
