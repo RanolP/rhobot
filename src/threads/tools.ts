@@ -1183,9 +1183,11 @@ function xSearchTools(x: NonNullable<NonNullable<ToolDeps["relay"]>["xSearch"]>)
 
 /**
  * Removes several bookmarks: the Bot's skill removes one id per run (about 30 s each), so a cleanup of hundreds would
- * otherwise cost one tool call per id. Runs a few at a time and reports each failure instead of stopping at the first.
+ * otherwise cost one tool call per id. Runs them all at once by default: a single run can take up to the Bot's 270 s
+ * timeout and the MCP client aborts a call silent for 300 s, so a sequential batch would be cut off midway.
+ * Reports each failure instead of stopping at the first.
  */
-export async function removeBookmarks(ids: string[], remove: (id: string) => Promise<unknown>, concurrency = 4): Promise<{ removed: string[]; failed: { id: string; error: string }[] }> {
+export async function removeBookmarks(ids: string[], remove: (id: string) => Promise<unknown>, concurrency = 25): Promise<{ removed: string[]; failed: { id: string; error: string }[] }> {
   const unique = [...new Set(ids)];
   if (unique.length === 0 || unique.length > 25) throw new Error("remove takes 1-25 tweet ids");
   const removed: string[] = [];
