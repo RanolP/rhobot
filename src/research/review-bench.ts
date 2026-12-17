@@ -11,7 +11,9 @@ import { sdkEnv } from "../threads/agent-thread.ts";
 
 /** Keychain name of the OpenAI key on the org that holds the promotional credit; kept apart from the transcription key. */
 export const OPENAI_CREDIT_SECRET = "openai-credit-api-key";
-const OPENAI = "https://api.openai.com/v1";
+/** Keychain name of the key Sign in with ChatGPT yields (openai-signin.ts); kept apart so it never overwrites a pasted credit key. Used only when no credit key is stored. */
+export const OPENAI_SIGNIN_SECRET = "openai-chatgpt-signin-key";
+const OPENAI ="https://api.openai.com/v1";
 
 export type BenchItem = { sha: string; edits?: { find: string; replace: string }[]; label?: string };
 export type BenchResult = { label: string; sha: string; seeded: boolean; verdict?: ReviewVerdict; error?: string; usd?: number; tokens?: { input: number; output: number }; ms: number };

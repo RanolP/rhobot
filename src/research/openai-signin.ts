@@ -21,7 +21,7 @@ export function authorizeUrl(port: number, challenge: string, state: string): st
     response_type: "code",
     client_id: CLIENT_ID,
     redirect_uri: `http://127.0.0.1:${port}/auth/callback`,
-    scope: "openid profile email offline_access api.connectors.read api.connectors.invoke",
+    scope: "openid profile email offline_access",
     code_challenge: challenge,
     code_challenge_method: "S256",
     id_token_add_organizations: "true",
