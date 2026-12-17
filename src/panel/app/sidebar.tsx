@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { debug, debugHref, getJson, href, navigate, on, post, refresh, route } from "./api.ts";
 import { type Mine, todoCount } from "./todo.tsx";
 import type { Req } from "./thread.tsx";
+import { tooltip } from "./tooltip.ts";
 
 type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
 type Row = { node: Node; depth: number };
@@ -220,7 +221,7 @@ export function Sidebar() {
       <div class="side-foot">
         <For each={FOOT}>
           {(f) => (
-            <a href={href(f.path)} class={{ icon: true, current: route() === f.path }} aria-current={route() === f.path ? "page" : undefined} title={f.label} aria-label={f.label}>
+            <a href={href(f.path)} class={{ icon: true, current: route() === f.path }} aria-current={route() === f.path ? "page" : undefined} aria-label={f.label} ref={tooltip(f.label)}>
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <For each={f.d}>{(d) => <path d={d} />}</For>
               </svg>
