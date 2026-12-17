@@ -263,8 +263,16 @@ export class UsageLedger {
     return name;
   }
 
+  #rows(): UsageRow[] {
+    return (this.#file.read(() => {}) as UsageRow[]).filter((r) => typeof r.at === "string" && typeof r.costUsd === "number" && typeof r.models === "object" && r.models !== null);
+  }
+
   summary(days: number, now = Date.now()): ReturnType<typeof summarize> {
-    const rows = (this.#file.read(() => {}) as UsageRow[]).filter((r) => typeof r.at === "string" && typeof r.costUsd === "number" && typeof r.models === "object" && r.models !== null);
-    return summarize(rows, now - days * 86_400_000);
+    return summarize(this.#rows(), now - days * 86_400_000);
+  }
+
+  /** The juice groups ("model effort") flagged as shifted, for the drive tick: a computed alarm is only complete once it has a path to the user. */
+  shiftedJuice(now = Date.now()): Record<string, ReturnType<typeof juice>[string]> {
+    return Object.fromEntries(Object.entries(juice(this.#rows(), now)).filter(([, g]) => g.shifted === true));
   }
 }

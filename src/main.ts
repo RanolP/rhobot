@@ -319,7 +319,17 @@ const activate = async () => {
       }),
     // The drive procedures (drive-events, dreaming) ride on the event instead of sitting in every session's system prompt.
     // triage: one open agenda item drawn at random, judged DEFER | WORK_NOW | DROP by the tick (drive-events skill).
-    tick: (digest) => { const triage = drive.triagePick(); orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_TICK, payload: { ...digest, ...(triage === undefined ? {} : { triage }), ...driveSkills() } }); },
+    // juiceShifted: model×effort groups whose reasoning budget per call moved by a third or more (usage ledger); the tick weighs it as a risk for the user.
+    tick: (digest) => {
+      const triage = drive.triagePick();
+      let juiceShifted: Record<string, unknown> = {};
+      try {
+        juiceShifted = usageLedger.shiftedJuice();
+      } catch (error) {
+        console.error(`drive tick: juice read failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_TICK, payload: { ...digest, ...(triage === undefined ? {} : { triage }), ...(Object.keys(juiceShifted).length === 0 ? {} : { juiceShifted }), ...driveSkills() } });
+    },
     prepare: (digest) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_PREPARE, payload: { ...digest, ...driveSkills("dreaming") } }),
     boundary: (input) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_BOUNDARY, payload: { ...input, ...driveSkills() } }),
     mayTick: () => (budget.percent("five_hour") ?? 0) < 75,
