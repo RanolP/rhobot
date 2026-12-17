@@ -31,6 +31,17 @@ try {
   assert.equal(socketAppId("wss://wss-primary.slack.com/link/?ticket=abc&app_id=A111"), "A111");
   assert.equal(appTokenMismatch("A111", "A111"), undefined);
   assert.match(appTokenMismatch("A222", "A111") ?? "", /A111.*A222/);
+  // Sign in with ChatGPT: an identity with no API organization goes to platform's /org-setup, as the Codex CLI does.
+  {
+    const { orgSetupUrl } = await import("../../src/research/openai-signin.ts");
+    const jwt = (auth: object) => `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": auth })).toString("base64url")}.s`;
+    const id = jwt({ completed_platform_onboarding: false, is_org_owner: true });
+    const u = new URL(orgSetupUrl(id, jwt({ chatgpt_plan_type: "plus" })));
+    assert.equal(u.origin + u.pathname, "https://platform.openai.com/org-setup");
+    assert.equal(u.searchParams.get("t"), id);
+    assert.equal(u.searchParams.get("p"), "plus");
+    assert.equal(u.searchParams.get("with_org"), "");
+  }
   // Work-only Slack DMs reach the hub's executor server, never the personal mail/drive/calendar servers.
   {
     const { workHubTool } = await import("../../src/threads/guest.ts");

@@ -53,6 +53,37 @@ export function orgClaimsSummary(idToken: string): string {
   }
 }
 
+function authClaims(jwt: string): Record<string, unknown> {
+  try {
+    const payload = JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, unknown>;
+    return (payload["https://api.openai.com/auth"] ?? {}) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Where the Codex CLI sends the browser after sign-in when the account's API organization is not set up
+ * (codex-rs/login/src/success_page.rs compose_success_url + assets/success_legacy.html): platform's /org-setup, which links
+ * the ChatGPT identity to an API organization. Until that is done the id_token carries no organization_id and the
+ * API-key exchange fails with "missing organization_id"; after it, a new sign-in yields the key.
+ */
+export function orgSetupUrl(idToken: string, accessToken: string): string {
+  const id = authClaims(idToken);
+  const u = new URL("/org-setup", "https://platform.openai.com");
+  u.searchParams.set("p", String(authClaims(accessToken).chatgpt_plan_type ?? ""));
+  u.searchParams.set("t", idToken);
+  u.searchParams.set("with_org", String(id.organization_id ?? ""));
+  u.searchParams.set("project_id", String(id.project_id ?? ""));
+  return u.toString();
+}
+
+/** Codex's needs_setup: an org owner who has not finished platform onboarding. */
+function needsSetup(idToken: string): boolean {
+  const c = authClaims(idToken);
+  return c.completed_platform_onboarding !== true && c.is_org_owner === true;
+}
+
 let running: Server | undefined;
 
 /**
@@ -68,8 +99,9 @@ export async function startChatgptSignin(save: (apiKey: string) => Promise<void>
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
     if (url.pathname !== "/auth/callback") return void res.writeHead(404).end();
-    const finish = (status: number, text: string, outcome: string) => {
-      res.writeHead(status, { "content-type": "text/plain; charset=utf-8", connection: "close" }).end(text);
+    const finish = (status: number, text: string, outcome: string, location?: string) => {
+      if (location) res.writeHead(302, { location, connection: "close" }).end();
+      else res.writeHead(status, { "content-type": "text/plain; charset=utf-8", connection: "close" }).end(text);
       server.close();
       if (running === server) running = undefined;
       onDone(outcome);
@@ -78,21 +110,26 @@ export async function startChatgptSignin(save: (apiKey: string) => Promise<void>
     const code = url.searchParams.get("code");
     if (!code) return finish(400, "로그인이 취소됐어.", `failed: ${url.searchParams.get("error") ?? "no code"}`);
     void (async () => {
+      let setup: string | undefined;
       try {
         const tokens = await postForm({ grant_type: "authorization_code", code, redirect_uri: `http://127.0.0.1:${port}/auth/callback`, client_id: CLIENT_ID, code_verifier: verifier }, doFetch);
         const idToken = tokens.id_token;
         if (typeof idToken !== "string") throw new Error("no id_token");
         onDone(`claims: ${orgClaimsSummary(idToken)}`);
+        setup = orgSetupUrl(idToken, typeof tokens.access_token === "string" ? tokens.access_token : "");
         const exchanged = await postForm({ grant_type: "urn:ietf:params:oauth:grant-type:token-exchange", client_id: CLIENT_ID, requested_token: "openai-api-key", subject_token: idToken, subject_token_type: "urn:ietf:params:oauth:token-type:id_token" }, doFetch);
         const key = exchanged.access_token;
         if (typeof key !== "string" || !key) throw new Error("no API key in the exchange");
         await save(key);
+        // Like Codex, an owner who has not finished platform onboarding still goes on to /org-setup.
+        if (needsSetup(idToken)) return finish(302, "", "stored (sent to platform org setup)", setup);
         finish(200, "로그인 됐어. 이 창은 닫아도 돼.", "stored");
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        // The exchange needs an API (Platform) organization on the account; a ChatGPT-only account has none yet.
-        if (message.includes("missing organization_id")) {
-          return finish(500, "로그인은 됐지만 이 계정에 OpenAI API 조직이 없어. https://platform.openai.com 에 같은 계정으로 들어가 조직을 만든 뒤 다시 로그인해 줘.", "failed: no API organization on the account (create one at platform.openai.com, then sign in again)");
+        // No organization_id in the id_token: the ChatGPT identity is not linked to an API organization yet. Codex sends
+        // the browser to platform's /org-setup for that step; once it is done, a new sign-in can exchange for the key.
+        if (setup && message.includes("missing organization_id")) {
+          return finish(302, "", "failed: no API organization linked; browser sent to platform org setup (finish it, then sign in again)", setup);
         }
         finish(500, "로그인은 됐지만 API 키를 못 받았어.", `failed: ${message}`);
       }
