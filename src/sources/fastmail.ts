@@ -7,6 +7,12 @@ import type { SourceStatus } from "./status.ts";
 export type FastmailSource = { everyMin: number; server: string };
 export const FASTMAIL_SOURCE = "Fastmail";
 export const MAIL_EVENT = "mail.received";
+/**
+ * Memory notes holding the user's standing mail rules (pre-approved record-then-archive routines, unsubscribed senders).
+ * Carried in every mail.received so the thread that classifies it, whatever its model, sees where the rules are before
+ * deciding: a thread that skipped them announced a receipt the rules say to record and archive silently.
+ */
+export const TRIAGE_NOTES = ["mail/triage-rules.md", "mail/unsubscribed-senders.md", "mail/unsubscribed-senders-2.md", "mail/cold-outreach.md"];
 const PAGE = 50;
 const KEEP_SEEN = 500;
 
@@ -117,7 +123,7 @@ export class FastmailWatch {
         }
         for (const e of fresh) {
           const h = extra.get(e.id);
-          this.#emit({ type: MAIL_EVENT, payload: { id: e.id, threadId: e.threadId ?? "", from: sender(e.from), subject: e.subject ?? "", preview: e.preview ?? "", receivedAt: e.receivedAt, ...(h?.listId === undefined ? {} : { listId: h.listId }), ...(h === undefined ? {} : { oneClickUnsubscribe: h.oneClick }) } });
+          this.#emit({ type: MAIL_EVENT, payload: { rules: TRIAGE_NOTES, id: e.id, threadId: e.threadId ?? "", from: sender(e.from), subject: e.subject ?? "", preview: e.preview ?? "", receivedAt: e.receivedAt, ...(h?.listId === undefined ? {} : { listId: h.listId }), ...(h === undefined ? {} : { oneClickUnsubscribe: h.oneClick }) } });
         }
       }
       for (const e of list) {
