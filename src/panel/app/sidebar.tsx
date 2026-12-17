@@ -1,13 +1,12 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { debug, debugHref, getJson, href, navigate, on, post, refresh, route } from "./api.ts";
-import { type Req, Request } from "./thread.tsx";
+import { type Mine, todoCount } from "./todo.tsx";
+import type { Req } from "./thread.tsx";
 
 type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
 type Row = { node: Node; depth: number };
 type Item = { row: Row };
 type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[]; mine?: Mine[] };
-/** One of the user's own to-dos (a memory note under todo/). */
-type Mine = { path: string; title: string; description?: string; someday?: boolean };
 
 /**
  * The chat platform a thread talks on, as its official logo before the title (title attribute names it).
@@ -71,9 +70,6 @@ export function Sidebar() {
     };
   });
   const current = createMemo(() => /^\/threads\/(.+)$/.exec(route())?.[1]);
-  // The user's own to-dos split as Todoist does: what has a next step now, and the someday wishes (tag someday) folded below.
-  const now = createMemo(() => (data().mine ?? []).filter((m) => !m.someday));
-  const someday = createMemo(() => (data().mine ?? []).filter((m) => m.someday));
   // Optimistic archive: the row leaves the live list on click; a failure puts it back.
   const archive = async (id: string, _name: string) => {
     setArchived((s) => new Set(s).add(id));
@@ -127,7 +123,8 @@ export function Sidebar() {
   return (
     <nav id="side">
       <p class="links">
-        <a href={href("/news")} class={{ current: route() === "/news" }}>What's New</a> · <a href={href("/status")} class={{ current: route() === "/status" }}>Status</a> · <a href={href("/settings")} class={{ current: route() === "/settings" }}>Settings</a> · <a href={href("/storybook")} class={{ current: route() === "/storybook" }}>Storybook</a>
+        {/* 할 일 is its own page (a dashboard); the link carries how many ask for the user now. */}
+        <a href={href("/todo")} class={{ current: route() === "/todo" }}>할 일<Show when={todoCount(data()) > 0}><span class="badge">{todoCount(data())}</span></Show></a> · <a href={href("/news")} class={{ current: route() === "/news" }}>What's New</a> · <a href={href("/status")} class={{ current: route() === "/status" }}>Status</a> · <a href={href("/settings")} class={{ current: route() === "/settings" }}>Settings</a> · <a href={href("/storybook")} class={{ current: route() === "/storybook" }}>Storybook</a>
         <Show when={!debug()} fallback={<span class="meta debug" title="이 탭은 모든 스레드(이벤트·파견·끝난 것)를 보고, + New chat이 새 스레드를 연다">🛠 디버그 탭</span>}>
           <a class="debug" href={debugHref()} target="_blank" rel="noopener" title="모든 스레드(이벤트·파견·끝난 것)를 보는 디버그 화면을 새 탭으로 연다">
             디버그로 열기 ↗
@@ -182,62 +179,7 @@ export function Sidebar() {
           </ul>
         </Show>
       </details>
-      {/* 할 일: what the user has to do, from every thread, answerable here without opening the thread that asked. */}
-      <section class="todos">
-        <p class="side-section">할 일 <Show when={(data().todos ?? []).length + now().length > 0}><span class="badge">{(data().todos ?? []).length + now().length}</span></Show></p>
-        {/* The user's own to-dos first: things they said they would do, kept until they mark them done here. */}
-        <For each={now()} keyed={(m: Mine) => m.path}>
-          {(m) => <MineItem todo={m()} />}
-        </For>
-        <Show when={(data().todos ?? []).length + now().length > 0} fallback={<p class="meta">없어.</p>}>
-          <For each={data().todos ?? []} keyed={(r: Req) => r.id}>
-            {(r) => (
-              <div class="todo">
-                <Show when={r().threadId}>
-                  {(t) => <a class="meta" href={href(`/threads/${encodeURIComponent(t())}`)}>↳ {r().threadTitle ?? t()}</a>}
-                </Show>
-                <Request req={r()} />
-              </div>
-            )}
-          </For>
-        </Show>
-        {/* Todoist's Someday: wishes with no next step yet stay folded, so what to do now is not buried under them. */}
-        <Show when={someday().length > 0}>
-          <details class="someday">
-            <summary class="meta">언젠가 {someday().length}</summary>
-            <For each={someday()} keyed={(m: Mine) => m.path}>
-              {(m) => <MineItem todo={m()} />}
-            </For>
-          </details>
-        </Show>
-      </section>
     </nav>
-  );
-}
-
-/** A to-do of the user's own: its title, the detail on demand, and a button that marks it done (it leaves the list on click). */
-function MineItem(props: { todo: Mine }) {
-  const [busy, setBusy] = createSignal(false);
-  const done = async () => {
-    setBusy(true);
-    const res = await post("/api/todos/done", { id: props.todo.path });
-    if (!res.ok) setBusy(false);
-    refresh();
-  };
-  return (
-    <div class="todo" hidden={busy()}>
-      <div class="item">
-        <Show when={props.todo.description} fallback={<div class="q">{props.todo.title}</div>}>
-          {(d) => (
-            <details>
-              <summary class="q">{props.todo.title}</summary>
-              <p class="meta">{d()}</p>
-            </details>
-          )}
-        </Show>
-        <button type="button" onClick={done}>했어</button>
-      </div>
-    </div>
   );
 }
 

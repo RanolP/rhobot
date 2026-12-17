@@ -165,7 +165,7 @@ export function live(load: () => unknown, subscribe: (run: () => void) => () => 
 
 const strip =(p: string) => (p === BASE ? "/" : BASE !== "" && p.startsWith(`${BASE}/`) ? p.slice(BASE.length) : p);
 /** View paths the app draws itself; any other link is left to the browser. */
-export const VIEW = /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news)?$/;
+export const VIEW = /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|todo)?$/;
 const pathOf = (view: string) => (view === "/" ? BASE || "/" : BASE + view);
 /**
  * Debug mode: the panel shows every thread (event threads, dispatches, ended ones) and "+ New chat" opens a fresh thread.
