@@ -44,13 +44,20 @@ export function markRemoved(file: string, ids: string[], at: string = new Date()
 }
 
 /**
- * The untriaged bookmarks (still on X), newest first, a page at a time: what the bookmark inbox Mini App lists.
- * query keeps rows whose id, author, name or text contains every word.
+ * The untriaged bookmarks (still on X), a page at a time: what the bookmark inbox Mini App lists.
+ * query keeps rows whose id, author, name or text contains every word. sort: saved (the copy's order, latest bookmarked
+ * first; the default), new / old (by the post's date, undated last), author (by handle, then the copy's order).
  */
-export function inboxBookmarks(file: string, options: { offset?: number; limit?: number; query?: string }): { left: number; matched: number; rows: { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string }[] } {
+export type InboxSort = "saved" | "new" | "old" | "author";
+export function inboxBookmarks(file: string, options: { offset?: number; limit?: number; query?: string; sort?: InboxSort }): { left: number; matched: number; rows: { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string }[] } {
   const open = readBookmarks(file).filter((b) => b.removedAt === undefined);
   const words = (options.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   const hits = words.length === 0 ? open : open.filter((b) => words.every((w) => `${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""} ${b.ko ?? ""}`.toLowerCase().includes(w)));
+  const time = (d?: string): number => { const t = d ? Date.parse(d) : NaN; return Number.isNaN(t) ? NaN : t; };
+  if (options.sort === "new" || options.sort === "old") {
+    const sign = options.sort === "new" ? -1 : 1;
+    hits.sort((a, b) => { const x = time(a.date), y = time(b.date); return Number.isNaN(x) ? (Number.isNaN(y) ? 0 : 1) : Number.isNaN(y) ? -1 : sign * (x - y); });
+  } else if (options.sort === "author") hits.sort((a, b) => (a.author ?? "").toLowerCase().localeCompare((b.author ?? "").toLowerCase()));
   const offset = Math.max(0, options.offset ?? 0);
   const limit = Math.max(1, Math.min(100, options.limit ?? 50));
   const rows = hits.slice(offset, offset + limit).map((b) => ({ id: b.id, url: b.url, author: b.author, name: b.name, date: b.date, text: (b.text ?? "").slice(0, 600), ...(b.ko ? { ko: b.ko.slice(0, 800) } : {}) }));

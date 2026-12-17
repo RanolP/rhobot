@@ -522,6 +522,11 @@ try {
     assert.deepEqual([tr.done, calls], [2, 1]);
     assert.deepEqual(inboxBookmarks(f3, {}).rows.map((r) => r.ko), ["KO:hello world", undefined, undefined]);
     assert.equal(inboxBookmarks(f3, { query: "KO:hello" }).matched, 1);
+    // Sorting: the default keeps the copy's (bookmarked) order; new/old by the post's date with undated last; author by handle.
+    const f4 = `${dir}/sort.jsonl`;
+    writeFileSync(f4,[{ id: "1", url: "u1", author: "zed", date: "2026-03-01T00:00:00Z", text: "a" }, { id: "2", url: "u2", author: "Amy", text: "b" }, { id: "3", url: "u3", author: "bob", date: "2026-05-01T00:00:00Z", text: "c" }, { id: "4", url: "u4", author: "cat", date: "2026-01-01T00:00:00Z", text: "d" }].map((b) => JSON.stringify(b)).join("\n") + "\n");
+    const ids = (sort?: "saved" | "new" | "old" | "author") => inboxBookmarks(f4, sort ? { sort } : {}).rows.map((r) => r.id);
+    assert.deepEqual([ids(), ids("new"), ids("old"), ids("author")], [["1", "2", "3", "4"], ["3", "1", "4", "2"], ["4", "1", "3", "2"], ["2", "3", "4", "1"]]);
     await rm(dir, { recursive: true, force: true });
   }
 

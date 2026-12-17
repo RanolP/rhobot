@@ -126,7 +126,7 @@ export class Relay extends DurableObject {
         body = {};
       }
       if (typeof body.initData !== "string" || body.initData === "") return Response.json({ ok: false, message: "텔레그램 안에서 열어 줘." }, { status: 400 });
-      const page = { ...(Number.isInteger(body.offset) ? { offset: body.offset } : {}), ...(typeof body.query === "string" ? { query: body.query.slice(0, 200) } : {}) };
+      const page = { ...(Number.isInteger(body.offset) ? { offset: body.offset } : {}), ...(typeof body.query === "string" ? { query: body.query.slice(0, 200) } : {}), ...(typeof body.sort === "string" ? { sort: body.sort.slice(0, 20) } : {}) };
       const reply = await this.ask({ type: "xbookmarks", initData: body.initData, ...page });
       return Response.json({ ok: reply.ok === true, message: reply.message ?? "" }, { status: reply.ok ? 200 : 403, headers: { "cache-control": "no-store" } });
     }
@@ -299,6 +299,7 @@ const XB_PAGE = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><met
 header{position:sticky;top:0;z-index:2;background:var(--tg-theme-bg-color,#fff);padding:12px 14px 10px;border-bottom:1px solid var(--tg-theme-section-separator-color,rgba(128,128,128,.2))}
 h1{font-size:17px;margin:0}.sub{color:var(--tg-theme-hint-color,#888);font-size:13px;margin-top:2px}
 input{width:100%;margin-top:8px;min-height:40px;border-radius:10px;border:0;background:var(--tg-theme-secondary-bg-color,#f1f1f4);color:inherit;padding:0 12px;font-size:15px}
+.bar{display:flex;gap:8px;align-items:flex-end}.bar input{flex:1;min-width:0}select{flex:none;min-height:40px;border-radius:10px;border:0;background:var(--tg-theme-secondary-bg-color,#f1f1f4);color:inherit;padding:0 8px;font-size:15px}
 ul{list-style:none;margin:0;padding:0}li{border-bottom:1px solid var(--tg-theme-section-separator-color,rgba(128,128,128,.15))}
 button.row{all:unset;box-sizing:border-box;display:flex;gap:10px;width:100%;padding:12px 14px;cursor:pointer;min-height:44px}
 button.row:focus-visible{outline:2px solid var(--tg-theme-button-color,#2563eb);outline-offset:-2px}
@@ -325,7 +326,7 @@ body.reading #side{display:none}body.reading #read{display:block}
 .empty{display:grid;place-items:center;height:100%;color:var(--tg-theme-hint-color,#888)}
 </style><title>X 북마크 인박스</title></head><body>
 <div id="app"><div id="side">
-<header><h1>X 북마크 인박스</h1><div class="sub" id="sub">불러오는 중...</div><input id="q" type="search" placeholder="작성자·내용 검색" aria-label="검색"></header>
+<header><h1>X 북마크 인박스</h1><div class="sub" id="sub">불러오는 중...</div><div class="bar"><input id="q" type="search" placeholder="작성자·내용 검색" aria-label="검색"><select id="sort" aria-label="정렬"><option value="saved">북마크한 순</option><option value="new">최신 글</option><option value="old">오래된 글</option><option value="author">작성자</option></select></div></header>
 <ul id="list"></ul><div class="st" id="st"></div></div>
 <div id="read"><div class="empty">왼쪽에서 북마크를 골라 줘.</div></div></div>
 <script>
@@ -376,7 +377,7 @@ async function load() {
   if (!tg || !tg.initData) { sub.textContent = "텔레그램 안에서 열어 줘."; return; }
   busy = true; const mine = gen; st.textContent = "불러오는 중...";
   try {
-    const res = await fetch("/xb/data", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ initData: tg.initData, offset, query }) });
+    const res = await fetch("/xb/data", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ initData: tg.initData, offset, query, sort: sortSel.value }) });
     const out = await res.json().catch(() => ({}));
     if (mine !== gen) return;
     if (!out.ok) { st.textContent = out.message || ("실패: " + res.status); matched = offset; return; }
@@ -395,7 +396,11 @@ async function load() {
   if (mine === gen && matched !== Infinity && offset < matched && st.getBoundingClientRect().top < side.getBoundingClientRect().bottom + 600) load();
 }
 let timer;
-q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { gen++; busy = false; query = q.value.trim(); offset = 0; matched = Infinity; list.textContent = ""; load(); }, 300); });
+function reload() { gen++; busy = false; query = q.value.trim(); offset = 0; matched = Infinity; list.textContent = ""; side.scrollTop = 0; load(); }
+q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(reload, 300); });
+const sortSel = document.getElementById("sort");
+try { const s = localStorage.getItem("xb-sort"); if (s) sortSel.value = s; } catch {}
+sortSel.addEventListener("change", () => { try { localStorage.setItem("xb-sort", sortSel.value); } catch {} clearTimeout(timer); reload(); });
 new IntersectionObserver((e) => { if (e[0].isIntersecting) load(); }, { root: side, rootMargin: "600px" }).observe(st);
 load();
 </script></body></html>`;

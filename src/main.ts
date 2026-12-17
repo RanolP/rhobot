@@ -469,7 +469,7 @@ const activate = async () => {
     // The relay's /xb: the bookmarks not yet triaged (still on X), listed like a mail inbox, for the allowed user only.
     onXBookmarks: (initData, page) => {
       if (telegram?.verifyInitData(initData) === undefined) return { ok: false, message: "텔레그램 안에서 허용된 사용자만 열 수 있어." };
-      return { ok: true, message: JSON.stringify(inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { ...page, limit: 50 })) };
+      return { ok: true, message: JSON.stringify(inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { ...(page.offset !== undefined ? { offset: page.offset } : {}), ...(page.query !== undefined ? { query: page.query } : {}), sort:(["new", "old", "author"] as const).find((s) => s === page.sort) ?? "saved", limit: 50 })) };
     },
     onReady: (url) => void telegram?.setMenuApp(`${url}/app`),
   });
