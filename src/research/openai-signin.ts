@@ -73,7 +73,12 @@ export async function startChatgptSignin(save: (apiKey: string) => Promise<void>
         await save(key);
         finish(200, "로그인 됐어. 이 창은 닫아도 돼.", "stored");
       } catch (error) {
-        finish(500, "로그인은 됐지만 API 키를 못 받았어.", `failed: ${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        // The exchange needs an API (Platform) organization on the account; a ChatGPT-only account has none yet.
+        if (message.includes("missing organization_id")) {
+          return finish(500, "로그인은 됐지만 이 계정에 OpenAI API 조직이 없어. https://platform.openai.com 에 같은 계정으로 들어가 조직을 만든 뒤 다시 로그인해 줘.", "failed: no API organization on the account (create one at platform.openai.com, then sign in again)");
+        }
+        finish(500, "로그인은 됐지만 API 키를 못 받았어.", `failed: ${message}`);
       }
     })();
   });
