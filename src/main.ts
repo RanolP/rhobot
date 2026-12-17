@@ -719,7 +719,7 @@ const activate = async () => {
       if (accepted === false) throw new Error(`approval ${requestId} is no longer open; nothing was withdrawn`);
       void retireRequest(requestId, `철회됨: ${why}`);
       return { withdrawn: true };
-    }, selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string) => {
+    }, selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => {
       const worktree = await self.ensure(threadId);
       // With no layer waiting, an undeployed history (a failed or gate-refused try) is squashed into this one commit.
       const { sha, committed } = await selfCommit(runCommand, worktree, dataDir, message, { squash: pendingLayers(dataDir, threadId).length === 0 });
@@ -761,7 +761,9 @@ const activate = async () => {
       // layer, or rhobot's written rebuttal; deploy.reviewed below rewrites it while rhobot answers.
       const reading = round === 1 ? "리뷰어가 diff를 읽는 중" : carried.at(-1)?.sha === sha ? "rhobot의 반박을 리뷰어가 다시 보는 중" : "rhobot이 고친 층을 리뷰어가 다시 보는 중";
       const tierText = `${tier === undefined ? "리뷰 등급: 사람(diff 확인 실패)" : tierLine(tier)}${aiReview ? `\n${STAGE_MARK}AI 리뷰 ${round}/${REVIEW_MAX_ROUNDS}라운드: ${reading}…` : ""}`;
-      const approvalRequest = approve(top === undefined ? `rhobot self-deploy\n${log.join("\n")}\n${tierText}` : `rhobot self-deploy 스택 ${layers.length + 1}층 (●를 승인하면 아래 층도 함께 배포돼)\n${log.join("\n")}\n${tierText}`, aiReview);
+      // The approver judges the layer by its effect, not only its intent: what should look different, and what would mean rolling back.
+      const effect = expect === undefined ? "" : `\n${expect}`;
+      const approvalRequest = approve(top === undefined ? `rhobot self-deploy\n${log.join("\n")}${effect}\n${tierText}` : `rhobot self-deploy 스택 ${layers.length + 1}층 (●를 승인하면 아래 층도 함께 배포돼)\n${log.join("\n")}${effect}\n${tierText}`, aiReview);
       stagePendingDeploy(dataDir, approvalRequest, { sha, reason: message, threadId, ...(top === undefined ? {} : { base: top.sha }), ...(stat === "" ? {} : { stat }) });
       if (tier !== undefined) recordDeploy(dataDir, approvalRequest, { step: "tiered", tier: tier.tier, areas: [...new Set(tier.files.map(areaOf))], ...(tier.adaptive ? { adaptive: true as const } : {}) });
       // An auto-tier stack approves itself the way a user's press does; the request stays on record with its buttons retired.
