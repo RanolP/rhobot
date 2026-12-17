@@ -1167,7 +1167,7 @@ export function shortUrl(escapedHref: string): string {
   return bare.length > 48 ? `${bare.slice(0, 47)}…` : bare;
 }
 
-const linkTitles = new Map<string, Promise<string | undefined>>();
+const linkTitles = new Map<string, Promise<LinkPreview | undefined>>();
 const PRIVATE_HOST = /^(localhost|.*\.localhost|.*\.local|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[)/i;
 const unescapeHtml = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
 
@@ -1175,13 +1175,42 @@ const unescapeHtml = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;|&#x
  * The page title of a public http(s) link (og:title, else <title>), for showing a chat link by its title instead of the
  * raw URL. Private and loopback hosts are never fetched; a failure or an untitled page gives undefined. Cached per URL.
  */
-export function linkTitle(raw: string): Promise<string | undefined> {
+export function linkTitle(raw: string): Promise<LinkPreview | undefined> {
   let url: URL;
   try { url = new URL(raw); } catch { return Promise.resolve(undefined); }
   if (!/^https?:$/.test(url.protocol) || PRIVATE_HOST.test(url.hostname)) return Promise.resolve(undefined);
   const hit = linkTitles.get(url.href);
   if (hit) return hit;
-  const job = (async () => {
+  const job: Promise<LinkPreview | undefined> = (isTweet(url) ? tweetPreview(url) : pageTitle(url).then((title) => (title === undefined ? undefined : { title }))).catch(() => undefined);
+  if (linkTitles.size > 2000) linkTitles.clear();
+  linkTitles.set(url.href, job);
+  return job;
+}
+
+/** How a chat link is shown: a page by its title; a tweet like a quoted chat line, its author then its words. */
+export type LinkPreview = { title: string; author?: string };
+const isTweet = (url: URL) => /^(mobile\.)?(x|twitter)\.com$/i.test(url.hostname.replace(/^www\./, "")) && /^\/[^/]+\/status\/\d+/.test(url.pathname);
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/**
+ * A tweet's author and words from X's public embed syndication (x.com pages give crawlers no text, and oEmbed is paid).
+ * The token is the one X's own embed script derives from the id.
+ */
+async function tweetPreview(url: URL): Promise<LinkPreview | undefined> {
+  const id = /\/status\/(\d+)/.exec(url.pathname)?.[1];
+  if (id === undefined) return undefined;
+  const token = ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
+  const res = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${token}`, { signal: AbortSignal.timeout(6000) });
+  if (!res.ok) return undefined;
+  const o = (await res.json()) as { text?: string; display_text_range?: [number, number]; user?: { screen_name?: string } };
+  if (typeof o.text !== "string" || o.user?.screen_name === undefined) return undefined;
+  const shown = o.display_text_range === undefined ? o.text : [...o.text].slice(o.display_text_range[0], o.display_text_range[1]).join("");
+  const text = unescapeHtml(shown).replace(/\s*https:\/\/t\.co\/\S+/g, "").replace(/\s+/g, " ").trim();
+  return { title: clip(text === "" ? "(미디어)" : text, 160), author: `@${o.user.screen_name}` };
+}
+
+async function pageTitle(url: URL): Promise<string | undefined> {
+  {
     const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(6000), headers: { "user-agent": "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)", accept: "text/html" } });
     if (!res.ok || !(res.headers.get("content-type") ?? "").includes("html") || res.body === null) return undefined;
     let html = "";
@@ -1199,11 +1228,8 @@ export function linkTitle(raw: string): Promise<string | undefined> {
     const title = (og ?? /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1] ?? "").replace(/\s+/g, " ").trim();
     if (title === "") return undefined;
     const text = unescapeHtml(title);
-    return text.length > 90 ? `${text.slice(0, 89)}…` : text;
-  })().catch(() => undefined);
-  if (linkTitles.size > 2000) linkTitles.clear();
-  linkTitles.set(url.href, job);
-  return job;
+    return clip(text, 90);
+  }
 }
 
 /** The message list of a chat page: what came in on the right, what the thread said on the left, each turn's tool calls as a small surface on the left under the event that started the turn. */
@@ -1455,7 +1481,7 @@ main{padding:.5rem 1.25rem 1.5rem}main h2{margin:1.5rem 0 .5rem}
 .ui-tabbar{border-color:var(--border)}.ui-tab.on{background:var(--accent-soft);color:var(--accent)}
 .badge{background:var(--danger)}.busy{color:var(--ok);font-size:.7em;vertical-align:middle}
 .msg .text code{font-family:ui-monospace,monospace;font-size:.9em;background:var(--sunken);padding:.05rem .3rem;border-radius:4px}.msg .text pre{background:var(--sunken);padding:.5rem .7rem;border-radius:var(--radius-sm);overflow-x:auto;white-space:pre}.msg .text pre code{background:none;padding:0}
-.msg .text blockquote{margin:.3rem 0;padding-left:.7rem;border-left:3px solid var(--border-strong);color:var(--muted)}.msg .text a{color:var(--accent)}.spoiler{background:var(--text);color:transparent;border-radius:3px;cursor:pointer}.spoiler:hover{background:transparent;color:inherit}
+.msg .text blockquote{margin:.3rem 0;padding-left:.7rem;border-left:3px solid var(--border-strong);color:var(--muted)}.msg .text a{color:var(--accent)}.msg .text a.quote-link{display:inline-block;max-width:100%;padding:0 .4rem;border-left:3px solid var(--border-strong);color:var(--text);text-decoration:none}.msg .text a.quote-link b{color:var(--accent)}.spoiler{background:var(--text);color:transparent;border-radius:3px;cursor:pointer}.spoiler:hover{background:transparent;color:inherit}
 #mention-pop{background:var(--surface);border-color:var(--border);box-shadow:0 8px 24px rgba(0,0,0,.12)}#mention-pop div.on,#mention-pop div:hover{background:var(--accent-soft)}
 nav li>details{flex:1;min-width:0;margin-top:.35rem}
 nav details>summary{font-size:11.5px;letter-spacing:.03em;padding:.3rem .55rem;border-radius:var(--radius-sm);user-select:none}nav details>summary:hover{background:var(--sunken)}nav details>summary .meta{display:inline-block;min-width:1.3em;padding:0 .4em;border-radius:1em;background:var(--sunken);text-align:center;font-size:11px}
@@ -1655,8 +1681,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         return void sendPolled(req, res, JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) }));
       }
       if (req.method === "GET" && url.pathname === "/api/link-title") {
-        const title = await linkTitle(url.searchParams.get("url") ?? "");
-        return void send(res, 200, "application/json", JSON.stringify({ title: title ?? null }));
+        const preview = await linkTitle(url.searchParams.get("url") ?? "");
+        return void send(res, 200, "application/json", JSON.stringify({ title: preview?.title ?? null, author: preview?.author ?? null }));
       }
       if (req.method === "GET" && url.pathname === "/api/composer") {
         return void sendPolled(req, res, JSON.stringify(composerInfo(options.deps)));

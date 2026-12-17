@@ -15,7 +15,7 @@ try {
     const linked = '<a href="https://e.com" target="_blank" rel="noreferrer">https://e.com</a>';
     assert.equal(autolink(linked), linked);
     const { linkTitle } = await import("../../src/panel/panel.ts");
-    for (const u of ["http://127.0.0.1:4317/api/state", "http://localhost/", "file:///etc/passwd", "nope"]) assert.equal(await linkTitle(u), undefined, u);
+    for (const u of ["https://localhost/a/status/1", "http://127.0.0.1:4317/api/state", "http://localhost/", "file:///etc/passwd", "nope"]) assert.equal(await linkTitle(u), undefined, u);
   }
 
   // bt1b. Regression caught: the agent's browser holds the panel cookie, so a write to a loopback host from it approves deploys, pushes or posts as the user.
