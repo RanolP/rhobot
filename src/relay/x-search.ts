@@ -123,19 +123,23 @@ export class XSearch {
     const token = randomBytes(24).toString("base64url");
     const body = { ...request, req_id: id, expires_at: iso(now + EXPIRES_MS), callback_url: `${base}/x/done?req=${encodeURIComponent(id)}&token=${token}` };
     const arrived = new Promise<unknown>((resolve) => this.#pending.set(id, { tokenHash: sha(token), at: now, resolve }));
+    // Reserve the slot before the await: concurrent calls (a batch remove) would otherwise all pass the cap check.
+    this.#sent.push(now);
+    const release = () => { const i = this.#sent.lastIndexOf(now); if (i >= 0) this.#sent.splice(i, 1); };
     let response: Response;
     try {
       response = await (this.#o.fetch ?? fetch)(url, { method: "POST", headers: { authorization: `Bearer ${key}`, "x-automation-key": key, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
     } catch (error) {
       this.#pending.delete(id);
+      release();
       throw new Error(`the Grok Bot webhook did not answer: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!response.ok) {
       this.#pending.delete(id);
+      release();
       const hint = response.status === 401 || response.status === 403 ? " (the routine key is wrong or replaced: ask the user for it again)" : response.status === 429 ? " (Grok Bot's routine run limit)" : " (is the routine paused?)";
       throw new Error(`the Grok Bot webhook answered ${response.status}${hint}`);
     }
-    this.#sent.push(now);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), wait)));
     const result = await Promise.race([arrived, timeout]);
