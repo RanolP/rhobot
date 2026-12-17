@@ -50,7 +50,7 @@ import type { McpServers } from "./mcp/hub.ts";
 function fastmailSource(configured: FastmailSource | undefined, servers: McpServers): FastmailSource | undefined {
   if (configured !== undefined) return configured;
   const server = servers["fastmail"];
-  return server !== undefined && "oauth" in server && server.oauth === true ? { everyMin: 2, server: "fastmail" } : undefined;
+  return server !== undefined && "oauth" in server && server.oauth !== undefined ? { everyMin: 2, server: "fastmail" } : undefined;
 }
 import { GithubReads } from "./github/reads.ts";
 import { GRANT_CHOICES, GithubGrants } from "./github/grants.ts";
@@ -69,7 +69,7 @@ const threadTitles = new Map<string, string>();
 import { repoMentions, threadMentions } from "./panel/mentions.ts";
 import { JiraLogin } from "./jira/login.ts";
 import { McpLogin } from "./mcp/login.ts";
-import { localCallback, pasteCallback } from "./mcp/oauth.ts";
+import { pasteCallback } from "./mcp/oauth.ts";
 import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
@@ -483,12 +483,13 @@ const activate = async () => {
       } catch (error) {
         // Some authorization servers register only loopback redirects (RFC 8252); then the login comes back to this host alone.
         if (!/redirect/i.test(error instanceof Error ? error.message : String(error))) throw error;
-        const url = await mcpLogin.startRemote(server, localCallback(), done);
+        // No callback given: the login opens its own loopback, on the port a pre-registered client is bound to.
+        const url = await mcpLogin.startRemote(server, undefined, done);
         const paste = await secretIntake.request(threadId, `oauth-redirect:${server}`, pasteCallback);
         return { url, pasteUrl: paste.url, hostOnly: "the server refused the relay redirect: on another device the final localhost page will not load; send url and pasteUrl as two buttons (pasteUrl with web_app: true): the user pastes that localhost address into the pasteUrl page, which finishes the login without the address entering the chat" };
       }
     },
-    mcpAdd: (name: string, url: string, oauth: boolean) => addMcpServer(configDir, name, { url, oauth }),
+    mcpAdd: (name: string, url: string, oauth: boolean | { clientId?: string; callbackPort?: number }) => addMcpServer(configDir, name, { url, oauth }),
     mcpConfirm: elicitGate,
     secretRequest: (threadId: string, name: string) => secretIntake.request(threadId, name),
     widget: (title: string, html: string) => widgets.save(title, html),

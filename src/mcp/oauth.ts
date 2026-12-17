@@ -27,7 +27,7 @@ export type McpCredentials = {
 };
 
 /** A client the user created at the provider (Google has no Dynamic Client Registration). */
-export type StaticClient = { client_id: string; client_secret?: string };
+export type StaticClient = { client_id: string; client_secret?: string; /** The loopback port the client is registered for (its redirect is http://localhost:<port>/callback). */ callback_port?: number };
 
 /**
  * Reads a static client from what the user pasted: the JSON a provider's console downloads ({"web": {...}} or
@@ -275,14 +275,15 @@ export class McpOAuth<C extends McpCredentials = McpCredentials> {
     const log = options.log ?? (() => undefined);
     const existing = await this.credentials();
     const state = b64url(randomBytes(24));
-    const callback = await (options.callback ?? localCallback(options.callbackPort))(state);
+    const fixed = await this.#staticClient();
+    // A pre-registered client is bound to its own loopback port; any other port is a redirect the provider refuses.
+    const callback = await (options.callback ?? localCallback(options.callbackPort ?? fixed?.callback_port))(state);
     const { redirect } = callback;
     // Credentials saved before discovery recorded the resource point at the v1 server; those log in afresh, as does a client registered for another redirect.
     const reuse = !options.force && existing?.endpoints.resource !== undefined && (existing.redirect_uri ?? `http://localhost:${CALLBACK_PORT}/callback`) === redirect;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const arrived = Promise.race([callback.arrived, new Promise<{ code?: string; error?: string }>((resolve) => (timeout = setTimeout(() => resolve({ error: "no authorization code arrived in time" }), options.timeoutMs ?? 300_000)))]);
     try {
-      const fixed = await this.#staticClient();
       // A static client is registered at the provider for loopback redirects only; the "redirect" in this error sends mcp_login to its loopback fallback.
       if (fixed && !redirect.startsWith("http://localhost")) throw new McpOAuthError(`${this.#label} uses a static client registered for the loopback redirect only, not ${redirect}`);
       const endpoints = reuse && existing ? existing.endpoints : await this.discover();

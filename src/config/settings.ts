@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { SEPARATOR, type McpServers, type Value } from "../mcp/hub.ts";
+import { SEPARATOR, type McpOAuthConfig, type McpServers, type Value } from "../mcp/hub.ts";
 import type { FileSource } from "../sources/files.ts";
 import type { WatchSource } from "../sources/watch.ts";
 import type { JiraSource } from "../sources/jira.ts";
@@ -142,6 +142,18 @@ function value(file: string, path: string, v: unknown): Value {
 }
 
 /** Validates the mcpServers section; throws with the file and path of the first problem. */
+/** An http server's oauth: true/false, or Claude Code's {clientId, callbackPort} naming a pre-registered public client. */
+function parseOAuth(file: string, at: string, raw: unknown): McpOAuthConfig | undefined {
+  if (raw === undefined || raw === false) return undefined;
+  if (raw === true) return true;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${file}: "${at}" must be true, false or {clientId, callbackPort}`);
+  const { clientId, callbackPort, ...rest } = raw as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) throw new Error(`${file}: "${at}" takes only clientId and callbackPort, not ${Object.keys(rest).join(", ")}`);
+  if (clientId !== undefined && (typeof clientId !== "string" || clientId === "")) throw new Error(`${file}: "${at}.clientId" must be a non-empty string`);
+  if (callbackPort !== undefined && (!Number.isInteger(callbackPort) || (callbackPort as number) < 1 || (callbackPort as number) > 65535)) throw new Error(`${file}: "${at}.callbackPort" must be a port number`);
+  return { ...(clientId !== undefined ? { clientId: clientId as string } : {}), ...(callbackPort !== undefined ? { callbackPort: callbackPort as number } : {}) };
+}
+
 export function parseMcpServers(file: string, json: unknown): McpServers {
   if (json === undefined) return {};
   if (typeof json !== "object" || json === null || Array.isArray(json)) throw new Error(`${file}: "mcpServers" must be an object`);
@@ -169,9 +181,8 @@ export function parseMcpServers(file: string, json: unknown): McpServers {
         throw new Error(`${file}: "${at}.url" is not a URL`);
       }
       const headers = map("headers");
-      const oauth = entry["oauth"];
-      if (oauth !== undefined && typeof oauth !== "boolean") throw new Error(`${file}: "${at}.oauth" must be true or false`);
-      out[name] = { url: entry["url"], ...(headers ? { headers } : {}), ...(oauth === true ? { oauth: true as const } : {}) };
+      const oauth = parseOAuth(file, `${at}.oauth`, entry["oauth"]);
+      out[name] = { url: entry["url"], ...(headers ? { headers } : {}), ...(oauth !== undefined ? { oauth } : {}) };
     } else throw new Error(`${file}: "${at}" needs "command" (stdio) or "url" (http)`);
   }
   return out;
@@ -203,13 +214,13 @@ export async function readMcpServers(configDir: string): Promise<McpServers> {
  * Only url servers: a stdio entry would let an agent run any command on the host, so those stay a hand edit.
  * Writes through tmp+rename so a crash never leaves a cut-off settings.json.
  */
-export async function addMcpServer(configDir: string, name: string, entry: { url: string; oauth?: boolean }): Promise<{ added: string; replaced: boolean }> {
+export async function addMcpServer(configDir: string, name: string, entry: { url: string; oauth?: boolean | McpOAuthConfig }): Promise<{ added: string; replaced: boolean }> {
   const file = join(configDir, "settings.json");
   const json: unknown = JSON.parse(await readFile(file, "utf8"));
   if (typeof json !== "object" || json === null || Array.isArray(json)) throw new Error(`${file}: the root must be an object`);
   const root = json as Record<string, unknown>;
   const servers = (root["mcpServers"] ?? {}) as Record<string, unknown>;
-  const raw = { url: entry.url, ...(entry.oauth === true ? { oauth: true } : {}) };
+  const raw = { url: entry.url, ...(entry.oauth !== undefined && entry.oauth !== false ? { oauth: entry.oauth } : {}) };
   parseMcpServers(file, { [name]: raw }); // validate the new entry before touching the file
   const replaced = name in servers;
   root["mcpServers"] = { ...servers, [name]: raw };

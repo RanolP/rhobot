@@ -45,10 +45,10 @@ export class McpLogin {
    * Begins a login whose callback is the given one (the relay's) and resolves with the authorization URL instead of opening a browser.
    * done hears the outcome once the user approved (or the login failed or timed out).
    */
-  startRemote(server: string, callback: OAuthCallbackFactory, done: (result: { ok: true } | { ok: false; error: string }) => void): Promise<string> {
+  startRemote(server: string, callback: OAuthCallbackFactory | undefined, done: (result: { ok: true } | { ok: false; error: string }) => void): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       let handed = false;
-      const finished = this.#begin(server, { open: (url) => { handed = true; resolve(url); }, callback });
+      const finished = this.#begin(server, { open: (url) => { handed = true; resolve(url); }, ...(callback ? { callback } : {}) });
       void finished.then((result) => {
         if (!handed) reject(new Error(result.ok ? "login finished without an authorization URL" : result.error));
         else done(result);

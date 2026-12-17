@@ -15,10 +15,15 @@ import { McpOAuth, parseStaticClient } from "./oauth.ts";
 
 /** A value that is a plain string or a reference to a keychain secret ({"secret": "<name>"}, stored with scripts/set-secret.ts). */
 export type Value = string | { secret: string };
+/**
+ * How an http server logs in: true discovers or registers a client; an object names a pre-registered public client the way
+ * Claude Code's .mcp.json does (servers without Dynamic Client Registration publish one, with the loopback port it is registered for).
+ */
+export type McpOAuthConfig = true | { clientId?: string; callbackPort?: number };
 /** Same entry format as Claude Code's .mcp.json; secrets are references, so settings.json holds none. */
 export type McpServerConfig =
   | { command: string; args?: string[]; env?: Record<string, Value> }
-  | { url: string; headers?: Record<string, Value>; oauth?: true };
+  | { url: string; headers?: Record<string, Value>; oauth?: McpOAuthConfig };
 export type McpServers = Record<string, McpServerConfig>;
 
 export type HubTool = { name: string; description?: string; inputSchema: { type: "object"; [key: string]: unknown } };
@@ -86,7 +91,8 @@ export class McpHub {
   /** The OAuth client of a server configured with oauth: true (login, status), or undefined for any other server. */
   oauth(server: string): McpOAuth | undefined {
     const config = this.#servers[server];
-    if (!config || !("url" in config) || config.oauth !== true) return undefined;
+    if (!config || !("url" in config) || config.oauth === undefined) return undefined;
+    const declared = config.oauth === true ? {} : config.oauth;
     let client = this.#oauth.get(server);
     if (!client) {
       if (!this.#store) return undefined;
@@ -98,7 +104,12 @@ export class McpHub {
         userAgent: "rhobot",
         label: server,
         loginHint: "log in from the control panel (MCP section)",
-        staticClient: async () => parseStaticClient(await this.#secret(`mcp-client:${server}`)),
+        // A confidential client the user stored (id and secret) wins; else the public client the config names.
+        staticClient: async () => {
+          const stored = parseStaticClient(await this.#secret(`mcp-client:${server}`));
+          if (stored) return { ...(declared.callbackPort !== undefined ? { callback_port: declared.callbackPort } : {}), ...stored };
+          return declared.clientId ? { client_id: declared.clientId, ...(declared.callbackPort !== undefined ? { callback_port: declared.callbackPort } : {}) } : undefined;
+        },
         ...(this.#fetch ? { fetch: this.#fetch } : {}),
         now: this.#now,
       });
@@ -305,7 +316,7 @@ export class McpHub {
     };
     if ("command" in config) return new StdioClientTransport({ command: config.command, args: config.args ?? [], env: await resolve(config.env), stderr: "ignore" });
     const headers = await resolve(config.headers);
-    if (config.oauth !== true) return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers } });
+    if (config.oauth === undefined) return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers } });
     const oauth = this.oauth(server);
     if (!oauth) throw new Error(`server ${server}: oauth needs the hub's keychain store`);
     // Fail before connecting when nothing is stored, with the way out in the message.
