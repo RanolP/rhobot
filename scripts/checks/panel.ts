@@ -6,6 +6,16 @@ import { tmp, logs, until, finish } from "./fixture.ts";
 
 let passed = false;
 try {
+  // bt1a. Regression caught: bare URLs in chat messages (footnotes "[1]: https://...") showed as plain text, not links.
+  {
+    const { telegramHtml, autolink } = await import("../../src/panel/panel.ts");
+    const html = telegramHtml("[1]: https://x.com/a/status/1?s=20&amp;t=2.\n<b>x</b>");
+    assert.ok(html.includes('<a href="https://x.com/a/status/1?s=20&amp;t=2" target="_blank" rel="noreferrer">'), html);
+    assert.ok(html.includes("</a>."), html);
+    const linked = '<a href="https://e.com" target="_blank" rel="noreferrer">https://e.com</a>';
+    assert.equal(autolink(linked), linked);
+  }
+
   // bt1b. Regression caught: the agent's browser holds the panel cookie, so a write to a loopback host from it approves deploys, pushes or posts as the user.
   {
     const { loopbackWriteBlocked } = await import("../../src/browser/hub.ts");

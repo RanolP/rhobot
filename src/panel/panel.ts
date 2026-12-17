@@ -1137,7 +1137,28 @@ export function telegramHtml(escaped: string): string {
     return closing.join("");
   });
   out += open.reverse().map((t) => (t === "tg-spoiler" ? "</span>" : `</${t}>`)).join("");
-  return out.replace(/&amp;(lt|gt|amp|quot|#39);/g, "&$1;");
+  return autolink(out.replace(/&amp;(lt|gt|amp|quot|#39);/g, "&$1;"));
+}
+
+/**
+ * Bare http(s) URLs in rendered HTML (footnotes like "[1]: https://...") become links. Only text between tags is
+ * touched, never inside an existing <a>, and trailing punctuation that ends a sentence stays outside the link.
+ */
+export function autolink(html: string): string {
+  let inLink = 0;
+  return html.split(/(<[^>]*>)/).map((part) => {
+    if (part.startsWith("<")) {
+      if (/^<a[\s>]/i.test(part)) inLink++;
+      else if (/^<\/a>/i.test(part)) inLink = Math.max(0, inLink - 1);
+      return part;
+    }
+    if (inLink > 0) return part;
+    return part.replace(/https?:\/\/(?:[^\s<>"'&]|&amp;)+/g, (url) => {
+      const tail = /[.,;:!?)\]]+$/.exec(url)?.[0] ?? "";
+      const href = url.slice(0, url.length - tail.length);
+      return `<a href="${href}" target="_blank" rel="noreferrer">${href}</a>${tail}`;
+    });
+  }).join("");
 }
 
 /** The message list of a chat page: what came in on the right, what the thread said on the left, each turn's tool calls as a small surface on the left under the event that started the turn. */
@@ -1168,7 +1189,7 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     const pasted = direction === "in" && event.type === "webchat.message" && text !== undefined ? [...text.matchAll(IMAGE_MARK)].map((m) => fileImageHtml({ path: m[1] })).join("") : "";
     const words = pasted === "" || text === undefined ? text : text.replace(IMAGE_MARK, "");
     const shot = (event.type === "file" && direction === "out" ? fileImageHtml(event.payload) : "") + pasted;
-    const body = (words === undefined ? eventSurface(event) : `<div class="text">${direction === "out" ? telegramHtml(esc(words)) : chipMentions(esc(words))}</div>`) + shot;
+    const body = (words === undefined ? eventSurface(event) : `<div class="text">${direction === "out" ? telegramHtml(esc(words)) : autolink(chipMentions(esc(words)))}</div>`) + shot;
     const calls = (tools.get(event.id) ?? []).filter((c) => !HIDDEN_TOOLS.has(shortTool(c.name)));
     // A turn's tool calls fold into one quiet line ("🔎📖✏️ 12단계 ›"), like assistant-ui's "1 tool call": the answer is what is read.
     // The running turn's calls stay open so its progress shows; they fold once it ends unless the user opened them.
