@@ -111,12 +111,14 @@ export async function startChatgptSignin(save: (apiKey: string) => Promise<void>
     if (!code) return finish(400, "로그인이 취소됐어.", `failed: ${url.searchParams.get("error") ?? "no code"}`);
     void (async () => {
       let setup: string | undefined;
+      let setupNeeded = false;
       try {
         const tokens = await postForm({ grant_type: "authorization_code", code, redirect_uri: `http://127.0.0.1:${port}/auth/callback`, client_id: CLIENT_ID, code_verifier: verifier }, doFetch);
         const idToken = tokens.id_token;
         if (typeof idToken !== "string") throw new Error("no id_token");
         onDone(`claims: ${orgClaimsSummary(idToken)}`);
         setup = orgSetupUrl(idToken, typeof tokens.access_token === "string" ? tokens.access_token : "");
+        setupNeeded = needsSetup(idToken);
         const exchanged = await postForm({ grant_type: "urn:ietf:params:oauth:grant-type:token-exchange", client_id: CLIENT_ID, requested_token: "openai-api-key", subject_token: idToken, subject_token_type: "urn:ietf:params:oauth:token-type:id_token" }, doFetch);
         const key = exchanged.access_token;
         if (typeof key !== "string" || !key) throw new Error("no API key in the exchange");
@@ -128,8 +130,13 @@ export async function startChatgptSignin(save: (apiKey: string) => Promise<void>
         const message = error instanceof Error ? error.message : String(error);
         // No organization_id in the id_token: the ChatGPT identity is not linked to an API organization yet. Codex sends
         // the browser to platform's /org-setup for that step; once it is done, a new sign-in can exchange for the key.
-        if (setup && message.includes("missing organization_id")) {
+        // Only Codex's needs_setup case goes there: an account whose token lists its organizations but no selected one
+        // is not fixed by that page (it just offers to create an organization again).
+        if (setup && setupNeeded && message.includes("missing organization_id")) {
           return finish(302, "", "failed: no API organization linked; browser sent to platform org setup (finish it, then sign in again)", setup);
+        }
+        if (message.includes("missing organization_id")) {
+          return finish(500, "로그인은 됐지만 OpenAI가 이 로그인에 API 조직을 붙여 주지 않아 키를 못 받았어. platform.openai.com/api-keys 에서 키를 만들어 붙여 줘.", "failed: id_token has no selected organization_id (the account's organizations are listed but none is selected); create a key at platform.openai.com/api-keys instead");
         }
         finish(500, "로그인은 됐지만 API 키를 못 받았어.", `failed: ${message}`);
       }
