@@ -66,6 +66,21 @@ try {
     assert.equal(await readFile(join(shared, "dep", "index.js"), "utf8"), "shared\n");
     assert.equal(lstatSync(join(b, "node_modules")).isSymbolicLink(), true);
 
+    // A new good release (dependencies added since): a shared link follows it on the next ensure, so self_check's typecheck
+    // sees the new dependencies; a forked private directory stays the thread's own.
+    await writeFile(join(repo, "b.txt"), "two\n");
+    await git(repo, "add", "-A");
+    await git(repo, "commit", "-q", "-m", "next");
+    const good2 = (await git(repo, "rev-parse", "HEAD")).output.trim();
+    const shared2 = join(releaseDir(dir, good2), "node_modules");
+    await mkdir(join(shared2, "newdep"), { recursive: true });
+    writeState(dir, { good: good2 });
+    await ensureThreadWorktree(runCommand, repo, dir, "tb");
+    assert.equal(existsSync(join(b, "node_modules", "newdep")), true);
+    await ensureThreadWorktree(runCommand, repo, dir, "ta");
+    assert.equal(lstatSync(join(a, "node_modules")).isSymbolicLink(), false);
+    assert.equal(await readFile(join(a, "node_modules", "dep", "index.js"), "utf8"), "patched\n");
+
     // Archive removes the worktree and the branch, and leaves the shared release alone.
     await removeThreadWorktree(runCommand, repo, dir, "tb");
     assert.equal(existsSync(b), false);

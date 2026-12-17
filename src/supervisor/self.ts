@@ -62,11 +62,16 @@ export async function ensureThreadWorktree(run: Runner, repo: string, dataDir: s
     await must(run, ["-C", repo, "worktree", "add", ...(branch.code === 0 ? [dir, branchName] : ["-b", branchName, dir, base])], repo);
   }
   const modules = join(dir, "node_modules");
-  if (good !== undefined && !existsSync(modules)) {
-    // Absent, or a dangling link: point it at the current good release (when that release has dependencies installed).
-    if (isLink(modules)) unlinkSync(modules);
+  if (good !== undefined) {
+    // Absent, dangling, or a shared link to an older release: point it at the current good release (when that release has
+    // dependencies installed). A link left on an older release lacks dependencies added since, so self_check's typecheck
+    // fails on them and never reaches the check stage. A private (forked) directory is the thread's own and stays.
     const target = join(releaseDir(dataDir, good), "node_modules");
-    if (existsSync(target)) symlinkSync(target, modules);
+    const stale = isLink(modules) && (!existsSync(modules) || realpathSync(modules) !== (existsSync(target) ? realpathSync(target) : target));
+    if (existsSync(target) && (stale || !existsSync(modules))) {
+      if (isLink(modules)) unlinkSync(modules);
+      symlinkSync(target, modules);
+    }
   }
   // A merge, not a fast-forward: the branch may hold agent commits good lacks. A conflict throws and the file tools stay off.
   if ((await must(run, ["status", "--porcelain"], dir)) === "") await must(run, [...BOT, "merge", "-q", "--no-edit", base], dir);

@@ -61,7 +61,7 @@ export type PanelDeps = {
   schedules: () => ScheduleRow[];
   requests: () => { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] }[];
   /** The user's own to-dos (memory notes under todo/, one per item), listed under 할 일 beside what threads ask. */
-  userTodos?: () => { path: string; title: string; description?: string }[];
+  userTodos?: () => { path: string; title: string; description?: string; someday?: boolean }[];
   /** Marks one of the user's to-dos done (the note leaves memory; history keeps it); false when no such to-do. */
   todoDone?: (path: string) => boolean;
   /** Answers an open request: an input's text, or a decision's option text; false when no open request takes that answer (answered 409). */

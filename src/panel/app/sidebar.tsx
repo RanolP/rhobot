@@ -7,7 +7,7 @@ type Row = { node: Node; depth: number };
 type Item = { row: Row };
 type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[]; mine?: Mine[] };
 /** One of the user's own to-dos (a memory note under todo/). */
-type Mine = { path: string; title: string; description?: string };
+type Mine = { path: string; title: string; description?: string; someday?: boolean };
 
 /**
  * The chat platform a thread talks on, as its official logo before the title (title attribute names it).
@@ -71,6 +71,9 @@ export function Sidebar() {
     };
   });
   const current = createMemo(() => /^\/threads\/(.+)$/.exec(route())?.[1]);
+  // The user's own to-dos split as Todoist does: what has a next step now, and the someday wishes (tag someday) folded below.
+  const now = createMemo(() => (data().mine ?? []).filter((m) => !m.someday));
+  const someday = createMemo(() => (data().mine ?? []).filter((m) => m.someday));
   // Optimistic archive: the row leaves the live list on click; a failure puts it back.
   const archive = async (id: string, _name: string) => {
     setArchived((s) => new Set(s).add(id));
@@ -181,12 +184,12 @@ export function Sidebar() {
       </details>
       {/* 할 일: what the user has to do, from every thread, answerable here without opening the thread that asked. */}
       <section class="todos">
-        <p class="side-section">할 일 <Show when={(data().todos ?? []).length + (data().mine ?? []).length > 0}><span class="badge">{(data().todos ?? []).length + (data().mine ?? []).length}</span></Show></p>
+        <p class="side-section">할 일 <Show when={(data().todos ?? []).length + now().length > 0}><span class="badge">{(data().todos ?? []).length + now().length}</span></Show></p>
         {/* The user's own to-dos first: things they said they would do, kept until they mark them done here. */}
-        <For each={data().mine ?? []} keyed={(m: Mine) => m.path}>
+        <For each={now()} keyed={(m: Mine) => m.path}>
           {(m) => <MineItem todo={m()} />}
         </For>
-        <Show when={(data().todos ?? []).length + (data().mine ?? []).length > 0} fallback={<p class="meta">없어.</p>}>
+        <Show when={(data().todos ?? []).length + now().length > 0} fallback={<p class="meta">없어.</p>}>
           <For each={data().todos ?? []} keyed={(r: Req) => r.id}>
             {(r) => (
               <div class="todo">
@@ -197,6 +200,15 @@ export function Sidebar() {
               </div>
             )}
           </For>
+        </Show>
+        {/* Todoist's Someday: wishes with no next step yet stay folded, so what to do now is not buried under them. */}
+        <Show when={someday().length > 0}>
+          <details class="someday">
+            <summary class="meta">언젠가 {someday().length}</summary>
+            <For each={someday()} keyed={(m: Mine) => m.path}>
+              {(m) => <MineItem todo={m()} />}
+            </For>
+          </details>
         </Show>
       </section>
     </nav>
