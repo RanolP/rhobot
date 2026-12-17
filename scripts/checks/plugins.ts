@@ -288,6 +288,8 @@ try {
   fileOrch.start();
   const fileWatcher = new FileWatcher({ emit: (input) => fileOrch.submit("FileWatcher", input), log: (m) => logs.push(m) });
   fileWatcher.configure([{ path: watchedDir, recursive: true }]);
+  // macOS FSEvents starts its stream asynchronously: a write right after watch() can be missed, so let the stream come up first.
+  await new Promise((resolve) => setTimeout(resolve, 300));
   for (const name of ["a.txt", "b.txt", "c.txt"]) await writeFile(join(watchedDir, name), name);
   await until(() => fileRouter.requests.some((r) => r.state.type === "batch"), "file batch");
   await new Promise((resolve) => setTimeout(resolve, 500));

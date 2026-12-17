@@ -58,6 +58,8 @@ export type AgentTools = {
   sendMessage(text: string, replyTo?: number, button?: MessageButton, initiative?: string, pin?: boolean, topic?: string): Sent;
   /** Sends text to the user's other chat (their Telegram or Discord main conversation), not this thread's origin. */
   sendToChat?(chat: "telegram" | "discord" | "slack-lounge", text: string): Sent;
+  /** Opens a child thread (same origin, nested under this one) that starts from the brief, for self-contained work split off this conversation. */
+  splitThread?(title: string, brief: string): void;
   /** Closes this thread's own open request_input/request_decision without an answer event (answered in chat, or no longer needed). */
   withdrawRequest?(id: string, why: string): boolean;
   /** This thread's open questions to the user (self-deploy approvals left out). */
@@ -1411,6 +1413,10 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               const target = options.chatOrigin?.(chat);
               if (target === undefined) throw new Error(`no ${chat} conversation is known yet (the user has not written there)`);
               return send({ type: "message", threadId, target, payload: { text } });
+            },
+            // No target: the orchestrator opens a new thread on this thread's origin, with this thread recorded as its parent.
+            splitThread: (title, brief) => {
+              ctx.emit({ type: "thread.split", threadId, payload: { title, brief } });
             },
             // payload.text is the placeholder an interface without pinning shows instead.
             pin: (messageId, unpin) => {

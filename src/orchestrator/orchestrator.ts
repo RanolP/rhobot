@@ -883,6 +883,11 @@ export class Orchestrator {
         this.#log(`recorded destination "${replay.destination}" for event ${event.id} is gone`);
         note = `recorded destination ${replay.destination} is gone`;
       }
+    } else if (event.type === "thread.split" && event.source === this.#threadHandler?.name && event.threadId !== undefined && this.threads.has(event.threadId)) {
+      // A thread splitting off work: a new thread on its origin; causeOf records the splitting thread as parent.
+      via = "rule";
+      note = "split from its thread";
+      destination = { kind: "new-thread", origin: this.threads.origin(event.threadId) ?? this.#originOf(event) };
     } else if (ruled !== undefined && "newThread" in ruled) {
       via = "rule";
       destination = { kind: "new-thread", origin: ruled.newThread };
