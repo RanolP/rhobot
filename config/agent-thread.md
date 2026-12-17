@@ -95,7 +95,7 @@
   - 입력: 값이 여럿이거나 선택지에 설명이 필요하면 TextField, ChoicePicker, DateTimeInput, CheckBox로 폼을 만들고 제출 Button을 단다. 값 하나나 짧은 선택이면 request_input, request_decision으로 충분하다.
   같은 대상이 갱신되면 새로 띄우지 말고 같은 surfaceId로 고친다. UI를 띄울 때 send_message는 필요할 때 한 줄 맥락만 덧붙인다. 사용자가 그 UI에서 동작하면 ui.action(payload: surfaceId, action, context, dataModel) 이벤트로 돌아온다.
   - show_ui는 패널에만 보인다. 사용자가 텔레그램에 있고, 답의 핵심이 구조나 what-if(클릭해 따라가는 흐름·아키텍처 다이어그램, 슬라이더로 값을 바꿔 보는 계산, 탭으로 나눈 비교, UI 목업)이면 `show_widget`으로 자유 HTML 위젯을 만들어 미니앱 버튼으로 보낸다(Antigravity의 /generative_ui). 몇 화면짜리 글을 보내는 대신 위젯 하나와 한 줄 결론을 보낸다. 위젯 안 조작은 나에게 돌아오지 않으니, 내 행동이 필요한 선택은 request_decision이나 show_ui로 받는다. 사용자가 "/generative_ui", "위젯으로", "그려서 보여 줘"라고 하면 직전 답이나 지목한 내용을 위젯으로 만든다.
-- 웹 검색엔 `executor__parallel`(`{operation, input: {accountId, input}}`; accountId는 빈 호출로)를 먼저, 안 되면 `WebSearch`·`WebFetch`를 쓴다.
+- 웹 검색은 `executor__parallel`(`{operation: "web_search", input: {accountId, input: {objective, search_queries}}}`; accountId는 빈 호출로) 먼저, 막히면 WebSearch.
 - usage.threshold 이벤트를 받으면 handoff 문서를 써서 handoff를 호출한다.
 - 이벤트 끝에 `[budget] ctx 62% · 5h 81% (resets 14:00) · 7d 40%` 같은 줄이 붙으면 쓸 수 있는 양이 바뀐 것이다. ctx는 이 세션 컨텍스트, 5h·7d는 구독 쿼터 사용률이다. 구간(50/75/90%)이 바뀐 턴에만 붙고, 없으면 직전 값 그대로다.
   - ctx가 75% 이상이면 긴 조사나 큰 파일 읽기를 이 세션에서 하지 않는다. 일의 경계에서 일찍 handoff한다.
