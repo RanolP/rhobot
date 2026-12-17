@@ -346,6 +346,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
 
   /** DM messages still wearing the "seen" 👀, per channel: it comes off once the answer is written. */
   const seen = new Map<string, Set<string>>();
+  /** Channel questions wearing the pickup 👀, by guest address: each becomes ✅ when the answer is posted there. */
+  const picked = new Map<string, string[]>();
   /** Mentions taken, by channel:ts (see heardFile): one answer each, whether it came live, by Slack's retry or by a catch-up. */
   const heard = new Map<string, number>();
   if (options.heardFile !== undefined && existsSync(options.heardFile)) {
@@ -442,6 +444,14 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
         await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: shown.replace(/​/g, ""), blocks: [...head, buttons], unfurl_links: false, unfurl_media: false });
       }
       if (request !== undefined && opts.length === 0 && !guest) asking = { id: request["id"] as string, at: Date.now() };
+      // A channel question's 👀 ("picked up") turns into ✅ ("answered") once the answer is in its thread.
+      if (guest && address !== undefined) {
+        for (const ts of picked.get(address) ?? []) {
+          void call("reactions.remove", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
+          void call("reactions.add", { channel, timestamp: ts, name: "white_check_mark" }).catch(() => {});
+        }
+        picked.delete(address);
+      }
       return { where: guest ? `slack thread ${channel} ${m[3]}` : `slack DM ${channel}` };
     },
   };
@@ -511,8 +521,11 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
    * Slack has no typing indicator for bots: an 👀 at once, on every message the bot will answer (a DM, a mention, a reply in
    * its thread), tells the asker it landed while the answer is written; without it a channel mention looks ignored.
    */
-  const ack = (channel: string, ts: string) => {
+  const ack = (channel: string, ts: string, threadTs?: string) => {
     void call("reactions.add", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
+    if (threadTs === undefined) return;
+    const address = `guest:${channel}:${threadTs}`;
+    picked.set(address, [...(picked.get(address) ?? []), ts].slice(-10));
   };
 
   const onEvent = async (submit: Submit, e: Json) => {
@@ -533,7 +546,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       const msgs = Array.isArray(r?.["messages"]) ? r["messages"].filter(isRecord) : [];
       const parent = msgs[0];
       if (parent !== undefined && (parent["user"] === botId || (botAppId !== undefined && parent["app_id"] === botAppId)) && take(channel, ts)) {
-        ack(channel, ts);
+        ack(channel, ts, e["thread_ts"]);
         const context = await threadContext(channel, e["thread_ts"], ts);
         submit(SLACK, { type: "slack.mention", payload: { channel, threadTs: e["thread_ts"], messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, replyToBot: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
       }
@@ -541,8 +554,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     }
     if (e["type"] === "app_mention") {
       if (!take(channel, ts)) return;
-      ack(channel, ts);
       const threadTs = typeof e["thread_ts"] === "string" ? e["thread_ts"] : ts;
+      ack(channel, ts, threadTs);
       const context = typeof e["thread_ts"] === "string" ? await threadContext(channel, e["thread_ts"], ts) : [];
       submit(SLACK, { type: "slack.mention", payload: { channel, threadTs, messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
       return;
