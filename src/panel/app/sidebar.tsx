@@ -52,6 +52,15 @@ const PLATFORM: Record<string, Platform> = {
   WebChat: { name: "웹챗", color: "currentColor", stroke: true, path: "M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0ZM12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20" },
 };
 
+/** The app's pages, listed as the sidebar's first rows. */
+const PAGES = [
+  { path: "/todo", label: "할 일" },
+  { path: "/news", label: "What's New" },
+  { path: "/status", label: "Status" },
+  { path: "/settings", label: "Settings" },
+  { path: "/storybook", label: "Storybook" },
+];
+
 /** The thread list: lives for the whole app, so its scroll, folds and the ended section survive every view change. */
 export function Sidebar() {
   const [data, setData] = createSignal<Side>({ live: [], ended: [], waiting: {}, busy: [] });
@@ -122,15 +131,33 @@ export function Sidebar() {
   const channels = createMemo(() => data().live.filter((r) => r.depth === 0 && data().main?.includes(r.node.id) && r.node.origin.interface !== "WebChat"));
   return (
     <nav id="side">
-      <p class="links">
-        {/* 할 일 is its own page (a dashboard); the link carries how many ask for the user now. */}
-        <a href={href("/todo")} class={{ current: route() === "/todo" }}>할 일<Show when={todoCount(data()) > 0}><span class="badge">{todoCount(data())}</span></Show></a> · <a href={href("/news")} class={{ current: route() === "/news" }}>What's New</a> · <a href={href("/status")} class={{ current: route() === "/status" }}>Status</a> · <a href={href("/settings")} class={{ current: route() === "/settings" }}>Settings</a> · <a href={href("/storybook")} class={{ current: route() === "/storybook" }}>Storybook</a>
-        <Show when={!debug()} fallback={<span class="meta debug" title="이 탭은 모든 스레드(이벤트·파견·끝난 것)를 보고, + New chat이 새 스레드를 연다">🛠 디버그 탭</span>}>
-          <a class="debug" href={debugHref()} target="_blank" rel="noopener" title="모든 스레드(이벤트·파견·끝난 것)를 보는 디버그 화면을 새 탭으로 연다">
-            디버그로 열기 ↗
-          </a>
-        </Show>
-      </p>
+      {/* The pages are sidebar rows like the conversations below (one column, one hit area, the badge at the row's right end), not a wrapping row of tabs. */}
+      <ul class="tree pages">
+        {/* 할 일 is its own page (a dashboard); the row carries how many ask for the user now. */}
+        <For each={PAGES}>
+          {(p) => (
+            <li>
+              <a href={href(p.path)} class={{ current: route() === p.path }} aria-current={route() === p.path ? "page" : undefined}>
+                <span class="tt">
+                  <Show when={p.path === "/todo" && todoCount(data()) > 0}>
+                    <span class="marks">
+                      <span class="badge">{todoCount(data())}</span>
+                    </span>
+                  </Show>
+                  {p.label}
+                </span>
+              </a>
+            </li>
+          )}
+        </For>
+        <li>
+          <Show when={!debug()} fallback={<span class="meta debug" title="이 탭은 모든 스레드(이벤트·파견·끝난 것)를 보고, + New chat이 새 스레드를 연다">🛠 디버그 탭</span>}>
+            <a class="debug" href={debugHref()} target="_blank" rel="noopener" title="모든 스레드(이벤트·파견·끝난 것)를 보는 디버그 화면을 새 탭으로 연다">
+              <span class="tt">디버그로 열기 ↗</span>
+            </a>
+          </Show>
+        </li>
+      </ul>
       {/* Outside debug mode there are no threads, only the conversations: one row per chat platform, like a messenger's chat list. */}
       <Show when={!debug()}>
         <ul class="tree channels">
