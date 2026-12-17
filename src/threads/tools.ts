@@ -546,7 +546,7 @@ function lspTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<un
 function reviewBenchTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
   return def(
     "review_bench",
-    `Experiment on the deploy reviewer: run its review prompt (no tools, one turn) on past commits of rhobot's worktree and return each verdict {safe, confidence, summary, findings} with cost and tokens. reviewer: claude:<model> (subscription, e.g. claude:opus) or openai:<model> (the promotional-credit key, secret openai-credit-api-key); reviewer "openai:models" lists the model ids that key can call instead. items: [{sha, edits?: [{find, replace}] applied to the diff text to seed a defect (keep it inside a hunk's + lines), label?}], at most 12 per call. effort: OpenAI reasoning effort. Nothing is committed or deployed. An openai: reviewer sends the commit messages and diffs of rhobot's own source to OpenAI: only past commits of this worktree (whose source the private-term gate keeps free of private data), and only once the user has stored the credit key for this experiment.`,
+    `Experiment on the deploy reviewer: run its review prompt (no tools, one turn) on past commits of rhobot's worktree and return each verdict {safe, confidence, summary, findings} with cost and tokens. reviewer: claude:<model> (subscription, e.g. claude:opus) or openai:<model> (the promotional-credit key, secret openai-credit-api-key); reviewer "openai:models" lists the model ids that key can call instead; reviewer "openai:signin" starts Sign in with ChatGPT (Codex CLI's OAuth flow) and returns a URL the user opens in a browser on this Mac within 15 min: the API key it yields is stored as that secret (outcome in the process log as [openai-signin]). items: [{sha, edits?: [{find, replace}] applied to the diff text to seed a defect (keep it inside a hunk's + lines), label?}], at most 12 per call. effort: OpenAI reasoning effort. Nothing is committed or deployed. An openai: reviewer sends the commit messages and diffs of rhobot's own source to OpenAI: only past commits of this worktree (whose source the private-term gate keeps free of private data), and only once the user has stored the credit key for this experiment.`,
     { reviewer: STR, items: z.array(z.object({ sha: STR, edits: z.array(z.object({ find: STR, replace: z.string() })).optional(), label: STR.optional() })).max(12).optional(), effort: z.enum(["low", "medium", "high", "xhigh"]).optional(), concurrency: z.number().int().min(1).max(6).optional() },
     async (a) => {
       await ensure?.();
@@ -554,6 +554,10 @@ function reviewBenchTool({ worktree, ensure }: { worktree: string; ensure?(): Pr
       const secrets = (await import("../config/secrets.ts"));
       const store = secrets.keyringStore();
       const deps = { worktree, claudeToken: () => store.get(secrets.SECRET_NAMES.claudeToken), openaiKey: () => store.get(b.OPENAI_CREDIT_SECRET) };
+      if (a.reviewer === "openai:signin") {
+        const s = await import("../research/openai-signin.ts");
+        return s.startChatgptSignin((key) => store.set(b.OPENAI_CREDIT_SECRET, key), (outcome) => console.log(`[openai-signin] ${outcome}`));
+      }
       if (a.reviewer === "openai:models") return b.openaiModels(deps);
       return b.reviewBench(deps, { reviewer: a.reviewer, items: a.items ?? [], ...(a.effort === undefined ? {} : { effort: a.effort }), ...(a.concurrency === undefined ? {} : { concurrency: a.concurrency }) });
     },
