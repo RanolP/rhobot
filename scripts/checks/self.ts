@@ -356,6 +356,13 @@ try {
     assert.equal(reviewApproves(parseReview('{"safe": true, "confidence": 9, "summary": "s", "findings": ["a.ts:1 x"]}')), false);
     assert.equal(reviewApproves(parseReview("not json")), false);
     assert.match(reviewPrompt("m", "x".repeat(20), 10), /answer safe false/);
+    {
+      const bench = await import("../../src/research/review-bench.ts");
+      assert.equal(bench.responsesText({ output: [{ type: "reasoning", summary: [] }, { type: "message", content: [{ type: "output_text", text: '{"safe":' }, { type: "output_text", text: " true}" }] }] }), '{"safe": true}');
+      assert.equal(bench.responsesText({}), "");
+      await assert.rejects(bench.benchPrompt(wt, { sha: next.sha, edits: [{ find: "no such text in any diff 7f3a", replace: "x" }] }), /seeded edit not found/);
+      await assert.rejects(bench.benchPrompt(wt, { sha: "HEAD; rm" }), /not a commit sha/);
+    }
     await selfDiscard(runCommand, wt, next.sha);
   }
 

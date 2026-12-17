@@ -464,7 +464,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
     ...(allow("github") && deps.github ? githubTools(tools, deps.github) : []),
     ...(allow("github") && deps.code && threadId !== undefined ? codeTools(tools, deps.code, threadId) : []),
     ...(allow("jira") && deps.jira ? jiraTools(deps.jira, threadId ?? "") : []),
-    ...(allow("self") && deps.deploy ? [...selfTools(deps.deploy), gitTool(deps.deploy), lspTool(deps.deploy)] : []),
+    ...(allow("self") && deps.deploy ? [...selfTools(deps.deploy), gitTool(deps.deploy), lspTool(deps.deploy), reviewBenchTool(deps.deploy)] : []),
   ];
 }
 
@@ -538,6 +538,24 @@ function lspTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<un
       await ensure?.(); // the worktree is made lazily at the first file tool; before that it is an empty directory
       const { lspQuery } = await import("./lsp.ts");
       return lspQuery(worktree, { action: input.action, path: input.path, ...(input.line === undefined ? {} : { line: input.line }), ...(input.character === undefined ? {} : { character: input.character }), ...(input.symbol === undefined ? {} : { symbol: input.symbol }) });
+    },
+  );
+}
+
+/** Measures the deploy reviewer: its prompt on past commits (optionally with a seeded defect) judged by Claude or an OpenAI model. */
+function reviewBenchTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
+  return def(
+    "review_bench",
+    `Experiment on the deploy reviewer: run its review prompt (no tools, one turn) on past commits of rhobot's worktree and return each verdict {safe, confidence, summary, findings} with cost and tokens. reviewer: claude:<model> (subscription, e.g. claude:opus) or openai:<model> (the promotional-credit key, secret openai-credit-api-key); reviewer "openai:models" lists the model ids that key can call instead. items: [{sha, edits?: [{find, replace}] applied to the diff text to seed a defect (keep it inside a hunk's + lines), label?}], at most 12 per call. effort: OpenAI reasoning effort. Nothing is committed or deployed.`,
+    { reviewer: STR, items: z.array(z.object({ sha: STR, edits: z.array(z.object({ find: STR, replace: z.string() })).optional(), label: STR.optional() })).max(12).optional(), effort: z.enum(["low", "medium", "high", "xhigh"]).optional(), concurrency: z.number().int().min(1).max(6).optional() },
+    async (a) => {
+      await ensure?.();
+      const b = await import("../research/review-bench.ts");
+      const secrets = (await import("../config/secrets.ts"));
+      const store = secrets.keyringStore();
+      const deps = { worktree, claudeToken: () => store.get(secrets.SECRET_NAMES.claudeToken), openaiKey: () => store.get(b.OPENAI_CREDIT_SECRET) };
+      if (a.reviewer === "openai:models") return b.openaiModels(deps);
+      return b.reviewBench(deps, { reviewer: a.reviewer, items: a.items ?? [], ...(a.effort === undefined ? {} : { effort: a.effort }), ...(a.concurrency === undefined ? {} : { concurrency: a.concurrency }) });
     },
   );
 }
