@@ -61,21 +61,31 @@ export async function ensureThreadWorktree(run: Runner, repo: string, dataDir: s
     const branch = await run("git", ["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`], repo);
     await must(run, ["-C", repo, "worktree", "add", ...(branch.code === 0 ? [dir, branchName] : ["-b", branchName, dir, base])], repo);
   }
+  // A merge, not a fast-forward: the branch may hold agent commits good lacks. A conflict throws and the file tools stay off.
+  if ((await must(run, ["status", "--porcelain"], dir)) === "") await must(run, [...BOT, "merge", "-q", "--no-edit", base], dir);
   const modules = join(dir, "node_modules");
   if (good !== undefined) {
     // Absent, dangling, or a shared link to an older release: point it at the current good release (when that release has
     // dependencies installed). A link left on an older release lacks dependencies added since, so self_check's typecheck
-    // fails on them and never reaches the check stage. A private (forked) directory is the thread's own and stays.
-    const target = join(releaseDir(dataDir, good), "node_modules");
-    const stale = isLink(modules) && (!existsSync(modules) || realpathSync(modules) !== (existsSync(target) ? realpathSync(target) : target));
+    // fails on them and never reaches the check stage. A private (forked) directory is the thread's own and stays while the
+    // thread's package.json differs from good's; once they match again (the dependency change shipped, or good moved past
+    // it) the private copy is just an old install, so it goes back to the shared link.
+    const release = releaseDir(dataDir, good);
+    const target = join(release, "node_modules");
+    const stale = isLink(modules)
+      ? !existsSync(modules) || realpathSync(modules) !== (existsSync(target) ? realpathSync(target) : target)
+      : existsSync(modules) && sameFile(join(dir, "package.json"), join(release, "package.json"));
     if (existsSync(target) && (stale || !existsSync(modules))) {
       if (isLink(modules)) unlinkSync(modules);
+      else if (existsSync(modules)) rmSync(modules, { recursive: true, force: true });
       symlinkSync(target, modules);
     }
   }
-  // A merge, not a fast-forward: the branch may hold agent commits good lacks. A conflict throws and the file tools stay off.
-  if ((await must(run, ["status", "--porcelain"], dir)) === "") await must(run, [...BOT, "merge", "-q", "--no-edit", base], dir);
   return dir;
+}
+
+function sameFile(a: string, b: string): boolean {
+  return existsSync(a) && existsSync(b) && readFileSync(a, "utf8") === readFileSync(b, "utf8");
 }
 
 /** Drops the thread's worktree and branch (the thread was archived). Missing pieces are fine. */

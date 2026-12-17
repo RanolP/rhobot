@@ -80,6 +80,16 @@ try {
     await ensureThreadWorktree(runCommand, repo, dir, "ta");
     assert.equal(lstatSync(join(a, "node_modules")).isSymbolicLink(), false);
     assert.equal(await readFile(join(a, "node_modules", "dep", "index.js"), "utf8"), "patched\n");
+    // The fork outlives its reason once the thread's package.json matches good's again (the dependency change shipped):
+    // that private copy is an old install, missing what good added, so it goes back to the shared link.
+    await writeFile(join(a, "package.json"), '{"deps":"mine"}\n');
+    await writeFile(join(releaseDir(dir, good2), "package.json"), '{"deps":"good"}\n');
+    await ensureThreadWorktree(runCommand, repo, dir, "ta");
+    assert.equal(lstatSync(join(a, "node_modules")).isSymbolicLink(), false);
+    await writeFile(join(a, "package.json"), '{"deps":"good"}\n');
+    await ensureThreadWorktree(runCommand, repo, dir, "ta");
+    assert.equal(lstatSync(join(a, "node_modules")).isSymbolicLink(), true);
+    assert.equal(existsSync(join(a, "node_modules", "newdep")), true);
 
     // Archive removes the worktree and the branch, and leaves the shared release alone.
     await removeThreadWorktree(runCommand, repo, dir, "tb");
