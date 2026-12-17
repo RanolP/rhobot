@@ -24,6 +24,20 @@ function modelName(model: string): string {
 }
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+/** Bare links in messages show the linked page's title once the panel server has read it (the short URL stays on failure). */
+const linkTitles = new Map<string, Promise<string | null>>();
+function titleLinks(root: HTMLElement) {
+  root.querySelectorAll<HTMLAnchorElement>("a[data-autolink]").forEach((a) => {
+    const href = a.getAttribute("href") ?? "";
+    let job = linkTitles.get(href);
+    if (!job) {
+      job = getJson<{ title: string | null }>(`/api/link-title?url=${encodeURIComponent(href)}`).then((r) => r?.title ?? null);
+      linkTitles.set(href, job);
+    }
+    void job.then((title) => { if (title) a.textContent = title; });
+  });
+}
+
 /** AI Elements' Context icon: a ring filled to the used share of a window. */
 function Ring(props: { percent: number }) {
   const r = 10;
@@ -149,6 +163,7 @@ export function ThreadView(props: { id?: string }) {
     logEl.querySelectorAll<HTMLElement>(".surface").forEach((e) => old.set(e.dataset.surface ?? "", e));
     const opened = new Set([...logEl.querySelectorAll<HTMLDetailsElement>("details[data-ev][open]:not([data-auto])")].map((d) => d.dataset.ev));
     logEl.innerHTML = html;
+    titleLinks(logEl);
     logEl.querySelectorAll<HTMLDetailsElement>("details[data-ev]").forEach((d) => { if (opened.has(d.dataset.ev)) d.open = true; });
     logEl.querySelectorAll<HTMLElement>(".surface").forEach((e) => {
       const o = old.get(e.dataset.surface ?? "");

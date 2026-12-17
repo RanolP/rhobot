@@ -10,10 +10,12 @@ try {
   {
     const { telegramHtml, autolink } = await import("../../src/panel/panel.ts");
     const html = telegramHtml("[1]: https://x.com/a/status/1?s=20&amp;t=2.\n<b>x</b>");
-    assert.ok(html.includes('<a href="https://x.com/a/status/1?s=20&amp;t=2" target="_blank" rel="noreferrer">'), html);
-    assert.ok(html.includes("</a>."), html);
+    assert.ok(html.includes('<a href="https://x.com/a/status/1?s=20&amp;t=2" data-autolink'), html);
+    assert.ok(html.includes(">x.com/a/status/1</a>."), html);
     const linked = '<a href="https://e.com" target="_blank" rel="noreferrer">https://e.com</a>';
     assert.equal(autolink(linked), linked);
+    const { linkTitle } = await import("../../src/panel/panel.ts");
+    for (const u of ["http://127.0.0.1:4317/api/state", "http://localhost/", "file:///etc/passwd", "nope"]) assert.equal(await linkTitle(u), undefined, u);
   }
 
   // bt1b. Regression caught: the agent's browser holds the panel cookie, so a write to a loopback host from it approves deploys, pushes or posts as the user.

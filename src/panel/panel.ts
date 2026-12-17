@@ -1156,9 +1156,54 @@ export function autolink(html: string): string {
     return part.replace(/https?:\/\/(?:[^\s<>"'&]|&amp;)+/g, (url) => {
       const tail = /[.,;:!?)\]]+$/.exec(url)?.[0] ?? "";
       const href = url.slice(0, url.length - tail.length);
-      return `<a href="${href}" target="_blank" rel="noreferrer">${href}</a>${tail}`;
+      return `<a href="${href}" data-autolink target="_blank" rel="noreferrer" title="${href}">${shortUrl(href)}</a>${tail}`;
     });
   }).join("");
+}
+
+/** A raw URL shown short until its page title arrives: host and path without the query, cut to a readable length. */
+export function shortUrl(escapedHref: string): string {
+  const bare = escapedHref.replace(/^https?:\/\/(www\.)?/, "").replace(/[?#].*$/, "").replace(/\/$/, "");
+  return bare.length > 48 ? `${bare.slice(0, 47)}…` : bare;
+}
+
+const linkTitles = new Map<string, Promise<string | undefined>>();
+const PRIVATE_HOST = /^(localhost|.*\.localhost|.*\.local|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[)/i;
+const unescapeHtml = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
+
+/**
+ * The page title of a public http(s) link (og:title, else <title>), for showing a chat link by its title instead of the
+ * raw URL. Private and loopback hosts are never fetched; a failure or an untitled page gives undefined. Cached per URL.
+ */
+export function linkTitle(raw: string): Promise<string | undefined> {
+  let url: URL;
+  try { url = new URL(raw); } catch { return Promise.resolve(undefined); }
+  if (!/^https?:$/.test(url.protocol) || PRIVATE_HOST.test(url.hostname)) return Promise.resolve(undefined);
+  const hit = linkTitles.get(url.href);
+  if (hit) return hit;
+  const job = (async () => {
+    const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(6000), headers: { "user-agent": "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)", accept: "text/html" } });
+    if (!res.ok || !(res.headers.get("content-type") ?? "").includes("html") || res.body === null) return undefined;
+    let html = "";
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    while (html.length < 300_000) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      html += decoder.decode(value, { stream: true });
+      if (/<\/head>/i.test(html)) break;
+    }
+    await reader.cancel().catch(() => {});
+    const meta = /<meta[^>]+(?:property|name)=["']og:title["'][^>]*>/i.exec(html)?.[0];
+    const og = meta === undefined ? undefined : /content=["']([^"']*)["']/i.exec(meta)?.[1];
+    const title = (og ?? /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1] ?? "").replace(/\s+/g, " ").trim();
+    if (title === "") return undefined;
+    const text = unescapeHtml(title);
+    return text.length > 90 ? `${text.slice(0, 89)}…` : text;
+  })().catch(() => undefined);
+  if (linkTitles.size > 2000) linkTitles.clear();
+  linkTitles.set(url.href, job);
+  return job;
 }
 
 /** The message list of a chat page: what came in on the right, what the thread said on the left, each turn's tool calls as a small surface on the left under the event that started the turn. */
@@ -1608,6 +1653,10 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
         const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t }) + (thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off; pick another model below to continue it from a compacted handoff instead.</p>`);
         return void sendPolled(req, res, JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) }));
+      }
+      if (req.method === "GET" && url.pathname === "/api/link-title") {
+        const title = await linkTitle(url.searchParams.get("url") ?? "");
+        return void send(res, 200, "application/json", JSON.stringify({ title: title ?? null }));
       }
       if (req.method === "GET" && url.pathname === "/api/composer") {
         return void sendPolled(req, res, JSON.stringify(composerInfo(options.deps)));
