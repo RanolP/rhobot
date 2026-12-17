@@ -19,6 +19,24 @@ try {
   // cua tool: ids that only live in structuredContent (a bound browser's tab_id) reach the caller.
   assert.ok(resultParts([{ type: "text", text: "bound target bt-1 with 1 tab(s)" }], { target_id: "bt-1", tabs: [{ tab_id: "t-9" }] }).some((p) => p.type === "text" && p.text.includes("t-9")));
   assert.deepEqual(resultParts([{ type: "text", text: "ok" }], undefined), [{ type: "text", text: "ok" }]);
+  // react's message id: its JSON schema is a plain string so the tool client never parses a Discord snowflake into an
+  // unsafe integer; Telegram ids still arrive as numbers.
+  {
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const { z } = await import("zod");
+    const reacted: unknown[] = [];
+    const tools = { react: async (id: unknown) => void reacted.push(id) } as unknown as import("../../src/threads/agent-thread.ts").AgentTools;
+    const react = toolCatalog({ tools, deps: {} }).find((t) => t.name === "react");
+    assert.ok(react, "react is offered");
+    for (const io of ["input", "output"] as const) {
+      const json = z.toJSONSchema(z.object(react.shape), { io }) as { properties: Record<string, { type?: string }> };
+      assert.equal(json.properties["message_id"]?.type, "string", `react message_id is a plain string in ${io} schema`);
+    }
+    await react.run({ message_id: "1583130391517077524", emoji: "👌" });
+    await react.run({ message_id: "4521", emoji: "👌" });
+    await react.run({ message_id: 4521, emoji: "👌" });
+    assert.deepEqual(reacted, ["1583130391517077524", 4521, 4521]);
+  }
   // Packages fetched with npx at run time are pinned exactly: a floating spec (@latest, @4) runs whatever was just published.
   for (const spec of [HYPERFRAMES_SPEC, WRANGLER_SPEC]) assert.match(spec, /@\d+\.\d+\.\d+$/, `npx package must be pinned to an exact version: ${spec}`);
 

@@ -618,6 +618,17 @@ export async function toolResult(body: () => unknown): Promise<{ isError?: true;
 }
 
 const STR = z.string();
+/**
+ * A chat message id as the model copies it from a payload. The JSON schema is a plain string on purpose: with a number
+ * alternative the tool client parses a Discord snowflake (above 2^53) into an unsafe integer and validation fails.
+ * A number still passes (Telegram ids); messageIdOf turns a numeric string that fits a safe integer back into that number.
+ * No transform here: the schema is also exported in output mode, where a transform cannot be represented.
+ */
+export const MESSAGE_ID = z.preprocess((value) => (typeof value === "number" ? String(value) : value), z.string().min(1));
+export const messageIdOf = (id: string): number | string => {
+  const asNumber = Number(id);
+  return /^\d+$/.test(id) && Number.isSafeInteger(asNumber) ? asNumber : id;
+};
 /** A self_deploy message is one line of the stack log the user reviews, like a commit subject. */
 export const DEPLOY_MESSAGE_MAX = 60;
 export function deployMessageProblem(message: string): string | undefined {
@@ -702,8 +713,8 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
       const sent = await tools.sendFile({ ...(a.path === undefined ? {} : { path: a.path }), ...(a.content === undefined ? {} : { content: a.content }), ...(a.file_name === undefined ? {} : { fileName: a.file_name }), ...(a.caption === undefined ? {} : { caption: a.caption }), ...(a.as_photo === undefined ? {} : { asPhoto: a.as_photo }), ...(a.reply_to === undefined ? {} : { replyTo: a.reply_to }) });
       return `File sent.${idsNote(sent)}`;
     }),
-    def("react", "React to the user's message with an emoji (Telegram: one reaction per message for a non-Premium bot). Use the messageId from the event payload as it is (a number on Telegram, a string on Discord). A reaction alone can answer the user without a text reply; it also acknowledges a request before work that takes several tool calls.", { message_id: z.union([z.number().int(), z.string()]), emoji: STR }, async ({ message_id, emoji }) => {
-      await tools.react(message_id, emoji);
+    def("react", "React to the user's message with an emoji (Telegram: one reaction per message for a non-Premium bot). Use the messageId from the event payload as it is (a number on Telegram, a string on Discord). A reaction alone can answer the user without a text reply; it also acknowledges a request before work that takes several tool calls.", { message_id: MESSAGE_ID, emoji: STR }, async ({ message_id, emoji }) => {
+      await tools.react(messageIdOf(message_id), emoji);
       return "Reaction sent.";
     }),
     def("send_sticker", "Send a Telegram sticker to the user by its fileId (from a received sticker or telegram_sticker_set); pass its emoji too. Web chat and other interfaces show a [스티커 emoji] placeholder instead. A sticker alone answers the user. reply_to as in send_message.", { file_id: STR, emoji: STR.optional(), reply_to: z.number().int().optional() }, async ({ file_id, emoji, reply_to }) => {
