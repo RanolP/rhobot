@@ -82,6 +82,15 @@ try {
     assert.equal(login.status, 302);
     assert.match(login.headers.get("set-cookie") ?? "", /rhobot_panel=tok; HttpOnly; SameSite=Strict/);
     assert.equal((await get(panel1, "/")).status, 200);
+    // A one-time login code signs a browser in once; reused or made up, it is refused.
+    {
+      const code = panel1.loginCode();
+      const first = await get(panel1, `/?login=${code}`, false);
+      assert.equal(first.status, 302);
+      assert.match(first.headers.get("set-cookie") ?? "", /rhobot_panel=tok;/);
+      assert.equal((await get(panel1, `/?login=${code}`, false)).status, 401);
+      assert.equal((await get(panel1, "/?login=made-up", false)).status, 401);
+    }
     {
       // The Status and Journal pages do not wait on the connections (keychain reads, a Jira lookup) only Settings shows.
       const slow = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p1), jira: () => new Promise<never>(() => {}) }, log: () => {} });

@@ -191,7 +191,9 @@ export function titleOf(log: { direction: "in" | "out"; event: Event }[]): strin
   return incoming[0]?.event.type;
 }
 
-export type Panel = { url: string; port: number; token: string; close: () => Promise<void> };
+/** loginCode: a one-time code for /?login=<code> (LOGIN_CODE_TTL_MS), so a link sent to a chat does not carry the lasting token. */
+export type Panel = { url: string; port: number; token: string; loginCode: () => string; close: () => Promise<void> };
+export const LOGIN_CODE_TTL_MS = 10 * 60_000;
 
 const esc = (value: unknown): string =>
   String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
@@ -1750,6 +1752,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
   };
   /** Uploaded files waiting for the send that names them: token → the line the message carries. */
   const uploads = new Map<string, string>();
+  /** One-time login codes → expiry (ms). */
+  const loginCodes = new Map<string, number>();
   const readJson = (req: IncomingMessage, max = MAX_BODY) =>
     new Promise<Record<string, unknown>>((resolve, reject) => {
       let size = 0;
@@ -1780,6 +1784,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/" && url.searchParams.has("token")) {
         if (!same(url.searchParams.get("token") ?? "", token)) return void send(res, 401, "text/plain", "unauthorized");
         return void res.writeHead(302, { Location: "/", "Set-Cookie": `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, "Cache-Control": "no-store" }).end();
+      }
+      if (req.method === "GET" && url.pathname === "/" && url.searchParams.has("login")) {
+        const code = url.searchParams.get("login") ?? "";
+        const expires = loginCodes.get(code);
+        loginCodes.delete(code);
+        if (expires === undefined || expires < Date.now()) return void send(res, 401, "text/plain", "login link expired or used");
+        return void res.writeHead(302, { Location: "/", "Set-Cookie": `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=31536000`, "Cache-Control": "no-store" }).end();
       }
       // The supervisor's health probe: says only that the process serves requests, so it needs no cookie.
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
@@ -2077,6 +2088,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     url: `http://127.0.0.1:${port}/?token=${token}`,
     port,
     token,
+    loginCode: () => {
+      const now = Date.now();
+      for (const [c, at] of loginCodes) if (at < now) loginCodes.delete(c);
+      const code = randomBytes(18).toString("base64url");
+      loginCodes.set(code, now + LOGIN_CODE_TTL_MS);
+      return code;
+    },
     close: () => new Promise<void>((resolve) => { void browserHub.shutdown(); server.close(() => resolve()); server.closeAllConnections(); }),
   };
 }
