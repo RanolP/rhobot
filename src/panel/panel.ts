@@ -8,6 +8,7 @@ import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { renderStorybook, type ToolEntry } from "./storybook.ts";
 import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
+import type { ScrumStore } from "../scrum/store.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
 import { chipMentions } from "./mentions.ts";
 import { appBuildId, appBundle } from "./bundle.ts";
@@ -120,6 +121,8 @@ export type PanelDeps = {
   tools?: () => ToolEntry[];
   /** Weekly "What's New" issues (memory whats-new/*.md), raw file text, newest first; absent: none. */
   whatsNew?: () => WhatsNewIssue[];
+  /** The daily scrum board (src/scrum/store.ts) the 스크럼 page draws and edits; absent: no such page. */
+  scrum?: Pick<ScrumStore, "build" | "panes" | "command" | "stamp">;
 };
 
 /** A thread's title from its journaled log: the first incoming message's text cut to one line, else the first event's type. */
@@ -1655,7 +1658,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
       if (!authorized(req)) return void send(res, 401, "text/plain", "unauthorized");
       // The Solid app: one page for every view; it draws the view from the path and fetches its data from /api.
-      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|todo)?$/.test(url.pathname)) {
+      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|todo|scrum)?$/.test(url.pathname)) {
         if (url.pathname === "/threads/new") return void res.writeHead(302, { Location: "/", "Cache-Control": "no-store" }).end();
         return void send(res, 200, "text/html", appPage());
       }
@@ -1691,6 +1694,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           try {
             push("sidebar", sidebarJson());
             push("tabs", JSON.stringify(browserHub.list()));
+            if (options.deps.scrum) push("scrum", JSON.stringify({ stamp: options.deps.scrum.stamp() }));
             if (thread !== undefined) push("thread", JSON.stringify({ id: thread, stamp: await threadStamp(thread) }));
             if (++beats % 25 === 0) res.write(": keepalive\n\n");
           } catch (error) {
@@ -1722,6 +1726,22 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
         const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t }) + (thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off; pick another model below to continue it from a compacted handoff instead.</p>`);
         return void sendPolled(req, res, JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) }));
+      }
+      // The scrum page: today's board (rows with their letters) and the two submitted-copy panes; edits go straight to the
+      // store, so a keypress costs no model turn, and the stream's scrum stamp tells the page to read again.
+      if (req.method === "GET" && url.pathname === "/api/scrum") {
+        const scrum = options.deps.scrum;
+        if (!scrum) return void send(res, 404, "text/plain", "no scrum board");
+        return void send(res, 200, "application/json", JSON.stringify({ board: scrum.build(), panes: scrum.panes() }));
+      }
+      if (req.method === "POST" && url.pathname === "/api/scrum/cmd") {
+        const scrum = options.deps.scrum;
+        if (!scrum) return void send(res, 404, "text/plain", "no scrum board");
+        const body = await readJson(req, MAX_BODY);
+        const cmd = typeof body["cmd"] === "string" ? body["cmd"] : "";
+        const args = Array.isArray(body["args"]) ? (body["args"] as unknown[]).filter((a): a is string => typeof a === "string") : [];
+        const msg = scrum.command(cmd, args);
+        return void send(res, msg.startsWith("error:") ? 409 : 200, "application/json", JSON.stringify({ ok: !msg.startsWith("error:"), msg }));
       }
       if (req.method === "GET" && url.pathname === "/api/link-title") {
         const preview = await linkTitle(url.searchParams.get("url") ?? "", options.linkPreviews);

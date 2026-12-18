@@ -73,6 +73,7 @@ import { pasteCallback } from "./mcp/oauth.ts";
 import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
+import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved } from "./relay/x-bookmarks-import.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
@@ -405,6 +406,9 @@ const activate = async () => {
   const githubGrants = new GithubGrants(`${dataDir}/github-grants.json`);
   sharedWriteApprovals.persistTo(`${dataDir}/shared-write-approvals.json`);
   const githubReads = new GithubReads({ allowed: (repo) => githubGrants.allowed(repo) });
+  // The daily scrum board (src/scrum/store.ts), drawn and edited on the panel's 스크럼 page.
+  const scrum = new ScrumStore({ dir: `${dataDir}/scrum`, memoryDir: `${dataDir}/memory` });
+  void importScrumOnce(scrum, githubReads).then((m) => m && console.error(`scrum: ${m}`), (error: unknown) => console.error(`scrum: import failed: ${error instanceof Error ? error.message : String(error)}`));
   // The Jira and GitHub backends the shared tools (src/threads/tools.ts) reach: the same objects for Claude and Codex agents.
   const jiraFlow = new JiraFlow({ mcp: jiraMcp, cacheFile: `${dataDir}/jira-workflow.json` });
   // One resource ledger for the host: the orchestrator's interface resources and the host locks (a Jira card being written).
@@ -1154,6 +1158,7 @@ const activate = async () => {
             return toolCatalog({ tools: stub, deps: toolDeps, threadId: "storybook" }).map((t) => ({ ...toolEntry(t), group: CORE_TOOLS.has(t.name) ? "core" : domainServer(t.name).replace(/^rhobot-/, "") }));
           },
           // What's New: the weekly issues rhobot writes to the shared memory (whats-new-weekly skill), newest first.
+          scrum,
           whatsNew: () => {
             const dir = `${dataDir}/memory/whats-new`;
             if (!existsSync(dir)) return [];
