@@ -397,6 +397,8 @@ export function ThreadView(props: { id?: string }) {
         o.thread = threadId;
         if (route() === "/") navigate(`/threads/${encodeURIComponent(threadId)}`);
       }
+      // The log may already show the message (the push beat this response), and then no repaint comes to settle it.
+      if (!gone) settleOutbox();
       refresh();
     });
   };
