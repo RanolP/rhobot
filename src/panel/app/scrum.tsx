@@ -21,7 +21,133 @@ const HELP: [string, string][] = [
   ["l", "이슈 키 붙이기 (비우면 해제)"],
   ["R", "Jira·PR 새로 모으기"],
   ["enter", "Jira·PR 열기"],
+  ["클릭", "커서 (⌘/Ctrl·Shift 클릭: 선택 토글)"],
+  ["더블클릭", "Jira·PR 열기"],
 ];
+
+// Like the earlier local board: only in-progress and QA statuses get a colour; the rest stay grey.
+const STATUS_CLS: Record<string, string> = { "in progress": "prog", "in qa": "qa", "dev done": "qa" };
+const EPIC = /^[A-Z][A-Z0-9]*-\d+$/;
+
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+/** The submitted copy is markdown: links and strike-through are drawn, so the preview reads like what LAS shows. Links go first so the strike regex never touches a URL. */
+const mdlite = (t: string) =>
+  esc(t)
+    .replace(/\[([^[\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label: string, url: string) => `<a href="${url}" target="_blank" rel="noopener">${label}</a>`)
+    .replace(/~~(.+?)~~/g, "<s>$1</s>");
+/** The date header is dropped from the preview: the pane title already says the date (it is dropped on submit too). */
+const stripHeader = (t: string) => t.replace(/^# \d{4}-\d{2}-\d{2} 스크럼\n*/, "");
+/** The board shows the issue key as a chip, so the row's body drops its leading "KEY:". */
+const bodyText = (r: Row) => {
+  const key = typeof r.meta?.["jira"] === "string" ? (r.meta["jira"] as string) : undefined;
+  return key && r.text.startsWith(`${key}:`) ? r.text.slice(key.length + 1).trim() : r.text;
+};
+
+function Chips(props: { row: Row }) {
+  const m = () => props.row.meta ?? {};
+  const str = (k: string) => (m()[k] === undefined ? "" : String(m()[k]));
+  const chip = (k: string, v: string, cls: string, url?: string | null) => {
+    const inner = (
+      <>
+        <Show when={k}><span class="k">{k}</span></Show>
+        <Show when={v}><span class={`v ${cls}`}>{v}</span></Show>
+      </>
+    );
+    return url ? <a class="chip" href={url} target="_blank" rel="noopener" onClick={(e) => e.stopPropagation()}>{inner}</a> : <span class="chip">{inner}</span>;
+  };
+  return (
+    <>
+      <Show when={str("jira") || str("status")}>
+        {chip(str("jira"), str("status"), STATUS_CLS[str("status").toLowerCase()] ?? "", str("jira") ? props.row.url : null)}
+      </Show>
+      <Show when={str("repo") && str("pr")}>
+        {chip(`${str("repo").split("/").pop()} #${str("pr")}`, m()["draft"] ? "Draft" : "", "draft", `https://github.com/${str("repo")}/pull/${str("pr")}`)}
+      </Show>
+    </>
+  );
+}
+
+/** Drag a split line; the share is kept in localStorage, clamped to 10–90% so a pane never vanishes with its handle. */
+function splitter(axis: "x" | "y", key: string, set: (v: number) => void) {
+  return (e: PointerEvent) => {
+    const gutter = e.currentTarget as HTMLElement;
+    const box = gutter.parentElement!.getBoundingClientRect();
+    e.preventDefault();
+    gutter.setPointerCapture(e.pointerId);
+    gutter.classList.add("drag");
+    let last = 50;
+    const move = (ev: PointerEvent) => {
+      const raw = axis === "x" ? (ev.clientX - box.left) / box.width : (ev.clientY - box.top) / box.height;
+      last = Math.min(90, Math.max(10, raw * 100));
+      set(last);
+    };
+    const up = () => {
+      gutter.classList.remove("drag");
+      gutter.removeEventListener("pointermove", move);
+      gutter.removeEventListener("pointerup", up);
+      localStorage.setItem(key, String(last));
+    };
+    gutter.addEventListener("pointermove", move);
+    gutter.addEventListener("pointerup", up);
+  };
+}
+
+const STYLE = `
+.sb{--ok:#1a7f37;--prog:var(--accent,#0071e3);--attn:#9a6700;--epic:#7d3ec3}
+.sb .split{display:grid;grid-template-columns:var(--x,55%) 7px minmax(0,1fr);height:100%;min-height:0}
+.sb .right{display:grid;grid-template-rows:var(--y,50%) 7px minmax(0,1fr);min-width:0;min-height:0}
+.sb .pane{overflow:auto;overscroll-behavior:contain;min-width:0;min-height:0;padding:1rem 1.25rem}
+.sb .gutter{position:relative}
+.sb .gutter::before{content:"";position:absolute;inset:-3px;z-index:1}
+.sb .gutter::after{content:"";position:absolute;background:var(--border);transition:background .18s,transform .18s}
+.sb .gutter.v{cursor:col-resize}.sb .gutter.h{cursor:row-resize}
+.sb .gutter.v::after{top:0;bottom:0;left:3px;width:1px}.sb .gutter.h::after{left:0;right:0;top:3px;height:1px}
+.sb .gutter:hover::after,.sb .gutter.drag::after{background:var(--prog)}
+.sb .gutter.v:hover::after,.sb .gutter.v.drag::after{transform:scaleX(3)}
+.sb .gutter.h:hover::after,.sb .gutter.h.drag::after{transform:scaleY(3)}
+.sb .pane h2{position:sticky;top:-1rem;margin:-1rem -1.25rem .6rem;padding:1rem 1.25rem .4rem;font-size:.75rem;font-weight:600;letter-spacing:.05em;color:var(--muted,#6e6e73);background:color-mix(in srgb,var(--bg,#fff) 88%,transparent);backdrop-filter:blur(12px);z-index:2}
+.sb .pane pre{margin:0;white-space:pre-wrap;font-size:.82rem;line-height:1.8}
+.sb .stale pre{opacity:.7}
+.sb .pane pre s{opacity:.6}
+.sb .pane pre a{color:var(--prog);text-decoration:none}.sb .pane pre a:hover{text-decoration:underline}
+.sb .node{margin:0 0 1.1rem}
+.sb .node>.head{padding:0 .8rem .35rem;font-size:.75rem;font-weight:600;letter-spacing:.04em;color:var(--muted,#6e6e73)}
+.sb .head .stats{float:right;font-weight:400;font-variant-numeric:tabular-nums}
+.sb .node>.list{background:var(--surface,#fff);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.sb .node.epic>.head{padding:.4rem .8rem;color:#fff;background:var(--epic);border-radius:10px 10px 0 0}
+.sb .node.epic>.head .stats{color:rgba(255,255,255,.75)}
+.sb .node.epic>.list{border-radius:0 0 10px 10px;border-top:none}
+.sb .row{position:relative;display:flex;align-items:baseline;gap:.5rem;padding:.45rem .8rem;cursor:default}
+.sb .row+.row{border-top:1px solid var(--border)}
+.sb .row.d1{padding-left:2.4rem;background:color-mix(in srgb,currentColor 4%,transparent)}
+.sb .row.big3{background:color-mix(in srgb,var(--ok) 10%,transparent)}
+.sb .row:hover{filter:brightness(.96)}
+.sb .row.cursor{background:color-mix(in srgb,var(--prog) 10%,transparent);outline:1.5px solid var(--prog);outline-offset:-1.5px;border-radius:6px}
+.sb .row.sel{background:color-mix(in srgb,var(--prog) 18%,transparent)}
+.sb .id{flex:none;min-width:2.2em;text-align:right;font:11px/1.6 ui-monospace,monospace;color:var(--muted,#6e6e73)}
+.sb .mark{flex:none;width:9px;font-size:9px}
+.sb .big3>.mark::before{content:"●";color:var(--ok)}
+.sb .deferred>.mark::before{content:"○";opacity:.6}
+.sb .done>.mark::before{content:"✓";color:var(--ok);font-size:10px}
+.sb .body{flex:1;min-width:0}
+.sb .deferred .body{opacity:.6}
+.sb .done .body{text-decoration:line-through;opacity:.6}
+.sb .sub .body::before{content:"▾";margin-right:.4rem;font-size:10px;opacity:.6}
+.sb .chip{flex:none;display:inline-flex;overflow:hidden;border-radius:2em;font-size:11px;font-weight:590;line-height:1.45;text-decoration:none;white-space:nowrap}
+.sb .chip>span{padding:2px 9px}
+.sb .chip>.k{background:color-mix(in srgb,currentColor 80%,transparent);color:var(--surface,#fff)}
+.sb a.chip:hover>.k{background:var(--prog)}
+.sb .chip>.v{background:color-mix(in srgb,currentColor 12%,transparent);opacity:.85}
+.sb .chip>.v.prog{background:color-mix(in srgb,var(--prog) 16%,transparent);color:var(--prog);opacity:1}
+.sb .chip>.v.qa{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok);opacity:1}
+.sb .chip>.v.draft{background:color-mix(in srgb,var(--attn) 22%,transparent);color:var(--attn);opacity:1}
+.sb .keys{margin:.6rem 0 0;font-size:11px;line-height:1.7;color:var(--muted,#6e6e73)}
+.sb .keys b{font-family:ui-monospace,monospace;font-weight:inherit;color:var(--fg,inherit)}
+.sb .msg.bad{color:var(--danger,#d70015)}
+.sb dialog{border:1px solid var(--border);border-radius:14px;padding:1.2rem 1.4rem;max-width:min(430px,80vw);background:var(--surface,#fff);color:inherit}
+.sb dialog h3{margin:0 0 .5rem;font-size:.9rem}
+.sb dialog ul{margin:0 0 .8rem;padding-left:1.1rem;max-height:40vh;overflow:auto;line-height:1.9;opacity:.8}
+`;
 
 /**
  * 스크럼: today's board, driven by keyboard like the earlier local board. rhobot collects; the user picks focus,
@@ -30,10 +156,16 @@ const HELP: [string, string][] = [
  */
 export function ScrumView() {
   const [data, setData] = createSignal<Data | undefined>();
-  const [cur, setCur] = createSignal(0);
+  // The cursor is kept by entity, so after an edit redraws the board the hand stays on the same item.
+  const [curId, setCurId] = createSignal<string | undefined>();
   const [sel, setSel] = createSignal<Set<string>>(new Set());
-  const [msg, setMsg] = createSignal("");
+  const [msg, setMsg] = createSignal<{ text: string; bad: boolean }>({ text: "", bad: false });
   const [help, setHelp] = createSignal(false);
+  const [pending, setPending] = createSignal<{ title: string; names: string[]; run: () => void } | undefined>();
+  const [x, setX] = createSignal(Number(localStorage.getItem("scrum.split.x")) || 55);
+  const [y, setY] = createSignal(Number(localStorage.getItem("scrum.split.y")) || 50);
+  let dialog!: HTMLDialogElement;
+  let boardEl!: HTMLElement;
   onSettled(() =>
     live(
       async () => {
@@ -44,17 +176,33 @@ export function ScrumView() {
     ),
   );
   const rows = createMemo(() => (data()?.board.nodes ?? []).flatMap((n) => n.rows));
-  const row = () => rows()[Math.min(cur(), rows().length - 1)];
+  const cur = createMemo(() => {
+    const i = rows().findIndex((r) => r.entity === curId());
+    return i >= 0 ? i : 0;
+  });
+  const row = () => rows()[cur()];
+  const moveTo = (i: number) => setCurId(rows()[Math.max(0, Math.min(i, rows().length - 1))]?.entity);
   const targets = () => (sel().size ? [...sel()] : row() ? [row()!.id] : []);
   const send = async (cmd: string, args: string[]) => {
     const res = await post("/api/scrum/cmd", { cmd, args });
     const body = (await res.json().catch(() => ({ msg: res.statusText }))) as { msg?: string };
-    setMsg(body.msg ?? "");
+    const text = body.msg ?? "";
+    setMsg({ text, bad: !res.ok || text.startsWith("error") });
     setSel(new Set<string>());
   };
-  const confirmRun = (what: string, ids: string[], run: () => void) => {
-    const names = ids.map((id) => rows().find((r) => r.id === id)?.text ?? id);
-    if (ids.length && confirm(`${what}:\n${names.map((n) => `· ${n}`).join("\n")}`)) run();
+  // A destructive key stops once on a sheet naming its targets; Enter/y runs, Esc/n cancels, so a slipped finger touches nothing.
+  const confirmRun = (title: string, ids: string[], run: () => void) => {
+    if (!ids.length) return;
+    setPending({ title, names: ids.map((id) => rows().find((r) => r.id === id)?.text ?? id), run });
+    dialog.showModal();
+  };
+  const closeConfirm = (ran: boolean) => {
+    const p = pending();
+    setPending(undefined);
+    dialog.close();
+    boardEl.focus();
+    if (ran) p?.run();
+    else setMsg({ text: "취소됨", bad: false });
   };
   const ask = (q: string, f: (v: string) => void) => {
     const v = prompt(q);
@@ -64,13 +212,12 @@ export function ScrumView() {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key;
     const r = row();
-    const n = rows().length;
     const handled = () => e.preventDefault();
-    if (k === "j" || k === "ArrowDown") (handled(), setCur(Math.min(cur() + 1, n - 1)));
-    else if (k === "k" || k === "ArrowUp") (handled(), setCur(Math.max(cur() - 1, 0)));
+    if (k === "j" || k === "ArrowDown") (handled(), moveTo(cur() + 1));
+    else if (k === "k" || k === "ArrowUp") (handled(), moveTo(cur() - 1));
     else if (k === " ") {
       handled();
-      if (r) setSel((s) => { const x = new Set(s); x.has(r.id) ? x.delete(r.id) : x.add(r.id); return x; });
+      if (r) setSel((s) => { const n = new Set(s); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; });
     } else if (k === "Escape") (setSel(new Set<string>()), setHelp(false));
     else if (k === "?") setHelp(!help());
     else if (k === "b") {
@@ -78,9 +225,9 @@ export function ScrumView() {
       const now = new Set(rows().filter((x) => x.big3).map((x) => x.id));
       for (const id of targets()) now.has(id) ? now.delete(id) : now.add(id);
       void send("big3", [...now]);
-    } else if (k === "d") confirmRun("보류 토글", targets(), () => void send("defer", targets()));
-    else if (k === "c") confirmRun("오늘 완료 표시", targets(), () => void send("done", targets()));
-    else if (k === "x") confirmRun("제거", targets(), () => void send("remove", targets()));
+    } else if (k === "d") { const t = targets(); confirmRun("보류 토글", t, () => void send("defer", t)); }
+    else if (k === "c") { const t = targets(); confirmRun("오늘 완료 표시", t, () => void send("done", t)); }
+    else if (k === "x") { const t = targets(); confirmRun("제거", t, () => void send("remove", t)); }
     else if (k === "g") (handled(), ask("하위그룹 이름:", (v) => v && void send("subgroup", [...targets(), v])));
     else if (k === "G") void send("subgroup", [...targets(), "--clear"]);
     else if (k === "[" && r) void send("shift", [r.id, "up"]);
@@ -91,89 +238,110 @@ export function ScrumView() {
     else if (k === "l" && r) (handled(), ask("이슈 키(비우면 해제):", (v) => void send("link", [r.id, v || "--clear"])));
     else if (k === "R") {
       handled();
-      setMsg("Jira·PR 모으는 중…");
-      void post("/api/scrum/sync", {}).then(async (res) => setMsg(((await res.json().catch(() => ({ msg: res.statusText }))) as { msg?: string }).msg ?? ""));
+      setMsg({ text: "Jira·PR 모으는 중…", bad: false });
+      void post("/api/scrum/sync", {}).then(async (res) => setMsg({ text: ((await res.json().catch(() => ({ msg: res.statusText }))) as { msg?: string }).msg ?? "", bad: !res.ok }));
     }
     else if (k === "Enter" && r?.url) window.open(r.url, "_blank", "noopener");
   };
-  const mark = (r: Row) => (r.big3 ? "★" : r.deferred ? "–" : "");
+  const toggleSel = (id: string) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   return (
-    <div style={{ display: "flex", "min-width": "0", "min-height": "0", height: "100%" }}>
-    <main id="main" class="scrum-board" style={{ flex: "3", "min-width": "0", overflow: "auto" }}>
-      <h1>
-        스크럼 <span class="meta">{data()?.board.date ?? ""} · ? 단축키</span>
-      </h1>
-      <div style={{ display: "flex", gap: "1.5rem", "align-items": "flex-start" }}>
-        <section tabindex="0" onKeyDown={key} aria-label="스크럼 보드 (단축키는 ?)" style={{ flex: "3", outline: "none", "min-width": "0" }}>
-          <Show when={data() && !data()!.board.empty} fallback={<p class="meta">{data() ? "오늘 보드가 아직 없어. rhobot이 모으면 여기 뜬다." : "불러오는 중…"}</p>}>
-            <For each={data()!.board.nodes} keyed={(n: BoardNode) => n.key}>
-              {(node) => (
-                <div style={{ "margin-bottom": "0.9rem" }}>
-                  <h2 style={{ "font-size": "0.95rem", margin: "0 0 0.25rem" }}>
-                    [{node().name}] <span class="meta">{node().stats}</span>
-                  </h2>
-                  <ul style={{ "list-style": "none", margin: "0", padding: "0" }}>
-                    <For each={node().rows} keyed={(r: Row) => r.entity}>
-                      {(r) => {
-                        const index = () => rows().findIndex((x) => x.entity === r().entity);
-                        const isCur = () => index() === cur();
-                        return (
-                          <li
-                            onClick={() => setCur(index())}
-                            style={{
-                              "padding": "0.15rem 0.4rem",
-                              "padding-left": `${0.4 + r().depth * 1.2}rem`,
-                              "border-radius": "4px",
-                              "cursor": "default",
-                              "background": isCur() ? "var(--hover, rgba(127,127,127,0.18))" : sel().has(r().id) ? "rgba(127,127,127,0.1)" : "transparent",
-                              "opacity": r().deferred ? "0.6" : "1",
-                              "font-weight": r().kind === "subgroup" ? "600" : "400",
-                            }}
-                          >
-                            <span class="meta" style={{ display: "inline-block", width: "2.6rem" }}>({r().id})</span>
-                            <span style={{ display: "inline-block", width: "1rem" }}>{mark(r())}</span>
-                            <span style={{ "text-decoration": r().done ? "line-through" : "none" }}>{r().text}</span>
-                            <Show when={r().kind === "subgroup"}>
-                              <span class="meta"> {r().count}건</span>
-                            </Show>
-                            <Show when={r().meta?.["status"]}>
-                              <span class="meta"> · {String(r().meta?.["status"])}</span>
-                            </Show>
-                            <Show when={r().meta?.["draft"]}>
-                              <span class="meta"> · draft</span>
-                            </Show>
-                          </li>
-                        );
-                      }}
-                    </For>
-                  </ul>
-                </div>
-              )}
-            </For>
-          </Show>
-          <p class="meta" aria-live="polite" style={{ "white-space": "pre-wrap" }}>{msg()}</p>
-          <Show when={help()}>
-            <table class="meta">
-              <tbody>
-                <For each={HELP}>{(h) => <tr><td><kbd>{h[0]}</kbd></td><td>{h[1]}</td></tr>}</For>
-              </tbody>
-            </table>
-          </Show>
-        </section>
-        <aside style={{ flex: "2", "min-width": "0" }}>
-          <h2 style={{ "font-size": "0.95rem" }}>오늘 제출본 <span class="meta">{data()?.panes.today.date}</span></h2>
-          <pre style={{ "white-space": "pre-wrap", "font-size": "0.85rem" }}>{data()?.panes.today.text ?? ""}</pre>
-          <h2 style={{ "font-size": "0.95rem" }}>직전 스크럼 <span class="meta">{data()?.panes.last.date}</span></h2>
-          <pre style={{ "white-space": "pre-wrap", "font-size": "0.85rem", opacity: "0.75" }}>{data()?.panes.last.text ?? ""}</pre>
-        </aside>
-      </div>
-    </main>
-    {/* The scrum is a session too: the thread that owns the daily scrum schedule, talked to right beside its board. */}
-    <section aria-label="스크럼 세션" style={{ flex: "2", "min-width": "20rem", display: "grid", "grid-template-rows": "minmax(0,1fr)", "border-left": "1px solid var(--border)" }}>
-      <Show when={data()?.thread} keyed fallback={<p class="meta" style={{ padding: "1rem" }}>{data() ? "스크럼 세션이 아직 없어. 평일 스크럼 예약을 건 스레드가 여기 붙는다." : ""}</p>}>
-        {(t: string) => <ThreadView id={t} />}
-      </Show>
-    </section>
+    <div class="sb" style={{ display: "flex", "min-width": "0", "min-height": "0", height: "100%" }}>
+      <style>{STYLE}</style>
+      <main id="main" class="scrum-board" style={{ flex: "3", "min-width": "0", "min-height": "0", overflow: "hidden" }}>
+        {/* Like a tiling WM: the tree left, the last and today's submitted copies stacked right; each pane scrolls on its own. */}
+        <div class="split" style={{ "--x": `${x()}%` }}>
+          <section ref={boardEl} class="pane" tabindex="0" onKeyDown={key} aria-label="스크럼 보드 (단축키는 ?)" style={{ outline: "none" }}>
+            <h1 style={{ margin: "0 0 1rem" }}>
+              {data()?.board.date ?? ""} 스크럼
+            </h1>
+            <Show when={data() && !data()!.board.empty} fallback={<p class="meta">{data() ? "오늘 보드가 아직 없어. rhobot이 모으면 여기 뜬다." : "불러오는 중…"}</p>}>
+              <For each={data()!.board.nodes} keyed={(n: BoardNode) => n.key}>
+                {(node) => (
+                  <div class={`node${EPIC.test(node().key) ? " epic" : ""}`}>
+                    <div class="head">
+                      {node().name} <span class="stats">{node().stats}</span>
+                    </div>
+                    <div class="list">
+                      <For each={node().rows} keyed={(r: Row) => r.entity}>
+                        {(r) => {
+                          const index = () => rows().findIndex((x) => x.entity === r().entity);
+                          const cls = () => ["row", `d${r().depth}`, r().kind === "subgroup" ? "sub" : "", r().big3 ? "big3" : "", r().deferred ? "deferred" : "", r().done ? "done" : "", index() === cur() ? "cursor" : "", sel().has(r().id) ? "sel" : ""].filter(Boolean).join(" ");
+                          return (
+                            <div
+                              class={cls()}
+                              onClick={(e) => {
+                                if (e.metaKey || e.ctrlKey || e.shiftKey) toggleSel(r().id);
+                                setCurId(r().entity);
+                              }}
+                              onDblClick={() => r().url && window.open(r().url!, "_blank", "noopener")}
+                            >
+                              <span class="id">{r().id}</span>
+                              <span class="mark" />
+                              <span class="body">
+                                {bodyText(r())}
+                                <Show when={r().kind === "subgroup"}>
+                                  <span class="meta"> {r().count}건</span>
+                                </Show>
+                              </span>
+                              <Chips row={r()} />
+                            </div>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </Show>
+            <p class={`meta msg${msg().bad ? " bad" : ""}`} aria-live="polite" style={{ "white-space": "pre-wrap" }}>{msg().text}</p>
+            {/* The key guide stays put; a command's result shows above it instead of replacing it. */}
+            <p class="keys">
+              <b>j/k</b> 이동 · <b>Space</b> 선택 · <b>c</b> 완료 · <b>d</b> 보류 · <b>b</b> big3 · <b>x</b> 제거 · <b>g</b> 묶기 · <b>G</b> 해제 · <b>[ ]</b> 순서 · <b>r</b> 제목 · <b>s</b> 상태 · <b>a</b> 추가 · <b>l</b> 키 · <b>R</b> 모으기 · <b>Enter</b> 링크 · <b>?</b> 도움말
+            </p>
+            <Show when={help()}>
+              <table class="meta">
+                <tbody>
+                  <For each={HELP}>{(h) => <tr><td><kbd>{h[0]}</kbd></td><td>{h[1]}</td></tr>}</For>
+                </tbody>
+              </table>
+            </Show>
+          </section>
+          <div class="gutter v" onPointerDown={splitter("x", "scrum.split.x", setX)} />
+          <div class="right" style={{ "--y": `${y()}%` }}>
+            <section class="pane stale">
+              <h2>직전 스크럼{data()?.panes.last.date ? ` (${data()!.panes.last.date})` : ""}</h2>
+              <pre innerHTML={mdlite(stripHeader(data()?.panes.last.text ?? ""))} />
+            </section>
+            <div class="gutter h" onPointerDown={splitter("y", "scrum.split.y", setY)} />
+            <section class="pane">
+              <h2>오늘 제출본 — 미제출 ({data()?.panes.today.date ?? ""})</h2>
+              <pre innerHTML={mdlite(stripHeader(data()?.panes.today.text ?? ""))} />
+            </section>
+          </div>
+        </div>
+        <dialog
+          ref={dialog}
+          onKeyDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.key === "Enter" || e.key === "y") closeConfirm(true);
+            else if (e.key === "Escape" || e.key === "n") closeConfirm(false);
+          }}
+          onCancel={(e) => (e.preventDefault(), closeConfirm(false))}
+        >
+          <h3>{pending()?.title} — {pending()?.names.length ?? 0}건</h3>
+          <ul>
+            <For each={pending()?.names ?? []}>{(n) => <li>{n}</li>}</For>
+          </ul>
+          <p class="meta"><b>Enter</b> / <b>y</b> 실행 · <b>Esc</b> / <b>n</b> 취소</p>
+        </dialog>
+      </main>
+      {/* The scrum is a session too: the thread that owns the daily scrum schedule, talked to right beside its board. */}
+      <section aria-label="스크럼 세션" style={{ flex: "2", "min-width": "20rem", display: "grid", "grid-template-rows": "minmax(0,1fr)", "border-left": "1px solid var(--border)" }}>
+        <Show when={data()?.thread} keyed fallback={<p class="meta" style={{ padding: "1rem" }}>{data() ? "스크럼 세션이 아직 없어. 평일 스크럼 예약을 건 스레드가 여기 붙는다." : ""}</p>}>
+          {(t: string) => <ThreadView id={t} />}
+        </Show>
+      </section>
     </div>
   );
 }
