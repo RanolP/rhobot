@@ -4,7 +4,7 @@ import { type Mine, todoCount } from "./todo.tsx";
 import type { Req } from "./thread.tsx";
 import { tooltip } from "./tooltip.ts";
 
-type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch" };
+type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch"; at?: string };
 type Row = { node: Node; depth: number };
 type Item = { row: Row };
 type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[]; mine?: Mine[] };
@@ -143,6 +143,13 @@ export function Sidebar() {
   const webMain = createMemo(() => data().live.find((r) => r.depth === 0 && data().main?.includes(r.node.id) && r.node.origin.interface === "WebChat")?.node.id);
   // The other platforms' main conversations (Telegram, Discord, Slack), each shown as its platform, not as a thread.
   const channels = createMemo(() => data().live.filter((r) => r.depth === 0 && data().main?.includes(r.node.id) && r.node.origin.interface !== "WebChat"));
+  // Topic channels (Claude Duet's channels): the full threads split off a main conversation to hold one ongoing subject.
+  // A dispatch is a read-only fork reporting back, not a place the user talks, so it is left out. Latest activity first.
+  const topics = createMemo(() =>
+    data()
+      .live.filter((r) => r.depth > 0 && r.node.kind !== "dispatch" && r.node.parent !== undefined && data().main?.includes(r.node.parent) && !archived().has(r.node.id))
+      .sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? "")),
+  );
   return (
     <nav id="side">
       {/* The pages are sidebar rows like the conversations below (one column, one hit area, the badge at the row's right end), not a wrapping row of tabs. */}
@@ -190,6 +197,31 @@ export function Sidebar() {
             )}
           </For>
         </ul>
+        <Show when={topics().length > 0}>
+          <p class="side-section">채널</p>
+          <ul class="tree channels topics">
+            <For each={topics()} keyed={(r: Row) => r.node.id}>
+              {(r) => (
+                <li>
+                  <a href={href(`/threads/${encodeURIComponent(r().node.id)}`)} class={{ current: current() === r().node.id }} aria-current={current() === r().node.id ? "page" : undefined} title={`${r().node.title ?? r().node.id} · ${PLATFORM[r().node.origin.interface]?.name ?? r().node.origin.interface}에서 열림`}>
+                    <span class="tt">
+                      <Marks busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} />
+                      <span class="hash" aria-hidden="true"># </span>
+                      {r().node.title ?? r().node.id}
+                    </span>
+                    <Show when={ago(r().node.at)}>
+                      {" "}
+                      <span class="meta">{ago(r().node.at)}</span>
+                    </Show>
+                  </a>
+                  <button type="button" title="이 채널을 닫는다(기록은 남고 다시 쓰면 열림)" aria-label={`Archive channel ${r().node.title ?? r().node.id}`} onClick={() => archive(r().node.id, r().node.title ?? r().node.id)}>
+                    ×
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
       </Show>
       <Show when={debug()}>
         <ul class="tree">
@@ -233,6 +265,14 @@ export function Sidebar() {
       </div>
     </nav>
   );
+}
+
+/** How long ago a channel last moved, in a few characters (방금, 12분, 3시간, 5일); nothing when unknown. */
+function ago(at: string | undefined): string {
+  const t = at === undefined || at === "" ? NaN : Date.parse(at);
+  if (Number.isNaN(t)) return "";
+  const m = Math.max(0, Math.floor((Date.now() - t) / 60_000));
+  return m < 1 ? "방금" : m < 60 ? `${m}분` : m < 1440 ? `${Math.floor(m / 60)}시간` : `${Math.floor(m / 1440)}일`;
 }
 
 /** A conversation in the channel list: the platform's mark and name, with what it asks of the user. */
