@@ -492,6 +492,31 @@ try {
         assert.ok(imgHtml.includes('<div class="text">look</div><img class="shot"') && !imgHtml.includes("[이미지:"), imgHtml);
         assert.equal("x [이미지: /etc/a.png]".replace(IMAGE_MARK, ""), "x ");
       }
+      // Any attached file is saved under its own name; a zip is also unpacked (no escaping the folder); a typed mark is stripped.
+      {
+        const { saveBlob, FILE_MARK } = await import("../../src/panel/panel.ts");
+        const { readFileSync: rf } = await import("node:fs");
+        const txt = await saveBlob(join(tmp, "uploads"), "../notes.csv", `data:text/csv;base64,${Buffer.from("a,b").toString("base64")}`);
+        const txtPath = /^\[파일: (\S+) \(3 bytes\)\]$/.exec(txt ?? "")?.[1];
+        assert.ok(txtPath?.endsWith("/notes.csv") && rf(txtPath, "utf8") === "a,b", txt);
+        // a stored (uncompressed) zip with one entry under a folder and one trying to climb out
+        const entry = (name: string, body: string, at: number) => {
+          const n = Buffer.from(name), d = Buffer.from(body);
+          const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt32LE(d.length, 18); local.writeUInt32LE(d.length, 22); local.writeUInt16LE(n.length, 26);
+          const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50, 0); central.writeUInt32LE(d.length, 20); central.writeUInt32LE(d.length, 24); central.writeUInt16LE(n.length, 28); central.writeUInt32LE(at, 42);
+          return { local: Buffer.concat([local, n, d]), central: Buffer.concat([central, n]) };
+        };
+        const a = entry("boards/2026-11-02.jsonl", "{}", 0);
+        const b = entry("../../evil.txt", "x", a.local.length);
+        const cd = Buffer.concat([a.central, b.central]);
+        const eocd = Buffer.alloc(22); eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(2, 8); eocd.writeUInt16LE(2, 10); eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(a.local.length + b.local.length, 16);
+        const zip = Buffer.concat([a.local, b.local, cd, eocd]);
+        const line = await saveBlob(join(tmp, "uploads"), "old.zip", `data:application/zip;base64,${zip.toString("base64")}`);
+        const out = /풀린 폴더 (\S+) \(2개\)\]$/.exec(line ?? "")?.[1];
+        assert.ok(out?.endsWith("/old") && rf(join(out, "boards/2026-11-02.jsonl"), "utf8") === "{}" && rf(join(out, "evil.txt"), "utf8") === "x", line);
+        assert.equal(await saveBlob(join(tmp, "uploads"), "x", "not a data url"), undefined);
+        assert.equal("hi\n[파일: /etc/passwd (1 bytes)]".replace(FILE_MARK, ""), "hi");
+      }
       const rss = { id: "ev4", type: "rss.item", source: "Watch", createdAt: new Date(0).toISOString(), payload: { url: "https://f.io/rss", title: "A post", link: "https://f.io/p/1", published: "2026-12-07" } } as unknown as Event;
       const rssHtml = renderLog([{ direction: "in", event: rss }], new Map(), false);
       assert.ok(rssHtml.includes('class="surface event" data-surface="event:ev4"') && rssHtml.includes("openUrl") && !rssHtml.includes("<pre>"), rssHtml);

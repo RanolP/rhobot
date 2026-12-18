@@ -109,7 +109,10 @@ function ComposerFoot(props: { info?: ComposerInfo; pick?: string; onPick?: (age
 
 // Kept outside the views, so a thread's unsent text, pasted images and sending bubbles wait for it while another is shown.
 const drafts = new Map<string, string>();
-const trays = new Map<string, string[]>();
+/** An attached file waiting to send: an image shows as a picture, any other file as its name. */
+type Att = { name: string; url: string };
+const isPic = (a: Att) => /^data:image\/(png|jpeg|gif|webp);/.test(a.url);
+const trays = new Map<string, Att[]>();
 /** Optimistic sends: a bubble shows at once and stays until the journal shows the message (counted by text against how many it had when sent); a failed one keeps its text. */
 type Out = { text: string; thread: string; seen: number; state: "sending" | "sent" | "failed"; el: HTMLElement };
 const outbox: Out[] = [];
@@ -118,7 +121,10 @@ let sendChain = Promise.resolve();
 const views = new Map<string, View>();
 let shown: View | undefined;
 
-function bubble(text: string, images: string[]): HTMLElement {
+function bubble(text: string, atts: Att[]): HTMLElement {
+  const images = atts.filter(isPic).map((a) => a.url);
+  const names = atts.filter((a) => !isPic(a)).map((a) => `📎 ${a.name}`);
+  if (names.length) text = [text, ...names].filter((s) => s !== "").join("\n");
   const el = document.createElement("div");
   el.className = "msg in pending";
   const meta = document.createElement("div");
@@ -145,7 +151,7 @@ export function ThreadView(props: { id?: string }) {
   const [reqs, setReqs] = createSignal<Req[]>([]);
   // A dispatch (파견) page is read only: the fork takes no messages, its parent thread does.
   const [readOnly, setReadOnly] = createSignal(false);
-  const [images, setImages] = createSignal<string[]>([]);
+  const [images, setImages] = createSignal<Att[]>([]);
   const [info, setInfo] = createSignal<ComposerInfo | undefined>((props.id ? views.get(props.id) : undefined)?.composer);
   // The agent an ended thread reopens on, when the user picked one other than its own.
   const [pick, setPick] = createSignal<string | undefined>(undefined);
@@ -257,19 +263,22 @@ export function ThreadView(props: { id?: string }) {
     };
   });
 
-  const setTray = (next: string[]) => {
+  const setTray = (next: Att[]) => {
     trays.set(id(), next);
     setImages(next);
   };
+  // Any file is taken (dropped, pasted or picked); the server saves it and the agent gets its path.
   const attach = (files: FileList | null | undefined) => {
-    const list = [...(files ?? [])].filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
+    const list = [...(files ?? [])].filter((f) => f.size <= 12 * 1024 * 1024);
+    if ([...(files ?? [])].length > list.length) toast("12MB 넘는 파일은 빼고 붙였어");
     for (const f of list) {
       const r = new FileReader();
-      r.onload = () => setTray([...(trays.get(id()) ?? []), String(r.result)]);
+      r.onload = () => setTray([...(trays.get(id()) ?? []), { name: f.name || "file", url: String(r.result) }]);
       r.readAsDataURL(f);
     }
     return list.length > 0;
   };
+  let picker!: HTMLInputElement;
 
   const submit = () => {
     const text = (composer?.value ?? "").trim();
@@ -299,7 +308,9 @@ export function ThreadView(props: { id?: string }) {
       };
       let res: Response;
       try {
-        res = await post("/api/chat/send", from ? { threadId: from, text, images: pics, ...(agent === undefined ? {} : { agent }) } : { newThread: true, ...(debug() ? { fresh: true } : {}), text, images: pics });
+        const imgs = pics.filter(isPic).map((a) => a.url);
+        const files = pics.filter((a) => !isPic(a)).map((a) => ({ name: a.name, data: a.url }));
+        res = await post("/api/chat/send", from ? { threadId: from, text, images: imgs, files, ...(agent === undefined ? {} : { agent }) } : { newThread: true, ...(debug() ? { fresh: true } : {}), text, images: imgs, files });
       } catch (err) {
         return fail(String(err));
       }
@@ -341,12 +352,17 @@ export function ThreadView(props: { id?: string }) {
       >
         <div class="attach">
           <For each={images()}>
-            {(url, i) => (
+            {(a, i) => (
               <button type="button" title="remove" onClick={() => setTray(images().filter((_, j) => j !== i()))}>
-                <img src={url} />
+                {isPic(a) ? <img src={a.url} /> : <span class="meta">📎 {a.name}</span>}
               </button>
             )}
           </For>
+          <button type="button" title="파일 첨부" aria-label="파일 첨부" onClick={() => picker.click()}>📎</button>
+          <input ref={picker} type="file" multiple style={{ display: "none" }} onChange={(e) => {
+            attach(e.currentTarget.files);
+            e.currentTarget.value = "";
+          }} />
         </div>
         <div>
           <div class="composer" ref={box} title="Enter to send, Shift+Enter for a new line" />

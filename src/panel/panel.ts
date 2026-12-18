@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Cron } from "croner";
@@ -37,6 +37,39 @@ export function saveUpload(dir: string, dataUrl: string): string | undefined {
   const path = join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}.${IMAGE_EXT[m[1]!]}`);
   writeFileSync(path, Buffer.from(m[2]!, "base64"));
   return path;
+}
+
+/** How an attached file rides in a web chat message's text: the agent opens the path (a zip also names the folder it was unpacked to). */
+export const FILE_MARK = /\n?\[파일: [^\]\n]+\]/g;
+/**
+ * Saves one attached file of any kind (a data: URL) as dir/<unique>/<its own name>, so the agent sees the real name.
+ * A zip is also unpacked beside it, so its entries can be read without another tool. Returns the line for the message.
+ */
+export async function saveBlob(dir: string, name: string, dataUrl: string): Promise<string | undefined> {
+  const m = /^data:[^;,]*(?:;[^;,]*)*;base64,([A-Za-z0-9+/=]*)$/.exec(dataUrl);
+  if (!m) return undefined;
+  const safe = (name.split(/[\\/]/).pop() ?? "").replace(/[\x00-\x1f\]]/g, "").trim().slice(0, 120) || "file";
+  const folder = join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`);
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, safe);
+  const bytes = Buffer.from(m[1]!, "base64");
+  writeFileSync(path, bytes);
+  if (!/\.zip$/i.test(safe)) return `[파일: ${path} (${bytes.length} bytes)]`;
+  try {
+    const { readZip } = await import("../mcp/drive-unzip.ts");
+    const out = join(folder, safe.replace(/\.zip$/i, ""));
+    let n = 0;
+    for (const e of readZip(bytes)) {
+      const rel = e.path.split("/").filter((p) => p !== "" && p !== "." && p !== "..").join("/");
+      if (rel === "") continue;
+      mkdirSync(dirname(join(out, rel)), { recursive: true });
+      writeFileSync(join(out, rel), e.data);
+      n++;
+    }
+    return `[파일: ${path} (${bytes.length} bytes), 풀린 폴더 ${out} (${n}개)]`;
+  } catch (error) {
+    return `[파일: ${path} (${bytes.length} bytes), 압축 풀기 실패: ${error instanceof Error ? error.message : String(error)}]`;
+  }
 }
 
 /** A schedule as the Status page lists it: next due (null when paused or spent) and its latest runs, oldest first. */
@@ -1862,10 +1895,12 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             return void ok();
           }
           if (url.pathname === "/api/chat/send") {
-            const typed = typeof body["text"] === "string" ? body["text"].trim().replace(IMAGE_MARK, "") : "";
+            const typed = typeof body["text"] === "string" ? body["text"].trim().replace(IMAGE_MARK, "").replace(FILE_MARK, "") : "";
             const dir = options.uploadDir ?? join(tmpdir(), "rhobot-uploads");
             const images = (Array.isArray(body["images"]) ? body["images"] : []).slice(0, 6).filter((x): x is string => typeof x === "string").map((x) => saveUpload(dir, x)).filter((p): p is string => p !== undefined);
-            const text = [typed, ...images.map((p) => `[이미지: ${p}]`)].filter((s) => s !== "").join("\n");
+            const blobs = (Array.isArray(body["files"]) ? body["files"] : []).slice(0, 6).filter((f): f is { name: string; data: string } => typeof f === "object" && f !== null && typeof (f as { name?: unknown }).name === "string" && typeof (f as { data?: unknown }).data === "string");
+            const files = (await Promise.all(blobs.map((f) => saveBlob(dir, f.name, f.data)))).filter((l): l is string => l !== undefined);
+            const text = [typed, ...images.map((p) => `[이미지: ${p}]`), ...files].filter((s) => s !== "").join("\n");
             if (!text) return void send(res, 400, "text/plain", "text is required");
             const to = body["newThread"] === true ? { newThread: true as const, ...(body["fresh"] === true ? { fresh: true } : {}) } :typeof body["threadId"] === "string" ? { threadId: body["threadId"] } : undefined;
             if (!to) return void send(res, 400, "text/plain", "threadId or newThread is required");
