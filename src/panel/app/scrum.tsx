@@ -98,7 +98,7 @@ const STYLE = `
 .sb.outer{display:grid;grid-template-columns:minmax(0,var(--z,68%)) 7px minmax(16rem,1fr);height:100%;min-width:0;min-height:0}
 .sb .scrum-board{position:relative}
 .sb .board{height:100%;padding-top:2.2rem;padding-bottom:3rem}
-.sb .drawer{position:absolute;left:50%;transform:translateX(-50%);width:50%;min-width:min(20rem,100%);display:flex;flex-direction:column;align-items:stretch;z-index:5;pointer-events:none}
+.sb .drawer{position:absolute;right:.25rem;width:50%;min-width:min(20rem,100%);display:flex;flex-direction:column;align-items:stretch;z-index:5;pointer-events:none}
 .sb .drawer.top{top:0}.sb .drawer.bottom{bottom:0;flex-direction:column-reverse}
 .sb .drawer>*{pointer-events:auto}
 .sb .drawer .card{align-self:stretch;display:grid;grid-template-rows:0fr;transition:grid-template-rows .22s ease;background:var(--surface,#fff);border:0 solid var(--border);box-shadow:0 12px 32px rgba(0,0,0,.18)}
