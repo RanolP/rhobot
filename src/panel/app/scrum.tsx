@@ -108,9 +108,10 @@ const STYLE = `
 .sb .drawer .card>div{min-height:0;max-height:50vh;overflow:auto;overscroll-behavior:contain;padding:0 1.25rem}
 .sb .drawer.open .card>div{padding:.9rem 1.25rem}
 .sb .drawer .card pre{margin:0;white-space:pre-wrap;font-size:.82rem;line-height:1.8}
-.sb .drawer .tab{margin:0;padding:.3rem .9rem;font-size:.75rem;font-weight:600;color:#fff;border:none;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.15)}
-.sb .drawer.top .tab{background:#d70015;border-radius:0 0 10px 10px}
-.sb .drawer.bottom .tab{background:var(--prog);border-radius:10px 10px 0 0}
+.sb .drawer .tab{margin:0;padding:.3rem .9rem;font-size:.75rem;font-weight:600;color:var(--muted,#6e6e73);background:var(--surface,#fff);border:1px solid var(--border);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.sb .drawer .tab:hover{color:var(--text,#18181b)}
+.sb .drawer.top .tab{border-top:none;border-radius:0 0 10px 10px}
+.sb .drawer.bottom .tab{border-bottom:none;border-radius:10px 10px 0 0}
 .sb .pane{overflow:auto;overscroll-behavior:contain;min-width:0;min-height:0;padding:1rem 1.25rem}
 .sb .gutter{position:relative}
 .sb .gutter::before{content:"";position:absolute;inset:-3px;z-index:1}
