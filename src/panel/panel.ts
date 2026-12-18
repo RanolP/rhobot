@@ -1655,10 +1655,9 @@ form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-
 .handoff-mark{display:inline-flex;align-items:center;gap:.35rem}
 .handoff-mark .spin{width:.8em;height:.8em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:handoff-spin .8s linear infinite}
 @keyframes handoff-spin{to{transform:rotate(1turn)}}
-#log{position:relative}
-.usage-rule{margin:.75rem 0}
+.usage-rule{position:relative;margin:.75rem 0}
 .usage-rule hr{margin:0;border:0;border-top:1px dashed var(--muted,#8888)}
-.usage-rule span{position:absolute;left:.5rem;margin-top:-.75em;font-size:11px;line-height:1.5}
+.usage-rule span{position:absolute;right:100%;top:50%;transform:translateY(-50%);padding-right:.4rem;white-space:nowrap;font-size:11px;line-height:1}
 .quote-bar input{width:12rem;padding:.15rem .4rem;font:inherit}
 form#send p.topic{display:flex;align-items:center;gap:.25rem;margin:0 0 .5rem;font-size:13px;color:var(--muted)}
 form#send p.topic span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
