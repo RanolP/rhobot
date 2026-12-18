@@ -4,7 +4,7 @@ import { type Mine, todoCount } from "./todo.tsx";
 import type { Req } from "./thread.tsx";
 import { tooltip } from "./tooltip.ts";
 
-type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; widget?: string; kind?: "dispatch"; at?: string };
+type Node = { id: string; title?: string; topic?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; widget?: string; kind?: "dispatch"; at?: string };
 type Row = { node: Node; depth: number };
 type Item = { row: Row };
 type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[]; mine?: Mine[] };
@@ -68,7 +68,10 @@ export const PAGES = [
 // The sidebar's list lives at module level: the router reads from it which channel declared a widget.
 const [data, setData] = createSignal<Side>({ live: [], ended: [], waiting: {}, busy: [] });
 /** The live channel that declared this widget as its own (the newest, when several did). */
-export const channelOf = (widget: string): string | undefined =>
+/** A channel is named by its fixed topic (the title it was split off with, else its widget's page); the conversation's own title goes under it. */
+const channelName = (n: Node): string => n.topic ?? PAGES.find((p) => p.widget === n.widget)?.label ?? n.title ?? n.id;
+
+export const channelOf =(widget: string): string | undefined =>
   data().live.filter((r) => r.node.open && r.node.widget === widget).sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? ""))[0]?.node.id;
 /** The widget a thread declared, undefined when it has none or the list has not arrived. */
 export const widgetOf = (id: string): string | undefined => data().live.find((r) => r.node.id === id)?.node.widget;
@@ -217,8 +220,11 @@ export function Sidebar() {
                     <span class="tt">
                       <Marks busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} />
                       <span class="hash" aria-hidden="true"># </span>
-                      {r().node.title ?? PAGES.find((p) => p.widget === r().node.widget)?.label ?? r().node.id}
+                      {channelName(r().node)}
                     </span>
+                    <Show when={r().node.title !== undefined && r().node.title !== channelName(r().node)}>
+                      <span class="tt sub">{r().node.title}</span>
+                    </Show>
                     <Show when={ago(r().node.at)}>
                       {" "}
                       <span class="meta">{ago(r().node.at)}</span>

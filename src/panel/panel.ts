@@ -153,6 +153,7 @@ export type PanelDeps = {
   };
   /** A short human title for a thread (its first message); undefined when none yet, and the sidebar shows the id. */
   threadTitle?: (threadId: string) => string | undefined;
+  threadTopic?: (threadId: string) => string | undefined;
   /** The tool catalog the Storybook page lists; absent: none. */
   tools?: () => ToolEntry[];
   /** Weekly "What's New" issues (memory whats-new/*.md), raw file text, newest first; absent: none. */
@@ -169,11 +170,14 @@ export type PanelDeps = {
 const decodeEntities = (s: string): string =>
   s.replace(/&(lt|gt|quot|#39|apos|amp);/g, (_, n: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", amp: "&" })[n] as string);
 
+/** The fixed topic a thread split off as a channel was opened with (its thread.split title); the title above stays the conversation's own, shown under it. */
+export function topicOf(log: { direction: "in" | "out"; event: Event }[]): string | undefined {
+  const split = log.find((e) => e.direction === "in" && e.event.type === "thread.split")?.event.payload as { title?: unknown } | undefined;
+  return typeof split?.title === "string" && split.title.trim() !== "" ? split.title.trim() : undefined;
+}
+
 export function titleOf(log: { direction: "in" | "out"; event: Event }[]): string | undefined {
   const incoming = log.filter((e) => e.direction === "in");
-  // A thread split off as a topic is named by the title it was opened with, not by the first message that later arrives in it.
-  const split = incoming.find((e) => e.event.type === "thread.split")?.event.payload as { title?: unknown } | undefined;
-  if (typeof split?.title === "string" && split.title.trim() !== "") return split.title.trim();
   for (const { event } of incoming) {
     const text = (event.payload as { text?: unknown } | undefined)?.text;
     if (typeof text === "string" && text.trim() !== "") {
@@ -206,9 +210,10 @@ const brief = (event: Event): string => {
   return text.length > 300 ? `${text.slice(0, 300)}...` : text;
 };
 
-const withTitle = <T extends { id: string }>(deps: PanelDeps, t: T): T & { title?: string } => {
+const withTitle = <T extends { id: string }>(deps: PanelDeps, t: T): T & { title?: string; topic?: string } => {
   const title = deps.threadTitle?.(t.id);
-  return title === undefined ? t : { ...t, title };
+  const topic = deps.threadTopic?.(t.id);
+  return { ...t, ...(title === undefined ? {} : { title }), ...(topic === undefined ? {} : { topic }) };
 };
 
 /** The JSON the page polls: one object, read-only. */
@@ -293,19 +298,19 @@ export function renderAgentHeader(thread: { open: boolean; agent?: string; auto?
 export const DISPATCH_LINGER_MS = 30 * 60_000;
 
 /** kind dispatch: a 파견 (delegate_task fork), not a thread of its own; it stays under its parent while the parent shows. */
-type TreeNode = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; widget?: string; kind?: "dispatch"; at: string };
+type TreeNode = { id: string; title?: string; topic?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; widget?: string; kind?: "dispatch"; at: string };
 type TreeRow = { node: TreeNode; depth: number };
 
 /**
  * Threads as a caller tree: each thread under the thread whose work opened it. live holds every open thread, with an ended
  * ancestor kept (dimmed) when it has open descendants; ended holds the rest. Roots run most recent first (last activity); children run oldest first, like calls.
  */
-export function threadForest(open: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: boolean; widget?: string; createdAt?: string; lastActivity?: string }[], ended: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string }[], _waiting: ReadonlyMap<string, number> = new Map(), dispatches: readonly Dispatch[] = [], now = Date.now()): { live: TreeRow[]; ended: TreeRow[] } {
+export function threadForest(open: readonly { id: string; title?: string; topic?: string; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: boolean; widget?: string; createdAt?: string; lastActivity?: string }[], ended: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string }[], _waiting: ReadonlyMap<string, number> = new Map(), dispatches: readonly Dispatch[] = [], now = Date.now()): { live: TreeRow[]; ended: TreeRow[] } {
   // A finished dispatch is history: it shows under its parent only for a while after it ends, then leaves the list (its page stays reachable from the parent's report).
   dispatches = dispatches.filter((d) => d.finishedAt === undefined || now - Date.parse(d.finishedAt) < DISPATCH_LINGER_MS);
   const nodes = new Map<string, TreeNode>();
   for (const t of ended) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), open: false, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.parent === undefined ? {} : { parent: t.parent }), at: t.endedAt });
-  for (const t of open) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), open: true, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.auto ? { auto: true } : {}), ...(t.parent === undefined ? {} : { parent: t.parent }), ...(t.causeType === undefined ? {} : { causeType: t.causeType }), ...(t.channel === true ? { channel: true } : {}), ...(t.widget === undefined ? {} : { widget: t.widget }), at: t.lastActivity ?? t.createdAt ?? "" });
+  for (const t of open) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), ...(t.topic === undefined ? {} : { topic: t.topic }), open: true, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.auto ? { auto: true } : {}), ...(t.parent === undefined ? {} : { parent: t.parent }), ...(t.causeType === undefined ? {} : { causeType: t.causeType }), ...(t.channel === true ? { channel: true } : {}), ...(t.widget === undefined ? {} : { widget: t.widget }), at: t.lastActivity ?? t.createdAt ?? "" });
   // A dispatch hangs under the thread that sent it; one whose thread is gone from the list is not shown at all.
   for (const d of dispatches) if (nodes.has(d.threadId) && !nodes.has(d.id)) nodes.set(d.id, { id: d.id, title: d.title, open: d.finishedAt === undefined, origin: { interface: "dispatch" }, parent: d.threadId, causeType: "파견", kind: "dispatch", at: d.startedAt });
   const children = new Map<string, TreeNode[]>();
@@ -1537,7 +1542,7 @@ body,form{background:var(--bg);color:var(--text)}
 @media (max-width:600px){.cal-ev{font-size:10.5px;padding:1px 3px}.cal-month .cal-ev span{display:none}.cal-week{grid-template-columns:2.2rem repeat(7,minmax(0,1fr))}.cal-week>div,.cal-month>div{padding:.15rem}}
 .pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);border-color:transparent;color:var(--ok)}.pill.bad{background:color-mix(in srgb,var(--danger) 14%,transparent);border-color:transparent;color:var(--danger)}.pill.wait{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
 main h2:first-child,.panel-card>h2{margin-top:0}
-#side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}#side .tt .marks{float:right;margin-left:.4em;display:inline-flex;gap:.3em;align-items:center;height:1lh}#side .tt .marks .dot{display:block;width:.5em;height:.5em;border-radius:50%;background:var(--ok)}
+#side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}#side .tt.sub{font-size:.85em;color:var(--muted,inherit);opacity:.75}#side .tt .marks{float:right;margin-left:.4em;display:inline-flex;gap:.3em;align-items:center;height:1lh}#side .tt .marks .dot{display:block;width:.5em;height:.5em;border-radius:50%;background:var(--ok)}
 .watch-list{list-style:none;margin:0;padding:0;columns:16rem;column-gap:1.5rem;font-size:13px}.watch-list li{break-inside:avoid;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:.1rem 0}.watch-list li.err a{color:var(--err,#c33)}.watch-list li.err::before{content:"⚠ "}.watch-list .meta{font-size:11.5px;color:var(--muted)}.watch-group{font-size:12.5px;margin:.75rem 0 .25rem;color:var(--muted)}
 #side .side-section{margin:.75rem .5rem .25rem;font-size:11.5px;font-weight:600;letter-spacing:.02em;color:var(--muted)}
 .todo-board{flex:1;min-width:0;overflow:auto;padding:1rem 1.5rem}.todo-board h1{font-size:18px;margin:0 0 1rem}.todo-board .columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem;align-items:start}.todo-board .column{border:1px solid var(--border);border-radius:8px;padding:.5rem .75rem}.todo-board .column h2{font-size:14px;margin:.25rem 0 .5rem}.todo-board .someday{opacity:.8}.todo-board .todos>.meta{margin:.25rem 0}.todo-board .todo{padding:.45rem .25rem;border-bottom:1px solid var(--border);font-size:13.5px}.todo-board .todo>a.meta{display:block;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.todo-board .todo .item{margin:0;padding:0;border:0;background:none}.todo-board .todo .item p{margin:.25rem 0 0;display:flex;flex-wrap:wrap;gap:.25rem}.todo-board .todo .item input{width:100%}.todo-board .todo .q{overflow-wrap:anywhere}

@@ -63,7 +63,7 @@ import { ElicitGate } from "./mcp/elicit.ts";
 import { claudeAutoMode } from "./mcp/auto-mode.ts";
 import { AgentCatalog, PromptStore, accountSecret } from "./agents/agents.ts";
 import { JiraAuth } from "./jira/auth.ts";
-import { fileLinkPreviewStore, startPanel, titleOf } from "./panel/panel.ts";
+import { fileLinkPreviewStore, startPanel, titleOf, topicOf } from "./panel/panel.ts";
 
 /** Sidebar titles of threads, read once from each thread's journal (a thread's first message does not change). */
 const threadTitles = new Map<string, string>();
@@ -1186,6 +1186,10 @@ const activate = async () => {
             const title = log === undefined ? undefined : titleOf(log);
             if (title !== undefined) threadTitles.set(id, title);
             return title;
+          },
+          threadTopic: (id) => {
+            const log = orchestrator.threadLog(id)?.log;
+            return log === undefined ? undefined : topicOf(log);
           },
           uiAction: (threadId, action) => {
             if (!orchestrator.threads.has(threadId)) return false;

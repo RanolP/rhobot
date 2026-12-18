@@ -1,14 +1,18 @@
 // Checks: panel. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { startPanel, titleOf } from "../../src/panel/panel.ts";
+import { startPanel, threadForest, titleOf, topicOf } from "../../src/panel/panel.ts";
 import { tmp, logs, until, finish } from "./fixture.ts";
 
-// A split-off channel keeps its opening title even when a user message arrives first in the log order after it.
+// A split-off channel is named by its fixed topic; the conversation's own title (its first message) stays as the subtitle.
 {
   const ev = (type: string, payload: unknown) => ({ direction: "in" as const, event: { type, payload } as never });
-  assert.equal(titleOf([ev("thread.split", { title: "스크럼", brief: "b" }), ev("webchat.message", { text: "왜 직전 스크럼 못 읽니" })]), "스크럼");
-  assert.equal(titleOf([ev("webchat.message", { text: "hello" })]), "hello");
+  const log = [ev("thread.split", { title: "스크럼", brief: "b" }), ev("webchat.message", { text: "왜 직전 스크럼 못 읽니" })];
+  assert.equal(topicOf(log), "스크럼");
+  assert.equal(titleOf(log), "왜 직전 스크럼 못 읽니");
+  assert.equal(topicOf([ev("webchat.message", { text: "hello" })]), undefined);
+  const node = threadForest([{ id: "t", title: "왜 직전 스크럼 못 읽니", topic: "스크럼", origin: { interface: "WebChat" }, channel: true }], []).live[0]?.node;
+  assert.equal(node?.topic, "스크럼");
 }
 
 let passed = false;
