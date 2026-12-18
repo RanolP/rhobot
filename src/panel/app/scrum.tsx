@@ -135,7 +135,8 @@ const STYLE = `
 .sb .sub .body::before{content:"▾";margin-right:.4rem;font-size:10px;opacity:.6}
 .sb .chip{flex:none;display:inline-flex;overflow:hidden;border-radius:2em;font-size:11px;font-weight:590;line-height:1.45;text-decoration:none;white-space:nowrap}
 .sb .chip>span{padding:2px 9px}
-.sb .chip>.k{background:color-mix(in srgb,currentColor 80%,transparent);color:var(--surface,#fff)}
+.sb .chip{color:var(--text,#18181b)}
+.sb .chip>.k{background:color-mix(in srgb,var(--text,#18181b) 80%,transparent);color:var(--surface,#fff)}
 .sb a.chip:hover>.k{background:var(--prog)}
 .sb .chip>.v{background:color-mix(in srgb,currentColor 12%,transparent);opacity:.85}
 .sb .chip>.v.prog{background:color-mix(in srgb,var(--prog) 16%,transparent);color:var(--prog);opacity:1}
