@@ -76,6 +76,9 @@ export function htmlToSlack(html: string): string {
     .replace(/<\/?code>/gi, "`")
     .replace(/<blockquote[^>]*>(.*?)<\/blockquote>/gis, (_m, body: string) => body.split("\n").map((l) => `> ${l}`).join("\n"))
     .replace(/<\/?[a-zA-Z][\w-]*(\s[^>]*)?\/?>/g, "")
+    // A Markdown link and "name (url)" are what a model writes when it forgets Slack's <url|name>.
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, t: string, href: string) => `<${href}|${t.replace(/[|>]/g, "")}>`)
+    .replace(/(^|\n)([¹²³⁴⁵⁶⁷⁸⁹⁰]+ )([^\n<(]+?) \((https?:\/\/[^)\s]+)\)(?=\n|$)/g, (_m, lead: string, num: string, t: string, href: string) => `${lead}${num}<${href}|${t.replace(/[|>]/g, "")}>`)
     .replace(/\*\*(.+?)\*\*/g, (m, body: string, at: number, all: string) => flank("*", body, all[at - 1], all[at + m.length]))
     .replace(/<!(channel|here|everyone)(\|[^>]*)?>/gi, "@$1")
     .replace(/<!subteam\^[^>]*>/gi, "@group");
@@ -91,7 +94,8 @@ export function slackRichText(mrkdwn: string): Json | undefined {
   const src = mrkdwn.replace(/​/g, "");
   const elements: Json[] = [];
   const text = (t: string, style?: Json) => { if (t !== "") elements.push(style === undefined ? { type: "text", text: t } : { type: "text", text: t, style }); };
-  const re = /```([\s\S]*?)```|`([^`\n]+)`|<@(U[A-Z0-9]+)>|<#(C[A-Z0-9]+)(?:\|[^>]*)?>|<(https?:[^|>]+)(?:\|([^>]*))?>|\*([^*\n]+)\*|_([^_\n]+)_|~([^~\n]+)~/g;
+  // A bare URL is a link in mrkdwn but literal text in rich_text, so it gets its own link element here.
+  const re = /```([\s\S]*?)```|`([^`\n]+)`|<@(U[A-Z0-9]+)>|<#(C[A-Z0-9]+)(?:\|[^>]*)?>|<(https?:[^|>]+)(?:\|([^>]*))?>|\*([^*\n]+)\*|_([^_\n]+)_|~([^~\n]+)~|(https?:\/\/[^\s<>()]+[^\s<>().,!?])/g;
   let at = 0;
   for (const m of src.matchAll(re)) {
     text(src.slice(at, m.index));
@@ -104,6 +108,7 @@ export function slackRichText(mrkdwn: string): Json | undefined {
     else if (m[7] !== undefined) text(m[7], { bold: true });
     else if (m[8] !== undefined) text(m[8], { italic: true });
     else if (m[9] !== undefined) text(m[9], { strike: true });
+    else if (m[10] !== undefined) elements.push({ type: "link", url: m[10] });
   }
   text(src.slice(at));
   // Slack's own entities stay escaped in mrkdwn; rich_text text is literal.
