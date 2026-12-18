@@ -128,6 +128,13 @@ try {
       [spill("Read", `${projects}/slug/sess/tool-results/abc.txt`), spill("Grep", `${projects}/slug/sess/tool-results`), spill("Read", `${projects}/slug/sess.jsonl`), spill("Read", `${projects}/slug/tool-results/../../../.ssh/id`), spill("Glob", `${projects}/slug/sess/tool-results`), spill("Write", `${projects}/slug/sess/tool-results/x.txt`)],
       ["allow", "allow", "deny", "deny", "deny", "deny"],
     );
+    // A web chat attachment (under the uploads dir) is readable, nothing else there is writable and nothing outside it opens.
+    const up = "/home/u/rhobot/uploads";
+    const attach = (name: string, path: string) => selfToolPermission(wt, name, { file_path: path, path }, undefined, projects, up).behavior;
+    assert.deepEqual(
+      [attach("Read", `${up}/2026-a.png`), attach("Write", `${up}/x.png`), attach("Read", `${up}/../memory/x.md`), attach("Glob", up)],
+      ["allow", "deny", "deny", "deny"],
+    );
 
     // Diverged: the agent's commit is not on main, and the user deployed their own commit since. self_deploy keeps both.
     await writeFile(join(wt, "agent.txt"), "agent\n");

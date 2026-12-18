@@ -317,11 +317,13 @@ export async function selfRestack(run: Runner, worktree: string, drop: { base: s
  * (<projects>/<session>/tool-results/…): that file is this session's own output, and without it the result is lost.
  * Everything else, Glob or Read outside the worktree included, is denied.
  */
-export function selfToolPermission(worktree: string, name: string, input: Record<string, unknown>, blockedPath?: string, projects = join(homedir(), ".claude", "projects")): { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string } {
+export function selfToolPermission(worktree: string, name: string, input: Record<string, unknown>, blockedPath?: string, projects = join(homedir(), ".claude", "projects"), uploads?: string): { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string } {
   const path = input["file_path"] ?? input["path"];
   const modules = join(worktree, "node_modules");
   const spilled = (name === "Read" || name === "Grep") && typeof path === "string" && isAbsolute(path) && insideDir(projects, path) && relative(projects, resolve(path)).split(sep).includes("tool-results");
-  const read = spilled || ((name === "Read" || name === "Glob" || name === "Grep") && typeof path === "string" && insideDir(modules, path));
+  // A file the user attached in the web chat (the message names its path): Read only, so the agent can see what it was sent.
+  const attached = name === "Read" && uploads !== undefined && typeof path === "string" && isAbsolute(path) && insideDir(uploads, path);
+  const read = spilled || attached || ((name === "Read" || name === "Glob" || name === "Grep") && typeof path === "string" && insideDir(modules, path));
   const write = (name === "Edit" || name === "Write") && blockedPath === undefined && typeof path === "string" && insideDir(worktree, path) && !insideDir(join(worktree, ".git"), path);
   return read || write
     ? { behavior: "allow", updatedInput: input }

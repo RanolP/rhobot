@@ -742,7 +742,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           ...(self && worktree
             ? {
                 additionalDirectories: [worktree],
-                canUseTool: async (name: string, input: Record<string, unknown>, { blockedPath }: { blockedPath?: string }) => selfToolPermission(worktree, name, input, blockedPath),
+                canUseTool: async (name: string, input: Record<string, unknown>, { blockedPath }: { blockedPath?: string }) => selfToolPermission(worktree, name, input, blockedPath, undefined, join(defaultPaths().dataDir, "uploads")),
                 // sdk.d.ts: Options.hooks (HookCallbackMatcher[] per HookEvent). PreToolUse runs before the permission check and canUseTool,
                 // and the SDK awaits it, so the worktree exists (and a write under node_modules has forked its link) by then.
                 hooks: mergeHooks(turnHooks, {
