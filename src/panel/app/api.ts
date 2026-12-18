@@ -192,8 +192,8 @@ export const debugHref = () => `${pathOf(route())}?debug=1`;
 export const [todoTopic, setTodoTopic] = createSignal<{ path: string; title: string } | undefined>(undefined);
 
 /**
- * An X bookmark the user opened a conversation from (and the part of it they dragged over, if any): the composer shows it
- * and the next message opens with its link, id and quote, so the thread can read, archive or file it without asking which.
+ * The X bookmark open in the bookmarks view (and the part of it dragged over, if any): the chat beside it shows it on the
+ * composer and each message opens with its link, id and quote, so the thread can read, archive or file it without asking which.
  */
 export type BookmarkTopic = { id: string; url: string; author?: string; text: string; quote?: string };
 export const [bookmarkTopic, setBookmarkTopic] = createSignal<BookmarkTopic | undefined>(undefined);

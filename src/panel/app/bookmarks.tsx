@@ -1,6 +1,5 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
-import { getJson, navigate, setBookmarkTopic } from "./api.ts";
-import { chatView, type TodoData } from "./todo.tsx";
+import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { getJson, setBookmarkTopic } from "./api.ts";
 
 /** One untriaged bookmark from the local copy (inboxBookmarks): ko is rhobot's Korean draft of a foreign post. */
 type Bookmark = { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string };
@@ -97,21 +96,17 @@ export function BookmarksView() {
   onSettled(() => {
     void load(true);
   });
-  // Talking about the open post: the web main conversation opens with the post (and the dragged part, if any) on its
-  // composer, so the next message names exactly what to read, archive or file.
-  const [sel, setSel] = createSignal<{ text: string; x: number; y: number } | undefined>();
+  // The open post (and the part dragged over, if any) is the context of the chat beside it: the composer shows it and
+  // every message sent while it is open carries its link, id and quote, with nothing to press.
   const urlOf = (b: Bookmark) => b.url || `https://x.com/${b.author ?? "i"}/status/${b.id}`;
-  const talk = async (b: Bookmark, quote?: string) => {
-    setSel(undefined);
-    setBookmarkTopic({ id: b.id, url: urlOf(b), author: b.author, text: b.ko || b.text, ...(quote ? { quote } : {}) });
-    navigate(chatView((await getJson<TodoData>("/api/sidebar")) ?? {}));
-  };
-  const readSel = (e: MouseEvent) => {
+  const show = (b: Bookmark | undefined, quote?: string) =>
+    setBookmarkTopic(b ? { id: b.id, url: urlOf(b), author: b.author, text: b.ko || b.text, ...(quote ? { quote } : {}) } : undefined);
+  onCleanup(() => setBookmarkTopic(undefined));
+  const readSel = (post: HTMLElement, b: Bookmark) => {
     const s = window.getSelection();
     const text = s?.toString().trim() ?? "";
-    if (!s || s.rangeCount === 0 || text === "" || !(e.currentTarget as HTMLElement).contains(s.getRangeAt(0).commonAncestorContainer)) return setSel(undefined);
-    const r = s.getRangeAt(0).getBoundingClientRect();
-    setSel({ text: text.slice(0, 600), x: Math.max(8, Math.min(r.left, window.innerWidth - 220)), y: Math.min(r.bottom + 6, window.innerHeight - 44) });
+    const inside = !!s && s.rangeCount > 0 && text !== "" && post.contains(s.getRangeAt(0).commonAncestorContainer);
+    show(b, inside ? text.slice(0, 600) : undefined);
   };
   const onScroll = (e: Event) => {
     const el = e.currentTarget as HTMLElement;
@@ -158,7 +153,7 @@ export function BookmarksView() {
           <For each={rows()} keyed={(b: Bookmark) => b.id}>
             {(b) => (
               <li class={{ sel: cur()?.id === b().id }}>
-                <button type="button" class="xb-row" onClick={() => { setSel(undefined); setCur(b()); }}>
+                <button type="button" class="xb-row" onClick={() => { setCur(b()); show(b()); }}>
                   <span class="av">{Array.from(nameOf(b()))[0]?.toUpperCase()}</span>
                   <span class="bd">
                     <span class="top">
@@ -178,14 +173,12 @@ export function BookmarksView() {
       <section class="xb-read">
         <Show when={cur()} keyed fallback={<p class="meta xb-empty">왼쪽에서 북마크를 골라 줘.</p>}>
           {(b: Bookmark) => (
-            <article onMouseUp={(e) => setTimeout(() => readSel(e), 0)}>
-              <Show when={sel()}>
-                {(s) => (
-                  <button type="button" class="xb-sel" style={{ left: `${s().x}px`, top: `${s().y}px` }} onMouseDown={(e) => e.preventDefault()} onClick={() => void talk(b, s().text)}>
-                    💬 선택한 부분으로 대화
-                  </button>
-                )}
-              </Show>
+            <article
+              onMouseUp={(e) => {
+                const el = e.currentTarget;
+                setTimeout(() => readSel(el, b), 0);
+              }}
+            >
               <div class="rh">
                 <span class="av">{Array.from(nameOf(b))[0]?.toUpperCase()}</span>
                 <div>
@@ -203,9 +196,6 @@ export function BookmarksView() {
                 <div class="orig">{b.text}</div>
               </Show>
               <div class="xb-acts">
-                <button type="button" class="go" onClick={() => void talk(b)}>
-                  💬 이 북마크로 대화
-                </button>
                 <a class="go" href={urlOf(b)} target="_blank" rel="noreferrer">
                   X에서 열기
                 </a>

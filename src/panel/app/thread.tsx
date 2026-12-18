@@ -313,7 +313,11 @@ export function ThreadView(props: { id?: string }) {
     const head = [topic ? `↳ 할 일: ${topic.title}` : "", mark ? bookmarkLines(mark) : ""].filter((s) => s !== "").join("\n");
     const text = head ? `${head}\n${typed}` : typed;
     setTodoTopic(undefined);
-    setBookmarkTopic(undefined);
+    // The open bookmark stays the context while it is open; only the dragged part is used once.
+    if (mark?.quote) {
+      const { quote: _used, ...rest } = mark;
+      setBookmarkTopic(rest);
+    }
     setTray([]);
     composer?.set("");
     drafts.set(id(), "");
