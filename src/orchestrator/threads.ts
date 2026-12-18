@@ -50,6 +50,7 @@ export type AgentChoice = { agent: string; auto?: boolean };
 type ThreadRecord =
   | { kind: "opened"; createdAt: string; origin: InterfaceRef; agent?: string; auto?: true; cause?: ThreadCause }
   | { kind: "agent"; agent: string; auto?: true }
+  | { kind: "channel" }
   | { kind: "event"; eventId: string; direction: "in" | "out"; at?: EventLocator }
   | { kind: "session"; backend: string; sessionId?: string; handoff?: string; agent?: AgentSnapshot; reason?: HandoffReason; at?: string; from?: string }
   | { kind: "ui"; message: unknown; afterEventId?: string };
@@ -98,6 +99,7 @@ export class ThreadRegistry {
           if (typeof record.agent === "string" && record.agent !== "") agent = agentOf(record.agent, record.auto);
         }
         else if (record.kind === "agent" && typeof record.agent === "string" && record.agent !== "") agent = agentOf(record.agent, record.auto);
+        else if (record.kind === "channel" && cause !== undefined) cause = { ...cause, channel: true };
         else if (record.kind === "event") {
           entry.seen.add(`${record.direction}:${record.eventId}`);
           if (record.direction === "in" && entry.firstIn === undefined && typeof record.eventId === "string") entry.firstIn = record.eventId;
@@ -169,6 +171,17 @@ export class ThreadRegistry {
     entry.file.append({ kind: "agent", ...next } satisfies ThreadRecord);
     const t = entry.thread;
     entry.thread = { id: t.id, createdAt: t.createdAt, origin: t.origin, ...next, ...(t.cause === undefined ? {} : { cause: t.cause }) };
+    return true;
+  }
+
+  /** A split-off thread becomes a standing topic channel after it opened (the user agreed later). False when it has no cause to mark. */
+  markChannel(id: string): boolean {
+    const entry = this.#threads.get(id);
+    const cause = entry?.thread.cause;
+    if (!entry || cause === undefined) return false;
+    if (cause.channel === true) return true;
+    entry.file.append({ kind: "channel" } satisfies ThreadRecord);
+    entry.thread = { ...entry.thread, cause: { ...cause, channel: true } };
     return true;
   }
 

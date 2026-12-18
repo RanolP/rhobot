@@ -280,6 +280,13 @@ try {
     const ihReg = new ThreadRegistry(join(ihDir, "threads"), () => {});
     assert.deepEqual(ihReg.rollovers(ihThread.id)?.count, 1);
     assert.equal(ihReg.agent(ihThread.id), ihThread.agent);
+    // A split-off thread marked as a channel after it opened stays one across a restart; a thread without a cause cannot be.
+    const chDir = join(ihDir, "channel-threads");
+    const chReg = new ThreadRegistry(chDir, () => {});
+    const chThread = chReg.open({ interface: "Console" }, undefined, { eventId: "split-1", type: "thread.split", source: "Console", parent: "p" });
+    assert.equal(chReg.markChannel(chThread.id), true);
+    assert.equal(chReg.markChannel(chReg.open({ interface: "Console" }).id), false);
+    assert.equal(new ThreadRegistry(chDir, () => {}).list().find((t) => t.id === chThread.id)?.cause?.channel, true);
 
     // The archive: both directions, idle wakes skipped, searchable from a fresh instance; around reads the neighbourhood.
     const fresh = new Transcript(join(ihDir, "transcripts"));

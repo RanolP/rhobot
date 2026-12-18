@@ -614,6 +614,11 @@ export class Orchestrator {
     return "archived";
   }
 
+  /** Marks an open split-off thread as a standing topic channel; false when there is no such thread. */
+  markChannel(threadId: string): boolean {
+    return this.threads.markChannel(threadId);
+  }
+
   /**
    * Reopens an ended thread the user wrote into: it is open again under the same id with its history, and its next event
    * resumes the session it ended in (the backend compacts it when it is long). False when no archived thread has that id.
