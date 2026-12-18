@@ -16,7 +16,8 @@ export type Thread = { readonly id: string; readonly createdAt: string; readonly
  * How a thread came to be: the event that opened it (its id, type and source) and, when another thread's work led to it
  * (an event that thread emitted, or one naming it after it closed), that thread as parent. Recorded once at open.
  */
-export type ThreadCause = { readonly eventId: string; readonly type: string; readonly source: string; readonly parent?: string };
+/** channel: opened by a thread.split marked as a standing topic channel (the panel lists it under 채널). */
+export type ThreadCause = { readonly eventId: string; readonly type: string; readonly source: string; readonly parent?: string; readonly channel?: true };
 
 export const ORCHESTRATOR = "Orchestrator";
 

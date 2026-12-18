@@ -4,7 +4,7 @@ import { type Mine, todoCount } from "./todo.tsx";
 import type { Req } from "./thread.tsx";
 import { tooltip } from "./tooltip.ts";
 
-type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; kind?: "dispatch"; at?: string };
+type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; kind?: "dispatch"; at?: string };
 type Row = { node: Node; depth: number };
 type Item = { row: Row };
 type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[]; mine?: Mine[] };
@@ -143,11 +143,11 @@ export function Sidebar() {
   const webMain = createMemo(() => data().live.find((r) => r.depth === 0 && data().main?.includes(r.node.id) && r.node.origin.interface === "WebChat")?.node.id);
   // The other platforms' main conversations (Telegram, Discord, Slack), each shown as its platform, not as a thread.
   const channels = createMemo(() => data().live.filter((r) => r.depth === 0 && data().main?.includes(r.node.id) && r.node.origin.interface !== "WebChat"));
-  // Topic channels (Claude Duet's channels): the full threads split off a main conversation to hold one ongoing subject.
-  // A dispatch is a read-only fork reporting back, not a place the user talks, so it is left out. Latest activity first.
+  // Topic channels (Claude Duet's channels): only threads opened as a standing channel (split_thread channel: true).
+  // A carved-out job or a question that opened its own thread is not a channel, even when it hangs under the main conversation. Latest activity first.
   const topics = createMemo(() =>
     data()
-      .live.filter((r) => r.depth > 0 && r.node.kind !== "dispatch" && r.node.parent !== undefined && data().main?.includes(r.node.parent) && !archived().has(r.node.id))
+      .live.filter((r) => r.node.channel === true && !archived().has(r.node.id))
       .sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? "")),
   );
   return (

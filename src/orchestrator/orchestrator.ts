@@ -58,7 +58,8 @@ export function parentOf(event: Event, self?: string): string | undefined {
 /** The cause recorded when a thread opens for this event. */
 const causeOf = (event: Event): ThreadCause => {
   const parent = parentOf(event);
-  return { eventId: event.id, type: event.type, source: event.source, ...(parent === undefined ? {} : { parent }) };
+  const channel = event.type === "thread.split" && (event.payload as { channel?: unknown } | undefined)?.channel === true;
+  return { eventId: event.id, type: event.type, source: event.source, ...(parent === undefined ? {} : { parent }), ...(channel ? { channel: true as const } : {}) };
 };
 
 /** Source of events the orchestrator itself makes (debounce batches, merged thread inboxes); the pipeline does not see them again. */

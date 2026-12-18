@@ -359,6 +359,9 @@ try {
       const dsp = (id: string, finishedAt?: string) => ({ id, threadId: "P", title: id, instructions: "", startedAt: "2026-12-14T10:00:00Z", ...(finishedAt === undefined ? {} : { finishedAt }) });
       const forest = threadForest([{ id: "P", origin: { interface: "WebChat" } }], [], new Map(), [dsp("run"), dsp("fresh", "2026-12-14T11:50:00Z"), dsp("old", "2026-12-14T10:30:00Z")], now);
       assert.deepEqual(forest.live.map((r) => r.node.id), ["P", "run", "fresh"]);
+      // Only a split marked as a standing channel carries channel; a carved-out job under the same parent does not.
+      const split = threadForest([{ id: "P", origin: { interface: "WebChat" } }, { id: "C", origin: { interface: "WebChat" }, parent: "P", causeType: "thread.split", channel: true }, { id: "J", origin: { interface: "WebChat" }, parent: "P", causeType: "thread.split" }], [], new Map(), [], now);
+      assert.deepEqual(split.live.filter((r) => r.node.channel === true).map((r) => r.node.id), ["C"]);
     }
     const schedNow = Date.parse("2026-12-10T12:00:00+09:00");
     const schedHtml = renderSchedules([
