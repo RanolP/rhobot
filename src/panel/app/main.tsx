@@ -6,6 +6,7 @@ import { Sidebar } from "./sidebar.tsx";
 import { ThreadView } from "./thread.tsx";
 import { TodoView } from "./todo.tsx";
 import { ScrumView } from "./scrum.tsx";
+import { BookmarksView } from "./bookmarks.tsx";
 import { installZoom } from "./zoom.ts";
 
 installZoom();
@@ -49,6 +50,9 @@ function App() {
         </Match>
         <Match when={route() === "/scrum"}>
           <ScrumView />
+        </Match>
+        <Match when={route() === "/bookmarks"}>
+          <BookmarksView />
         </Match>
         <Match when={page()} keyed>
           {(p: string) => <InfoView page={p} />}
