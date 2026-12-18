@@ -1,11 +1,17 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { getJson, href, on, post, refresh } from "./api.ts";
+import { getJson, href, on, post, refresh, setTodoTopic } from "./api.ts";
 import { type Req, Request } from "./thread.tsx";
 
 /** One of the user's own to-dos (a memory note under todo/). */
 export type Mine = { path: string; title: string; description?: string; someday?: boolean };
-/** What the to-do views read from the sidebar payload. */
-export type TodoData = { todos?: Req[]; mine?: Mine[] };
+/** What the to-do views read from the sidebar payload (live and main: to find the web main conversation). */
+export type TodoData = { todos?: Req[]; mine?: Mine[]; live?: { depth: number; node: { id: string; origin: { interface: string } } }[]; main?: string[] };
+
+/** Where a conversation about a to-do happens: the web main conversation, or the new chat that starts it. */
+function chatView(d: TodoData): string {
+  const id = (d.live ?? []).find((r) => r.depth === 0 && d.main?.includes(r.node.id) && r.node.origin.interface === "WebChat")?.node.id;
+  return id === undefined ? "/" : `/threads/${encodeURIComponent(id)}`;
+}
 
 /** The sidebar payload, kept live: pushed by the server on change, re-read on refresh(). */
 function useTodoData() {
@@ -50,7 +56,7 @@ export function TodoView() {
           </h2>
           <Show when={now().length > 0} fallback={<p class="meta">없어.</p>}>
             <For each={now()} keyed={(m: Mine) => m.path}>
-              {(m) => <MineItem todo={m()} />}
+              {(m) => <MineItem todo={m()} chat={chatView(data())} />}
             </For>
           </Show>
         </section>
@@ -78,7 +84,7 @@ export function TodoView() {
           </h2>
           <Show when={someday().length > 0} fallback={<p class="meta">없어.</p>}>
             <For each={someday()} keyed={(m: Mine) => m.path}>
-              {(m) => <MineItem todo={m()} />}
+              {(m) => <MineItem todo={m()} chat={chatView(data())} />}
             </For>
           </Show>
         </section>
@@ -87,8 +93,11 @@ export function TodoView() {
   );
 }
 
-/** A to-do of the user's own: its title, the detail on demand, and a button that marks it done (it leaves the list on click). */
-function MineItem(props: { todo: Mine }) {
+/**
+ * A to-do of the user's own: the title opens a conversation about it (the main chat, its composer carrying the to-do), the
+ * detail sits under it, and a secondary button marks it done (it leaves the list on click).
+ */
+function MineItem(props: { todo: Mine; chat: string }) {
   const [busy, setBusy] = createSignal(false);
   const done = async () => {
     setBusy(true);
@@ -99,15 +108,11 @@ function MineItem(props: { todo: Mine }) {
   return (
     <div class="todo" hidden={busy()}>
       <div class="item">
-        <Show when={props.todo.description} fallback={<div class="q">{props.todo.title}</div>}>
-          {(d) => (
-            <details>
-              <summary class="q">{props.todo.title}</summary>
-              <p class="meta">{d()}</p>
-            </details>
-          )}
-        </Show>
-        <button type="button" onClick={done}>했어</button>
+        <a class="talk" href={href(props.chat)} title="이 할 일로 대화하기" onClick={() => setTodoTopic({ path: props.todo.path, title: props.todo.title })}>
+          <span class="q">{props.todo.title}</span>
+          <Show when={props.todo.description}>{(d) => <span class="meta">{d()}</span>}</Show>
+        </a>
+        <button type="button" class="quiet" onClick={done}>했어</button>
       </div>
     </div>
   );

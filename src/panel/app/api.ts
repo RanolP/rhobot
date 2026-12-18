@@ -188,6 +188,9 @@ export { route };
 /** The current page in a new tab with debug mode on. */
 export const debugHref = () => `${pathOf(route())}?debug=1`;
 
+/** A to-do the user opened a conversation from: the composer shows it and the next message carries it, then it clears. */
+export const [todoTopic, setTodoTopic] = createSignal<{ path: string; title: string } | undefined>(undefined);
+
 export function navigate(view: string) {
   if (view === strip(location.pathname)) return;
   history.pushState(null, "", href(view));

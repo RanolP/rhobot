@@ -135,7 +135,7 @@ export type PanelDeps = {
   /** Sends text typed on the chat page to an open thread, or to a new chat thread (also when the named one ended); returns the thread id. */
   /** agent: reopen an ended thread on this agent (another one continues from a compacted handoff); ignored otherwise. */
   /** newThread goes to the web main conversation while one is open (opening it otherwise); fresh (debug mode) always opens a thread of its own. */
-  chatSend: (to: { threadId: string } | { newThread: true; fresh?: boolean }, text: string, agent?: string) => string | Promise<string>;
+  chatSend: (to: { threadId: string } | { newThread: true; fresh?: boolean }, text: string, agent?: string, todo?: string) => string | Promise<string>;
   /** owner/repo names offered when @-mentioning a repo on the chat page; absent means no candidates. */
   githubRepos?: () => Promise<string[]>;
   /** The supervisor's deploy state; absent when rhobot runs without one. */
@@ -1625,7 +1625,15 @@ form#send .composer-foot>span{display:inline-flex;align-items:center;gap:.3rem}
 form#send .composer-foot .provider{width:14px;height:14px}form#send .composer-foot .ring{flex:none}
 @media (prefers-color-scheme:dark){form#send .composer-foot .provider{filter:invert(1)}}
 form#send .composer-foot .warn{color:#c98a00}form#send .composer-foot .danger{color:#d33}
-form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-radius:50%;font-size:1.1rem;font-weight:600;line-height:1;align-self:flex-end}`;
+form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-radius:50%;font-size:1.1rem;font-weight:600;line-height:1;align-self:flex-end}
+form#send p.topic{display:flex;align-items:center;gap:.25rem;margin:0 0 .5rem;font-size:13px;color:var(--muted)}
+form#send p.topic span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+form#send p.topic button{flex-shrink:0;min-width:0;padding:0 .25rem;border:0;background:none;color:var(--muted);cursor:pointer}
+.todo-board .todo .item{display:flex;align-items:flex-start;gap:.5rem}
+.todo-board .todo a.talk{flex:1;min-width:0;display:flex;flex-direction:column;gap:.15rem;color:inherit;text-decoration:none}
+.todo-board .todo a.talk:hover .q{text-decoration:underline}
+.todo-board .todo a.talk .meta{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:12px}
+.todo-board .todo button.quiet{flex-shrink:0;padding:.125rem .5rem;font-size:12px;color:var(--muted)}`;
 /** The Solid app's page: the shared styles and the classic helpers it calls as globals (toast, renderSurface, the browser window), then the bundle. */
 const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='13' font-size='13'%3E%F0%9F%A4%96%3C/text%3E%3C/svg%3E"><title>rhobot</title>
 <style>${STYLE}${THEME}${CONFIRM_STYLE}#root{display:contents}</style></head>
@@ -1932,7 +1940,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             const to = body["newThread"] === true ? { newThread: true as const, ...(body["fresh"] === true ? { fresh: true } : {}) } :typeof body["threadId"] === "string" ? { threadId: body["threadId"] } : undefined;
             if (!to) return void send(res, 400, "text/plain", "threadId or newThread is required");
             const agent = typeof body["agent"] === "string" && body["agent"] !== "" ? body["agent"] : undefined;
-            return void ok({ threadId: await options.deps.chatSend(to, text, agent) });
+            // A message opened from a to-do carries that note's path, so the thread can read and close it.
+            const todo = typeof body["todo"] === "string" && /^todo\/[^\s]+\.md$/.test(body["todo"]) && !body["todo"].includes("..") ? body["todo"] : undefined;
+            return void ok({ threadId: await options.deps.chatSend(to, text, agent, todo) });
           }
           if (url.pathname === "/api/ui/action") {
             const threadId = body["threadId"];
