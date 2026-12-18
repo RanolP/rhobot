@@ -56,6 +56,7 @@ const PLATFORM: Record<string, Platform> = {
 /** The app's pages, listed as the sidebar's first rows. */
 const PAGES = [
   { path: "/todo", label: "할 일" },
+  { path: "/scrum", label: "스크럼" },
   { path: "/news", label: "What's New" },
   { path: "/storybook", label: "Storybook" },
 ];

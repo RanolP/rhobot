@@ -63,7 +63,7 @@ const RETENTION = 14;
 
 /** Memory notes (relative to the memory dir) the board reads; each holds one markdown table. */
 export const TABLES = {
-  config: "work/scrum/config.md", // | Key | Value |: key_prefix, tracker_url, user_email, user_nick, team_emails (comma separated)
+  config: "work/scrum/config.md", // | Key | Value |: key_prefix, tracker_url, user_email, user_nick, team_emails (comma separated), import_repo, import_dir
   repoNodes: "work/scrum/repo-nodes.md", // | Repo | Node |
   epicNames: "work/scrum/epic-names.md", // | Epic Key | 요약 (재사용) |
   jiraSkip: "work/scrum/jira-skip-list.md", // | Key |
@@ -74,6 +74,22 @@ export const TABLES = {
   calendarSkip: "work/scrum/calendar-skip-list.md", // | Keyword |
   calendarInclude: "work/scrum/calendar-include-list.md", // | Keyword |
 } as const;
+
+/**
+ * Moving in from the earlier board: when no board was kept here yet and config names import_repo (owner/name) and
+ * import_dir (the folder of <date>.jsonl files there), the latest day is copied once, so carryover continues from it.
+ * Returns what it did, or undefined when there was nothing to do.
+ */
+export async function importScrumOnce(store: ScrumStore, github: { read(repo: string, path: string): Promise<string> }): Promise<string | undefined> {
+  const repo = store.config("import_repo");
+  const dir = store.config("import_dir");
+  if (store.hasBoards() || !repo || !dir) return undefined;
+  const listing = await github.read(repo, dir);
+  const latest = listing.split("\n").flatMap((l) => /^(\d{4}-\d{2}-\d{2})\.jsonl\b/.exec(l.trim())?.[1] ?? []).sort().pop();
+  if (latest === undefined) return `nothing to import in ${dir}`;
+  const rows = store.importDay(latest, await github.read(repo, `${dir}/${latest}.jsonl`));
+  return `imported ${rows} rows of ${latest}`;
+}
 
 /** The first markdown table of text as rows keyed by header (column order may change). */
 export function parseTable(text: string): Record<string, string>[] {
@@ -305,6 +321,16 @@ export class ScrumStore {
     for (const old of all.slice(0, Math.max(0, all.length - RETENTION))) unlinkSync(this.#path(old));
   }
 
+  /** Whether today's board file exists (an emptied board still counts: carryover must not refill it). */
+  hasToday(): boolean {
+    return existsSync(this.#path(this.today()));
+  }
+
+  /** Whether any board was ever kept here. */
+  hasBoards(): boolean {
+    return this.dates().length > 0;
+  }
+
   /** Raw import of one day's file (migration from the earlier board); validated line by line. */
   importDay(date: string, jsonl: string): number {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`bad date ${date}`);
@@ -397,11 +423,14 @@ export class ScrumStore {
   }
 
   /** Done (merge it) wins over a bug (fix it): development finished is the card's dominant state. Manual groups stay. */
-  #autoSubgroup(it: Item, subgroups: Subgroup[]): void {
-    if (it.data.subgroup_manual) return;
+  autoSubgroup(it: Item, subgroups: Subgroup[]): string | undefined {
+    if (it.data.subgroup_manual) return undefined;
     const label = it.data.status === "Done" ? "머지하기" : it.data.issuetype === "Bug" ? "버그 고치기" : undefined;
-    if (label === undefined) return;
-    it.data.subgroup_id = this.#findOrCreateSubgroup(subgroups, this.itemNode(it), label, it.date).id;
+    if (label === undefined) return undefined;
+    const id = this.#findOrCreateSubgroup(subgroups, this.itemNode(it), label, it.date).id;
+    if (it.data.subgroup_id === id) return undefined;
+    it.data.subgroup_id = id;
+    return label;
   }
 
   static #rank(key: string): number {
@@ -483,7 +512,7 @@ export class ScrumStore {
     const group = spec.group || (typeof d.group === "string" ? d.group : undefined) || (repo ? this.repoNode(repo) : undefined) || null;
     const it: Item = { ...this.#entity(), type: spec.type || "sole-work", date, title, group, big3: false, deferred, source, data: d };
     this.applyNode(it);
-    this.#autoSubgroup(it, this.subgroups(date));
+    this.autoSubgroup(it, this.subgroups(date));
     items.push(it);
     return `[추가] ${title} (${source})${deferred ? " [오늘 보류]" : ""}`;
   }
@@ -693,6 +722,62 @@ export class ScrumStore {
       }
       return `[subgroup] ${targets.length}개 ${label === null ? "해제" : `→ ${label}`}`;
     });
+  }
+
+  /** A board-level work state ("self-QA 대기"), apart from the tracker status, shown in both renders; null clears. */
+  state(token: string, label: string | null): string {
+    return this.#edit((items) => {
+      const targets = this.resolve([token], items);
+      if (targets.length === 0) return `error: '${token}' 없음`;
+      for (const it of targets) {
+        if (label === null || label.trim() === "") delete it.data.work_state;
+        else it.data.work_state = label.trim();
+      }
+      return `[state] ${targets.length}개 ${label?.trim() ? `→ ${label.trim()}` : "해제"}`;
+    });
+  }
+
+  /** The panel's write path: one command by name, the board's keys mapped onto the methods above. */
+  command(cmd: string, args: string[]): string {
+    const [a = "", ...rest] = args;
+    switch (cmd) {
+      case "big3": return this.big3(args);
+      case "defer": return this.defer(args);
+      case "done": return this.done(args);
+      case "remove": return this.remove(args);
+      case "subgroup": {
+        const label = args[args.length - 1] ?? "";
+        return this.subgroup(args.slice(0, -1), label === "--clear" ? null : label);
+      }
+      case "shift": return a && (rest[0] === "up" || rest[0] === "down") ? this.shift(a, rest[0]) : "error: shift <id> up|down";
+      case "rename": return this.rename(a, rest.join(" "));
+      case "state": return this.state(a, rest.join(" ") || null);
+      case "note": return this.note(a, rest.join(" "));
+      case "move": return this.move(a, rest[0] === "--clear" || rest.length === 0 ? null : rest.join(" "));
+      case "add": return this.addBatch([{ title: args.join(" ") }])[0] ?? "error: 빈 입력";
+      case "link": return this.link(a, rest[0] === "--clear" || rest.length === 0 ? null : (rest[0] ?? null));
+      default: return `error: 모르는 명령 ${cmd}`;
+    }
+  }
+
+  /** Changes whenever today's board or the names it shows change: the panel's push signal (no polling by the page). */
+  stamp(): string {
+    const sig = (p: string) => {
+      try {
+        const st = statSync(p);
+        return `${st.mtimeMs}:${st.size}`;
+      } catch {
+        return "-";
+      }
+    };
+    return [this.today(), sig(this.#path(this.today())), sig(join(this.#dir, "ids.json")), sig(join(this.#memoryDir, TABLES.epicNames))].join("|");
+  }
+
+  /** The two side panes: the latest earlier board as submitted, and today's submitted copy as it stands. */
+  panes(): { today: { date: string; text: string }; last: { date: string; text: string } } {
+    const today = this.today();
+    const last = this.dates().filter((d) => d < today).pop();
+    return { today: { date: today, text: this.build(today, true).text }, last: { date: last ?? "", text: last ? this.build(last, true).text : "직전 스크럼 없음" } };
   }
 
   /** Attaches (or with null clears) an issue key, e.g. one read from a PR's branch name after checking its summary. */

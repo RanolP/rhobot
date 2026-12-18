@@ -59,8 +59,8 @@ export function every(ms: number, load: () => unknown): () => void {
  * the thread on screen when its view changes. One connection for the whole app; it follows the route (a thread switch
  * reconnects for the new thread) and closes while the page is hidden.
  */
-type Kind = "sidebar" | "tabs" | "thread";
-const listeners: Record<Kind, Set<(data: unknown) => void>> = { sidebar: new Set(), tabs: new Set(), thread: new Set() };
+type Kind = "sidebar" | "tabs" | "thread" | "scrum";
+const listeners: Record<Kind, Set<(data: unknown) => void>> = { sidebar: new Set(), tabs: new Set(), thread: new Set(), scrum: new Set() };
 const latest: Partial<Record<Kind, unknown>> = {};
 let stream: EventSource | null = null;
 let streamFor: string | null | undefined;
@@ -165,7 +165,7 @@ export function live(load: () => unknown, subscribe: (run: () => void) => () => 
 
 const strip =(p: string) => (p === BASE ? "/" : BASE !== "" && p.startsWith(`${BASE}/`) ? p.slice(BASE.length) : p);
 /** View paths the app draws itself; any other link is left to the browser. */
-export const VIEW = /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|todo)?$/;
+export const VIEW = /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|todo|scrum)?$/;
 const pathOf = (view: string) => (view === "/" ? BASE || "/" : BASE + view);
 /**
  * Debug mode: the panel shows every thread (event threads, dispatches, ended ones) and "+ New chat" opens a fresh thread.

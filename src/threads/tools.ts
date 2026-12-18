@@ -4,6 +4,7 @@ import { GUEST_TOOLS, isPersonalPath, shareWithWork, WORK_DROPPED } from "./gues
 import { stripInvisible } from "../sources/invisible.ts";
 import type { ToolGroup } from "../agents/agents.ts";
 import type { JiraReads } from "../jira/cards.ts";
+import type { ScrumStore } from "../scrum/store.ts";
 import type { JiraFlow } from "../jira/flow.ts";
 import type { JiraEdit } from "../jira/edit.ts";
 import { OPS } from "../jira/html-edit.ts";
@@ -79,6 +80,8 @@ export type ToolDeps = {
   };
   /** Slack permalink reads through the company bot (src/interfaces/slack.ts): present when the Slack bot is on. */
   slack?: { read(permalink: string, query?: string): Promise<unknown>; search?(query: string, opts?: { channel?: string; after?: number; before?: number; limit?: number }): Promise<unknown[]> };
+  /** The daily scrum board (src/scrum/store.ts) and its collection run (src/scrum/sync.ts): the scrum tool. */
+  scrum?: { store: Pick<ScrumStore, "build" | "command" | "addBatch" | "hasToday" | "carryover">; sync(): Promise<string[]> };
   /** Present only where a run may commit and deploy rhobot's own source (the worktree it names). */
   deploy?: { worktree: string; ensure?(): Promise<unknown>; run(message: string, reviewReply?: string, expect?: string): Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; check?(): Promise<unknown>; withdraw?(requestId: string, why: string): Promise<{ withdrawn: boolean }> };
   /** Self-review data the host keeps outside the agent's reach: model usage and cost, deploys, the feedback classifier's verdicts. */
@@ -116,7 +119,7 @@ export type ToolDeps = {
   relay?: {
     mcpLogin(threadId: string, server: string): Promise<{ url: string; pasteUrl?: string; hostOnly?: string }>;
     /** Adds an http MCP server to settings.json mcpServers (hot-reloaded into the hub). */
-    mcpAdd?(name: string, url: string, oauth: boolean | { clientId?: string; callbackPort?: number }, bearerSecret?: string): Promise<{ added: string; replaced: boolean }>;
+    mcpAdd?(name: string, url: string, oauth: boolean | { clientId?: string; callbackPort?: number }, bearerSecret?: string, authPrefix?: string): Promise<{ added: string; replaced: boolean }>;
     /** Confirmations MCP servers asked for mid-call (src/mcp/elicit.ts): mcp_confirm asks the user about the pending one. */
     mcpConfirm?: Pick<ElicitGate, "pendingFor" | "stage">;
     secretRequest(threadId: string, name: string): Promise<{ url: string; expiresAt: string }>;
@@ -397,6 +400,23 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
     ...(deps.relay?.mcpConfirm ? [mcpConfirmTool(deps.relay.mcpConfirm, tools)] : []),
     ...(deps.telegram ? telegramTools(deps.telegram) : []),
+    ...(deps.scrum ? [def("scrum", "Today's scrum board (the one the user drives on the panel's 스크럼 page). action: show (the board with each row's id letter, and the copy to submit), sync (collect my open Jira cards and PRs: adds new ones, drops merged/closed PRs, reconciles status and epics; returns log lines like [new] with a branch's issue key to confirm before link, [done], [unassigned], [unregistered-epic] for the user to judge), add (items: [{title, type?, source?, data?}]; a title is the result to finish today, never a bare key), and edits by row id (the letter from show): link (text: issue key, empty clears), rename (text), note (text), state (text, empty clears), move (text: node, empty returns it to its own), remove, defer, done, big3 (ids: the whole focus set), subgroup (ids, text: label, empty ungroups). The day's first call carries the last board over.", { action: z.enum(["show", "sync", "add", "link", "rename", "note", "state", "move", "remove", "defer", "done", "big3", "subgroup"]), id: STR.optional(), ids: z.array(STR).optional(), text: z.string().optional(), items: z.array(z.object({ title: STR, type: STR.optional(), source: STR.optional(), group: STR.optional(), data: z.record(z.string(), z.unknown()).optional() })).optional() }, async ({ action, id, ids, text, items }) => {
+      const sc = deps.scrum!;
+      if (!sc.store.hasToday()) sc.store.carryover();
+      const t = (text as string | undefined)?.trim() ?? "";
+      const one = (id as string | undefined) ?? (ids as string[] | undefined)?.[0] ?? "";
+      const many = (ids as string[] | undefined) ?? (id ? [id as string] : []);
+      switch (action) {
+        case "show": return { board: sc.store.build().text, submit: sc.store.build(undefined, true).text };
+        case "sync": return (await sc.sync()).join("\n");
+        case "add": return sc.store.addBatch((items as { title: string }[] | undefined) ?? []).join("\n");
+        case "link": return sc.store.command("link", [one, t || "--clear"]);
+        case "move": return sc.store.command("move", t ? [one, t] : [one, "--clear"]);
+        case "rename": case "note": case "state": return sc.store.command(action, [one, ...(t ? [t] : [])]);
+        case "subgroup": return sc.store.command("subgroup", [...many, t || "--clear"]);
+        default: return sc.store.command(action as string, many);
+      }
+    })] : []),
     ...(deps.slack ? [def("slack_read", "Read a Slack message the user links (a permalink like https://<team>.slack.com/archives/C…/p…, thread_ts kept): the message and its thread replies (user, time, text), through the company Slack bot. A public channel the bot is not in is read through Slack search as the user instead (viaSearch: the message and a few around it, no full thread); query: words from the message when that search needs them (default *). A private channel the bot is not in stays unreadable: ask the user to add the bot or paste the text; never join a channel on your own. Work content: never repeat it outside the company.", { url: STR, query: STR.optional() }, ({ url, query }) => deps.slack!.read(url, query)),
       ...(deps.slack.search ? [def("slack_search", "Search the company Slack's public channels as the user (Slack Real-time Search; works where the bot is not a member). query: keywords, or a natural-language question for semantic search; channel: a channel id to favour; after/before: unix seconds. Each hit: user, ts, text, channel, permalink, and messages before/after it. Needs the user to have DMed or mentioned the bot since rhobot started. Work content: never repeat it outside the company.", { query: STR, channel: STR.optional(), after: z.number().optional(), before: z.number().optional(), limit: z.number().int().min(1).max(20).optional() }, ({ query, ...opts }) => deps.slack!.search!(query, opts))] : [])] : []),
     ...(deps.review ? [reviewTool(deps.review)] : []),
@@ -1164,7 +1184,7 @@ function relayTools(relay: NonNullable<ToolDeps["relay"]>, threadId: string): Ne
       if (typeof pasted === "string" && pasted !== "") return pasteCallback(pasted);
       return relay.mcpLogin(threadId, server as string);
     }),
-    ...(relay.mcpAdd === undefined ? [] : [def("mcp_server_add", "Add (or replace) an http MCP server in rhobot's own settings.json mcpServers, so its tools join rhobot-hub as <name>__<tool> on the next call without a restart. url: the server's MCP endpoint; oauth: true when it logs in through the browser (then call mcp_login). A server without Dynamic Client Registration needs a registered client: prefer the public one its own docs publish for Claude Code (.mcp.json oauth {clientId, callbackPort}) and pass them as client_id and callback_port (implies oauth), so the user reuses an app their workspace already approved; only when none is published ask for the user's own app as the secret mcp-client:<name>. Only url servers; a stdio (command) server stays a hand edit by the user. A server that takes an API key instead of OAuth (401 without a .well-known authorization server): get the key with secret_request first, then pass its name as bearer_secret, which sends Authorization: Bearer <key> from the keychain. Use it instead of asking the user to edit settings.json.", { name: STR, url: STR, oauth: z.boolean().optional(), client_id: z.string().optional(), callback_port: z.number().int().optional(), bearer_secret: z.string().optional() }, ({ name, url, oauth, client_id, callback_port, bearer_secret }) => relay.mcpAdd!(name, url, client_id || callback_port !== undefined ? { ...(client_id ? { clientId: client_id as string } : {}), ...(callback_port !== undefined ? { callbackPort: callback_port as number } : {}) } : oauth === true, (bearer_secret as string | undefined) || undefined))]),
+    ...(relay.mcpAdd === undefined ? [] : [def("mcp_server_add", "Add (or replace) an http MCP server in rhobot's own settings.json mcpServers, so its tools join rhobot-hub as <name>__<tool> on the next call without a restart. url: the server's MCP endpoint; oauth: true when it logs in through the browser (then call mcp_login). A server without Dynamic Client Registration needs a registered client: prefer the public one its own docs publish for Claude Code (.mcp.json oauth {clientId, callbackPort}) and pass them as client_id and callback_port (implies oauth), so the user reuses an app their workspace already approved; only when none is published ask for the user's own app as the secret mcp-client:<name>. Only url servers; a stdio (command) server stays a hand edit by the user. A server that takes an API key instead of OAuth (401 without a .well-known authorization server): get the key with secret_request first, then pass its name as bearer_secret, which sends Authorization: Bearer <key> from the keychain; auth_prefix replaces \"Bearer \" for a server that wants another scheme (\"\" sends the bare key). Use it instead of asking the user to edit settings.json.", { name: STR, url: STR, oauth: z.boolean().optional(), client_id: z.string().optional(), callback_port: z.number().int().optional(), bearer_secret: z.string().optional(), auth_prefix: z.string().optional() }, ({ name, url, oauth, client_id, callback_port, bearer_secret, auth_prefix }) => relay.mcpAdd!(name, url, client_id || callback_port !== undefined ? { ...(client_id ? { clientId: client_id as string } : {}), ...(callback_port !== undefined ? { callbackPort: callback_port as number } : {}) } : oauth === true, (bearer_secret as string | undefined) || undefined, auth_prefix as string | undefined))]),
     def("secret_request", "Ask the user for a secret value without it ever reaching you: returns {url, expiresAt}, a one-time page (15 minutes) where the user pastes it. Their browser encrypts it for the host, which stores it in the OS keychain (service rhobot) under name. Send the url to the user as a send_message button with web_app: true (it opens inside Telegram); a secret.stored event (name only) arrives in this thread when it is saved. Reference it in settings.json as {\"secret\": name}. Never ask the user to paste a secret in chat.", { name: STR }, ({ name }) => relay.secretRequest(threadId, name)),
     ...(relay.widget === undefined ? [] : [widgetTool(relay.widget)]),
     ...(relay.remote === undefined ? [] : remoteTools(relay.remote, threadId)),

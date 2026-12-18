@@ -5,6 +5,7 @@ import { InfoView } from "./info.tsx";
 import { Sidebar } from "./sidebar.tsx";
 import { ThreadView } from "./thread.tsx";
 import { TodoView } from "./todo.tsx";
+import { ScrumView } from "./scrum.tsx";
 
 // Every same-origin link to a view (the sidebar, thread links inside the Status page) switches in place.
 document.addEventListener("click", (e) => {
@@ -42,6 +43,9 @@ function App() {
       <Switch fallback={<ThreadView />}>
         <Match when={route() === "/todo"}>
           <TodoView />
+        </Match>
+        <Match when={route() === "/scrum"}>
+          <ScrumView />
         </Match>
         <Match when={page()} keyed>
           {(p: string) => <InfoView page={p} />}
