@@ -25,6 +25,7 @@ try {
     const git = (cwd: string, ...args: string[]) => runCommand("git", ["-c", "commit.gpgsign=false", "-c", "user.name=user", "-c", "user.email=user@localhost", ...args], cwd);
     await git(repo, "init", "-q", "-b", "main");
     await writeFile(join(repo, "a.txt"), "one\n");
+    await writeFile(join(repo, ".tsbuildinfo"), "{}\n"); // tracked by accident, as it once was: every typecheck rewrites it
     await git(repo, "add", "-A");
     await git(repo, "commit", "-q", "-m", "base");
     const base = (await git(repo, "rev-parse", "HEAD")).output.trim();
@@ -33,8 +34,11 @@ try {
     assert.equal((await git(wt, "rev-parse", "--abbrev-ref", "HEAD")).output.trim(), "rhobot/thread/t1");
     assert.equal((await git(wt, "rev-parse", "HEAD")).output.trim(), base);
     await writeFile(join(wt, "a.txt"), "two\n");
+    await writeFile(join(wt, ".tsbuildinfo"), "{\"rewritten\":true}\n");
     const deployed = await selfCommit(runCommand, wt, dir, "self edit");
     assert.equal(deployed.committed, true);
+    // tsc's incremental state never rides a commit: a tracked copy made every thread's deploy conflict with the others'.
+    assert.equal((await git(wt, "ls-tree", "--name-only", deployed.sha, ".tsbuildinfo")).output.trim(), "");
     assert.equal((await runCommand("git", ["log", "-1", "--format=%an <%ae> %G? %s", deployed.sha], wt)).output.trim(), "rhobot <rhobot@localhost> N self edit");
     assert.equal((await git(repo, "rev-parse", "main")).output.trim(), base);
     // Stacked deploys restack like stacked PRs: discarding a middle layer drops only its commits; the layers above are replayed

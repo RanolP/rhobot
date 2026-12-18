@@ -6,6 +6,9 @@ import { Sidebar } from "./sidebar.tsx";
 import { ThreadView } from "./thread.tsx";
 import { TodoView } from "./todo.tsx";
 import { ScrumView } from "./scrum.tsx";
+import { installZoom } from "./zoom.ts";
+
+installZoom();
 
 // Every same-origin link to a view (the sidebar, thread links inside the Status page) switches in place.
 document.addEventListener("click", (e) => {

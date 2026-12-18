@@ -1332,10 +1332,19 @@ export function askedHere(log: readonly { direction: "in" | "out"; event: Event 
 }
 
 /** A self-deploy approval's text split into a card head ("배포 승인 요청", with its stack height) and the stack log below; undefined for any other message. */
-export function deployCard(text: string): { head: string; body: string } | undefined {
+export function deployCard(text: string): { head: string; body: string; fields: [string, string][] } | undefined {
   const m = /^rhobot self-deploy(?: 스택 (\d+)층[^\n]*)?\n/.exec(text);
   if (m === null) return undefined;
-  return { head: m[1] === undefined ? "🚀 배포 승인 요청" : `🚀 배포 승인 요청 · 스택 ${m[1]}층 (●를 승인하면 아래 층도 함께)`, body: text.slice(m[0].length) };
+  // "기대: …", "되돌릴 신호: …", "리뷰 등급: …" lines become label/value rows; the layer list (● / ○ lines) stays as text.
+  const layers: string[] = [];
+  const fields: [string, string][] = [];
+  for (const line of text.slice(m[0].length).split("\n")) {
+    const f = /^([^\s●○:][^:]{0,15}): (.*)$/.exec(line);
+    if (f !== null) fields.push([f[1] as string, f[2] as string]);
+    else if (fields.length > 0 && line.trim() !== "") (fields[fields.length - 1] as [string, string])[1] += `\n${line}`;
+    else layers.push(line);
+  }
+  return { head: m[1] === undefined ? "🚀 배포 승인 요청" : `🚀 배포 승인 요청 · 스택 ${m[1]}층 (●를 승인하면 아래 층도 함께)`, body: layers.join("\n").trim(), fields };
 }
 
 export function renderLog(log: { direction: "in" | "out"; event: Event }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }): string {
@@ -1386,7 +1395,7 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     const from = other === undefined ? "" : `<a href="/threads/${other}">↳ ${esc(view?.title(other) ?? other)}</a> · `;
     // A self-deploy approval is not something rhobot says: it is a review card (the stack log), set apart from the conversation.
     const deploy = direction === "out" && words !== undefined ? deployCard(words) : undefined;
-    if (deploy !== undefined) return `<div class="msg out deploy"><div class="deploy-head">${esc(deploy.head)}</div><div class="text">${esc(deploy.body)}</div><div class="meta" title="${full} · ${esc(event.type)}">${from}${time}</div></div>${folded}${after(event.id)}`;
+    if (deploy !== undefined) return `<div class="msg out deploy"><div class="deploy-head">${esc(deploy.head)}</div><div class="text">${esc(deploy.body)}</div>${deploy.fields.length === 0 ? "" : `<dl class="deploy-fields">${deploy.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`}<div class="meta" title="${full} · ${esc(event.type)}">${from}${time}</div></div>${folded}${after(event.id)}`;
     return `<div class="msg ${side}${react === "" ? "" : " reacted"}">${body}<div class="meta" title="${full} · ${esc(event.type)}">${from}${time}</div>${react}</div>${folded}${after(event.id)}`;
   });
   for (const surface of surfaces) if (surface.anchor === undefined || !known.has(surface.anchor)) items.push(surfaceHtml(surface));
@@ -1518,7 +1527,8 @@ nav li button:hover{background:color-mix(in srgb,var(--danger) 15%,transparent);
 header{background:var(--surface);border-color:var(--border);padding:.15rem 1.25rem;min-height:3rem;align-items:center}header .agent{color:var(--muted)}
 h1{font-size:1.05rem;font-weight:600}
 #log{padding:.5rem 1.25rem}
-.shot{display:block;max-width:100%;margin-top:.4rem;border-radius:var(--radius-sm);border:1px solid var(--border)}
+.shot{display:block;max-width:100%;margin-top:.4rem;border-radius:var(--radius-sm);border:1px solid var(--border)}.msg img.shot,.surface img.ui-image{cursor:zoom-in}
+dialog.zoom{padding:0;border:0;background:none;max-width:100vw;max-height:100vh;width:100vw;height:100vh;overflow:auto;place-items:center;cursor:zoom-out}dialog.zoom[open]{display:grid}dialog.zoom::backdrop{background:rgb(0 0 0/.8)}dialog.zoom img{max-width:96vw;max-height:96vh;border-radius:var(--radius-sm);cursor:zoom-in}dialog.zoom.actual{place-items:start}dialog.zoom.actual img{max-width:none;max-height:none;cursor:zoom-out}
 .msg{background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow);border-radius:1rem;border-bottom-left-radius:.3rem;padding:.55rem .85rem}
 .msg.in{background:var(--accent);color:var(--accent-text);border-color:transparent;border-radius:1rem;border-bottom-right-radius:.3rem}.msg.in .meta{color:rgba(255,255,255,.75)}.msg.sys{background:transparent;box-shadow:none;border:1px dashed var(--border-strong);border-radius:var(--radius);color:var(--muted)}.msg.in a{color:#fff;text-decoration:underline}
 .surface,.ui-card,.ui-dialog,.item{background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow);border-radius:var(--radius)}
@@ -1598,7 +1608,7 @@ form>div>button{position:relative;z-index:2;min-width:max-content}
 #log,#reqs,form#send{padding-inline:max(1.25rem,calc((100% - 48rem)/2))}#log{padding-block:1.5rem}
 .msg.out{background:none;border:0;border-radius:0;padding:0;max-width:100%;margin:.25rem 0 1.25rem;line-height:1.65}
 .msg.in{background:var(--sunken);color:var(--text);border-radius:1.25rem;padding:.5rem 1rem;max-width:80%;margin-block:.5rem 1.25rem}.msg.in a{color:var(--accent)}.msg.in .meta{color:var(--muted)}
-.msg.out.deploy{background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius);padding:.6rem .9rem;font-size:13px;line-height:1.55}.msg.out.deploy .deploy-head{font-weight:600;color:var(--accent);margin-bottom:.3rem}.msg.out.deploy .text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;white-space:pre-wrap}
+.msg.out.deploy{background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius);padding:.6rem .9rem;font-size:13px;line-height:1.55}.msg.out.deploy .deploy-head{font-weight:600;color:var(--accent);margin-bottom:.3rem}.msg.out.deploy .text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;white-space:pre-wrap}.msg.out.deploy .deploy-fields{display:grid;grid-template-columns:max-content 1fr;gap:.2rem .75rem;margin:.5rem 0 0;padding-top:.5rem;border-top:1px solid var(--border)}.msg.out.deploy .deploy-fields dt{text-align:right;color:var(--muted);white-space:nowrap}.msg.out.deploy .deploy-fields dd{margin:0;white-space:pre-wrap;min-width:0;overflow-wrap:anywhere}
 .msg:not(.sys)>.meta{opacity:0;transition:opacity .15s}.msg:not(.sys):hover>.meta{opacity:.7}.msg.out{position:relative}.msg.out>.meta{position:absolute;left:0;bottom:-1.15rem;margin:0}.msg.in{position:relative;width:fit-content;margin-left:auto}.msg.in>.meta{position:absolute;right:calc(100% + .5rem);bottom:.375rem;margin:0;white-space:nowrap}
 .calls{max-width:100%}
 details.calls-fold{margin:.25rem 0 .5rem}details.calls-fold>summary{display:inline-flex;align-items:center;gap:.25rem;cursor:pointer;list-style:none;font-size:12.5px;color:var(--muted);padding:.125rem .5rem;margin-left:-.5rem;border-radius:var(--radius-sm);user-select:none}

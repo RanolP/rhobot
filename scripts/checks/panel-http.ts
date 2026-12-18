@@ -443,6 +443,9 @@ try {
         const ev = (id: string, text: string) => ({ direction: "out" as const, event: { id, type: "message", source: "rhobot", createdAt: Date.now(), payload: { text } } as unknown as Parameters<typeof renderLog>[0][number]["event"] });
         const card = renderLog([ev("d1", "rhobot self-deploy 스택 2층 (●를 승인하면 아래 층도 함께 배포돼)\n● abc 고침\n○ def 아래")], new Map(), false);
         assert.ok(card.includes("msg out deploy") && card.includes("스택 2층") && card.includes("● abc 고침"), card);
+        // The expect / rollback / review lines are label-value rows, not part of the layer text.
+        const rows = renderLog([ev("d3", "rhobot self-deploy\n● abc 고침 (1 file +1 −1)\n기대: 카드가 보인다\n되돌릴 신호: 안 보인다\n리뷰 등급: 사람")], new Map(), false);
+        assert.ok(rows.includes("<dt>기대</dt><dd>카드가 보인다</dd>") && rows.includes("<dt>리뷰 등급</dt><dd>사람</dd>") && !/class="text">[^<]*기대:/.test(rows), rows);
         const plain = renderLog([ev("d2", "배포 올렸어, rhobot self-deploy 승인해 줘")], new Map(), false);
         assert.ok(!plain.includes("deploy-head"), plain);
       }

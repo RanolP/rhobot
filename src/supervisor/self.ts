@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, isAbsolute, sep } from "node:path";
 import { homedir } from "node:os";
-import { gate, releaseDir, type Runner } from "./releases.ts";
+import { gate, releaseDir, seedBuildInfo, TS_BUILD_INFO, type Runner } from "./releases.ts";
 import { readState } from "./state.ts";
 
 /**
@@ -34,14 +34,20 @@ const isLink = (path: string): boolean => {
   }
 };
 
-/** Keeps node_modules (a symlink at first, a real directory after a fork) out of every worktree's status and commits. The exclude file lives in the common git dir, shared by all worktrees. */
-async function excludeNodeModules(run: Runner, repo: string): Promise<void> {
+/**
+ * Keeps the shadow-shared pieces out of every worktree's status and commits: node_modules (a symlink at first, a real
+ * directory after a fork) and tsc's incremental state (a copy of the good release's). The exclude file lives in the common
+ * git dir, shared by all worktrees.
+ */
+async function excludeShadows(run: Runner, repo: string): Promise<void> {
   const common = resolve(repo, await must(run, ["-C", repo, "rev-parse", "--git-common-dir"], repo));
   const file = join(common, "info", "exclude");
   const text = existsSync(file) ? readFileSync(file, "utf8") : "";
-  if (text.split("\n").some((line) => line.trim() === "node_modules")) return;
+  const lines = new Set(text.split("\n").map((line) => line.trim()));
+  const missing = ["node_modules", TS_BUILD_INFO].filter((name) => !lines.has(name));
+  if (missing.length === 0) return;
   mkdirSync(join(common, "info"), { recursive: true });
-  writeFileSync(file, `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}node_modules\n`);
+  writeFileSync(file, `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${missing.map((name) => `${name}\n`).join("")}`);
 }
 
 /**
@@ -55,7 +61,7 @@ export async function ensureThreadWorktree(run: Runner, repo: string, dataDir: s
   const branchName = threadBranch(threadId);
   const good = readState(dataDir).good;
   const base = good ?? (await must(run, ["rev-parse", "HEAD"], repo));
-  await excludeNodeModules(run, repo);
+  await excludeShadows(run, repo);
   if (!existsSync(join(dir, ".git"))) {
     await run("git", ["-C", repo, "worktree", "prune"], repo);
     const branch = await run("git", ["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`], repo);
@@ -65,6 +71,8 @@ export async function ensureThreadWorktree(run: Runner, repo: string, dataDir: s
   if ((await must(run, ["status", "--porcelain"], dir)) === "") await must(run, [...BOT, "merge", "-q", "--no-edit", base], dir);
   const modules = join(dir, "node_modules");
   if (good !== undefined) {
+    // tsc's incremental state is shadow-shared like node_modules: a private copy of the good release's, never committed.
+    seedBuildInfo(releaseDir(dataDir, good), dir);
     // Absent, dangling, or a shared link to an older release: point it at the current good release (when that release has
     // dependencies installed). A link left on an older release lacks dependencies added since, so self_check's typecheck
     // fails on them and never reaches the check stage. A private (forked) directory is the thread's own and stays while the
@@ -159,8 +167,9 @@ export async function forkAfterWrite(run: Runner, worktree: string, path: string
 export async function selfCommit(run: Runner, worktree: string, dataDir: string, message: string, opts: { squash?: boolean } = {}): Promise<{ sha: string; committed: boolean }> {
   // Ignore rules do not apply to tracked files: once node_modules got into a commit (72ffd2f, 2026-12-07) every later
   // add -A kept committing it and GitHub refused the 366 MB SDK binary. Untrack it on every commit, whatever the history says.
+  // .tsbuildinfo likewise: every typecheck rewrites it, so a tracked copy made each thread's deploy conflict with the others'.
   await must(run, ["add", "-A"], worktree);
-  await must(run, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "node_modules"], worktree);
+  await must(run, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "node_modules", TS_BUILD_INFO], worktree);
   const staged = await run("git", ["diff", "--cached", "--quiet"], worktree);
   const merging = (await run("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], worktree)).code === 0; // a conflict resolved since the last call
   const committed = staged.code === 1 || merging;
