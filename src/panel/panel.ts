@@ -1382,11 +1382,14 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     // The running turn's calls stay open so its progress shows; they fold once it ends unless the user opened them.
     const live = busy && calls.length > 0 && log.slice(log.findIndex((e) => e.event.id === event.id) + 1).every((e) => (tools.get(e.event.id) ?? []).length === 0);
     const icons = [...new Set(calls.map((c) => describeCall(c.name, c.input).icon))].slice(0, 4).join("");
-    const movedOn = log.findIndex((e) => e.event.id === event.id) < log.length - 1;
+    // The handoff is complete when the next session's start (thread.continue) is in the log.
+    const movedOn = log.slice(log.findIndex((e) => e.event.id === event.id) + 1).some((e) => e.event.type === "thread.continue");
     const folded = (calls.length === 0 ? "" : `<details class="calls-fold" data-ev="calls:${esc(event.id)}"${live ? " open data-auto" : ""}><summary>${esc(icons)} ${calls.length}단계</summary>${toolCallsSurface(event.id, calls)}</details>`) + handoffMark(tools.get(event.id) ?? [], movedOn);
     const side = direction === "in" && !USER_TYPES.has(event.type) ? "sys" : direction;
     // A system event (deploy result, idle compaction, watched source) is one quiet line that opens to its details; a message shows only its time.
     if (side === "sys") {
+      // The new session's start is what the handoff mark above already says ("✓ Handoff Completed"): only its turn's steps show.
+      if (event.type === "thread.continue") return `${folded}${after(event.id)}`;
       // A context-fill mark is a place in the conversation, not news: a dashed rule with the share at its left.
       const ratio = (event.payload as { ratio?: unknown } | null)?.ratio;
       if (event.type === "usage.threshold" && typeof ratio === "number") {
@@ -1652,9 +1655,10 @@ form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-
 .handoff-mark{display:inline-flex;align-items:center;gap:.35rem}
 .handoff-mark .spin{width:.8em;height:.8em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:handoff-spin .8s linear infinite}
 @keyframes handoff-spin{to{transform:rotate(1turn)}}
-.usage-rule{position:relative;margin:.75rem 0}
+#log{position:relative}
+.usage-rule{margin:.75rem 0}
 .usage-rule hr{margin:0;border:0;border-top:1px dashed var(--muted,#8888)}
-.usage-rule span{position:absolute;left:0;top:50%;transform:translateY(-50%);padding-right:.4rem;background:var(--bg,#fff);font-size:11px}
+.usage-rule span{position:absolute;left:.5rem;margin-top:-.75em;font-size:11px;line-height:1.5}
 .quote-bar input{width:12rem;padding:.15rem .4rem;font:inherit}
 form#send p.topic{display:flex;align-items:center;gap:.25rem;margin:0 0 .5rem;font-size:13px;color:var(--muted)}
 form#send p.topic span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

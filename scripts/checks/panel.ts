@@ -36,6 +36,10 @@ try {
     const ev = { id: "e1", type: "webchat.message", source: "webchat", createdAt: new Date().toISOString(), payload: { text: "hi" } };
     const html = renderLog([{ direction: "in", event: ev } as never], new Map([["e1", [call]]]), false);
     assert.ok(html.includes("Handoff...") && !html.includes("새 세션으로 넘기기"), html);
+    // The next session's thread.continue completes the mark and has no row of its own.
+    const cont = { id: "c1", type: "thread.continue", source: "thread", createdAt: new Date().toISOString(), payload: { text: "[handoff continue] go on" } };
+    const done = renderLog([{ direction: "in", event: ev }, { direction: "in", event: cont }] as never, new Map([["e1", [call]]]), false);
+    assert.ok(done.includes("✓ Handoff Completed") && !done.includes("Handoff...") && !done.includes("handoff continue"), done);
     // A context-fill event is a dashed rule with its percentage, not a raw JSON bubble.
     const u = { id: "u1", type: "usage.threshold", source: "observer", createdAt: new Date().toISOString(), payload: { threadId: "t", sessionId: "s", ratio: 0.127525 } };
     const uh = renderLog([{ direction: "in", event: u } as never], new Map(), false);
