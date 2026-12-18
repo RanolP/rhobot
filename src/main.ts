@@ -78,6 +78,7 @@ import { syncAll } from "./scrum/sync.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved } from "./relay/x-bookmarks-import.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
+import { claudeQuickReplies } from "./panel/quick-replies.ts";
 import { XSearch } from "./relay/x-search.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
@@ -1099,6 +1100,8 @@ const activate = async () => {
           const translate = claudeTranslate({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "link.translate", ...stats }) });
           return async (text: string) => (isKorean(text) ? "" : (await translate([{ id: "t", text }]))["t"]?.trim() || undefined);
         })()),
+        // Words picked out of a rhobot message get replies written for them; Haiku, one bare request each.
+        quickReplies: claudeQuickReplies({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "panel.quick-replies", ...stats }) }),
         // Under the supervisor the panel takes a free port and the supervisor's proxy owns settings.panel.port.
         port: supervised ? 0 : settings.panel.port,
         // One token kept in the keychain, so the browser cookie survives service restarts; `pnpm panel` opens it.

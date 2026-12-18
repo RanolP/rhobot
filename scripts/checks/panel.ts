@@ -25,6 +25,15 @@ try {
     assert.deepEqual(await linkTitle("https://x.com/a/status/9", fileLinkPreviewStore(file, async () => { throw new Error("translated again"); })), { title: "hi", author: "@a", ko: "안녕" });
   }
 
+  // bt1q. Quick replies to a selected phrase come from the model's answer, not a fixed list; junk in the answer is dropped.
+  {
+    const { parseQuickReplies, claudeQuickReplies } = await import("../../src/panel/quick-replies.ts");
+    assert.deepEqual(parseQuickReplies('네.\n["지워", "남겨 둬", "지워", 3, ""]'), ["지워", "남겨 둬"]);
+    assert.deepEqual(parseQuickReplies("no json"), []);
+    const fake = (async () => new Response(JSON.stringify({ content: [{ type: "text", text: '["왜?", "더 자세히"]' }], usage: { input_tokens: 10, output_tokens: 5 } }))) as unknown as typeof fetch;
+    assert.deepEqual(await claudeQuickReplies({ oauthToken: "t", fetchImpl: fake })("그대로 지워도 돼?", "로그 그대로 지워도 돼?"), ["왜?", "더 자세히"]);
+  }
+
   // bt1b. Regression caught: the agent's browser holds the panel cookie, so a write to a loopback host from it approves deploys, pushes or posts as the user.
   {
     const { loopbackWriteBlocked } = await import("../../src/browser/hub.ts");

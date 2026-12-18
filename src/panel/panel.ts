@@ -3,6 +3,7 @@ import { createWriteStream, mkdirSync, readFileSync, renameSync, statSync, write
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { QuickReplies } from "./quick-replies.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Cron } from "croner";
@@ -1628,6 +1629,8 @@ form#send .composer-foot .warn{color:#c98a00}form#send .composer-foot .danger{co
 form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-radius:50%;font-size:1.1rem;font-weight:600;line-height:1;align-self:flex-end}
 .quote-bar{position:fixed;z-index:30;display:flex;gap:.25rem;align-items:center;padding:.25rem;border:1px solid var(--border,#8884);border-radius:8px;background:var(--bg,#fff);box-shadow:0 4px 16px #0002;font-size:13px}
 .quote-bar button{padding:.15rem .6rem}
+.quote-wait{padding:0 .4rem;opacity:.5;animation:quote-wait 1s ease-in-out infinite alternate}
+@keyframes quote-wait{to{opacity:.15}}
 .quote-bar input{width:12rem;padding:.15rem .4rem;font:inherit}
 form#send p.topic{display:flex;align-items:center;gap:.25rem;margin:0 0 .5rem;font-size:13px;color:var(--muted)}
 form#send p.topic span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1643,7 +1646,7 @@ const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8
 <body><div id="root"></div><script>${CONFIRM_SCRIPT}${SURFACE_SCRIPT}${BROWSER_SCRIPT}</script><script type="module" src="/app.js"></script></body></html>`;
 
 /** Starts the panel on 127.0.0.1. Every request needs the cookie that the one-time URL (?token=) sets, except that URL itself. */
-export async function startPanel(options: { port: number; deps: PanelDeps; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore }): Promise<Panel> {
+export async function startPanel(options: { port: number; deps: PanelDeps; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies }): Promise<Panel> {
   const token = options.token ?? randomBytes(24).toString("base64url");
   // The agent's own browser is logged in too, so it can open the panel, look at it and judge its own UI.
   browserHub.authorize(COOKIE, token);
@@ -1833,6 +1836,17 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/api/link-title") {
         const preview = await linkTitle(url.searchParams.get("url") ?? "", options.linkPreviews);
         return void send(res, 200, "application/json", JSON.stringify({ title: preview?.title ?? null, author: preview?.author ?? null, ko: preview?.ko || null }));
+      }
+      if (req.method === "POST" && url.pathname === "/api/chat/quick-replies") {
+        const body = await readJson(req);
+        const quote = typeof body["quote"] === "string" ? body["quote"] : "";
+        const message = typeof body["message"] === "string" ? body["message"] : "";
+        if (!options.quickReplies || quote.trim() === "") return void send(res, 200, "application/json", JSON.stringify({ replies: [] }));
+        const replies = await options.quickReplies(quote, message).catch((error: unknown) => {
+          options.log?.(`quick replies failed: ${error instanceof Error ? error.message : String(error)}`);
+          return [];
+        });
+        return void send(res, 200, "application/json", JSON.stringify({ replies }));
       }
       if (req.method === "GET" && url.pathname === "/api/composer") {
         return void sendPolled(req, res, JSON.stringify(composerInfo(options.deps)));

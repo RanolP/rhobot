@@ -302,18 +302,32 @@ export function ThreadView(props: { id?: string }) {
     dispatch(text, pics, topic?.path);
   };
 
-  // Selecting words in rhobot's message puts them in front of the next instruction: quick answers show at once, or type one.
+  // Selecting words in rhobot's message puts them in front of the next instruction: a fast model writes replies fitting those
+  // words (the bar and its input show at once, the replies follow), or type one.
   const [quote, setQuote] = createSignal<{ text: string; x: number; y: number } | undefined>(undefined);
+  const [replies, setReplies] = createSignal<string[] | undefined>(undefined);
   let quoteBar: HTMLDivElement | undefined;
   let quoteInput: HTMLInputElement | undefined;
+  let asked = "";
   const readSelection = () => {
     const s = window.getSelection();
     const text = s?.toString().trim() ?? "";
     const range = s !== null && s.rangeCount > 0 ? s.getRangeAt(0) : undefined;
     const msg = range?.commonAncestorContainer instanceof Element ? range.commonAncestorContainer : range?.commonAncestorContainer.parentElement;
-    if (!range || text === "" || readOnly() || !msg?.closest("#log .msg.out")) return setQuote(undefined);
+    const out = msg?.closest("#log .msg.out");
+    if (!range || text === "" || readOnly() || !out) return setQuote(undefined);
     const r = range.getBoundingClientRect();
-    setQuote({ text: text.slice(0, 600), x: Math.max(8, Math.min(r.left, window.innerWidth - 340)), y: r.bottom + 6 });
+    const picked = text.slice(0, 600);
+    setQuote({ text: picked, x: Math.max(8, Math.min(r.left, window.innerWidth - 340)), y: r.bottom + 6 });
+    if (asked === picked) return;
+    asked = picked;
+    setReplies(undefined);
+    void post("/api/chat/quick-replies", { quote: picked, message: (out.querySelector(".text") ?? out).textContent ?? "" })
+      .then(async (res) => (res.ok ? ((await res.json()) as { replies: string[] }).replies : []))
+      .catch(() => [])
+      .then((list) => {
+        if (asked === picked) setReplies(list);
+      });
   };
   const sendQuoted = (reply: string) => {
     const q = quote();
@@ -397,7 +411,9 @@ export function ThreadView(props: { id?: string }) {
       <Show when={quote()}>
         {(q) => (
           <div class="quote-bar" ref={quoteBar} style={{ left: `${q().x}px`, top: `${Math.min(q().y, window.innerHeight - 56)}px` }}>
-            <For each={["좋아", "아니"]}>{(a) => <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => sendQuoted(a)}>{a}</button>}</For>
+            <Show when={replies()} fallback={<span class="quote-wait" aria-label="답 고르는 중">…</span>}>
+              {(list) => <For each={list()}>{(a) => <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => sendQuoted(a)}>{a}</button>}</For>}
+            </Show>
             <input
               ref={quoteInput}
               placeholder="이 부분에 대해…"
