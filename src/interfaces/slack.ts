@@ -266,6 +266,8 @@ export type SlackOptions = {
   botToken: string; appToken: string; ownerId?: string; log: (message: string) => void;
   /** Lounge channels: the bot joins them, posts the weekday AI news there and now and then joins their chatter, bots' included. */
   lounge?: string[];
+  /** Whether the bot also posts the weekday AI news in the lounge (off: it only joins the chatter). */
+  loungeNews?: boolean;
   /** The mentions already taken (channel:ts → when), kept across restarts so a catch-up or Slack's retry is not answered twice. */
   heardFile?: string;
 };
@@ -708,7 +710,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       for (const channel of lounge) {
         await call("conversations.join", { channel }).then(() => options.log(`slack: lounge ${channel} joined`), (e: unknown) => options.log(`slack: lounge ${channel} join failed: ${e instanceof Error ? e.message : String(e)}`));
       }
-      if (lounge.size > 0) setInterval(() => newsTick(submit), 60_000).unref?.();
+      if (lounge.size > 0 && options.loungeNews === true) setInterval(() => newsTick(submit), 60_000).unref?.();
       await connect(submit);
     },
     stop() {
