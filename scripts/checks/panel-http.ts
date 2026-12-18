@@ -496,7 +496,11 @@ try {
       {
         const { saveBlob, FILE_MARK } = await import("../../src/panel/panel.ts");
         const { readFileSync: rf } = await import("node:fs");
-        const txt = await saveBlob(join(tmp, "uploads"), "../notes.csv", `data:text/csv;base64,${Buffer.from("a,b").toString("base64")}`);
+        const { Readable } = await import("node:stream");
+        const txt = await saveBlob(join(tmp, "uploads"), "../notes.csv", Readable.from([Buffer.from("a,b")]));
+        // Regression caught: a file over the old 12MB/16MB caps was dropped; an upload streams to disk at any size.
+        const big = await saveBlob(join(tmp, "uploads"), "big.bin", Readable.from(Array.from({ length: 20 }, () => Buffer.alloc(1024 * 1024))));
+        assert.ok(big.endsWith(`(${20 * 1024 * 1024} bytes)]`), big);
         const txtPath = /^\[파일: (\S+) \(3 bytes\)\]$/.exec(txt ?? "")?.[1];
         assert.ok(txtPath?.endsWith("/notes.csv") && rf(txtPath, "utf8") === "a,b", txt);
         // a stored (uncompressed) zip with one entry under a folder and one trying to climb out
@@ -511,10 +515,9 @@ try {
         const cd = Buffer.concat([a.central, b.central]);
         const eocd = Buffer.alloc(22); eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(2, 8); eocd.writeUInt16LE(2, 10); eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(a.local.length + b.local.length, 16);
         const zip = Buffer.concat([a.local, b.local, cd, eocd]);
-        const line = await saveBlob(join(tmp, "uploads"), "old.zip", `data:application/zip;base64,${zip.toString("base64")}`);
+        const line = await saveBlob(join(tmp, "uploads"), "old.zip", Readable.from([zip]));
         const out = /풀린 폴더 (\S+) \(2개\)\]$/.exec(line ?? "")?.[1];
         assert.ok(out?.endsWith("/old") && rf(join(out, "boards/2026-11-02.jsonl"), "utf8") === "{}" && rf(join(out, "evil.txt"), "utf8") === "x", line);
-        assert.equal(await saveBlob(join(tmp, "uploads"), "x", "not a data url"), undefined);
         assert.equal("hi\n[파일: /etc/passwd (1 bytes)]".replace(FILE_MARK, ""), "hi");
       }
       const rss = { id: "ev4", type: "rss.item", source: "Watch", createdAt: new Date(0).toISOString(), payload: { url: "https://f.io/rss", title: "A post", link: "https://f.io/p/1", published: "2026-12-07" } } as unknown as Event;

@@ -1,5 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
+import { createWriteStream, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -24,7 +26,7 @@ import type { GitStatus } from "./git.ts";
 export const COOKIE = "rhobot_panel";
 type McpRow = { name: string; state: "running" | "idle" | "failed"; lastError?: string; auth?: "not-logged-in" | "ok" | "refresh-failing" };
 const MAX_BODY = 64 * 1024;
-/** A chat send may carry pasted images (base64), so it alone gets a larger body. */
+/** A chat send may carry pasted preview-sized images (base64), so it alone gets a larger body; other files go through /api/chat/upload. */
 const MAX_UPLOAD = 16 * 1024 * 1024;
 /** How a pasted image rides in a web chat message's text: the agent reads the file at that path; the chat shows the image. */
 export const IMAGE_MARK = /\n?\[이미지: (.+?\.(?:png|jpe?g|gif|webp))\]/g;
@@ -45,16 +47,16 @@ export const FILE_MARK = /\n?\[파일: [^\]\n]+\]/g;
  * Saves one attached file of any kind (a data: URL) as dir/<unique>/<its own name>, so the agent sees the real name.
  * A zip is also unpacked beside it, so its entries can be read without another tool. Returns the line for the message.
  */
-export async function saveBlob(dir: string, name: string, dataUrl: string): Promise<string | undefined> {
-  const m = /^data:[^;,]*(?:;[^;,]*)*;base64,([A-Za-z0-9+/=]*)$/.exec(dataUrl);
-  if (!m) return undefined;
+export async function saveBlob(dir: string, name: string, source: AsyncIterable<Uint8Array>): Promise<string> {
   const safe = (name.split(/[\\/]/).pop() ?? "").replace(/[\x00-\x1f\]]/g, "").trim().slice(0, 120) || "file";
   const folder = join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`);
   mkdirSync(folder, { recursive: true });
   const path = join(folder, safe);
-  const bytes = Buffer.from(m[1]!, "base64");
-  writeFileSync(path, bytes);
-  if (!/\.zip$/i.test(safe)) return `[파일: ${path} (${bytes.length} bytes)]`;
+  // Streamed to disk, so a file of any size reaches the agent as a path and never rides in a message or in memory.
+  await pipeline(source, createWriteStream(path));
+  const size = statSync(path).size;
+  if (!/\.zip$/i.test(safe)) return `[파일: ${path} (${size} bytes)]`;
+  const bytes = readFileSync(path);
   try {
     const { readZip } = await import("../mcp/drive-unzip.ts");
     const out = join(folder, safe.replace(/\.zip$/i, ""));
@@ -1674,6 +1676,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     if (req.headers["if-none-match"] === tag) return void res.writeHead(304, { ETag: tag, "Cache-Control": "no-cache" }).end();
     send(res, 200, "application/json", body, { ETag: tag, "Cache-Control": "no-cache" });
   };
+  /** Uploaded files waiting for the send that names them: token → the line the message carries. */
+  const uploads = new Map<string, string>();
   const readJson = (req: IncomingMessage, max = MAX_BODY) =>
     new Promise<Record<string, unknown>>((resolve, reject) => {
       let size = 0;
@@ -1864,6 +1868,15 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       }
       if (req.method === "GET" && url.pathname === "/api/github/repos") return void send(res, 200, "application/json", JSON.stringify(await (options.deps.githubRepos?.() ?? Promise.resolve([])).catch(() => [])));
       if (req.method === "GET" && url.pathname === "/api/state")return void send(res, 200, "application/json", JSON.stringify(await snapshot(options.deps)));
+      // An attached file comes first as its own raw upload (any size, streamed to disk); the send then names it by token.
+      if (req.method === "POST" && url.pathname === "/api/chat/upload") {
+        // A cross-site page cannot send this content type without a preflight; the cookie is SameSite=Strict besides.
+        if (!(req.headers["content-type"] ?? "").startsWith("application/octet-stream")) return void send(res, 415, "text/plain", "send application/octet-stream");
+        const line = await saveBlob(options.uploadDir ?? join(tmpdir(), "rhobot-uploads"), url.searchParams.get("name") ?? "file", req);
+        const token = randomBytes(12).toString("hex");
+        uploads.set(token, line);
+        return void send(res, 200, "application/json", JSON.stringify({ token }));
+      }
       if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/threads/close", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
@@ -1898,8 +1911,12 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             const typed = typeof body["text"] === "string" ? body["text"].trim().replace(IMAGE_MARK, "").replace(FILE_MARK, "") : "";
             const dir = options.uploadDir ?? join(tmpdir(), "rhobot-uploads");
             const images = (Array.isArray(body["images"]) ? body["images"] : []).slice(0, 6).filter((x): x is string => typeof x === "string").map((x) => saveUpload(dir, x)).filter((p): p is string => p !== undefined);
-            const blobs = (Array.isArray(body["files"]) ? body["files"] : []).slice(0, 6).filter((f): f is { name: string; data: string } => typeof f === "object" && f !== null && typeof (f as { name?: unknown }).name === "string" && typeof (f as { data?: unknown }).data === "string");
-            const files = (await Promise.all(blobs.map((f) => saveBlob(dir, f.name, f.data)))).filter((l): l is string => l !== undefined);
+            const files = (Array.isArray(body["uploads"]) ? body["uploads"] : []).flatMap((t) => {
+              const line = typeof t === "string" ? uploads.get(t) : undefined;
+              if (line === undefined) return [];
+              uploads.delete(t as string);
+              return [line];
+            });
             const text = [typed, ...images.map((p) => `[이미지: ${p}]`), ...files].filter((s) => s !== "").join("\n");
             if (!text) return void send(res, 400, "text/plain", "text is required");
             const to = body["newThread"] === true ? { newThread: true as const, ...(body["fresh"] === true ? { fresh: true } : {}) } :typeof body["threadId"] === "string" ? { threadId: body["threadId"] } : undefined;

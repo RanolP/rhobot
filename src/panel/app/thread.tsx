@@ -110,7 +110,8 @@ function ComposerFoot(props: { info?: ComposerInfo; pick?: string; onPick?: (age
 // Kept outside the views, so a thread's unsent text, pasted images and sending bubbles wait for it while another is shown.
 const drafts = new Map<string, string>();
 /** An attached file waiting to send: an image shows as a picture, any other file as its name. */
-type Att = { name: string; url: string };
+/** An attachment: a pasted image keeps its data: URL (it is shown in the bubble); any other file keeps the File, uploaded on send. */
+type Att = { name: string; url: string; file?: File };
 const isPic = (a: Att) => /^data:image\/(png|jpeg|gif|webp);/.test(a.url);
 const trays = new Map<string, Att[]>();
 /** Optimistic sends: a bubble shows at once and stays until the journal shows the message (counted by text against how many it had when sent); a failed one keeps its text. */
@@ -269,9 +270,13 @@ export function ThreadView(props: { id?: string }) {
   };
   // Any file is taken (dropped, pasted or picked); the server saves it and the agent gets its path.
   const attach = (files: FileList | null | undefined) => {
-    const list = [...(files ?? [])].filter((f) => f.size <= 12 * 1024 * 1024);
-    if ([...(files ?? [])].length > list.length) toast("12MB 넘는 파일은 빼고 붙였어");
+    const list = [...(files ?? [])];
     for (const f of list) {
+      // Only an image small enough to preview is read in; everything else goes to disk as a raw upload when sent.
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type) || f.size > 8 * 1024 * 1024) {
+        setTray([...(trays.get(id()) ?? []), { name: f.name || "file", url: "", file: f }]);
+        continue;
+      }
       const r = new FileReader();
       r.onload = () => setTray([...(trays.get(id()) ?? []), { name: f.name || "file", url: String(r.result) }]);
       r.readAsDataURL(f);
@@ -309,8 +314,15 @@ export function ThreadView(props: { id?: string }) {
       let res: Response;
       try {
         const imgs = pics.filter(isPic).map((a) => a.url);
-        const files = pics.filter((a) => !isPic(a)).map((a) => ({ name: a.name, data: a.url }));
-        res = await post("/api/chat/send", from ? { threadId: from, text, images: imgs, files, ...(agent === undefined ? {} : { agent }) } : { newThread: true, ...(debug() ? { fresh: true } : {}), text, images: imgs, files });
+        const uploads: string[] = [];
+        for (const a of pics) {
+          if (!a.file) continue;
+          meta.textContent = `uploading ${a.name}…`;
+          const up = await fetch(`/api/chat/upload?name=${encodeURIComponent(a.name)}`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: a.file });
+          if (!up.ok) return fail(`${a.name}: ${await up.text()}`);
+          uploads.push(((await up.json()) as { token: string }).token);
+        }
+        res = await post("/api/chat/send", from ? { threadId: from, text, images: imgs, uploads, ...(agent === undefined ? {} : { agent }) } : { newThread: true, ...(debug() ? { fresh: true } : {}), text, images: imgs, uploads });
       } catch (err) {
         return fail(String(err));
       }
