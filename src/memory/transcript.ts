@@ -193,52 +193,63 @@ export class Transcript {
   }
 
   /**
-   * Response latency as the user felt it, from user chat messages since `since`: ack (first anything back in the thread: a
+   * Response latency as the user felt it, from user chat messages since `since` (all chats, and byChannel per chat): ack (first anything back in the thread: a
    * reaction or a message) and reply (first message back), p50/p95 in seconds, and how many got no message before the user
    * spoke again (or by now). A burst of messages before any answer counts from its first one.
    */
   latency(since: string): unknown {
-    const ack: number[] = [];
-    const reply: number[] = [];
-    const done: number[] = [];
-    let messages = 0;
-    let unanswered = 0;
-    const slowest: { threadId: string; at: string; replySec: number }[] = [];
+    type Stats = { messages: number; unanswered: number; ack: number[]; reply: number[]; done: number[] };
+    const stats = (): Stats => ({ messages: 0, unanswered: 0, ack: [], reply: [], done: [] });
+    const total = stats();
+    // Each chat (telegram, webchat, slack, discord) is its own user-facing surface with its own speed: kept apart too.
+    const channels = new Map<string, Stats>();
+    const slowest: { threadId: string; channel: string; at: string; replySec: number }[] = [];
     for (const id of this.#threads()) {
       const all = this.#read(id).filter((e) => e.at >= since).sort((a, b) => a.at.localeCompare(b.at));
-      let open: { at: number; iso: string; acked: boolean } | undefined;
+      let open: { at: number; iso: string; acked: boolean; channel: string } | undefined;
       // The task a burst asked for runs until the last message back before the user speaks again: the first reply is often
       // only an acknowledgement, and the result (or a deploy outcome) comes later.
-      let task: { at: number; last?: number } | undefined;
+      let task: { at: number; last?: number; channel: string } | undefined;
+      const add = (channel: string, f: (s: Stats) => void) => {
+        f(total);
+        let s = channels.get(channel);
+        if (s === undefined) channels.set(channel, (s = stats()));
+        f(s);
+      };
       const finish = () => {
-        if (task?.last !== undefined) done.push((task.last - task.at) / 1000);
+        if (task?.last !== undefined) {
+          const sec = (task.last - task.at) / 1000;
+          add(task.channel, (s) => s.done.push(sec));
+        }
         task = undefined;
       };
       const close = () => {
-        if (open !== undefined) unanswered++;
+        if (open !== undefined) add(open.channel, (s) => s.unanswered++);
         open = undefined;
       };
       for (const e of all) {
         const t = Date.parse(e.at);
         if (e.direction === "in" && USER_MESSAGE_TYPES.has(e.type)) {
-          messages++;
+          const channel = e.type.split(".")[0]!;
+          add(channel, (s) => s.messages++);
           if (open === undefined) {
             finish();
-            task = { at: t };
-            open = { at: t, iso: e.at, acked: false };
+            task = { at: t, channel };
+            open = { at: t, iso: e.at, acked: false, channel };
           }
           continue;
         }
         if (e.direction === "out" && e.type === "message" && task !== undefined) task.last = t;
         if (e.direction !== "out" || open === undefined) continue;
-        if (!open.acked) {
-          ack.push((t - open.at) / 1000);
-          open.acked = true;
+        const o = open;
+        if (!o.acked) {
+          add(o.channel, (s) => s.ack.push((t - o.at) / 1000));
+          o.acked = true;
         }
         if (e.type === "message") {
-          const sec = (t - open.at) / 1000;
-          reply.push(sec);
-          slowest.push({ threadId: id, at: open.iso, replySec: Math.round(sec) });
+          const sec = (t - o.at) / 1000;
+          add(o.channel, (s) => s.reply.push(sec));
+          slowest.push({ threadId: id, channel: o.channel, at: o.iso, replySec: Math.round(sec) });
           open = undefined;
         }
       }
@@ -246,11 +257,12 @@ export class Transcript {
       finish();
     }
     slowest.sort((a, b) => b.replySec - a.replySec);
-    return { userMessages: messages, conversations: reply.length + unanswered, unanswered, ackSec: percentiles(ack), replySec: percentiles(reply), doneSec: percentiles(done), slowest: slowest.slice(0, 5) };
+    const view = (s: Stats) => ({ userMessages: s.messages, conversations: s.reply.length + s.unanswered, unanswered: s.unanswered, ackSec: percentiles(s.ack), replySec: percentiles(s.reply), doneSec: percentiles(s.done) });
+    return { ...view(total), byChannel: Object.fromEntries([...channels].map(([k, s]) => [k, view(s)])), slowest: slowest.slice(0, 5) };
   }
 }
 
-const USER_MESSAGE_TYPES = new Set(["telegram.message", "webchat.message"]);
+const USER_MESSAGE_TYPES = new Set(["telegram.message", "webchat.message", "slack.message", "discord.message"]);
 
 function percentiles(xs: number[]): { n: number; p50?: number; p90?: number; max?: number } {
   if (xs.length === 0) return { n: 0 };

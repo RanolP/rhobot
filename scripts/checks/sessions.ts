@@ -302,6 +302,11 @@ try {
     const latency = lat.latency(at(0)) as { replySec: { n: number; max?: number }; doneSec: { n: number; max?: number; p50?: number } };
     assert.deepEqual([latency.replySec.n, latency.replySec.max], [2, 30]);
     assert.deepEqual([latency.doneSec.n, latency.doneSec.max], [2, 100]);
+    // Regression caught: Slack messages were not user messages to latency, so the Slack bot's speed was never measured.
+    lat.record("ls", "in", ev("s1", "slack.message", 300));
+    lat.record("ls", "out", ev("s2", "message", 305));
+    const bySlack = (lat.latency(at(0)) as { byChannel: Record<string, { replySec: { n: number; max?: number } }> }).byChannel;
+    assert.deepEqual([bySlack["slack"]?.replySec.n, bySlack["slack"]?.replySec.max, bySlack["telegram"]?.replySec.n], [1, 5, 2]);
     assert.deepEqual(fresh.search({ query: "없는말" }), []);
     assert.deepEqual(fresh.search({ around: hit[0]?.eventId ?? "", radius: 1 }).map((e) => e.text), ["배포 키워드 기억해", "답: 알았어"]);
     assert.deepEqual(fresh.search({ query: "키워드", threadId: "../x" }), []);
