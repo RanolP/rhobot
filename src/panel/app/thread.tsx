@@ -410,10 +410,8 @@ export function ThreadView(props: { id?: string }) {
       <div id="log" ref={logEl} />
       <Show when={quote()}>
         {(q) => (
-          <div class="quote-bar" ref={quoteBar} style={{ left: `${q().x}px`, top: `${Math.min(q().y, window.innerHeight - 56)}px` }}>
-            <Show when={replies()} fallback={<span class="quote-wait" aria-label="답 고르는 중">…</span>}>
-              {(list) => <For each={list()}>{(a) => <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => sendQuoted(a)}>{a}</button>}</For>}
-            </Show>
+          // The input sits on top and the replies grow below it, so the input never moves when they arrive.
+          <div class="quote-bar" ref={quoteBar} style={{ left: `${q().x}px`, top: `${Math.min(q().y, window.innerHeight - 96)}px` }}>
             <input
               ref={quoteInput}
               placeholder="이 부분에 대해…"
@@ -424,6 +422,11 @@ export function ThreadView(props: { id?: string }) {
                 }
               }}
             />
+            <div class="quote-replies">
+              <Show when={replies()} fallback={<span class="quote-wait" aria-label="답 고르는 중">…</span>}>
+                {(list) => <For each={list()}>{(a) => <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => sendQuoted(a)}>{a}</button>}</For>}
+              </Show>
+            </div>
           </div>
         )}
       </Show>
