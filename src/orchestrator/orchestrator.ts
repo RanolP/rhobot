@@ -29,6 +29,21 @@ export function isChat(event: { type: string; payload?: unknown }): boolean {
   const events = event.type === "batch" ? (event.payload as { events?: unknown } | undefined)?.events : undefined;
   return Array.isArray(events) && events.some((e) => typeof e === "object" && e !== null && USER_SPEECH.has(String((e as { type?: unknown }).type)));
 }
+/** A thread.split event's transcript text (its payload JSON) as the purpose line the router sees: title — the brief's first line. */
+export function splitPurpose(text: string): string | undefined {
+  let payload: { title?: unknown; brief?: unknown };
+  try {
+    payload = JSON.parse(text) as { title?: unknown; brief?: unknown };
+  } catch {
+    return undefined;
+  }
+  if (typeof payload !== "object" || payload === null) return undefined;
+  const title = typeof payload.title === "string" ? payload.title.trim() : "";
+  const brief = typeof payload.brief === "string" ? (payload.brief.split("\n").find((l) => l.trim() !== "") ?? "").trim() : "";
+  const line = [title, brief.slice(0, 240)].filter((s) => s !== "").join(" — ");
+  return line === "" ? undefined : line;
+}
+
 /** How long after a thread ends a user message can still be routed back into it (offered to the router, which judges). */
 const RECENTLY_ENDED_MS = 30 * 60_000;
 
@@ -86,7 +101,7 @@ export type OrchestratorOptions = {
     /** The message ids an interface gave an out event once delivered, so a recall shows them. */
     receipt?(threadId: string, eventId: string, messageIds: number[]): void;
     /** Newest first; the router sees a thread's latest lines from it. */
-    search?(q: { threadId: string; limit: number }): { at: string; direction: "in" | "out"; type: string; text: string }[];
+    search?(q: { threadId: string; limit?: number; around?: string; radius?: number }): { at: string; direction: "in" | "out"; type: string; text: string; eventId?: string }[];
   };
   /** Each placement: which branch decided it (via) and where it went, for the route log (src/router/recording.ts). */
   onRoute?: (record: { eventId: string; type: string; source: string; via: DispatchVia; destination: string; note?: string }) => void;
@@ -712,6 +727,8 @@ export class Orchestrator {
    */
   #threadContext(threadId: string): string | undefined {
     const parts: string[] = [];
+    const purpose = this.#splitPurpose(threadId);
+    if (purpose !== undefined) parts.push(`맡은 일: ${purpose}`);
     const last = this.threads.lastActivity(threadId);
     if (last !== undefined) parts.push(`마지막 활동 ${last}`);
     if (this.busyThreads().has(threadId)) parts.push("지금 턴을 처리 중이거나 이벤트가 대기 중");
@@ -726,6 +743,23 @@ export class Orchestrator {
       this.#log(`thread context ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
     }
     return parts.length > 0 ? parts.join("; ") : undefined;
+  }
+
+  /**
+   * A thread split off with a title and brief (a standing channel, a carved-out job) keeps that purpose for its whole life,
+   * but its split event scrolls out of the latest lines after a few turns; without it the router stops recognising the
+   * channel and scatters the events it was opened for. Title plus the brief's first line.
+   */
+  #splitPurpose(threadId: string): string | undefined {
+    const cause = this.threads.list().find((t) => t.id === threadId)?.cause;
+    if (cause?.type !== "thread.split") return undefined;
+    try {
+      const entry = this.#transcript?.search?.({ threadId, around: cause.eventId, radius: 0 })?.find((e) => e.eventId === cause.eventId);
+      return entry === undefined ? undefined : splitPurpose(entry.text);
+    } catch (error) {
+      this.#log(`thread purpose ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
   }
 
   /** The route log is a convenience: a failing callback is logged, never fails the dispatch. */

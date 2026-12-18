@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { askedHere } from "../../src/panel/panel.ts";
-import { isChat, ORCHESTRATOR, Orchestrator } from "../../src/orchestrator/orchestrator.ts";
+import { isChat, ORCHESTRATOR, Orchestrator, splitPurpose } from "../../src/orchestrator/orchestrator.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { readdir } from "node:fs/promises";
 import { resolvePaths } from "../../src/config/paths.ts";
@@ -194,6 +194,11 @@ try {
   await asker.stop();
   assert.equal(isChat({ type: "batch", payload: { events: [{ type: "discord.message" }] } }), true);
   assert.equal(isChat({ type: "batch", payload: { events: [{ type: "rss.item" }] } }), false);
+  // Regression caught: a split-off standing channel (e.g. mail triage) lost its purpose from the router's view once its
+  // split event scrolled out of the latest lines, so the events it was opened for were scattered across other threads.
+  assert.equal(splitPurpose(JSON.stringify({ title: "Inbox 정리", brief: "\n본 작업: 메일 받은편지함 정리 상시 채널.\n## 맥락\n긴 세부" })), "Inbox 정리 — 본 작업: 메일 받은편지함 정리 상시 채널.");
+  assert.equal(splitPurpose("not json"), undefined);
+  assert.equal(splitPurpose(JSON.stringify({})), undefined);
 
   // ab3. Ratchet: patched-on exception rules pile up in the prompts and break the state machine they describe. A prompt may not
   // grow past its budget (adding a rule means deleting or merging another, or raising the budget visibly in the diff), and a
