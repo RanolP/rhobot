@@ -1,9 +1,10 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { getJson, live, on, post } from "./api.ts";
+import { ThreadView } from "./thread.tsx";
 
 type Row = { kind: "item" | "subgroup"; id: string; entity: string; depth: number; text: string; big3: boolean; deferred: boolean; done: boolean; url: string | null; count?: number; meta?: Record<string, unknown> };
 type BoardNode = { key: string; name: string; header: string; stats: string; rows: Row[] };
-type Data = { board: { date: string; empty: boolean; nodes: BoardNode[] }; panes: { today: { date: string; text: string }; last: { date: string; text: string } } };
+type Data = { board: { date: string; empty: boolean; nodes: BoardNode[] }; panes: { today: { date: string; text: string }; last: { date: string; text: string } }; thread: string | null };
 
 const HELP: [string, string][] = [
   ["j / k", "아래 / 위"],
@@ -97,7 +98,8 @@ export function ScrumView() {
   };
   const mark = (r: Row) => (r.big3 ? "★" : r.deferred ? "–" : "");
   return (
-    <main id="main" class="scrum-board">
+    <div style={{ display: "flex", "min-width": "0", "min-height": "0", height: "100%" }}>
+    <main id="main" class="scrum-board" style={{ flex: "3", "min-width": "0", overflow: "auto" }}>
       <h1>
         스크럼 <span class="meta">{data()?.board.date ?? ""} · ? 단축키</span>
       </h1>
@@ -166,5 +168,12 @@ export function ScrumView() {
         </aside>
       </div>
     </main>
+    {/* The scrum is a session too: the thread that owns the daily scrum schedule, talked to right beside its board. */}
+    <section aria-label="스크럼 세션" style={{ flex: "2", "min-width": "20rem", display: "grid", "grid-template-rows": "minmax(0,1fr)", "border-left": "1px solid var(--border)" }}>
+      <Show when={data()?.thread} keyed fallback={<p class="meta" style={{ padding: "1rem" }}>{data() ? "스크럼 세션이 아직 없어. 평일 스크럼 예약을 건 스레드가 여기 붙는다." : ""}</p>}>
+        {(t: string) => <ThreadView id={t} />}
+      </Show>
+    </section>
+    </div>
   );
 }

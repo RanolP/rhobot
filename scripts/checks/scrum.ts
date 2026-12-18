@@ -5,9 +5,13 @@ import { join } from "node:path";
 import { ScrumStore, idxToLetters, parseTable, workdaysBetween, type Item } from "../../src/scrum/store.ts";
 import { SyncError, jiraSync, prSync } from "../../src/scrum/sync.ts";
 import { tmp, finish } from "./fixture.ts";
+import { scrumThread } from "../../src/panel/panel.ts";
 
 let passed = false;
 try {
+  // The scrum page chats with the thread holding the running scrum schedule; a paused one or another skill's is not it.
+  assert.equal(scrumThread([{ id: "a", threadId: "t0", text: "", next: null, skill: "scrum", paused: true }, { id: "b", threadId: "t1", text: "", next: null, skill: "morning-brief" }, { id: "c", threadId: "t2", text: "", next: null, skill: "scrum" }]), "t2");
+  assert.equal(scrumThread([]), null);
   const memoryDir = join(tmp, "scrum-memory");
   const note = (path: string, table: string) => {
     mkdirSync(join(memoryDir, path, ".."), { recursive: true });

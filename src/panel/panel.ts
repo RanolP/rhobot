@@ -385,6 +385,11 @@ function dayTime(iso: string, now: number): string {
   return days === 0 ? `오늘 ${time}` : days === 1 ? `내일 ${time}` : `${at.getUTCMonth() + 1}/${at.getUTCDate()} (${WEEKDAYS[at.getUTCDay()]}) ${time}`;
 }
 
+/** The scrum session is the thread that holds the running daily scrum schedule, so the page chats with whichever thread owns it. */
+export function scrumThread(schedules: readonly ScheduleRow[]): string | null {
+  return schedules.find((s) => s.skill === "scrum" && s.paused !== true)?.threadId ?? null;
+}
+
 /**
  * The Schedules section as a list, soonest first: each row a headline, its cadence in words and its thread, the latest runs
  * as marks (green ok, red failed, grey unreported), and the next run as a relative time over its date. The id, cron and full
@@ -1736,7 +1741,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         if (!scrum) return void send(res, 404, "text/plain", "no scrum board");
         // The day's first look starts the board from the last one (carryover), as the morning scrum did.
         if (!scrum.hasToday()) scrum.carryover();
-        return void send(res, 200, "application/json", JSON.stringify({ board: scrum.build(), panes: scrum.panes() }));
+        return void send(res, 200, "application/json", JSON.stringify({ board: scrum.build(), panes: scrum.panes(), thread: scrumThread(options.deps.schedules()) }));
       }
       if (req.method === "POST" && url.pathname === "/api/scrum/cmd") {
         const scrum = options.deps.scrum;
