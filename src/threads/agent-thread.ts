@@ -226,6 +226,8 @@ export type ClaudeAgentSdkOptions = {
   drive?: ToolDeps["drive"];
   /** Jira (src/jira): the jira_* tools are offered only when present. */
   jira?: { reads: JiraReads; flow: JiraFlow; edit: JiraEdit };
+  /** The daily scrum board: the scrum tool is offered only when present. */
+  scrum?: ToolDeps["scrum"];
   /** Read-only GitHub (gh CLI): the github_* tools are offered only when present; reads is built over grants.allowed. */
   github?: { reads: GithubReads; grants: GithubGrants };
   /** Telegram sticker reads: the telegram_sticker_* tools are offered only when present. */
@@ -610,6 +612,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           ...(options.drive ? { drive: options.drive } : {}),
           ...(options.relay ? { relay: options.relay } : {}),
           ...(options.jira ? { jira: options.jira } : {}),
+          ...(options.scrum ? { scrum: options.scrum } : {}),
           ...(options.github ? { github: options.github } : {}),
           ...(options.telegram ? { telegram: options.telegram } : {}), ...(options.slack ? { slack: options.slack } : {}),
           ...(options.review ? { review: options.review } : {}),
