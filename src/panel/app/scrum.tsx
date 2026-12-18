@@ -98,17 +98,17 @@ const STYLE = `
 .sb.outer{display:grid;grid-template-columns:minmax(0,var(--z,68%)) 7px minmax(16rem,1fr);height:100%;min-width:0;min-height:0}
 .sb .scrum-board{position:relative}
 .sb .board{height:100%;padding-top:2.2rem;padding-bottom:3rem}
-.sb .drawer{position:absolute;left:50%;transform:translateX(-50%);width:min(42rem,calc(100% - 2rem));display:flex;flex-direction:column;align-items:flex-end;z-index:5;pointer-events:none}
+.sb .drawer{position:absolute;left:50%;transform:translateX(-50%);width:50%;min-width:min(20rem,100%);display:flex;flex-direction:column;align-items:stretch;z-index:5;pointer-events:none}
 .sb .drawer.top{top:0}.sb .drawer.bottom{bottom:0;flex-direction:column-reverse}
 .sb .drawer>*{pointer-events:auto}
 .sb .drawer .card{align-self:stretch;display:grid;grid-template-rows:0fr;transition:grid-template-rows .22s ease;background:var(--surface,#fff);border:0 solid var(--border);box-shadow:0 12px 32px rgba(0,0,0,.18)}
 .sb .drawer.top .card{border-radius:0 0 12px 12px}.sb .drawer.bottom .card{border-radius:12px 12px 0 0}
-.sb .drawer.open .card{grid-template-rows:1fr;border-width:1px}
+.sb .drawer.open .card{grid-template-rows:1fr;border-width:1px;border-radius:0}
 .sb .drawer:not(.open) .card{box-shadow:none}
 .sb .drawer .card>div{min-height:0;max-height:50vh;overflow:auto;overscroll-behavior:contain;padding:0 1.25rem}
 .sb .drawer.open .card>div{padding:.9rem 1.25rem}
 .sb .drawer .card pre{margin:0;white-space:pre-wrap;font-size:.82rem;line-height:1.8}
-.sb .drawer .tab{margin:0 1rem;padding:.3rem .9rem;font-size:.75rem;font-weight:600;color:#fff;border:none;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.15)}
+.sb .drawer .tab{margin:0;padding:.3rem .9rem;font-size:.75rem;font-weight:600;color:#fff;border:none;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.15)}
 .sb .drawer.top .tab{background:#d70015;border-radius:0 0 10px 10px}
 .sb .drawer.bottom .tab{background:var(--prog);border-radius:10px 10px 0 0}
 .sb .pane{overflow:auto;overscroll-behavior:contain;min-width:0;min-height:0;padding:1rem 1.25rem}
