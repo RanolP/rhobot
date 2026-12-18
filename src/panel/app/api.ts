@@ -191,6 +191,17 @@ export const debugHref = () => `${pathOf(route())}?debug=1`;
 /** A to-do the user opened a conversation from: the composer shows it and the next message carries it, then it clears. */
 export const [todoTopic, setTodoTopic] = createSignal<{ path: string; title: string } | undefined>(undefined);
 
+/**
+ * An X bookmark the user opened a conversation from (and the part of it they dragged over, if any): the composer shows it
+ * and the next message opens with its link, id and quote, so the thread can read, archive or file it without asking which.
+ */
+export type BookmarkTopic = { id: string; url: string; author?: string; text: string; quote?: string };
+export const [bookmarkTopic, setBookmarkTopic] = createSignal<BookmarkTopic | undefined>(undefined);
+
+/** The first lines of a message sent with a bookmark attached. */
+export const bookmarkLines = (b: BookmarkTopic): string =>
+  [`↳ X 북마크: @${b.author ?? "?"} ${b.url} (id ${b.id})`, ...(b.quote ? b.quote.split("\n").map((l) => `> ${l}`) : [])].join("\n");
+
 export function navigate(view: string) {
   if (view === strip(location.pathname)) return;
   history.pushState(null, "", href(view));

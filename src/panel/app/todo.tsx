@@ -8,7 +8,7 @@ export type Mine = { path: string; title: string; description?: string; someday?
 export type TodoData = { todos?: Req[]; mine?: Mine[]; live?: { depth: number; node: { id: string; origin: { interface: string } } }[]; main?: string[] };
 
 /** Where a conversation about a to-do happens: the web main conversation, or the new chat that starts it. */
-function chatView(d: TodoData): string {
+export function chatView(d: TodoData): string {
   const id = (d.live ?? []).find((r) => r.depth === 0 && d.main?.includes(r.node.id) && r.node.origin.interface === "WebChat")?.node.id;
   return id === undefined ? "/" : `/threads/${encodeURIComponent(id)}`;
 }

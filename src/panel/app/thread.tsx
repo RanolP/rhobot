@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { debug, getJson, live, navigate, on, post, refresh, route, setTodoTopic, todoTopic } from "./api.ts";
+import { bookmarkLines, bookmarkTopic, debug, getJson, live, navigate, on, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
 import { type Composer, createComposer } from "./composer.ts";
 
 export type Req = { id: string; threadId?: string; threadTitle?: string; kind: "input" | "decision"; question: string; options?: string[] };
@@ -293,8 +293,11 @@ export function ThreadView(props: { id?: string }) {
     if (!id() && outbox.some((o) => o.thread === "")) return;
     // A message opened from a to-do names it on its first line, so the log shows what it was about and the thread gets the note.
     const topic = todoTopic();
-    const text = topic ? `↳ 할 일: ${topic.title}\n${typed}` : typed;
+    const mark = bookmarkTopic();
+    const head = [topic ? `↳ 할 일: ${topic.title}` : "", mark ? bookmarkLines(mark) : ""].filter((s) => s !== "").join("\n");
+    const text = head ? `${head}\n${typed}` : typed;
     setTodoTopic(undefined);
+    setBookmarkTopic(undefined);
     setTray([]);
     composer?.set("");
     drafts.set(id(), "");
@@ -454,6 +457,16 @@ export function ThreadView(props: { id?: string }) {
             <p class="topic">
               <span title={t().path}>↳ 할 일: {t().title}</span>
               <button type="button" aria-label="할 일 떼기" title="할 일 떼기" onClick={() => setTodoTopic(undefined)}>✕</button>
+            </p>
+          )}
+        </Show>
+        <Show when={bookmarkTopic()}>
+          {(b) => (
+            <p class="topic">
+              <span title={b().text}>
+                ↳ X 북마크: @{b().author ?? "?"} {b().quote ? `“${b().quote!.slice(0, 60)}${b().quote!.length > 60 ? "…" : ""}”` : b().text.slice(0, 50)}
+              </span>
+              <button type="button" aria-label="북마크 떼기" title="북마크 떼기" onClick={() => setBookmarkTopic(undefined)}>✕</button>
             </p>
           )}
         </Show>

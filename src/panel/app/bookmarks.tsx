@@ -1,5 +1,6 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import { getJson } from "./api.ts";
+import { getJson, navigate, setBookmarkTopic } from "./api.ts";
+import { chatView, type TodoData } from "./todo.tsx";
 
 /** One untriaged bookmark from the local copy (inboxBookmarks): ko is rhobot's Korean draft of a foreign post. */
 type Bookmark = { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string };
@@ -96,6 +97,22 @@ export function BookmarksView() {
   onSettled(() => {
     void load(true);
   });
+  // Talking about the open post: the web main conversation opens with the post (and the dragged part, if any) on its
+  // composer, so the next message names exactly what to read, archive or file.
+  const [sel, setSel] = createSignal<{ text: string; x: number; y: number } | undefined>();
+  const urlOf = (b: Bookmark) => b.url || `https://x.com/${b.author ?? "i"}/status/${b.id}`;
+  const talk = async (b: Bookmark, quote?: string) => {
+    setSel(undefined);
+    setBookmarkTopic({ id: b.id, url: urlOf(b), author: b.author, text: b.ko || b.text, ...(quote ? { quote } : {}) });
+    navigate(chatView((await getJson<TodoData>("/api/sidebar")) ?? {}));
+  };
+  const readSel = (e: MouseEvent) => {
+    const s = window.getSelection();
+    const text = s?.toString().trim() ?? "";
+    if (!s || s.rangeCount === 0 || text === "" || !(e.currentTarget as HTMLElement).contains(s.getRangeAt(0).commonAncestorContainer)) return setSel(undefined);
+    const r = s.getRangeAt(0).getBoundingClientRect();
+    setSel({ text: text.slice(0, 600), x: Math.max(8, Math.min(r.left, window.innerWidth - 220)), y: Math.min(r.bottom + 6, window.innerHeight - 44) });
+  };
   const onScroll = (e: Event) => {
     const el = e.currentTarget as HTMLElement;
     if (el.scrollTop + el.clientHeight > el.scrollHeight - 600) void load(false);
@@ -141,7 +158,7 @@ export function BookmarksView() {
           <For each={rows()} keyed={(b: Bookmark) => b.id}>
             {(b) => (
               <li class={{ sel: cur()?.id === b().id }}>
-                <button type="button" class="xb-row" onClick={() => setCur(b())}>
+                <button type="button" class="xb-row" onClick={() => { setSel(undefined); setCur(b()); }}>
                   <span class="av">{Array.from(nameOf(b()))[0]?.toUpperCase()}</span>
                   <span class="bd">
                     <span class="top">
@@ -161,7 +178,14 @@ export function BookmarksView() {
       <section class="xb-read">
         <Show when={cur()} keyed fallback={<p class="meta xb-empty">왼쪽에서 북마크를 골라 줘.</p>}>
           {(b: Bookmark) => (
-            <article>
+            <article onMouseUp={(e) => setTimeout(() => readSel(e), 0)}>
+              <Show when={sel()}>
+                {(s) => (
+                  <button type="button" class="xb-sel" style={{ left: `${s().x}px`, top: `${s().y}px` }} onMouseDown={(e) => e.preventDefault()} onClick={() => void talk(b, s().text)}>
+                    💬 선택한 부분으로 대화
+                  </button>
+                )}
+              </Show>
               <div class="rh">
                 <span class="av">{Array.from(nameOf(b))[0]?.toUpperCase()}</span>
                 <div>
@@ -178,9 +202,14 @@ export function BookmarksView() {
                 <div class="meta">원문</div>
                 <div class="orig">{b.text}</div>
               </Show>
-              <a class="go" href={b.url || `https://x.com/${b.author ?? "i"}/status/${b.id}`} target="_blank" rel="noreferrer">
-                X에서 열기
-              </a>
+              <div class="xb-acts">
+                <button type="button" class="go" onClick={() => void talk(b)}>
+                  💬 이 북마크로 대화
+                </button>
+                <a class="go" href={urlOf(b)} target="_blank" rel="noreferrer">
+                  X에서 열기
+                </a>
+              </div>
             </article>
           )}
         </Show>

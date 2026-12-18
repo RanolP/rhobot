@@ -1692,7 +1692,9 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 @keyframes xb-skel{from{background-position:200% 0}to{background-position:-200% 0}}
 @media (prefers-reduced-motion:reduce){.xb-media-skel{animation:none}}
 .xb-quote{border:1px solid var(--border,#8884);border-radius:12px;padding:.6rem .75rem;margin:0 0 1.1rem}.xb-quote .qt{white-space:pre-wrap;word-break:break-word;margin:.25rem 0 .6rem}.xb-quote .xb-media{margin:0}
-.xb a.go{display:inline-block;padding:.5rem 1rem;border-radius:8px;background:var(--accent,#2563eb);color:#fff;text-decoration:none}
+.xb .go{display:inline-block;padding:.5rem 1rem;border:0;border-radius:8px;background:var(--accent,#2563eb);color:#fff;text-decoration:none;font:inherit;cursor:pointer}
+.xb-acts{display:flex;gap:.5rem;flex-wrap:wrap}
+.xb-sel{position:fixed;z-index:30;padding:.35rem .7rem;border:1px solid var(--border,#8884);border-radius:8px;background:var(--bg,#fff);color:inherit;box-shadow:0 4px 16px #0002;font:inherit;font-size:13px;cursor:pointer}
 .usage-rule{position:relative;margin:.75rem 0}
 .usage-rule hr{margin:0;border:0;border-top:1px dashed var(--muted,#8888)}
 .usage-rule span{position:absolute;right:100%;top:50%;transform:translateY(-50%);padding-right:.4rem;white-space:nowrap;font-size:11px;line-height:1}
