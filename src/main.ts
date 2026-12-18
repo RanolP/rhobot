@@ -67,6 +67,7 @@ import { fileLinkPreviewStore, startPanel, titleOf, topicOf } from "./panel/pane
 
 /** Sidebar titles of threads, read once from each thread's journal (a thread's first message does not change). */
 const threadTitles = new Map<string, string>();
+const threadTopics = new Map<string, string | undefined>();
 import { repoMentions, threadMentions } from "./panel/mentions.ts";
 import { JiraLogin } from "./jira/login.ts";
 import { McpLogin } from "./mcp/login.ts";
@@ -1187,9 +1188,14 @@ const activate = async () => {
             if (title !== undefined) threadTitles.set(id, title);
             return title;
           },
+          // A thread's topic is fixed when it is split off, so it is read from the log once and cached like its title.
           threadTopic: (id) => {
+            if (threadTopics.has(id)) return threadTopics.get(id);
             const log = orchestrator.threadLog(id)?.log;
-            return log === undefined ? undefined : topicOf(log);
+            if (log === undefined) return undefined;
+            const topic = topicOf(log);
+            threadTopics.set(id, topic);
+            return topic;
           },
           uiAction: (threadId, action) => {
             if (!orchestrator.threads.has(threadId)) return false;

@@ -29,13 +29,19 @@ type Preview = { title: string | null; author: string | null; ko?: string | null
 const linkTitles = new Map<string, Promise<Preview | undefined>>();
 /** A tweet reads like a quoted chat line: "<b>@user</b>: words", in Korean when translated (the original on hover). */
 function titleLinks(root: HTMLElement) {
-  root.querySelectorAll<HTMLAnchorElement>("a[data-autolink]").forEach((a) => {
+  const anchors = [...root.querySelectorAll<HTMLAnchorElement>("a[data-autolink]")];
+  // Every link not asked yet goes in one request.
+  const fresh = [...new Set(anchors.map((a) => a.getAttribute("href") ?? "").filter((h) => h !== "" && !linkTitles.has(h)))];
+  if (fresh.length > 0) {
+    const batch = post("/api/link-titles", { urls: fresh })
+      .then((r): Promise<Record<string, Preview>> | Record<string, Preview> => (r.ok ? (r.json() as Promise<Record<string, Preview>>) : {}))
+      .catch((): Record<string, Preview> => ({}));
+    for (const h of fresh) linkTitles.set(h, batch.then((m) => m[h]));
+  }
+  anchors.forEach((a) => {
     const href = a.getAttribute("href") ?? "";
-    let job = linkTitles.get(href);
-    if (!job) {
-      job = getJson<Preview>(`/api/link-title?url=${encodeURIComponent(href)}`);
-      linkTitles.set(href, job);
-    }
+    const job = linkTitles.get(href);
+    if (!job) return;
     void job.then((p) => {
       if (!p?.title) return;
       if (p.author) {
@@ -121,6 +127,9 @@ let sendChain = Promise.resolve();
 /** The last view each thread showed, and the last one on screen: a switched-to thread paints from them at once instead of passing through an empty "New chat" until its first fetch. */
 const views = new Map<string, View>();
 let shown: View | undefined;
+/** How many of a thread's latest log entries the view asks for; "이전 대화 더 보기" grows it a page at a time. */
+const PAGE = 150;
+const tails = new Map<string, number>();
 
 function bubble(text: string, atts: Att[]): HTMLElement {
   const images = atts.filter(isPic).map((a) => a.url);
@@ -182,6 +191,13 @@ export function ThreadView(props: { id?: string }) {
     const opened = new Set([...logEl.querySelectorAll<HTMLDetailsElement>("details[data-ev][open]:not([data-auto])")].map((d) => d.dataset.ev));
     logEl.innerHTML = html;
     titleLinks(logEl);
+    // The earlier part of a long thread: a page more, with the place being read kept where it was.
+    logEl.querySelector<HTMLButtonElement>("[data-more-log]")?.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).disabled = true;
+      tails.set(id(), (tails.get(id()) ?? PAGE) + PAGE);
+      const fromBottom = logEl.scrollHeight - logEl.scrollTop;
+      void load().then(() => { logEl.scrollTop = logEl.scrollHeight - fromBottom; });
+    });
     logEl.querySelectorAll<HTMLDetailsElement>("details[data-ev]").forEach((d) => { if (opened.has(d.dataset.ev)) d.open = true; });
     logEl.querySelectorAll<HTMLElement>(".surface").forEach((e) => {
       const o = old.get(e.dataset.surface ?? "");
@@ -221,7 +237,7 @@ export function ThreadView(props: { id?: string }) {
       }
       return;
     }
-    const v = await getJson<View>(`/api/threads/${encodeURIComponent(id())}/view`);
+    const v = await getJson<View>(`/api/threads/${encodeURIComponent(id())}/view?tail=${tails.get(id()) ?? PAGE}`);
     if (!v || gone) return;
     views.set(id(), v);
     shown = v;

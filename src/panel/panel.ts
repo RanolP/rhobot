@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { createWriteStream, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
@@ -1372,12 +1373,21 @@ export function deployCard(text: string): { head: string; body: string; fields: 
   return { head: m[1] === undefined ? "🚀 배포 승인 요청" : `🚀 배포 승인 요청 · 스택 ${m[1]}층 (●를 승인하면 아래 층도 함께)`, body: layers.join("\n").trim(), fields };
 }
 
-export function renderLog(log: { direction: "in" | "out"; event: Event }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }): string {
+export function renderLog(log: { direction: "in" | "out"; event: Event }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }, tail?: number): string {
   const surfaces = foldSurfaces(ui);
   const known = new Set(log.map(({ event }) => event.id));
   const after = (id: string) => surfaces.filter((s) => s.anchor === id).map((s) => surfaceHtml(s)).join("");
   const reactions = reactionsOf(log);
-  const items = log.map(({ direction, event }) => {
+  // A long thread sends only its latest entries (every tool call's full input rides along, so the whole log runs to
+  // megabytes); the cut-off part opens from a button at the top, a page more per press.
+  const from = tail === undefined ? 0 : Math.max(0, log.length - tail);
+  // Where the next session starts and which entry has the last tool calls, found once instead of per entry.
+  const nextContinue: number[] = new Array<number>(log.length + 1).fill(Infinity);
+  for (let i = log.length - 1; i >= 0; i--) nextContinue[i] = log[i]!.event.type === "thread.continue" ? i : nextContinue[i + 1]!;
+  let lastCalls = -1;
+  for (let i = log.length - 1; i >= 0; i--) if ((tools.get(log[i]!.event.id) ?? []).length > 0) { lastCalls = i; break; }
+  const items = log.slice(from).map(({ direction, event }, k) => {
+    const i = from + k;
     if (reactions.consumed.has(event.id)) return after(event.id);
     const badges = reactions.on.get(event.id);
     const react = badges === undefined ? "" : `<div class="reacts">${badges.map((e) => `<span>${esc(e)}</span>`).join("")}</div>`;
@@ -1393,10 +1403,10 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     const calls = (tools.get(event.id) ?? []).filter((c) => !HIDDEN_TOOLS.has(shortTool(c.name)));
     // A turn's tool calls fold into one quiet line ("🔎📖✏️ 12단계 ›"), like assistant-ui's "1 tool call": the answer is what is read.
     // The running turn's calls stay open so its progress shows; they fold once it ends unless the user opened them.
-    const live = busy && calls.length > 0 && log.slice(log.findIndex((e) => e.event.id === event.id) + 1).every((e) => (tools.get(e.event.id) ?? []).length === 0);
+    const live = busy && calls.length > 0 && i === lastCalls;
     const icons = [...new Set(calls.map((c) => describeCall(c.name, c.input).icon))].slice(0, 4).join("");
     // The handoff is complete when the next session's start (thread.continue) is in the log.
-    const movedOn = log.slice(log.findIndex((e) => e.event.id === event.id) + 1).some((e) => e.event.type === "thread.continue");
+    const movedOn = nextContinue[i + 1] !== Infinity;
     const folded = (calls.length === 0 ? "" : `<details class="calls-fold" data-ev="calls:${esc(event.id)}"${live ? " open data-auto" : ""}><summary>${esc(icons)} ${calls.length}단계</summary>${toolCallsSurface(event.id, calls)}</details>`) + handoffMark(tools.get(event.id) ?? [], movedOn);
     const side = direction === "in" && !USER_TYPES.has(event.type) ? "sys" : direction;
     // A system event (deploy result, idle compaction, watched source) is one quiet line that opens to its details; a message shows only its time.
@@ -1426,17 +1436,18 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     }
     // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
     const other = view !== undefined && direction === "out" && event.threadId !== undefined && event.threadId !== view.id && /^[A-Za-z0-9_-]+$/.test(event.threadId) ? event.threadId : undefined;
-    const from = other === undefined ? "" : `<a href="/threads/${other}">↳ ${esc(view?.title(other) ?? other)}</a> · `;
+    const origin = other === undefined ? "" : `<a href="/threads/${other}">↳ ${esc(view?.title(other) ?? other)}</a> · `;
     // A self-deploy approval is not something rhobot says: it is a review card (the stack log), set apart from the conversation.
     const deploy = direction === "out" && words !== undefined ? deployCard(words) : undefined;
-    if (deploy !== undefined) return `<div class="msg out deploy"><div class="deploy-head">${esc(deploy.head)}</div><div class="text">${esc(deploy.body)}</div>${deploy.fields.length === 0 ? "" : `<dl class="deploy-fields">${deploy.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`}<div class="meta" title="${full} · ${esc(event.type)}">${from}${time}</div></div>${folded}${after(event.id)}`;
-    return `<div class="msg ${side}${react === "" ? "" : " reacted"}">${body}<div class="meta" title="${full} · ${esc(event.type)}">${from}${time}</div>${react}</div>${folded}${after(event.id)}`;
+    if (deploy !== undefined) return `<div class="msg out deploy"><div class="deploy-head">${esc(deploy.head)}</div><div class="text">${esc(deploy.body)}</div>${deploy.fields.length === 0 ? "" : `<dl class="deploy-fields">${deploy.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`}<div class="meta" title="${full} · ${esc(event.type)}">${origin}${time}</div></div>${folded}${after(event.id)}`;
+    return `<div class="msg ${side}${react === "" ? "" : " reacted"}">${body}<div class="meta" title="${full} · ${esc(event.type)}">${origin}${time}</div>${react}</div>${folded}${after(event.id)}`;
   });
   for (const surface of surfaces) if (surface.anchor === undefined || !known.has(surface.anchor)) items.push(surfaceHtml(surface));
   // A string is the thread's progress draft, shown where its message will land.
   if (typeof composing === "string") items.push(`<div class="msg out draft"><div class="meta">writing...</div><div class="text">${telegramHtml(esc(composing))}</div></div>`);
   else if (composing) items.push(`<div class="msg out"><div class="meta">writing...</div></div>`);
   if (busy) items.push(`<p class="meta thinking">thinking...</p>`);
+  if (from > 0) items.unshift(`<button type="button" class="more-log" data-more-log>이전 대화 ${from}개 더 보기</button>`);
   return items.length === 0 ? "<p>No messages yet.</p>" : items.join("");
 }
 
@@ -1695,6 +1706,7 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 .xb .go{display:inline-block;padding:.5rem 1rem;border:0;border-radius:8px;background:var(--accent,#2563eb);color:#fff;text-decoration:none;font:inherit;cursor:pointer}
 .xb-acts{display:flex;gap:.5rem;flex-wrap:wrap}
 .xb-sel{position:fixed;z-index:30;padding:.35rem .7rem;border:1px solid var(--border,#8884);border-radius:8px;background:var(--bg,#fff);color:inherit;box-shadow:0 4px 16px #0002;font:inherit;font-size:13px;cursor:pointer}
+.more-log{display:block;margin:.5rem auto 1rem;padding:.35rem .9rem;border:1px solid var(--line,#8884);border-radius:999px;background:none;color:inherit;font:inherit;font-size:.85em;opacity:.75;cursor:pointer}.more-log:hover{opacity:1}
 .usage-rule{position:relative;margin:.75rem 0}
 .usage-rule hr{margin:0;border:0;border-top:1px dashed var(--muted,#8888)}
 .usage-rule span{position:absolute;right:100%;top:50%;transform:translateY(-50%);padding-right:.4rem;white-space:nowrap;font-size:11px;line-height:1}
@@ -1765,6 +1777,10 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
   const sendPolled = (req: IncomingMessage, res: ServerResponse, body: string) => {
     const tag = `"${createHash("sha1").update(body).digest("base64url")}"`;
     if (req.headers["if-none-match"] === tag) return void res.writeHead(304, { ETag: tag, "Cache-Control": "no-cache" }).end();
+    // A thread's view is mostly repeated HTML: gzip shrinks it several times over.
+    if (body.length > 16_384 && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""))) {
+      return void res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Encoding": "gzip", Vary: "Accept-Encoding", ETag: tag, "Cache-Control": "no-cache" }).end(gzipSync(body, { level: 4 }));
+    }
     send(res, 200, "application/json", body, { ETag: tag, "Cache-Control": "no-cache" });
   };
   /** Uploaded files waiting for the send that names them: token → the line the message carries. */
@@ -1880,7 +1896,10 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         }
         if (!thread) return void send(res, 404, "text/plain", `no thread ${id}`);
         const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
-        const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t }) + (thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off; pick another model below to continue it from a compacted handoff instead.</p>`);
+        // The page asks for the latest stretch (tail entries, default 150); "이전 대화 더 보기" asks again with a bigger tail.
+        const tailParam = Number(url.searchParams.get("tail") ?? "150");
+        const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
+        const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t }, tail) +(thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off; pick another model below to continue it from a compacted handoff instead.</p>`);
         return void sendPolled(req, res, JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) }));
       }
       // The scrum page: today's board (rows with their letters) and the two submitted-copy panes; edits go straight to the
@@ -1921,6 +1940,18 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const lines = await sync();
         const failed = lines.some((l) => l.startsWith("error:"));
         return void send(res, 200, "application/json", JSON.stringify({ ok: !failed, msg: lines.join("\n") }));
+      }
+      // A view's links all at once: one request per page instead of one per link.
+      if (req.method === "POST" && url.pathname === "/api/link-titles") {
+        const body = await readJson(req);
+        const urls = Array.isArray(body["urls"]) ? [...new Set((body["urls"] as unknown[]).filter((u): u is string => typeof u === "string"))].slice(0, 500) : [];
+        const previews = await Promise.all(urls.map((u) => linkTitle(u, options.linkPreviews).catch(() => undefined)));
+        const out: Record<string, { title: string; author: string | null; ko: string | null }> = {};
+        urls.forEach((u, i) => {
+          const p = previews[i];
+          if (p?.title) out[u] = { title: p.title, author: p.author ?? null, ko: p.ko || null };
+        });
+        return void send(res, 200, "application/json", JSON.stringify(out));
       }
       if (req.method === "GET" && url.pathname === "/api/link-title") {
         const preview = await linkTitle(url.searchParams.get("url") ?? "", options.linkPreviews);
