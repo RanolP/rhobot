@@ -346,32 +346,6 @@ export class ScrumStore {
     return lines.length;
   }
 
-  /**
-   * Back-fills past boards from every <date>.jsonl under path (a folder, e.g. an attached zip unpacked, or one file).
-   * A day that already has a board is left as it is, so nothing kept here is overwritten.
-   */
-  importFrom(path: string): string {
-    if (!existsSync(path)) return `error: 없는 경로: ${path}`;
-    const files = statSync(path).isDirectory() ? (readdirSync(path, { recursive: true }) as string[]).map((f) => join(path, f)) : [path];
-    const have = new Set(this.dates());
-    const added: string[] = [];
-    const kept: string[] = [];
-    let rows = 0;
-    for (const f of files.sort()) {
-      const date = /(?:^|\/)(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(f)?.[1];
-      if (date === undefined || !statSync(f).isFile()) continue;
-      if (have.has(date)) {
-        kept.push(date);
-        continue;
-      }
-      rows += this.importDay(date, readFileSync(f, "utf8"));
-      have.add(date);
-      added.push(date);
-    }
-    if (added.length === 0 && kept.length === 0) return `error: ${path} 아래에 <날짜>.jsonl 파일이 없어`;
-    return `${added.length}일치 가져옴(${rows}줄${added.length ? `, ${added[0]}~${added[added.length - 1]}` : ""})${kept.length ? `, 이미 있는 ${kept.length}일은 그대로 둠` : ""}`;
-  }
-
   ids(): Ids {
     try {
       const d = JSON.parse(readFileSync(join(this.#dir, "ids.json"), "utf8")) as Partial<Ids>;
@@ -796,7 +770,7 @@ export class ScrumStore {
         return "-";
       }
     };
-    return [this.today(), sig(this.#dir), sig(this.#path(this.today())), sig(join(this.#dir, "ids.json")), sig(join(this.#memoryDir, TABLES.epicNames))].join("|");
+    return [this.today(), sig(this.#path(this.today())), sig(join(this.#dir, "ids.json")), sig(join(this.#memoryDir, TABLES.epicNames))].join("|");
   }
 
   /** The two side panes: the latest earlier board as submitted, and today's submitted copy as it stands. */
