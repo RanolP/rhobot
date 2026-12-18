@@ -1167,6 +1167,7 @@ const activate = async () => {
           // What's New: the weekly issues rhobot writes to the shared memory (whats-new-weekly skill), newest first.
           scrum,
           scrumSync,
+          bookmarks: (page) => inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { offset: page.offset, query: page.query, sort: (["new", "old", "author"] as const).find((s) => s === page.sort) ?? "saved", limit: 50 }),
           whatsNew: () => {
             const dir = `${dataDir}/memory/whats-new`;
             if (!existsSync(dir)) return [];

@@ -25,6 +25,39 @@ try {
     assert.deepEqual(await linkTitle("https://x.com/a/status/9", fileLinkPreviewStore(file, async () => { throw new Error("translated again"); })), { title: "hi", author: "@a", ko: "안녕" });
   }
 
+  // bt1h. A handoff shows as one status line (spinner, then a check), not a generic tool card in the turn's steps.
+  {
+    const { handoffMark, renderLog } = await import("../../src/panel/panel.ts");
+    const call = { name: "mcp__rhobot-core__handoff", input: { document: "본 작업: x" } };
+    assert.ok(handoffMark([call], false).includes("Handoff...") && handoffMark([call], false).includes("spin"));
+    assert.ok(handoffMark([{ ...call, result: { text: "ok" } }], false).includes("✓ Handoff Completed"));
+    assert.ok(handoffMark([call], true).includes("✓ Handoff Completed"));
+    assert.equal(handoffMark([{ name: "Read", input: {} }], false), "");
+    const ev = { id: "e1", type: "webchat.message", source: "webchat", createdAt: new Date().toISOString(), payload: { text: "hi" } };
+    const html = renderLog([{ direction: "in", event: ev } as never], new Map([["e1", [call]]]), false);
+    assert.ok(html.includes("Handoff...") && !html.includes("새 세션으로 넘기기"), html);
+    // The next session's thread.continue completes the mark and has no row of its own.
+    const cont = { id: "c1", type: "thread.continue", source: "thread", createdAt: new Date().toISOString(), payload: { text: "[handoff continue] go on" } };
+    const done = renderLog([{ direction: "in", event: ev }, { direction: "in", event: cont }] as never, new Map([["e1", [call]]]), false);
+    assert.ok(done.includes("✓ Handoff Completed") && !done.includes("Handoff...") && !done.includes("handoff continue"), done);
+    // A context-fill event is a dashed rule with its percentage, not a raw JSON bubble.
+    const u = { id: "u1", type: "usage.threshold", source: "observer", createdAt: new Date().toISOString(), payload: { threadId: "t", sessionId: "s", ratio: 0.127525 } };
+    const uh = renderLog([{ direction: "in", event: u } as never], new Map(), false);
+    assert.ok(uh.includes('class="usage-rule"') && uh.includes("13%") && !uh.includes("sessionId"), uh);
+  }
+
+  // bt1x. The web panel has the bookmark inbox page: its view path is routed and its API reads the untriaged copy.
+  {
+    const { inboxBookmarks } = await import("../../src/relay/x-bookmarks-import.ts");
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const f = `${mkdtempSync(`${tmpdir()}/xb-`)}/x.jsonl`;
+    writeFileSync(f, [{ id: "1", url: "https://x.com/a/status/1", author: "a", text: "keep" }, { id: "2", url: "https://x.com/b/status/2", author: "b", text: "gone", removedAt: "2026-12-01" }].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const page = inboxBookmarks(f, { offset: 0, query: "", sort: "saved" });
+    assert.equal(page.left, 1);
+    assert.deepEqual(page.rows.map((r) => r.id), ["1"]);
+  }
+
   // bt1q. Quick replies to a selected phrase come from the model's answer, not a fixed list; junk in the answer is dropped.
   {
     const { parseQuickReplies, claudeQuickReplies } = await import("../../src/panel/quick-replies.ts");

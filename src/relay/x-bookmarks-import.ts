@@ -44,15 +44,32 @@ export function markRemoved(file: string, ids: string[], at: string = new Date()
 }
 
 /**
+ * A bookmark search query as a predicate over a row's searchable text (case-insensitive substrings). Words in a group must
+ * all appear (AND); groups split by `|` or a bare `OR` are alternatives, so `subtyping | OOP | "type theory"` finds a row
+ * holding any of them. Double quotes keep a phrase as one word. An empty query matches everything.
+ */
+export function bookmarkQuery(query: string | undefined): (haystack: string) => boolean {
+  const groups: string[][] = [[]];
+  for (const m of (query ?? "").matchAll(/"([^"]*)"|(\|)|(\S+)/g)) {
+    if (m[2] !== undefined || m[3] === "OR") { if (groups.at(-1)!.length > 0) groups.push([]); continue; }
+    const word = (m[1] ?? m[3] ?? "").toLowerCase().trim();
+    if (word) groups.at(-1)!.push(word);
+  }
+  const alts = groups.filter((g) => g.length > 0);
+  if (alts.length === 0) return () => true;
+  return (haystack) => { const h = haystack.toLowerCase(); return alts.some((g) => g.every((w) => h.includes(w))); };
+}
+
+/**
  * The untriaged bookmarks (still on X), a page at a time: what the bookmark inbox Mini App lists.
- * query keeps rows whose id, author, name or text contains every word. sort: saved (the copy's order, latest bookmarked
+ * query keeps rows whose id, author, name or text match it (bookmarkQuery: words AND, `|` or OR between alternatives). sort: saved (the copy's order, latest bookmarked
  * first; the default), new / old (by the post's date, undated last), author (by handle, then the copy's order).
  */
 export type InboxSort = "saved" | "new" | "old" | "author";
 export function inboxBookmarks(file: string, options: { offset?: number; limit?: number; query?: string; sort?: InboxSort }): { left: number; matched: number; rows: { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string }[] } {
   const open = readBookmarks(file).filter((b) => b.removedAt === undefined);
-  const words = (options.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  const hits = words.length === 0 ? open : open.filter((b) => words.every((w) => `${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""} ${b.ko ?? ""}`.toLowerCase().includes(w)));
+  const match = bookmarkQuery(options.query);
+  const hits = open.filter((b) => match(`${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""} ${b.ko ?? ""}`));
   const time = (d?: string): number => { const t = d ? Date.parse(d) : NaN; return Number.isNaN(t) ? NaN : t; };
   if (options.sort === "new" || options.sort === "old") {
     const sign = options.sort === "new" ? -1 : 1;
@@ -71,8 +88,8 @@ export function inboxBookmarks(file: string, options: { offset?: number; limit?:
  */
 export function localBookmarks(file: string, options: { offset?: number; limit?: number; query?: string; chars?: number }): { total: number; matched: number; rows: { i: number; id: string; url?: string; author?: string; date?: string; text: string; removed?: true }[] } {
   const all = readBookmarks(file);
-  const words = (options.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  const hits = all.map((b, i) => ({ b, i })).filter(({ b }) => words.every((w) => `${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""}`.toLowerCase().includes(w)));
+  const match = bookmarkQuery(options.query);
+  const hits = all.map((b, i) => ({ b, i })).filter(({ b }) => match(`${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""}`));
   const offset = Math.max(0, options.offset ?? 0);
   const limit = Math.max(1, Math.min(200, options.limit ?? 50));
   const chars = Math.max(20, Math.min(280, options.chars ?? 280));

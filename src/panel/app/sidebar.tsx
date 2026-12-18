@@ -57,6 +57,7 @@ const PLATFORM: Record<string, Platform> = {
 const PAGES = [
   { path: "/todo", label: "할 일" },
   { path: "/scrum", label: "스크럼" },
+  { path: "/bookmarks", label: "X 북마크" },
   { path: "/news", label: "What's New" },
   { path: "/storybook", label: "Storybook" },
 ];

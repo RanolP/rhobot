@@ -542,6 +542,10 @@ try {
     writeFileSync(f4,[{ id: "1", url: "u1", author: "zed", date: "2026-03-01T00:00:00Z", text: "a" }, { id: "2", url: "u2", author: "Amy", text: "b" }, { id: "3", url: "u3", author: "bob", date: "2026-05-01T00:00:00Z", text: "c" }, { id: "4", url: "u4", author: "cat", date: "2026-01-01T00:00:00Z", text: "d" }].map((b) => JSON.stringify(b)).join("\n") + "\n");
     const ids = (sort?: "saved" | "new" | "old" | "author") => inboxBookmarks(f4, sort ? { sort } : {}).rows.map((r) => r.id);
     assert.deepEqual([ids(), ids("new"), ids("old"), ids("author")], [["1", "2", "3", "4"], ["3", "1", "4", "2"], ["4", "1", "3", "2"], ["2", "3", "4", "1"]]);
+    // Regression caught: search was AND-only, so finding several topics took one call per word. `|` or OR gives alternatives.
+    const q = (query: string) => localBookmarks(f4, { query }).rows.map((r) => r.id);
+    assert.deepEqual([q("zed | bob"), q("zed OR amy"), q("zed b | amy b"), q("zed bob"), q("| |").length], [["1", "3"], ["1", "2"], ["2"], [], 4]);
+    assert.deepEqual(inboxBookmarks(f4, { query: "bob | cat" }).rows.map((r) => r.id), ["3", "4"]);
     await rm(dir, { recursive: true, force: true });
   }
 
