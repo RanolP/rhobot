@@ -14,7 +14,8 @@ const STATELESS_VERSION = "2026-07-28";
 import { McpOAuth, parseStaticClient } from "./oauth.ts";
 
 /** A value that is a plain string or a reference to a keychain secret ({"secret": "<name>"}, stored with scripts/set-secret.ts). */
-export type Value = string | { secret: string };
+/** A literal, or a keychain secret (with text put before it, e.g. "Bearer " for an Authorization header). */
+export type Value = string | { secret: string; prefix?: string };
 /**
  * How an http server logs in: true discovers or registers a client; an object names a pre-registered public client the way
  * Claude Code's .mcp.json does (servers without Dynamic Client Registration publish one, with the loopback port it is registered for).
@@ -309,7 +310,7 @@ export class McpHub {
         else {
           const found = await this.#secret(value.secret);
           if (found === undefined) throw new Error(`server ${server}: secret "${value.secret}" is not stored: run node scripts/set-secret.ts ${value.secret}`);
-          out[key] = found;
+          out[key] = `${value.prefix ?? ""}${found}`;
         }
       }
       return out;

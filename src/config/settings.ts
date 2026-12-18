@@ -137,8 +137,11 @@ export async function readSources(configDir: string): Promise<Settings["sources"
 
 function value(file: string, path: string, v: unknown): Value {
   if (typeof v === "string") return v;
-  if (typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).length === 1 && typeof (v as { secret?: unknown }).secret === "string" && (v as { secret: string }).secret !== "") return { secret: (v as { secret: string }).secret };
-  throw new Error(`${file}: "${path}" must be a string or { "secret": "<name>" }`);
+  if (typeof v === "object" && v !== null && !Array.isArray(v)) {
+    const { secret, prefix, ...rest } = v as { secret?: unknown; prefix?: unknown };
+    if (typeof secret === "string" && secret !== "" && Object.keys(rest).length === 0 && (prefix === undefined || typeof prefix === "string")) return { secret, ...(typeof prefix === "string" ? { prefix } : {}) };
+  }
+  throw new Error(`${file}: "${path}" must be a string or { "secret": "<name>", "prefix"?: "<text before it, e.g. Bearer >" }`);
 }
 
 /** Validates the mcpServers section; throws with the file and path of the first problem. */
@@ -214,13 +217,13 @@ export async function readMcpServers(configDir: string): Promise<McpServers> {
  * Only url servers: a stdio entry would let an agent run any command on the host, so those stay a hand edit.
  * Writes through tmp+rename so a crash never leaves a cut-off settings.json.
  */
-export async function addMcpServer(configDir: string, name: string, entry: { url: string; oauth?: boolean | McpOAuthConfig }): Promise<{ added: string; replaced: boolean }> {
+export async function addMcpServer(configDir: string, name: string, entry: { url: string; oauth?: boolean | McpOAuthConfig; headers?: Record<string, Value> }): Promise<{ added: string; replaced: boolean }> {
   const file = join(configDir, "settings.json");
   const json: unknown = JSON.parse(await readFile(file, "utf8"));
   if (typeof json !== "object" || json === null || Array.isArray(json)) throw new Error(`${file}: the root must be an object`);
   const root = json as Record<string, unknown>;
   const servers = (root["mcpServers"] ?? {}) as Record<string, unknown>;
-  const raw = { url: entry.url, ...(entry.oauth !== undefined && entry.oauth !== false ? { oauth: entry.oauth } : {}) };
+  const raw = { url: entry.url, ...(entry.headers ? { headers: entry.headers } : {}), ...(entry.oauth !== undefined && entry.oauth !== false ? { oauth: entry.oauth } : {}) };
   parseMcpServers(file, { [name]: raw }); // validate the new entry before touching the file
   const replaced = name in servers;
   root["mcpServers"] = { ...servers, [name]: raw };

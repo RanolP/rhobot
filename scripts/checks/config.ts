@@ -7,7 +7,7 @@ import { isChat, ORCHESTRATOR, Orchestrator } from "../../src/orchestrator/orche
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { readdir } from "node:fs/promises";
 import { resolvePaths } from "../../src/config/paths.ts";
-import { loadSettings } from "../../src/config/settings.ts";
+import { addMcpServer, loadSettings, readMcpServers } from "../../src/config/settings.ts";
 import { secretsFrom, type SecretStore } from "../../src/config/secrets.ts";
 import { createConsole } from "../../src/interfaces/console.ts";
 import { parseClaudeChoice } from "../../src/router/claude.ts";
@@ -27,6 +27,18 @@ try {
   assert.deepEqual(resolvePaths({ platform: "linux", home, env: {} }), { configDir: "/home/u/.config/rhobot", dataDir: "/home/u/.local/share/rhobot" });
   assert.deepEqual(resolvePaths({ platform: "linux", home, env: { XDG_CONFIG_HOME: "/x/c", XDG_DATA_HOME: "/x/d" } }), { configDir: "/x/c/rhobot", dataDir: "/x/d/rhobot" });
   assert.deepEqual(resolvePaths({ platform: "win32", home: "/h", env: { APPDATA: "/ad" } }), { configDir: "/ad/rhobot", dataDir: "/ad/rhobot" });
+
+  // An API-key MCP server: mcp_server_add's bearer_secret lands as an Authorization header read from the keychain with
+  // its "Bearer " prefix, and a malformed secret value is still refused.
+  {
+    const dir = join(tmp, "mcp-add");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "settings.json"), "{}\n");
+    await addMcpServer(dir, "k", { url: "https://example.com/mcp", headers: { Authorization: { secret: "k-key", prefix: "Bearer " } } });
+    assert.deepEqual((await readMcpServers(dir))["k"], { url: "https://example.com/mcp", headers: { Authorization: { secret: "k-key", prefix: "Bearer " } } });
+    await writeFile(join(dir, "settings.json"), JSON.stringify({ mcpServers: { k: { url: "https://example.com/mcp", headers: { A: { secret: "s", extra: 1 } } } } }));
+    await assert.rejects(readMcpServers(dir), /must be a string or/);
+  }
 
   // v. Regression caught: first run does not create settings, or a later run overwrites the user's edits; prompts must come from the repo (defaultsDir), never from a copy that goes stale.
   await mkdir(defaultsDir, { recursive: true });

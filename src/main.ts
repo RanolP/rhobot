@@ -489,7 +489,7 @@ const activate = async () => {
         return { url, pasteUrl: paste.url, hostOnly: "the server refused the relay redirect: on another device the final localhost page will not load; send url and pasteUrl as two buttons (pasteUrl with web_app: true): the user pastes that localhost address into the pasteUrl page, which finishes the login without the address entering the chat" };
       }
     },
-    mcpAdd: (name: string, url: string, oauth: boolean | { clientId?: string; callbackPort?: number }) => addMcpServer(configDir, name, { url, oauth }),
+    mcpAdd: (name: string, url: string, oauth: boolean | { clientId?: string; callbackPort?: number }, bearerSecret?: string) => addMcpServer(configDir, name, { url, oauth, ...(bearerSecret ? { headers: { Authorization: { secret: bearerSecret, prefix: "Bearer " } } } : {}) }),
     mcpConfirm: elicitGate,
     secretRequest: (threadId: string, name: string) => secretIntake.request(threadId, name),
     widget: (title: string, html: string) => widgets.save(title, html),
