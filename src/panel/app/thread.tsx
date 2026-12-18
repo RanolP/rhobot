@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { bookmarkLines, bookmarkTopic, debug, getJson, live, navigate, on, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
 import { type Composer, createComposer } from "./composer.ts";
+import { Sketch } from "./sketch.tsx";
 
 export type Req = { id: string; threadId?: string; threadTitle?: string; kind: "input" | "decision"; question: string; options?: string[] };
 type Limit = { type: string; percent: number; resetsAt?: string; status?: string; at?: string };
@@ -499,6 +500,7 @@ export function ThreadView(props: { id?: string }) {
             )}
           </For>
           <button type="button" title="파일 첨부" aria-label="파일 첨부" onClick={() => picker.click()}>📎</button>
+          <Sketch onDone={(name, url) => setTray([...(trays.get(id()) ?? []), { name, url }])} />
           <input ref={picker} type="file" multiple style={{ display: "none" }} onChange={(e) => {
             attach(e.currentTarget.files);
             e.currentTarget.value = "";
