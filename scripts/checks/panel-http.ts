@@ -438,6 +438,14 @@ try {
         const ex = renderLog([{ direction: "in", event: e }], new Map([["ev1", Array.from({ length: 7 }, (_, i) => ({ name: "Grep", input: { pattern: `w${i}` } }))]]), false);
         assert.ok(ex.includes("파악하는 중") && ex.includes("앞 2줄 접음") && !ex.includes("&quot;w1&quot;") && ex.includes("&quot;w6&quot;"), ex);
       }
+      {
+        // A self-deploy approval renders as a review card, not as rhobot's own words; an ordinary message stays a message.
+        const ev = (id: string, text: string) => ({ direction: "out" as const, event: { id, type: "message", source: "rhobot", createdAt: Date.now(), payload: { text } } as unknown as Parameters<typeof renderLog>[0][number]["event"] });
+        const card = renderLog([ev("d1", "rhobot self-deploy 스택 2층 (●를 승인하면 아래 층도 함께 배포돼)\n● abc 고침\n○ def 아래")], new Map(), false);
+        assert.ok(card.includes("msg out deploy") && card.includes("스택 2층") && card.includes("● abc 고침"), card);
+        const plain = renderLog([ev("d2", "배포 올렸어, rhobot self-deploy 승인해 줘")], new Map(), false);
+        assert.ok(!plain.includes("deploy-head"), plain);
+      }
       // A page measurement is "verb object": the verb and its purpose, never the raw script.
       assert.deepEqual(describeCall("mcp__r__browser_eval", { expression: "(() => 1)()", purpose: "카드 너비 재기" }), { icon: "🧮", title: "검사하기", target: "카드 너비 재기" });
       // A browser step's result sits under it (a page title, a screenshot thumbnail); other tools' acknowledgements stay hidden, errors show.

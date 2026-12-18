@@ -1296,6 +1296,13 @@ export function askedHere(log: readonly { direction: "in" | "out"; event: Event 
   return ids;
 }
 
+/** A self-deploy approval's text split into a card head ("배포 승인 요청", with its stack height) and the stack log below; undefined for any other message. */
+export function deployCard(text: string): { head: string; body: string } | undefined {
+  const m = /^rhobot self-deploy(?: 스택 (\d+)층[^\n]*)?\n/.exec(text);
+  if (m === null) return undefined;
+  return { head: m[1] === undefined ? "🚀 배포 승인 요청" : `🚀 배포 승인 요청 · 스택 ${m[1]}층 (●를 승인하면 아래 층도 함께)`, body: text.slice(m[0].length) };
+}
+
 export function renderLog(log: { direction: "in" | "out"; event: Event }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }): string {
   const surfaces = foldSurfaces(ui);
   const known = new Set(log.map(({ event }) => event.id));
@@ -1342,6 +1349,9 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
     const other = view !== undefined && direction === "out" && event.threadId !== undefined && event.threadId !== view.id && /^[A-Za-z0-9_-]+$/.test(event.threadId) ? event.threadId : undefined;
     const from = other === undefined ? "" : `<a href="/threads/${other}">↳ ${esc(view?.title(other) ?? other)}</a> · `;
+    // A self-deploy approval is not something rhobot says: it is a review card (the stack log), set apart from the conversation.
+    const deploy = direction === "out" && words !== undefined ? deployCard(words) : undefined;
+    if (deploy !== undefined) return `<div class="msg out deploy"><div class="deploy-head">${esc(deploy.head)}</div><div class="text">${esc(deploy.body)}</div><div class="meta" title="${full} · ${esc(event.type)}">${from}${time}</div></div>${folded}${after(event.id)}`;
     return `<div class="msg ${side}${react === "" ? "" : " reacted"}">${body}<div class="meta" title="${full} · ${esc(event.type)}">${from}${time}</div>${react}</div>${folded}${after(event.id)}`;
   });
   for (const surface of surfaces) if (surface.anchor === undefined || !known.has(surface.anchor)) items.push(surfaceHtml(surface));
@@ -1553,6 +1563,7 @@ form>div>button{position:relative;z-index:2;min-width:max-content}
 #log,#reqs,form#send{padding-inline:max(1.25rem,calc((100% - 48rem)/2))}#log{padding-block:1.5rem}
 .msg.out{background:none;border:0;border-radius:0;padding:0;max-width:100%;margin:.25rem 0 1.25rem;line-height:1.65}
 .msg.in{background:var(--sunken);color:var(--text);border-radius:1.25rem;padding:.5rem 1rem;max-width:80%;margin-block:.5rem 1.25rem}.msg.in a{color:var(--accent)}.msg.in .meta{color:var(--muted)}
+.msg.out.deploy{background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius);padding:.6rem .9rem;font-size:13px;line-height:1.55}.msg.out.deploy .deploy-head{font-weight:600;color:var(--accent);margin-bottom:.3rem}.msg.out.deploy .text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;white-space:pre-wrap}
 .msg:not(.sys)>.meta{opacity:0;transition:opacity .15s}.msg:not(.sys):hover>.meta{opacity:.7}.msg.out{position:relative}.msg.out>.meta{position:absolute;left:0;bottom:-1.15rem;margin:0}.msg.in{position:relative;width:fit-content;margin-left:auto}.msg.in>.meta{position:absolute;right:calc(100% + .5rem);bottom:.375rem;margin:0;white-space:nowrap}
 .calls{max-width:100%}
 details.calls-fold{margin:.25rem 0 .5rem}details.calls-fold>summary{display:inline-flex;align-items:center;gap:.25rem;cursor:pointer;list-style:none;font-size:12.5px;color:var(--muted);padding:.125rem .5rem;margin-left:-.5rem;border-radius:var(--radius-sm);user-select:none}
