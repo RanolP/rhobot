@@ -94,6 +94,7 @@ function splitter(axis: "x" | "y", key: string, set: (v: number) => void) {
 
 const STYLE = `
 .sb{--ok:#1a7f37;--prog:var(--accent,#0071e3);--attn:#9a6700;--epic:#7d3ec3}
+.sb.outer{display:grid;grid-template-columns:minmax(0,var(--z,68%)) 7px minmax(16rem,1fr);height:100%;min-width:0;min-height:0}
 .sb .split{display:grid;grid-template-columns:var(--x,55%) 7px minmax(0,1fr);height:100%;min-height:0}
 .sb .right{display:grid;grid-template-rows:var(--y,50%) 7px minmax(0,1fr);min-width:0;min-height:0}
 .sb .pane{overflow:auto;overscroll-behavior:contain;min-width:0;min-height:0;padding:1rem 1.25rem}
@@ -165,6 +166,7 @@ export function ScrumView() {
   const [pending, setPending] = createSignal<{ title: string; names: string[]; run: () => void } | undefined>();
   const [x, setX] = createSignal(Number(localStorage.getItem("scrum.split.x")) || 55);
   const [y, setY] = createSignal(Number(localStorage.getItem("scrum.split.y")) || 50);
+  const [z, setZ] = createSignal(Number(localStorage.getItem("scrum.split.z")) || 68);
   let dialog!: HTMLDialogElement;
   let boardEl!: HTMLElement;
   onSettled(() =>
@@ -246,9 +248,9 @@ export function ScrumView() {
   };
   const toggleSel = (id: string) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   return (
-    <div class="sb" style={{ display: "flex", "min-width": "0", "min-height": "0", height: "100%" }}>
+    <div class="sb outer" style={{ "--z": `${z()}%` }}>
       <style>{STYLE}</style>
-      <main id="main" class="scrum-board" style={{ flex: "3", "min-width": "0", "min-height": "0", overflow: "hidden" }}>
+      <main id="main" class="scrum-board" style={{ "min-width": "0", "min-height": "0", overflow: "hidden" }}>
         {/* Like a tiling WM: the tree left, the last and today's submitted copies stacked right; each pane scrolls on its own. */}
         <div class="split" style={{ "--x": `${x()}%` }}>
           <section ref={boardEl} class="pane" tabindex="0" onKeyDown={key} aria-label="스크럼 보드 (단축키는 ?)" style={{ outline: "none" }}>
@@ -337,8 +339,10 @@ export function ScrumView() {
           <p class="meta"><b>Enter</b> / <b>y</b> 실행 · <b>Esc</b> / <b>n</b> 취소</p>
         </dialog>
       </main>
+      {/* The board's three panes and the chat compete for width, so the chat's edge drags like the inner splits. */}
+      <div class="gutter v" onPointerDown={splitter("x", "scrum.split.z", setZ)} />
       {/* The scrum is a session too: the thread that owns the daily scrum schedule, talked to right beside its board. */}
-      <section aria-label="스크럼 세션" style={{ flex: "2", "min-width": "20rem", display: "grid", "grid-template-rows": "minmax(0,1fr)", "border-left": "1px solid var(--border)" }}>
+      <section aria-label="스크럼 세션" style={{ "min-width": "0", "min-height": "0", display: "grid", "grid-template-rows": "minmax(0,1fr)" }}>
         <Show when={data()?.thread} keyed fallback={<p class="meta" style={{ padding: "1rem" }}>{data() ? "스크럼 세션이 아직 없어. 평일 스크럼 예약을 건 스레드가 여기 붙는다." : ""}</p>}>
           {(t: string) => <ThreadView id={t} />}
         </Show>
