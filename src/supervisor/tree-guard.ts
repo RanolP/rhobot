@@ -79,28 +79,39 @@ export function contentOffenders(patch: string, terms: readonly string[] = []): 
   const lowered = terms.map((t) => t.toLowerCase());
   let path = "";
   let prev = "";
+  // A commit's message (the lines between `commit <sha>` and its first diff) is published as much as its code is.
+  let message = "";
   for (const line of patch.split("\n")) {
     const header = prev.startsWith("--- ");
     prev = line;
-    if (line.startsWith("diff --git ")) path = "";
+    if (/^commit [0-9a-f]+$/.test(line)) {
+      message = `commit ${line.slice(7, 14)} message`;
+      path = "";
+      continue;
+    }
+    if (line.startsWith("diff --git ")) {
+      path = "";
+      message = "";
+    }
     if (header && line.startsWith("+++ ")) {
       path = line.startsWith("+++ b/") ? line.slice(6) : "";
       if (path !== "" && DATA_PATH.test(path)) out.add(`${path}: runtime data file`);
       continue;
     }
-    if (!line.startsWith("+") || path === "" || path === "pnpm-lock.yaml") continue;
-    const text = line.slice(1);
+    if (message === "" && (!line.startsWith("+") || path === "" || path === "pnpm-lock.yaml")) continue;
+    const text = message !== "" ? line : line.slice(1);
+    const where = message !== "" ? message : path;
     for (const [pattern, what] of CONVERSATION_IDS) {
       const m = pattern.exec(text);
-      if (m !== null) out.add(`${path}: ${what} (${m[0].trim()})`);
+      if (m !== null) out.add(`${where}: ${what} (${m[0].trim()})`);
     }
     for (const [pattern, what] of SECRETS) {
       const m = pattern.exec(text);
-      if (m !== null) out.add(`${path}: ${what} (${mask(m[0])})`);
+      if (m !== null) out.add(`${where}: ${what} (${mask(m[0])})`);
     }
     const low = text.toLowerCase();
     lowered.forEach((t, i) => {
-      if (low.includes(t)) out.add(`${path}: private term (${mask(terms[i] ?? t)})`);
+      if (low.includes(t)) out.add(`${where}: private term (${mask(terms[i] ?? t)})`);
     });
   }
   return [...out];
@@ -147,7 +158,7 @@ if (main !== undefined && realpathSync(fileURLToPath(import.meta.url)) === realp
     const listCode = await listed;
     if (listCode !== 0 || code !== 0) fail(`git rev-list --objects ${rev} exited ${listCode}, cat-file exited ${code}: ${stderr.trim()}`);
     const offenders = objectOffenders(Buffer.concat(chunks).toString("utf8"));
-    const patch = await gitOut(dir, ["log", "-p", "--no-color", "--no-ext-diff", "--format=commit %H", rev, "--not", ...known, "--remotes=origin"]);
+    const patch = await gitOut(dir, ["log", "-p", "--no-color", "--no-ext-diff", "--format=commit %H%n%B", rev, "--not", ...known, "--remotes=origin"]);
     if (patch.code !== 0) fail(`git log -p ${rev} exited ${patch.code}: ${patch.err.trim()}`);
     offenders.push(...contentOffenders(patch.out, privateTerms(defaultPaths().dataDir)));
     for (const line of offenders) console.log(line);

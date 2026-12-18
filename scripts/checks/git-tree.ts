@@ -102,6 +102,11 @@ try {
       "src/a.ts: Telegram bot token (1234…)",
     ]);
     assert.deepEqual(contentOffenders("diff --git a/a b/a\n--- a/a\n+++ b/a\n+deploy 0e01e263 and the event loop\n"), []);
+    // A commit message is published like code: a private term in it is caught, and the diff after it still reads as code.
+    assert.deepEqual(
+      contentOffenders(["commit 0123456789abcdef", "Support Acme" + "Corp servers", "", "diff --git a/a b/a", "--- a/a", "+++ b/a", " Acme" + "Corp context", "+fine"].join("\n"), ["acmecorp"]),
+      ["commit 0123456 message: private term (acme…)"],
+    );
   }
 
   // Regression caught: a standing publish problem opened one web chat thread per deploy and per core start (2026-12-09
