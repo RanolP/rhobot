@@ -28,7 +28,8 @@ export type Settings = {
   /** Event sources: files to watch (fs.watch) and urls to poll (web page text or RSS/Atom feed, every everyMin minutes). */
   sources: { files: FileSource[]; watch: WatchSource[]; jira?: JiraSource; github?: GithubSource; fastmail?: FastmailSource };
   /** Control panel on the host: a local HTTP server on 127.0.0.1 only. */
-  panel: { enabled: boolean; port: number };
+  /** publicHost: the hostname a tunnel serves the panel under (the user sets it); one-time login links point only there. */
+  panel: { enabled: boolean; port: number; publicHost?: string };
   /** Agent definition a thread gets when neither the user nor the router picked one (built-in: opus, sonnet, haiku; or a folder under <config>/agents). */
   defaultAgent: string;
   /** Model name → what it is good at, shown when an agent is chosen; laid over the built-in notes (opus, sonnet, haiku). */
@@ -298,6 +299,8 @@ export async function loadSettings(input: { configDir: string; defaultsDir: stri
   if (typeof panelEnabled !== "boolean") throw new Error(`${file}: "panel.enabled" must be true or false`);
   const panelPort = panel["port"] ?? DEFAULTS.panel.port;
   if (typeof panelPort !== "number" || !Number.isInteger(panelPort) || panelPort < 1 || panelPort > 65535) throw new Error(`${file}: "panel.port" must be an integer from 1 to 65535`);
+  const publicHost = panel["publicHost"];
+  if (publicHost !== undefined && (typeof publicHost !== "string" || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(publicHost))) throw new Error(`${file}: "panel.publicHost" must be a bare hostname like panel.example.com`);
   const webSearch = root["webSearch"] ?? true;
   if (typeof webSearch !== "boolean") throw new Error(`${file}: "webSearch" must be true or false`);
   const defaultAgent = root["defaultAgent"] === undefined ? DEFAULT_AGENT : str("defaultAgent", root["defaultAgent"]);
@@ -309,7 +312,7 @@ export async function loadSettings(input: { configDir: string; defaultsDir: stri
     drive: parseDrive(file, root["drive"]),
     annotate: parseAnnotate(file, root["annotate"]),
     webSearch,
-    panel: { enabled: panelEnabled, port: panelPort },
+    panel: { enabled: panelEnabled, port: panelPort, ...(publicHost === undefined ? {} : { publicHost }) },
     telegram: { enabled, allowedUserIds: ids as number[] },
     observer: { usageThreshold },
     mcpServers: parseMcpServers(file, root["mcpServers"]),

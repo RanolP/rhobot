@@ -86,8 +86,8 @@ try {
     {
       const code = panel1.loginCode();
       const first = await get(panel1, `/?login=${code}`, false);
-      assert.equal(first.status, 302);
-      assert.match(first.headers.get("set-cookie") ?? "", /rhobot_panel=tok;/);
+      assert.equal(first.status, 200);
+      assert.match(first.headers.get("set-cookie") ?? "", /rhobot_panel=tok;.*SameSite=Strict/);
       assert.equal((await get(panel1, `/?login=${code}`, false)).status, 401);
       assert.equal((await get(panel1, "/?login=made-up", false)).status, 401);
     }

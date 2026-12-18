@@ -1790,7 +1790,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const expires = loginCodes.get(code);
         loginCodes.delete(code);
         if (expires === undefined || expires < Date.now()) return void send(res, 401, "text/plain", "login link expired or used");
-        return void res.writeHead(302, { Location: "/", "Set-Cookie": `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=31536000`, "Cache-Control": "no-store" }).end();
+        // Opened from a chat app the request is cross-site, so a Strict cookie would not ride a redirect: a page that moves on itself makes the next load same-site.
+        return void send(res, 200, "text/html", '<!doctype html><meta http-equiv="refresh" content="0;url=/"><a href="/">panel</a>', { "Set-Cookie": `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000`, "Cache-Control": "no-store" });
       }
       // The supervisor's health probe: says only that the process serves requests, so it needs no cookie.
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
