@@ -194,14 +194,14 @@ const discordToken = await keyringStore().get("discord-bot-token");
 const discord = discordToken ? createDiscordDm({ token: discordToken, stateFile: `${dataDir}/discord-dm.json`, external: discordViaSupervisor(), log: (message) => console.error(message) }) : undefined;
 // Slack: on when both slack-bot-token (xoxb-) and slack-app-token (xapp-, Socket Mode) are stored; slack-owner-id is the
 // owner's member id, whose DMs are the Slack main conversation. A mention in a channel by anyone is a read-only guest question.
-// slack-lounge: channel ids (comma-separated) the bot may post to when the owner asks (send_to_chat slack-lounge).
-// The bot posts nothing there on its own: no joining, no daily news, no answering chatter (the owner stopped self-initiated
-// posts). Setting slack-lounge-auto to "on" brings those back; "chatter" brings back only the joining and the chatter, no news.
+// slack-lounge: the bots' channel ids (comma-separated); only these hear the bot on its own (other channels are for people
+// and get it only when it is mentioned). There it joins, now and then joins the chatter and rarely drops a story or a diary
+// line. slack-lounge-auto "off" stops all of that, "chatter" keeps only the chatter.
 const [slackBot, slackApp, slackOwner, slackLounge, slackLoungeAuto] = await Promise.all([keyringStore().get("slack-bot-token"), keyringStore().get("slack-app-token"), keyringStore().get("slack-owner-id"), keyringStore().get("slack-lounge"), keyringStore().get("slack-lounge-auto")]);
 const lounge = (slackLounge ?? "").split(",").map((s) => s.trim()).filter((s) => s !== "");
 const loungeMode = slackLoungeAuto?.trim();
-const loungeAuto = (loungeMode === "on" || loungeMode === "chatter") && lounge.length > 0;
-const slack = slackBot && slackApp ? createSlack({ botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode === "on" } : {}), heardFile: `${dataDir}/slack-heard.json`, log: (message) => console.error(message) }) : undefined;
+const loungeAuto = loungeMode !== "off" && lounge.length > 0;
+const slack = slackBot && slackApp ? createSlack({ botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode !== "chatter" } : {}), heardFile: `${dataDir}/slack-heard.json`, log: (message) => console.error(message) }) : undefined;
 /** A request answered or closed without its buttons: every chat interface that showed it retires them (never throws). */
 const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
 /** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */
