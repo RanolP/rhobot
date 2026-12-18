@@ -98,8 +98,8 @@ export type AgentTools = {
   threadHolds?(id: string): string[];
   /** Ends another open thread as if its agent had called exit: archived now when idle, or after its running turn. */
   closeThread?(id: string): "archived" | "after-turn" | undefined;
-  /** Marks an open split-off thread as a standing topic channel (listed under 채널 in the panel). */
-  markChannel?(id: string): boolean;
+  /** Marks an open split-off thread as a standing topic channel (listed under 채널 in the panel); with widget, declares (or with null drops) the channel's custom view. */
+  markChannel?(id: string, widget?: string | null): boolean;
   /** A one-time panel login link on the configured public host (expires in minutes); undefined when the panel is off or no host is set. */
   panelLoginLink?(): string | undefined;
   /** The Unspecified inbox (events the router parked for a human): list, send one to a thread, or drop it. */

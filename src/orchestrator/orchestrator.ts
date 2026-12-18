@@ -615,8 +615,8 @@ export class Orchestrator {
   }
 
   /** Marks an open split-off thread as a standing topic channel; false when there is no such thread. */
-  markChannel(threadId: string): boolean {
-    return this.threads.markChannel(threadId);
+  markChannel(threadId: string, widget?: string | null): boolean {
+    return widget === undefined ? this.threads.markChannel(threadId) : this.threads.setWidget(threadId, widget);
   }
 
   /**

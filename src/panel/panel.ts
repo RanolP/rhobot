@@ -84,7 +84,7 @@ export type PanelDeps = {
   sendParked: (id: string, to: { threadId: string } | { newThread: true }) => string | Promise<string>;
   dropParked: (id: string) => void;
   /** parent: the thread whose work led to this one (the panel nests it there); causeType: the type of the event that opened it. */
-  threads: () => { id: string; origin: { interface: string; address?: unknown }; agent?: string; auto?: boolean; createdAt?: string; parent?: string; causeType?: string; channel?: boolean; lastActivity?: string; usageRatio?: number; rollovers?: { count: number; last?: { at: string; reason: string } } }[];
+  threads: () => { id: string; origin: { interface: string; address?: unknown }; agent?: string; auto?: boolean; createdAt?: string; parent?: string; causeType?: string; channel?: boolean; widget?: string; lastActivity?: string; usageRatio?: number; rollovers?: { count: number; last?: { at: string; reason: string } } }[];
   /** The user's main conversations (one per chat platform: Telegram main chat, Discord DM), pinned atop the sidebar; empty: none open yet. */
   mainThread?: () => string[];
   /** Agent definitions, shown only: the router alone picks a thread's agent. */
@@ -290,19 +290,19 @@ export function renderAgentHeader(thread: { open: boolean; agent?: string; auto?
 export const DISPATCH_LINGER_MS = 30 * 60_000;
 
 /** kind dispatch: a 파견 (delegate_task fork), not a thread of its own; it stays under its parent while the parent shows. */
-type TreeNode = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; kind?: "dispatch"; at: string };
+type TreeNode = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; widget?: string; kind?: "dispatch"; at: string };
 type TreeRow = { node: TreeNode; depth: number };
 
 /**
  * Threads as a caller tree: each thread under the thread whose work opened it. live holds every open thread, with an ended
  * ancestor kept (dimmed) when it has open descendants; ended holds the rest. Roots run most recent first (last activity); children run oldest first, like calls.
  */
-export function threadForest(open: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: boolean; createdAt?: string; lastActivity?: string }[], ended: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string }[], _waiting: ReadonlyMap<string, number> = new Map(), dispatches: readonly Dispatch[] = [], now = Date.now()): { live: TreeRow[]; ended: TreeRow[] } {
+export function threadForest(open: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: boolean; widget?: string; createdAt?: string; lastActivity?: string }[], ended: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string }[], _waiting: ReadonlyMap<string, number> = new Map(), dispatches: readonly Dispatch[] = [], now = Date.now()): { live: TreeRow[]; ended: TreeRow[] } {
   // A finished dispatch is history: it shows under its parent only for a while after it ends, then leaves the list (its page stays reachable from the parent's report).
   dispatches = dispatches.filter((d) => d.finishedAt === undefined || now - Date.parse(d.finishedAt) < DISPATCH_LINGER_MS);
   const nodes = new Map<string, TreeNode>();
   for (const t of ended) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), open: false, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.parent === undefined ? {} : { parent: t.parent }), at: t.endedAt });
-  for (const t of open) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), open: true, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.auto ? { auto: true } : {}), ...(t.parent === undefined ? {} : { parent: t.parent }), ...(t.causeType === undefined ? {} : { causeType: t.causeType }), ...(t.channel === true ? { channel: true } : {}), at: t.lastActivity ?? t.createdAt ?? "" });
+  for (const t of open) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), open: true, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.auto ? { auto: true } : {}), ...(t.parent === undefined ? {} : { parent: t.parent }), ...(t.causeType === undefined ? {} : { causeType: t.causeType }), ...(t.channel === true ? { channel: true } : {}), ...(t.widget === undefined ? {} : { widget: t.widget }), at: t.lastActivity ?? t.createdAt ?? "" });
   // A dispatch hangs under the thread that sent it; one whose thread is gone from the list is not shown at all.
   for (const d of dispatches) if (nodes.has(d.threadId) && !nodes.has(d.id)) nodes.set(d.id, { id: d.id, title: d.title, open: d.finishedAt === undefined, origin: { interface: "dispatch" }, parent: d.threadId, causeType: "파견", kind: "dispatch", at: d.startedAt });
   const children = new Map<string, TreeNode[]>();
@@ -1849,13 +1849,6 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const timer = setInterval(() => void tick(), 1000);
         req.on("close", () => clearInterval(timer));
         return;
-      }
-      // A channel's widgets: boards that belong to a thread and sit beside its chat (the scrum board lives in the scrum session).
-      const widgetsPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/widgets$/.exec(url.pathname);
-      if (req.method === "GET" && widgetsPath) {
-        const id = widgetsPath[1] as string;
-        const widgets = options.deps.scrum && scrumThread(options.deps.schedules()) === id ? ["scrum"] : [];
-        return void send(res, 200, "application/json", JSON.stringify({ widgets }));
       }
       const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
       if (req.method === "GET" && viewPath) {

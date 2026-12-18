@@ -287,6 +287,12 @@ try {
     assert.equal(chReg.markChannel(chThread.id), true);
     assert.equal(chReg.markChannel(chReg.open({ interface: "Console" }).id), false);
     assert.equal(new ThreadRegistry(chDir, () => {}).list().find((t) => t.id === chThread.id)?.cause?.channel, true);
+    // A thread declares its channel's widget (even without a cause) and the declaration survives a restart; null drops it.
+    const wThread = chReg.open({ interface: "Console" });
+    assert.equal(chReg.setWidget(wThread.id, "todo"), true);
+    assert.equal(new ThreadRegistry(chDir, () => {}).widget(wThread.id), "todo");
+    assert.equal(chReg.setWidget(wThread.id, null), true);
+    assert.equal(new ThreadRegistry(chDir, () => {}).widget(wThread.id), undefined);
 
     // The archive: both directions, idle wakes skipped, searchable from a fresh instance; around reads the neighbourhood.
     const fresh = new Transcript(join(ihDir, "transcripts"));

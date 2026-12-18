@@ -1,4 +1,5 @@
 import { z, type ZodRawShape } from "zod";
+import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
 import type { AgentTools } from "./agent-thread.ts";
 import { GUEST_TOOLS, isPersonalPath, shareWithWork, WORK_DROPPED } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
@@ -423,9 +424,9 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
     ...(deps.watch ? watchTools(deps.watch) : []),
     ...(deps.routing ? routingTools(deps.routing, threadId) : []),
     ...(tools.threadHolds && tools.closeThread ? [closeThreadTool(tools, deps)] : []),
-    ...(tools.markChannel ? [def("mark_channel", "Mark an open thread split off earlier (split_thread) as a standing topic channel, listed under 채널 in the panel, when the user agreed it is one after it opened. Same effect as split_thread channel: true, without reopening it (its schedules, routing and session stay).", { id: STR }, ({ id }) => {
-      if (!tools.markChannel?.(id)) throw new Error(`no open split-off thread ${id}`);
-      return { id, channel: true };
+    ...(tools.markChannel ? [def("mark_channel", `Mark an open thread split off earlier (split_thread) as a standing topic channel, listed under 채널 in the panel, when the user agreed it is one after it opened. Same effect as split_thread channel: true, without reopening it (its schedules, routing and session stay). widget: the channel's own custom view the panel draws beside its chat (${CHANNEL_WIDGETS.join(", ")}); a thread that declares one becomes a channel even if it was not split off, and that panel page opens it. One channel per widget: the newest declaration wins. null drops it.`, { id: STR, widget: z.enum(CHANNEL_WIDGETS).nullable().optional() }, ({ id, widget }) => {
+      if (!tools.markChannel?.(id, widget)) throw new Error(widget === undefined ? `no open split-off thread ${id}` : `no open thread ${id}`);
+      return { id, channel: true, ...(widget === undefined ? {} : { widget }) };
     })] : []),
     ...(tools.panelLoginLink ? [def("panel_login_send", "Send the user, in this conversation, a button with a one-time login link to the web panel for their own device (phone), when they ask for one. Opened once within 10 minutes it signs that browser in for a year. The link goes straight to the chat and you never see it. Not in a public place (a /rqq with public: true): there say to ask in the DM.", {}, () => {
       const url = tools.panelLoginLink?.();

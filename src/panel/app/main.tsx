@@ -1,8 +1,8 @@
 import { render } from "@solidjs/web";
-import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
-import { getJson, navigate, route, VIEW, viewOf } from "./api.ts";
+import { createMemo, Match, Switch } from "solid-js";
+import { navigate, route, VIEW, viewOf } from "./api.ts";
 import { InfoView } from "./info.tsx";
-import { Sidebar } from "./sidebar.tsx";
+import { channelOf, PAGES, Sidebar, widgetOf } from "./sidebar.tsx";
 import { ThreadView } from "./thread.tsx";
 import { TodoView } from "./todo.tsx";
 import { ScrumView } from "./scrum.tsx";
@@ -41,10 +41,18 @@ window.addEventListener("unhandledrejection", (e) => {
 function App() {
   const thread = createMemo(() => /^\/threads\/([A-Za-z0-9_-]+)$/.exec(route())?.[1]);
   const page = createMemo(() => /^\/(status|settings|journal|storybook|news)$/.exec(route())?.[1]);
+  // A page whose widget a channel declared opens that channel (widget beside its chat).
+  const declared = createMemo(() => {
+    const p = PAGES.find((x) => x.path === route());
+    return p ? channelOf(p.widget) : undefined;
+  });
   return (
     <>
       <Sidebar />
       <Switch fallback={<ThreadView />}>
+        <Match when={declared()} keyed>
+          {(id: string) => <Channel id={id} />}
+        </Match>
         <Match when={route() === "/todo"}>
           <TodoView />
         </Match>
@@ -65,19 +73,32 @@ function App() {
   );
 }
 
-// A channel is its chat plus the widgets that belong to it; known widget lists are kept so returning to a channel does not flash.
-const widgetsOf = new Map<string, string[]>();
+/**
+ * A topic channel: its chat, with the custom view (widget) the channel declared for itself drawn beside it. The scrum board
+ * lays out its own chat pane; the other widgets take the left and the chat the right.
+ */
 function Channel(props: { id: string }) {
-  const [widgets, setWidgets] = createSignal(widgetsOf.get(props.id) ?? []);
-  void getJson<{ widgets: string[] }>(`/api/threads/${encodeURIComponent(props.id)}/widgets`).then((w) => {
-    if (!w) return;
-    widgetsOf.set(props.id, w.widgets);
-    setWidgets(w.widgets);
-  });
+  const widget = createMemo(() => widgetOf(props.id));
   return (
-    <Show when={widgets().includes("scrum")} fallback={<ThreadView id={props.id} />}>
-      <ScrumView thread={props.id} />
-    </Show>
+    <Switch fallback={<ThreadView id={props.id} />}>
+      <Match when={widget() === "scrum"}>
+        <ScrumView thread={props.id} />
+      </Match>
+      <Match when={widget()} keyed>
+        {(w: string) => (
+          <div style={{ display: "grid", "grid-template-columns": "minmax(0,3fr) minmax(0,2fr)", "min-width": "0", "min-height": "0", overflow: "hidden" }}>
+            <div style={{ "min-width": "0", "min-height": "0", overflow: "auto", display: "grid" }}>
+              <Switch>
+                <Match when={w === "todo"}><TodoView /></Match>
+                <Match when={w === "bookmarks"}><BookmarksView /></Match>
+                <Match when={w === "news" || w === "storybook"}><InfoView page={w} /></Match>
+              </Switch>
+            </div>
+            <ThreadView id={props.id} />
+          </div>
+        )}
+      </Match>
+    </Switch>
   );
 }
 

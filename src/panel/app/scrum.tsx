@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { getJson, live, navigate, on, post } from "./api.ts";
+import { getJson, live, on, post } from "./api.ts";
 import { ThreadView } from "./thread.tsx";
 
 type Row = { kind: "item" | "subgroup"; id: string; entity: string; depth: number; text: string; big3: boolean; deferred: boolean; done: boolean; url: string | null; count?: number; meta?: Record<string, unknown> };
@@ -173,10 +173,7 @@ export function ScrumView(props: { thread?: string }) {
     live(
       async () => {
         const d = await getJson<Data>("/api/scrum");
-        if (!d) return;
-        // The board is a widget of the scrum channel: the old /scrum address opens that channel.
-        if (props.thread === undefined && d.thread) return navigate(`/threads/${d.thread}`);
-        setData(d);
+        if (d) setData(d);
       },
       (run) => on("scrum", run),
     ),

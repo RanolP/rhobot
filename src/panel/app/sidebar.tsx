@@ -4,7 +4,7 @@ import { type Mine, todoCount } from "./todo.tsx";
 import type { Req } from "./thread.tsx";
 import { tooltip } from "./tooltip.ts";
 
-type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; kind?: "dispatch"; at?: string };
+type Node = { id: string; title?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; widget?: string; kind?: "dispatch"; at?: string };
 type Row = { node: Node; depth: number };
 type Item = { row: Row };
 type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[]; mine?: Mine[] };
@@ -53,14 +53,25 @@ const PLATFORM: Record<string, Platform> = {
   WebChat: { name: "웹챗", color: "currentColor", stroke: true, path: "M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0ZM12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20" },
 };
 
-/** The app's pages, listed as the sidebar's first rows. */
-const PAGES = [
-  { path: "/todo", label: "할 일" },
-  { path: "/scrum", label: "스크럼" },
-  { path: "/bookmarks", label: "X 북마크" },
-  { path: "/news", label: "What's New" },
-  { path: "/storybook", label: "Storybook" },
+/**
+ * The custom views, each a topic channel's widget. A page whose widget a live channel declared is that channel (listed
+ * under 채널, opened as widget beside chat); until one does, it stays a page row here so it is never out of reach.
+ */
+export const PAGES = [
+  { path: "/todo", label: "할 일", widget: "todo" },
+  { path: "/scrum", label: "스크럼", widget: "scrum" },
+  { path: "/bookmarks", label: "X 북마크", widget: "bookmarks" },
+  { path: "/news", label: "What's New", widget: "news" },
+  { path: "/storybook", label: "Storybook", widget: "storybook" },
 ];
+
+// The sidebar's list lives at module level: the router reads from it which channel declared a widget.
+const [data, setData] = createSignal<Side>({ live: [], ended: [], waiting: {}, busy: [] });
+/** The live channel that declared this widget as its own (the newest, when several did). */
+export const channelOf = (widget: string): string | undefined =>
+  data().live.filter((r) => r.node.open && r.node.widget === widget).sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? ""))[0]?.node.id;
+/** The widget a thread declared, undefined when it has none or the list has not arrived. */
+export const widgetOf = (id: string): string | undefined => data().live.find((r) => r.node.id === id)?.node.widget;
 
 /** Status and Settings are tools, not places the user works in: icon buttons at the sidebar's foot (Lucide activity and settings, stroked). */
 const FOOT = [
@@ -77,7 +88,6 @@ const FOOT = [
 
 /** The thread list: lives for the whole app, so its scroll, folds and the ended section survive every view change. */
 export function Sidebar() {
-  const [data, setData] = createSignal<Side>({ live: [], ended: [], waiting: {}, busy: [] });
   const [archived, setArchived] = createSignal<Set<string>>(new Set());
   // The server pushes the list when it changes; refresh() (after an archive) reads it at once.
   onSettled(() => {
@@ -155,7 +165,7 @@ export function Sidebar() {
       {/* The pages are sidebar rows like the conversations below (one column, one hit area, the badge at the row's right end), not a wrapping row of tabs. */}
       <ul class="tree pages">
         {/* 할 일 is its own page (a dashboard); the row carries how many ask for the user now. */}
-        <For each={PAGES}>
+        <For each={PAGES.filter((p) => channelOf(p.widget) === undefined)}>
           {(p) => (
             <li>
               <a href={href(p.path)} class={{ current: route() === p.path }} aria-current={route() === p.path ? "page" : undefined}>
@@ -207,7 +217,7 @@ export function Sidebar() {
                     <span class="tt">
                       <Marks busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} />
                       <span class="hash" aria-hidden="true"># </span>
-                      {r().node.title ?? r().node.id}
+                      {PAGES.find((p) => p.widget === r().node.widget)?.label ?? r().node.title ?? r().node.id}
                     </span>
                     <Show when={ago(r().node.at)}>
                       {" "}

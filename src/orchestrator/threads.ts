@@ -21,6 +21,9 @@ export type ThreadCause = { readonly eventId: string; readonly type: string; rea
 
 export const ORCHESTRATOR = "Orchestrator";
 
+/** The panel's custom views a topic channel can declare as its own (each was once a page of its own). */
+export const CHANNEL_WIDGETS = ["scrum", "todo", "bookmarks", "news", "storybook"] as const;
+
 /** The agent of a thread opened without one, and of threads journaled before agents existed. */
 export const FALLBACK_AGENT = DEFAULT_AGENT;
 
@@ -51,6 +54,7 @@ type ThreadRecord =
   | { kind: "opened"; createdAt: string; origin: InterfaceRef; agent?: string; auto?: true; cause?: ThreadCause }
   | { kind: "agent"; agent: string; auto?: true }
   | { kind: "channel" }
+  | { kind: "widget"; widget: string | null }
   | { kind: "event"; eventId: string; direction: "in" | "out"; at?: EventLocator }
   | { kind: "session"; backend: string; sessionId?: string; handoff?: string; agent?: AgentSnapshot; reason?: HandoffReason; at?: string; from?: string }
   | { kind: "ui"; message: unknown; afterEventId?: string };
@@ -59,7 +63,8 @@ type ThreadRecord =
 export type UiRecord = { afterEventId?: string; message: unknown };
 
 /** firstIn: the first event delivered to the thread, for threads opened before causes were recorded. */
-type Entry = { thread: Thread; file: JsonlFile; seen: Set<string>; session?: ThreadSession; ui: UiRecord[]; rollovers: Rollovers; firstIn?: string };
+/** widget: the custom view this topic channel declared for itself (the panel draws it beside the chat). */
+type Entry = { thread: Thread; file: JsonlFile; seen: Set<string>; session?: ThreadSession; ui: UiRecord[]; rollovers: Rollovers; firstIn?: string; widget?: string };
 
 /** A session record counts as a rollover when it carries a reason and is a pending handoff (no sessionId yet). */
 const rolloverOf = (record: { sessionId?: unknown; handoff?: unknown; reason?: unknown; at?: unknown }): { at: string; reason: HandoffReason } | undefined =>
@@ -100,6 +105,10 @@ export class ThreadRegistry {
         }
         else if (record.kind === "agent" && typeof record.agent === "string" && record.agent !== "") agent = agentOf(record.agent, record.auto);
         else if (record.kind === "channel" && cause !== undefined) cause = { ...cause, channel: true };
+        else if (record.kind === "widget") {
+          if (typeof record.widget === "string" && record.widget !== "") entry.widget = record.widget;
+          else delete entry.widget;
+        }
         else if (record.kind === "event") {
           entry.seen.add(`${record.direction}:${record.eventId}`);
           if (record.direction === "in" && entry.firstIn === undefined && typeof record.eventId === "string") entry.firstIn = record.eventId;
@@ -183,6 +192,24 @@ export class ThreadRegistry {
     entry.file.append({ kind: "channel" } satisfies ThreadRecord);
     entry.thread = { ...entry.thread, cause: { ...cause, channel: true } };
     return true;
+  }
+
+  /**
+   * A thread declares the custom view (widget) of its topic channel, or drops it with null. A thread with a widget is a
+   * standing channel whether or not it was split off; the panel draws the widget beside its chat.
+   */
+  setWidget(id: string, widget: string | null): boolean {
+    const entry = this.#threads.get(id);
+    if (!entry) return false;
+    if ((entry.widget ?? null) === widget) return true;
+    entry.file.append({ kind: "widget", widget } satisfies ThreadRecord);
+    if (widget === null) delete entry.widget;
+    else entry.widget = widget;
+    return true;
+  }
+
+  widget(id: string): string | undefined {
+    return this.#threads.get(id)?.widget;
   }
 
   /** The first event delivered to the thread; the fallback for threads opened before causes were recorded. */
