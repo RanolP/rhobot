@@ -38,7 +38,7 @@ function PostMedia(props: { id: string }) {
   const [got, setGot] = createSignal<MediaResult | undefined>();
   void getJson<MediaResult>(`/api/bookmarks/media?id=${encodeURIComponent(props.id)}`).then((r) => setGot(r));
   return (
-    <Show when={got()} keyed>
+    <Show when={got()} keyed fallback={<div class="xb-media-skel" aria-label="미디어 불러오는 중" />}>
       {(r: MediaResult) => (
         <>
           <Show when={r.media.length > 0}>
