@@ -423,11 +423,14 @@ export class ScrumStore {
   }
 
   /** Done (merge it) wins over a bug (fix it): development finished is the card's dominant state. Manual groups stay. */
-  #autoSubgroup(it: Item, subgroups: Subgroup[]): void {
-    if (it.data.subgroup_manual) return;
+  autoSubgroup(it: Item, subgroups: Subgroup[]): string | undefined {
+    if (it.data.subgroup_manual) return undefined;
     const label = it.data.status === "Done" ? "머지하기" : it.data.issuetype === "Bug" ? "버그 고치기" : undefined;
-    if (label === undefined) return;
-    it.data.subgroup_id = this.#findOrCreateSubgroup(subgroups, this.itemNode(it), label, it.date).id;
+    if (label === undefined) return undefined;
+    const id = this.#findOrCreateSubgroup(subgroups, this.itemNode(it), label, it.date).id;
+    if (it.data.subgroup_id === id) return undefined;
+    it.data.subgroup_id = id;
+    return label;
   }
 
   static #rank(key: string): number {
@@ -509,7 +512,7 @@ export class ScrumStore {
     const group = spec.group || (typeof d.group === "string" ? d.group : undefined) || (repo ? this.repoNode(repo) : undefined) || null;
     const it: Item = { ...this.#entity(), type: spec.type || "sole-work", date, title, group, big3: false, deferred, source, data: d };
     this.applyNode(it);
-    this.#autoSubgroup(it, this.subgroups(date));
+    this.autoSubgroup(it, this.subgroups(date));
     items.push(it);
     return `[추가] ${title} (${source})${deferred ? " [오늘 보류]" : ""}`;
   }
@@ -752,6 +755,7 @@ export class ScrumStore {
       case "note": return this.note(a, rest.join(" "));
       case "move": return this.move(a, rest[0] === "--clear" || rest.length === 0 ? null : rest.join(" "));
       case "add": return this.addBatch([{ title: args.join(" ") }])[0] ?? "error: 빈 입력";
+      case "link": return this.link(a, rest[0] === "--clear" || rest.length === 0 ? null : (rest[0] ?? null));
       default: return `error: 모르는 명령 ${cmd}`;
     }
   }

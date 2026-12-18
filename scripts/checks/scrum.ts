@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ScrumStore, idxToLetters, parseTable, workdaysBetween, type Item } from "../../src/scrum/store.ts";
+import { SyncError, jiraSync, prSync } from "../../src/scrum/sync.ts";
 import { tmp, finish } from "./fixture.ts";
 
 let passed = false;
@@ -162,6 +163,77 @@ try {
   assert.equal(s.carryover().includes("0개"), true); // a second run adds nothing
   const ids = JSON.parse(readFileSync(join(tmp, "scrum", "ids.json"), "utf8")) as { date: string };
   assert.equal(ids.date, "2026-12-17");
+
+  // Collection (src/scrum/sync.ts) on a fresh board, with the tracker and gh faked.
+  const t = new ScrumStore({ dir: join(tmp, "scrum-sync"), memoryDir, now: () => Date.parse("2026-12-18T00:30:00Z") });
+  t.addBatch([
+    { title: "로그인 고치기", source: "jira", data: { jira_key: "ACME-3", epic_key: "ACME-1" } },
+    { title: "막힌 카드", source: "jira", data: { jira_key: "ACME-50" } },
+    { title: "Fix web", source: "pr", data: { repo: "org/web", pr_number: 1, title: "Fix web", draft: false } },
+    { title: "merged", source: "pr", data: { repo: "org/app", pr_number: 2 } },
+    { title: "still open", source: "pr", data: { repo: "org/web", pr_number: 8 } },
+  ]);
+  const me = { accountId: "u1" };
+  const db: Record<string, Record<string, unknown>> = {
+    "ACME-3": { summary: "로그인 고치기", status: { name: "In Progress" }, parent: { key: "ACME-2" }, issuetype: { name: "Task" }, assignee: me },
+    "ACME-2": { summary: "옮긴 에픽" },
+    "ACME-7": { summary: "ACME-7 - 새 기능", status: { name: "To Do" }, parent: { key: "ACME-6" }, issuetype: { name: "Task" }, assignee: me },
+    "ACME-6": { summary: "중간", parent: { key: "ACME-5" } },
+    "ACME-5": { summary: "꼭대기 에픽" },
+    "ACME-8": { summary: "버그", status: { name: "To Do" }, issuetype: { name: "Bug" }, assignee: me },
+    "ACME-50": { summary: "막힌 카드", status: { name: "To Do" }, issuetype: { name: "Task" }, assignee: { accountId: "u2" } },
+  };
+  const issue = (key: string) => ({ key, fields: db[key] });
+  let cut = false;
+  const search = async (jql: string) => {
+    if (cut) return { issues: [issue("ACME-3")], nextPageToken: "more" };
+    if (jql.includes("status not in")) return { issues: [issue("ACME-3"), issue("ACME-7")] };
+    if (jql.includes("issuetype in")) return { issues: [issue("ACME-8")] };
+    const keys = /key in \(([^)]*)\)/.exec(jql)![1]!.split(", ");
+    return { issues: keys.filter((k) => db[k]).map(issue) };
+  };
+  const jlog = await jiraSync(t, search);
+  let day = t.load("2026-12-18");
+  const byKey = (k: string) => day.find((i) => i.data.jira_key === k)!;
+  assert.equal(byKey("ACME-7").title, "새 기능"); // the key prefix is stripped from the summary
+  assert.equal(byKey("ACME-7").data.epic_key, "ACME-5"); // climbed past the middle parent
+  assert.equal(byKey("ACME-3").data.epic_key, "ACME-2"); // a card moved to another epic follows it
+  assert.equal(byKey("ACME-3").data.status, "In Progress");
+  assert.ok(byKey("ACME-8").data.subgroup_id);
+  assert.ok(jlog.some((l) => l.startsWith("[unassigned] ACME-50")));
+  assert.ok(jlog.some((l) => l.startsWith("[unregistered-epic] ACME-5 ")));
+  assert.ok(!jlog.some((l) => l.startsWith("[unregistered-epic] ACME-1 "))); // a named epic is not reported
+  cut = true; // a cut-off answer stops before the board changes
+  const unsynced = readFileSync(join(tmp, "scrum-sync", "2026-12-18.jsonl"), "utf8");
+  await assert.rejects(jiraSync(t, search), SyncError);
+  assert.equal(readFileSync(join(tmp, "scrum-sync", "2026-12-18.jsonl"), "utf8"), unsynced);
+
+  const ghCalls: string[][] = [];
+  const gh = async (args: string[]) => {
+    ghCalls.push(args);
+    const ok = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+    if (args[0] === "search") return ok([
+      { number: 1, title: "Fix web 2", isDraft: true, repository: { nameWithOwner: "org/web" }, updatedAt: "2026-12-17T10:00:00Z" },
+      { number: 9, title: "Add thing", isDraft: false, repository: { nameWithOwner: "org/web" }, updatedAt: "2026-12-17T16:00:00Z" },
+      { number: 10, title: "Stale", isDraft: false, repository: { nameWithOwner: "org/web" }, updatedAt: "2026-10-01T00:00:00Z" },
+      { number: 7, title: "Skipped", isDraft: false, repository: { nameWithOwner: "org/web" }, updatedAt: "2026-12-17T00:00:00Z" },
+    ]);
+    if (args.includes("headRefName")) return ok({ headRefName: "feature/acme-12-add-thing" });
+    if (args[1] === "view") return ok({ state: args[2] === "2" ? "MERGED" : "OPEN" });
+    return { code: 1, stdout: "", stderr: "unexpected" };
+  };
+  const plog = await prSync(t, gh);
+  day = t.load("2026-12-18");
+  const pr = (n: number) => day.find((i) => i.data.repo === "org/web" && i.data.pr_number === n);
+  assert.ok(!day.some((i) => i.data.repo === "org/app")); // merged: removed
+  assert.ok(day.some((i) => i.data.pr_number === 8)); // not found but still open: kept
+  assert.equal(pr(1)!.data.draft, true);
+  assert.equal(pr(1)!.data["title"], "Fix web 2");
+  assert.equal(pr(9)!.data["branch_jira_key"], "ACME-12");
+  assert.equal(pr(10), undefined); // older than 30 days
+  assert.equal(pr(7), undefined); // skip list
+  assert.ok(ghCalls[0]!.includes("--owner") && ghCalls[0]!.includes("org")); // the search is narrowed to the allow list
+  assert.ok(plog.some((l) => l.startsWith("[pr-sync]")));
 
   passed = true;
 } finally {

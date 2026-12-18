@@ -123,6 +123,8 @@ export type PanelDeps = {
   whatsNew?: () => WhatsNewIssue[];
   /** The daily scrum board (src/scrum/store.ts) the 스크럼 page draws and edits; absent: no such page. */
   scrum?: Pick<ScrumStore, "build" | "panes" | "command" | "stamp" | "hasToday" | "carryover">;
+  /** Collects my open issues and PRs onto today's board (src/scrum/sync.ts); the log lines come back. */
+  scrumSync?: () => Promise<string[]>;
 };
 
 /** A thread's title from its journaled log: the first incoming message's text cut to one line, else the first event's type. */
@@ -1744,6 +1746,15 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const args = Array.isArray(body["args"]) ? (body["args"] as unknown[]).filter((a): a is string => typeof a === "string") : [];
         const msg = scrum.command(cmd, args);
         return void send(res, msg.startsWith("error:") ? 409 : 200, "application/json", JSON.stringify({ ok: !msg.startsWith("error:"), msg }));
+      }
+      if (req.method === "POST" && url.pathname === "/api/scrum/sync") {
+        const scrum = options.deps.scrum;
+        const sync = options.deps.scrumSync;
+        if (!scrum || !sync) return void send(res, 404, "text/plain", "no scrum collection");
+        if (!scrum.hasToday()) scrum.carryover();
+        const lines = await sync();
+        const failed = lines.some((l) => l.startsWith("error:"));
+        return void send(res, 200, "application/json", JSON.stringify({ ok: !failed, msg: lines.join("\n") }));
       }
       if (req.method === "GET" && url.pathname === "/api/link-title") {
         const preview = await linkTitle(url.searchParams.get("url") ?? "", options.linkPreviews);

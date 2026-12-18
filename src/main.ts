@@ -42,7 +42,7 @@ import { kst } from "./scheduler/scheduler.ts";
 import { FILE_SOURCE, FileWatcher, fileDebounce } from "./sources/files.ts";
 import { WATCH_SOURCE, Watch, rssDebounce } from "./sources/watch.ts";
 import { JIRA_SOURCE, JiraWatch, jiraDebounce } from "./sources/jira.ts";
-import { GITHUB_SOURCE, GithubWatch, githubDebounce } from "./sources/github.ts";
+import { GITHUB_SOURCE, GithubWatch, githubDebounce, runGh } from "./sources/github.ts";
 import { FASTMAIL_SOURCE, FastmailWatch, type FastmailSource } from "./sources/fastmail.ts";
 import type { McpServers } from "./mcp/hub.ts";
 
@@ -74,6 +74,7 @@ import { RELAY_SECRETS, RelayClient } from "./relay/client.ts";
 import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
 import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
+import { syncAll } from "./scrum/sync.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved } from "./relay/x-bookmarks-import.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
@@ -408,6 +409,9 @@ const activate = async () => {
   const githubReads = new GithubReads({ allowed: (repo) => githubGrants.allowed(repo) });
   // The daily scrum board (src/scrum/store.ts), drawn and edited on the panel's 스크럼 page.
   const scrum = new ScrumStore({ dir: `${dataDir}/scrum`, memoryDir: `${dataDir}/memory` });
+  // One collection run at a time: the panel key and the agent tool both land here, and two runs would race on the file.
+  let scrumRun: Promise<string[]> | undefined;
+  const scrumSync = (): Promise<string[]> => (scrumRun ??= syncAll(scrum, { search: (jql, fields, max) => jira.searchRaw(jql, fields, max), gh: runGh }).finally(() => (scrumRun = undefined)));
   void importScrumOnce(scrum, githubReads).then((m) => m && console.error(`scrum: ${m}`), (error: unknown) => console.error(`scrum: import failed: ${error instanceof Error ? error.message : String(error)}`));
   // The Jira and GitHub backends the shared tools (src/threads/tools.ts) reach: the same objects for Claude and Codex agents.
   const jiraFlow = new JiraFlow({ mcp: jiraMcp, cacheFile: `${dataDir}/jira-workflow.json` });
@@ -1159,6 +1163,7 @@ const activate = async () => {
           },
           // What's New: the weekly issues rhobot writes to the shared memory (whats-new-weekly skill), newest first.
           scrum,
+          scrumSync,
           whatsNew: () => {
             const dir = `${dataDir}/memory/whats-new`;
             if (!existsSync(dir)) return [];

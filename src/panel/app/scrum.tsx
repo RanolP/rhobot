@@ -17,6 +17,8 @@ const HELP: [string, string][] = [
   ["r", "제목 바꾸기"],
   ["s", "작업 상태"],
   ["a", "항목 추가"],
+  ["l", "이슈 키 붙이기 (비우면 해제)"],
+  ["R", "Jira·PR 새로 모으기"],
   ["enter", "Jira·PR 열기"],
 ];
 
@@ -85,6 +87,12 @@ export function ScrumView() {
     else if (k === "r" && r) (handled(), ask("새 제목:", (v) => v && void send("rename", [r.id, v])));
     else if (k === "s" && r) (handled(), ask("작업 상태(비우면 해제):", (v) => void send("state", [r.id, v])));
     else if (k === "a") (handled(), ask("추가할 항목(오늘 끝낼 결과로):", (v) => v && void send("add", [v])));
+    else if (k === "l" && r) (handled(), ask("이슈 키(비우면 해제):", (v) => void send("link", [r.id, v || "--clear"])));
+    else if (k === "R") {
+      handled();
+      setMsg("Jira·PR 모으는 중…");
+      void post("/api/scrum/sync", {}).then(async (res) => setMsg(((await res.json().catch(() => ({ msg: res.statusText }))) as { msg?: string }).msg ?? ""));
+    }
     else if (k === "Enter" && r?.url) window.open(r.url, "_blank", "noopener");
   };
   const mark = (r: Row) => (r.big3 ? "★" : r.deferred ? "–" : "");
@@ -141,7 +149,7 @@ export function ScrumView() {
               )}
             </For>
           </Show>
-          <p class="meta" aria-live="polite">{msg()}</p>
+          <p class="meta" aria-live="polite" style={{ "white-space": "pre-wrap" }}>{msg()}</p>
           <Show when={help()}>
             <table class="meta">
               <tbody>
