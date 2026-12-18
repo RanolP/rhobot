@@ -69,6 +69,18 @@ try {
     assert.deepEqual(page.rows.map((r) => r.id), ["1"]);
   }
 
+  // bt1y. A bookmark's media comes from the FxTwitter body: twimg photos/videos (and the quoted post's) pass, other hosts and
+  // non-numeric ids give nothing.
+  {
+    const { parseFxMedia, xMedia } = await import("../../src/relay/x-media.ts");
+    const r = parseFxMedia({ tweet: { media: { all: [{ type: "video", url: "https://video.twimg.com/a.mp4", thumbnail_url: "https://pbs.twimg.com/t.jpg" }, { type: "photo", url: "https://evil.example/x.jpg" }] }, quote: { author: { screen_name: "q" }, text: "t", media: { all: [{ type: "photo", url: "https://pbs.twimg.com/p.jpg" }] } } } });
+    assert.deepEqual(r.media.map((m) => m.url), ["https://video.twimg.com/a.mp4"]);
+    assert.equal(r.quote?.media[0]?.url, "https://pbs.twimg.com/p.jpg");
+    let called = false;
+    assert.deepEqual(await xMedia("../x", (async () => { called = true; return new Response("{}"); }) as typeof fetch), { media: [] });
+    assert.equal(called, false);
+  }
+
   // bt1q. Quick replies to a selected phrase come from the model's answer, not a fixed list; junk in the answer is dropped.
   {
     const { parseQuickReplies, claudeQuickReplies } = await import("../../src/panel/quick-replies.ts");

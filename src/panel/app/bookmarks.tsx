@@ -12,6 +12,55 @@ const day = (d?: string): string => {
 };
 const nameOf = (b: Bookmark) => b.name || b.author || "?";
 
+type Media = { type: "photo" | "video" | "gif"; url: string; thumb?: string; width?: number; height?: number };
+type MediaResult = { media: Media[]; quote?: { author?: string; text?: string; media: Media[] } };
+
+function MediaGrid(props: { items: Media[] }) {
+  return (
+    <div class={{ "xb-media": true, many: props.items.length > 1 }}>
+      <For each={props.items}>
+        {(m: Media) =>
+          m.type === "photo" ? (
+            <a href={m.url} target="_blank" rel="noreferrer">
+              <img src={m.url} alt="" loading="lazy" />
+            </a>
+          ) : (
+            <video src={m.url} poster={m.thumb} controls preload="none" playsinline loop={m.type === "gif"} autoplay={m.type === "gif"} muted={m.type === "gif"} />
+          )
+        }
+      </For>
+    </div>
+  );
+}
+
+/** The post's photos and videos (and those of the post it quotes), read when the bookmark is opened: the copy has only t.co links. */
+function PostMedia(props: { id: string }) {
+  const [got, setGot] = createSignal<MediaResult | undefined>();
+  void getJson<MediaResult>(`/api/bookmarks/media?id=${encodeURIComponent(props.id)}`).then((r) => setGot(r));
+  return (
+    <Show when={got()} keyed>
+      {(r: MediaResult) => (
+        <>
+          <Show when={r.media.length > 0}>
+            <MediaGrid items={r.media} />
+          </Show>
+          <Show when={r.quote} keyed>
+            {(q: NonNullable<MediaResult["quote"]>) => (
+              <div class="xb-quote">
+                <div class="meta">@{q.author ?? ""} 인용</div>
+                <Show when={q.text}>
+                  <div class="qt">{q.text}</div>
+                </Show>
+                <MediaGrid items={q.media} />
+              </div>
+            )}
+          </Show>
+        </>
+      )}
+    </Show>
+  );
+}
+
 /**
  * X 북마크: the bookmarks still on X (not yet triaged into the wiki and news notes), read like a mail inbox: the list on
  * the left (search, sort, more on scroll), the post on the right with its Korean draft over the original. Same data as
@@ -121,6 +170,7 @@ export function BookmarksView() {
                 </div>
               </div>
               <div class="rb">{b.ko || b.text}</div>
+              <PostMedia id={b.id} />
               <Show when={b.ko}>
                 <div class="meta">원문</div>
                 <div class="orig">{b.text}</div>

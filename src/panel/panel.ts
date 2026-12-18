@@ -23,6 +23,7 @@ import type { SourceStatus } from "../sources/status.ts";
 import type { DeployQueueItem, DeployRecord, DeployState } from "../supervisor/state.ts";
 import type { Dispatch } from "../threads/dispatches.ts";
 import type { GitStatus } from "./git.ts";
+import { xMedia } from "../relay/x-media.ts";
 
 export const COOKIE = "rhobot_panel";
 type McpRow = { name: string; state: "running" | "idle" | "failed"; lastError?: string; auth?: "not-logged-in" | "ok" | "refresh-failing" };
@@ -1685,6 +1686,9 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 .xb .rh{display:flex;gap:.75rem;align-items:center;padding-bottom:.9rem;border-bottom:1px solid var(--border,#8884)}.xb .rh .av{width:44px;height:44px;font-size:18px}.xb .rn{font-weight:600;font-size:17px}
 .xb .rb{white-space:pre-wrap;word-break:break-word;font-size:16px;line-height:1.6;margin:1rem 0}
 .xb .orig{white-space:pre-wrap;word-break:break-word;color:var(--muted);font-size:14px;line-height:1.5;margin:.25rem 0 1.1rem;padding-left:.6rem;border-left:3px solid var(--border,#8884)}
+.xb-media{display:grid;gap:4px;margin:0 0 1.1rem;border-radius:12px;overflow:hidden}.xb-media.many{grid-template-columns:1fr 1fr}
+.xb-media img,.xb-media video{display:block;width:100%;max-height:70vh;object-fit:contain;background:#000}.xb-media.many img{height:220px;object-fit:cover}
+.xb-quote{border:1px solid var(--border,#8884);border-radius:12px;padding:.6rem .75rem;margin:0 0 1.1rem}.xb-quote .qt{white-space:pre-wrap;word-break:break-word;margin:.25rem 0 .6rem}.xb-quote .xb-media{margin:0}
 .xb a.go{display:inline-block;padding:.5rem 1rem;border-radius:8px;background:var(--accent,#2563eb);color:#fff;text-decoration:none}
 .usage-rule{position:relative;margin:.75rem 0}
 .usage-rule hr{margin:0;border:0;border-top:1px dashed var(--muted,#8888)}
@@ -1882,6 +1886,11 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         if (!read) return void send(res, 404, "text/plain", "no bookmark copy");
         const offset = Number(url.searchParams.get("offset") ?? "0");
         return void send(res, 200, "application/json", JSON.stringify(read({ offset: Number.isFinite(offset) ? offset : 0, query: url.searchParams.get("q") ?? "", sort: url.searchParams.get("sort") ?? "saved" })));
+      }
+      // A bookmark's photos and videos (the copy keeps only text, where media is a bare t.co link), read when it is opened.
+      if (req.method === "GET" && url.pathname === "/api/bookmarks/media") {
+        if (!options.deps.bookmarks) return void send(res, 404, "text/plain", "no bookmark copy");
+        return void xMedia(url.searchParams.get("id") ?? "").then((m) => send(res, 200, "application/json", JSON.stringify(m)));
       }
       if (req.method === "GET" && url.pathname === "/api/scrum") {
         const scrum = options.deps.scrum;
