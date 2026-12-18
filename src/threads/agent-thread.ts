@@ -1118,6 +1118,11 @@ export const REVIEW_PROMPT = `[background review] This is a background fork of t
 - In skills (skill_write, or skill_read then skill_patch for one listed under # Skills): a reusable procedure, when the recent turns solved a task likely to recur through several steps, trial and error, or a correction from the user. Name it by the task, give a one-line description of when to use it, and write the steps, pitfalls and checks. Fix a skill the conversation showed to be wrong or stale.
 Save only what is durable and new: skip one-off tasks, what tools can re-read, and anything already saved. Usually there is little or nothing to save; then do nothing. Message nobody, schedule nothing, and end with no text.`;
 
+/** A btw fork's whole answer when the message turns out to be work for the running turn, not a side question. */
+export const ASIDE_DECLINE = "FORWARD";
+/** The prompt of a btw fork: the user's side question, answered beside the running turn without disturbing it. */
+export const ASIDE_PROMPT = `[btw] This is a side fork of the conversation above, made while your turn above is still running; that turn goes on undisturbed and never sees this fork. The user sent the side question below meanwhile. Answer it from what you know above, reading more (memory, recall, files, git, the web) only when needed; change nothing (no writes, deploys, messages, schedules). Your final response text is sent to the user as it is: Korean 반말, the answer first, at most 3 lines, Telegram HTML (<b>, <code>) and no markdown, no mention of forks or sessions. If the message is not a question but asks you to do or change something (an instruction, a correction, new work), answer with exactly ${ASIDE_DECLINE} and nothing else: it then goes to the running turn.`;
+
 /** How a thread's agent id becomes session settings (read now, so edits reach the next session), and where session prompts are kept. */
 export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: PromptStore };
 
@@ -1253,8 +1258,26 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
     });
     return document ?? (run?.text.trim() ? run.text : fallback);
   };
+  // The Claude session each running turn works in, so a side question (btw) can fork it while the turn goes on.
+  const turning = new Map<string, { sessionId: string; agent?: ResolvedAgent; agentId?: string }>();
   return {
     name: "AgentThread",
+    async aside(threadId, question) {
+      const turn = turning.get(threadId);
+      if (turn === undefined) return undefined;
+      const run = await backend.run({
+        threadId,
+        sessionId: turn.sessionId,
+        fork: true,
+        prompt: `${ASIDE_PROMPT}\n\n${question}`,
+        textIsReport: true,
+        tools: taskTools,
+        ...(turn.agent === undefined ? {} : { agent: turn.agent }),
+      });
+      if (run.stats !== undefined) options.onRunStats?.({ threadId, eventType: "btw", ...(turn.agentId === undefined ? {} : { agent: turn.agentId }), stats: run.stats });
+      const text = run.text.trim();
+      return text === "" || text === ASIDE_DECLINE ? undefined : text;
+    },
     async receive(event, ctx) {
       const threadId = event.threadId;
       const thread = ctx.thread;
@@ -1522,6 +1545,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             ...(compacting ? { handoff: () => { throw new Error("not available while judging an idle compaction: call exit if the thread is over, else answer compact"); } } : {}),
         };
         const effort = effortFor(event);
+        // A btw fork can branch off this turn only from a recorded Claude session (a new session has nothing on disk yet).
+        if (!idleWake && live?.sessionId !== undefined && (live.backend ?? BACKEND) === BACKEND) turning.set(threadId, { sessionId: live.sessionId, ...(settings === undefined ? {} : { agent: settings }), ...(agentId === undefined ? {} : { agentId }) });
         run = await backend.run({
           threadId,
           prompt,
@@ -1535,6 +1560,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
           run = await backend.run({ threadId, prompt: compactPrompt(run.text), sessionId: run.sessionId, ...(settings === undefined ? {} : { agent: settings }), tools });
         }
       } finally {
+        turning.delete(threadId);
         // A turn that ends (or fails) without send_message ends the composing state.
         if (composing || progressing) ctx.composing("stop");
       }

@@ -307,6 +307,46 @@ try {
     await o.stop();
   }
 
+  // bv2w. Regression caught: a side question (btw) the main session could not answer alone was steered into the running
+  // turn, interrupting the work; it must be answered beside the turn, and still reach the turn when no aside answers it.
+  for (const answered of [true, false]) {
+    const dir = await mkdtemp(join(tmp, "btw-aside-"));
+    const seenW: string[] = [];
+    const asked: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const o = new Orchestrator({
+      router: new ScriptedRouter(({ state, criteria }) => (state.type === "telegram.message" ? (Object.keys(criteria).find((l) => l.startsWith("thread:")) ?? "새 스레드") : "Null")),
+      interfaces: () => [],
+      threadHandler: {
+        name: "threads",
+        async receive(e) {
+          seenW.push(String((e.payload as { text?: unknown }).text));
+          if (seenW.length === 1) await held;
+        },
+        async aside(_threadId, question) {
+          asked.push(question);
+          return answered ? "PR 123이야." : undefined;
+        },
+      },
+      front: async ({ message }) => (message === "그 PR 몇 번이야?" ? { reply: "", react: "👀", forward: true, stop: false, btw: true } : { reply: "", react: "", forward: true, stop: false }),
+      unspecifiedFile: join(dir, "u.jsonl"),
+      dataDir: dir,
+      log: (m) => logs.push(m),
+    });
+    o.start();
+    const first = o.submit("TelegramDM", { type: "telegram.message", payload: { text: "일 해 줘" } });
+    for (let i = 0; i < 500 && seenW.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    o.submit("TelegramDM", { type: "telegram.message", payload: { text: "그 PR 몇 번이야?" } });
+    for (let i = 0; i < 300 && asked.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    await o.idle();
+    assert.equal(asked.length, 1, `btw asks the aside while the turn runs (first ${first.id})`);
+    assert.deepEqual(seenW, answered ? ["일 해 줘"] : ["일 해 줘", "그 PR 몇 번이야?"], answered ? "an answered btw never reaches the turn" : "an unanswered btw still reaches the turn");
+    await o.stop();
+  }
+
   // bv3. An event submitted while the orchestrator drains is journaled, not dispatched, and a new process replays it.
   {
     const dir = await mkdtemp(join(tmp, "drain-replay-"));

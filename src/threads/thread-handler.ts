@@ -49,4 +49,10 @@ export type ThreadContext = {
 export type ThreadHandler = {
   readonly name: string;
   receive(event: Event, ctx: ThreadContext): void | Promise<void>;
+  /**
+   * A side question (btw) asked while the thread's turn runs: a fork of the running session answers it with read tools and the
+   * turn goes on undisturbed. Resolves to the answer text; undefined when no fork can run (no live session, another backend) or
+   * the fork judged the message to be work, not a question: the caller then hands the message to the turn as usual.
+   */
+  aside?(threadId: string, question: string): Promise<string | undefined>;
 };

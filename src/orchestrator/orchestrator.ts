@@ -123,6 +123,8 @@ const FRONT_EVENTS: readonly string[] = [...OWNER_CHAT];
 const CHAT_SETTLE_MAX_MS = 6_000;
 /** A front slower than this is skipped: the message goes to the worker as if there were no front. */
 const FRONT_TIMEOUT_MS = 20_000;
+/** A btw fork slower than this is given up: the message goes to the running turn instead. */
+const BTW_TIMEOUT_MS = 180_000;
 /** The user's message as the front reads it: a reply carries the message it points at, which is often its whole subject. */
 function withReplyContext(event: Event, text: string): string {
   const replyTo = payloadOf(event)["replyTo"];
@@ -1141,8 +1143,32 @@ export class Orchestrator {
         this.#log(`interrupt of ${threadId} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    this.#traceRoute(event, "front", `thread:${threadId}`, answer === undefined ? "front skipped" : interrupt ? "front stopped the worker; forwarded" : answer.forward ? "front answered; forwarded to worker" : "front settled it");
-    if (answer === undefined || answer.forward) {
+    // A side question while the worker's turn runs: a fork of that turn answers it, and the turn goes on undisturbed.
+    // No fork, a decline, a failure or a timeout leaves it forwarded as before, so the message is never lost.
+    let aside: string | undefined;
+    const handler = this.#threadHandler;
+    if (answer?.btw === true && interrupt === undefined && this.#activity.has(threadId) && handler?.aside) {
+      try {
+        aside = await Promise.race([
+          handler.aside(threadId, withReplyContext(event, text)),
+          new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), BTW_TIMEOUT_MS); }),
+        ]);
+      } catch (error) {
+        this.#log(`btw for ${event.id} failed; forwarded: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (aside !== undefined) {
+        try {
+          say("btw", { type: "message", threadId, target: origin, payload: { text: aside, ...(typeof messageId === "number" ? { replyTo: messageId } : {}), front: true } });
+        } catch (error) {
+          this.#log(`btw reply for ${event.id} failed; forwarded: ${error instanceof Error ? error.message : String(error)}`);
+          aside = undefined;
+        }
+      }
+    }
+    this.#traceRoute(event, "front", `thread:${threadId}`, answer === undefined ? "front skipped" : interrupt ? "front stopped the worker; forwarded" : aside !== undefined ? "front answered it aside (btw)" : answer.forward ? "front answered; forwarded to worker" : "front settled it");
+    if (aside === undefined && (answer === undefined || answer.forward)) {
       const said = answer !== undefined && (answer.reply !== "" || answer.react !== "" || interrupt !== undefined);
       const forwarded: Event = said ? { ...event, payload: { ...payloadOf(event), front: { ...(answer?.reply ? { reply: answer.reply } : {}), ...(answer?.react ? { react: answer.react } : {}), ...(interrupt ? { stopped: true } : {}) } } } : event;
       this.#enqueueForThread(threadId, label, forwarded, attempt);
