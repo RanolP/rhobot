@@ -1883,6 +1883,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         req.on("close", () => clearInterval(timer));
         return;
       }
+      const shotPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/shot$/.exec(url.pathname);
+      if (req.method === "GET" && shotPath) {
+        const calls = (await options.deps.toolCalls(shotPath[1] as string).catch(() => new Map<string, ToolCall[]>())).get(url.searchParams.get("ev") ?? "");
+        const m = /^data:([^;,]+);base64,(.*)$/s.exec(calls?.[Number(url.searchParams.get("i"))]?.result?.image ?? "");
+        if (!m) return void send(res, 404, "text/plain", "no screenshot");
+        return void res.writeHead(200, { "Content-Type": m[1] as string, "Cache-Control": "private, max-age=86400" }).end(Buffer.from(m[2] as string, "base64"));
+      }
       const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
       if (req.method === "GET" && viewPath) {
         const id = viewPath[1] as string;
@@ -1895,7 +1902,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           return void sendPolled(req, res, JSON.stringify({ id, title: `파견 · ${dispatch.title}`, open: dispatch.finishedAt === undefined, kind: "dispatch", header, log: renderDispatch(dispatch, calls), requests: [] }));
         }
         if (!thread) return void send(res, 404, "text/plain", `no thread ${id}`);
-        const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
+        const raw = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
+        // Screenshots stay out of the view (each is hundreds of KB of base64): the page fetches them by URL when shown.
+        const tools = new Map([...raw].map(([ev, calls]): [string, ToolCall[]] => [ev, calls.map((c, i) => c.result?.image?.startsWith("data:") ? { ...c, result: { ...c.result, image: `/api/threads/${encodeURIComponent(id)}/shot?ev=${encodeURIComponent(ev)}&i=${i}` } } : c)]));
         // The page asks for the latest stretch (tail entries, default 150); "이전 대화 더 보기" asks again with a bigger tail.
         const tailParam = Number(url.searchParams.get("tail") ?? "150");
         const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
