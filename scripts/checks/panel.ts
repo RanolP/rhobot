@@ -25,6 +25,19 @@ try {
     assert.deepEqual(await linkTitle("https://x.com/a/status/9", fileLinkPreviewStore(file, async () => { throw new Error("translated again"); })), { title: "hi", author: "@a", ko: "안녕" });
   }
 
+  // bt1h. A handoff shows as one status line (spinner, then a check), not a generic tool card in the turn's steps.
+  {
+    const { handoffMark, renderLog } = await import("../../src/panel/panel.ts");
+    const call = { name: "mcp__rhobot-core__handoff", input: { document: "본 작업: x" } };
+    assert.ok(handoffMark([call], false).includes("Handoff...") && handoffMark([call], false).includes("spin"));
+    assert.ok(handoffMark([{ ...call, result: { text: "ok" } }], false).includes("✓ Handoff Completed"));
+    assert.ok(handoffMark([call], true).includes("✓ Handoff Completed"));
+    assert.equal(handoffMark([{ name: "Read", input: {} }], false), "");
+    const ev = { id: "e1", type: "webchat.message", source: "webchat", createdAt: new Date().toISOString(), payload: { text: "hi" } };
+    const html = renderLog([{ direction: "in", event: ev } as never], new Map([["e1", [call]]]), false);
+    assert.ok(html.includes("Handoff...") && !html.includes("새 세션으로 넘기기"), html);
+  }
+
   // bt1q. Quick replies to a selected phrase come from the model's answer, not a fixed list; junk in the answer is dropped.
   {
     const { parseQuickReplies, claudeQuickReplies } = await import("../../src/panel/quick-replies.ts");

@@ -1124,7 +1124,18 @@ export function sysLine(event: Event): { line: string; tone?: "ok" | "bad" | "wa
 /** Incoming events the user wrote; any other incoming event (deploy result, schedule, watched source) shows as a system line, not as the user's bubble. */
 const USER_TYPES = new Set(["webchat.message", "telegram.message", "user.input", "user.decision", "ui.action"]);
 /** Tools that only carry the conversation itself (the message is already in the log): not listed among a turn's tool calls. */
-const HIDDEN_TOOLS = new Set(["start_message", "send_message", "react"]);
+const HIDDEN_TOOLS = new Set(["start_message", "send_message", "react", "handoff"]);
+
+/**
+ * Passing the thread to a new session is a state, not a step to inspect: one status line instead of a tool card,
+ * a spinner while it runs and a check once it came back or the thread moved on (the next session's events follow).
+ */
+export function handoffMark(calls: ToolCall[], movedOn: boolean): string {
+  const h = calls.find((c) => shortTool(c.name) === "handoff");
+  if (h === undefined) return "";
+  const body = h.result?.error ? "⚠ Handoff 실패" : h.result !== undefined || movedOn ? "✓ Handoff Completed" : `<span class="spin"></span>Handoff...`;
+  return `<div class="msg sys"><span class="meta pill handoff-mark">${body}</span></div>`;
+}
 
 /**
  * A reaction the thread sent is drawn as a reaction, a badge on the message it answers: the user message with the same
@@ -1371,7 +1382,8 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     // The running turn's calls stay open so its progress shows; they fold once it ends unless the user opened them.
     const live = busy && calls.length > 0 && log.slice(log.findIndex((e) => e.event.id === event.id) + 1).every((e) => (tools.get(e.event.id) ?? []).length === 0);
     const icons = [...new Set(calls.map((c) => describeCall(c.name, c.input).icon))].slice(0, 4).join("");
-    const folded = calls.length === 0 ? "" : `<details class="calls-fold" data-ev="calls:${esc(event.id)}"${live ? " open data-auto" : ""}><summary>${esc(icons)} ${calls.length}단계</summary>${toolCallsSurface(event.id, calls)}</details>`;
+    const movedOn = log.findIndex((e) => e.event.id === event.id) < log.length - 1;
+    const folded = (calls.length === 0 ? "" : `<details class="calls-fold" data-ev="calls:${esc(event.id)}"${live ? " open data-auto" : ""}><summary>${esc(icons)} ${calls.length}단계</summary>${toolCallsSurface(event.id, calls)}</details>`) + handoffMark(tools.get(event.id) ?? [], movedOn);
     const side = direction === "in" && !USER_TYPES.has(event.type) ? "sys" : direction;
     // A system event (deploy result, idle compaction, watched source) is one quiet line that opens to its details; a message shows only its time.
     if (side === "sys") {
@@ -1632,6 +1644,9 @@ form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-
 .quote-bar button{padding:.15rem .6rem}
 .quote-wait{padding:0 .4rem;opacity:.5;animation:quote-wait 1s ease-in-out infinite alternate}
 @keyframes quote-wait{to{opacity:.15}}
+.handoff-mark{display:inline-flex;align-items:center;gap:.35rem}
+.handoff-mark .spin{width:.8em;height:.8em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:handoff-spin .8s linear infinite}
+@keyframes handoff-spin{to{transform:rotate(1turn)}}
 .quote-bar input{width:12rem;padding:.15rem .4rem;font:inherit}
 form#send p.topic{display:flex;align-items:center;gap:.25rem;margin:0 0 .5rem;font-size:13px;color:var(--muted)}
 form#send p.topic span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1858,7 +1873,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       const pagePath = /^\/api\/page\/(status|settings|journal|storybook)$/.exec(url.pathname);
       if (req.method === "GET" && pagePath) {
         // Settings alone needs the connections; the rest draw at once instead of waiting on the keychain and Jira.
-        const infoPages: Record<string, [string, () => Promise<string> | string]> = { status: ["Status", () => renderStatus(baseSnapshot(options.deps))], settings: ["Settings", async () => renderSettings(await snapshot(options.deps))], journal: ["Journal", () => renderJournal(baseSnapshot(options.deps))], storybook: ["Storybook", () => renderStorybook(options.deps.tools?.() ?? [], (name, input) => (HIDDEN_TOOLS.has(shortTool(name)) ? undefined : toolCallsSurface(`story-${name}`, [{ name, input }])))] };
+        const infoPages: Record<string, [string, () => Promise<string> | string]> = { status: ["Status", () => renderStatus(baseSnapshot(options.deps))], settings: ["Settings", async () => renderSettings(await snapshot(options.deps))], journal: ["Journal", () => renderJournal(baseSnapshot(options.deps))], storybook: ["Storybook", () => renderStorybook(options.deps.tools?.() ?? [], (name, input) => (shortTool(name) === "handoff" ? handoffMark([{ name, input }], false) : HIDDEN_TOOLS.has(shortTool(name)) ? undefined : toolCallsSurface(`story-${name}`, [{ name, input }])))] };
         const page = infoPages[pagePath[1] as string];
         if (!page) return void send(res, 404, "text/plain", "no such page");
         return void send(res, 200, "application/json", JSON.stringify({ title: page[0], html: await page[1]() }));
