@@ -142,7 +142,9 @@ try {
   // Carryover across a gap (Mon → Thu): identity and first-seen date kept, meetings and done work stay behind,
   // focus resets, the defer table is applied again, a user's move survives.
   now = Date.parse("2026-12-17T00:30:00Z");
+  assert.equal(s.hasToday(), false);
   assert.match(s.carryover(), /2026-12-14 → 2026-12-17/);
+  assert.equal(s.hasToday(), true);
   const carried = s.load("2026-12-17");
   const mon = s.load("2026-12-14");
   const titles = carried.map((i) => i.title);

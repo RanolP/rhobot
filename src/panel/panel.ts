@@ -122,7 +122,7 @@ export type PanelDeps = {
   /** Weekly "What's New" issues (memory whats-new/*.md), raw file text, newest first; absent: none. */
   whatsNew?: () => WhatsNewIssue[];
   /** The daily scrum board (src/scrum/store.ts) the 스크럼 page draws and edits; absent: no such page. */
-  scrum?: Pick<ScrumStore, "build" | "panes" | "command" | "stamp">;
+  scrum?: Pick<ScrumStore, "build" | "panes" | "command" | "stamp" | "hasToday" | "carryover">;
 };
 
 /** A thread's title from its journaled log: the first incoming message's text cut to one line, else the first event's type. */
@@ -1732,6 +1732,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/api/scrum") {
         const scrum = options.deps.scrum;
         if (!scrum) return void send(res, 404, "text/plain", "no scrum board");
+        // The day's first look starts the board from the last one (carryover), as the morning scrum did.
+        if (!scrum.hasToday()) scrum.carryover();
         return void send(res, 200, "application/json", JSON.stringify({ board: scrum.build(), panes: scrum.panes() }));
       }
       if (req.method === "POST" && url.pathname === "/api/scrum/cmd") {

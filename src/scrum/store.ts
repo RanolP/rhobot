@@ -321,6 +321,11 @@ export class ScrumStore {
     for (const old of all.slice(0, Math.max(0, all.length - RETENTION))) unlinkSync(this.#path(old));
   }
 
+  /** Whether today's board file exists (an emptied board still counts: carryover must not refill it). */
+  hasToday(): boolean {
+    return existsSync(this.#path(this.today()));
+  }
+
   /** Whether any board was ever kept here. */
   hasBoards(): boolean {
     return this.dates().length > 0;
