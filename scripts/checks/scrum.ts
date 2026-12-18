@@ -175,13 +175,13 @@ try {
   ]);
   const me = { accountId: "u1" };
   const db: Record<string, Record<string, unknown>> = {
-    "ACME-3": { summary: "로그인 고치기", status: { name: "In Progress" }, parent: { key: "ACME-2" }, issuetype: { name: "Task" }, assignee: me },
+    "ACME-3": { summary: "[NewArch] 로그인 고치기", status: { name: "In Progress" }, parent: { key: "ACME-2" }, issuetype: { name: "Task" }, assignee: me },
     "ACME-2": { summary: "옮긴 에픽" },
     "ACME-7": { summary: "ACME-7 - 새 기능", status: { name: "To Do" }, parent: { key: "ACME-6" }, issuetype: { name: "Task" }, assignee: me },
     "ACME-6": { summary: "중간", parent: { key: "ACME-5" } },
     "ACME-5": { summary: "꼭대기 에픽" },
     "ACME-8": { summary: "버그", status: { name: "To Do" }, issuetype: { name: "Bug" }, assignee: me },
-    "ACME-50": { summary: "막힌 카드", status: { name: "To Do" }, issuetype: { name: "Task" }, assignee: { accountId: "u2" } },
+    "ACME-50": { summary: "막힌 카드 다시", status: { name: "To Do" }, issuetype: { name: "Task" }, assignee: { accountId: "u2" } },
   };
   const issue = (key: string) => ({ key, fields: db[key] });
   let cut = false;
@@ -201,6 +201,8 @@ try {
   assert.equal(byKey("ACME-3").data.status, "In Progress");
   assert.ok(byKey("ACME-8").data.subgroup_id);
   assert.ok(jlog.some((l) => l.startsWith("[unassigned] ACME-50")));
+  assert.ok(!jlog.some((l) => l.startsWith("[title-drift] ACME-3"))); // a label the node already says is not drift
+  assert.ok(jlog.some((l) => l.startsWith("[title-drift] ACME-50"))); // a changed summary still is
   assert.ok(jlog.some((l) => l.startsWith("[unregistered-epic] ACME-5 ")));
   assert.ok(!jlog.some((l) => l.startsWith("[unregistered-epic] ACME-1 "))); // a named epic is not reported
   cut = true; // a cut-off answer stops before the board changes

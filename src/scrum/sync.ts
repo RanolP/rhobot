@@ -135,7 +135,9 @@ export async function jiraSync(store: ScrumStore, search: JiraSearch): Promise<s
       changed++;
     }
     const summary = str(f["summary"]);
-    if (summary && summary !== it.title) log.push(`[title-drift] ${k}: 카드 '${it.title}' ≠ 이슈 '${summary}'`);
+    // A PR card linked to the issue keeps its own title, and a card drops the bracket labels its node already says; neither is drift.
+    const bare = (s: string) => s.replace(/\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+    if (summary && it.data["repo"] === undefined && bare(summary) !== bare(it.title)) log.push(`[title-drift] ${k}: 카드 '${it.title}' ≠ 이슈 '${summary}'`);
     const itype = str(obj(f["issuetype"])["name"]);
     if (itype && !it.data.issuetype) it.data.issuetype = itype;
     const label = store.autoSubgroup(it, subgroups);
@@ -145,7 +147,7 @@ export async function jiraSync(store: ScrumStore, search: JiraSearch): Promise<s
     }
     const acc = str(obj(f["assignee"])["accountId"]);
     const isMine = accountId ? acc === accountId : mine?.has(k);
-    if (isMine === false) log.push(`[unassigned] ${k}: 담당이 넘어갔어 — 지울지 검토`);
+    if (isMine === false) log.push(`[unassigned] ${k}: 담당이 넘어갔어(대개 검수 중, 제거 신호 아님)`);
   }
 
   // An unregistered epic is only reported: its display name is the user's to choose, not made up here.
