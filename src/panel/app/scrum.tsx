@@ -21,7 +21,7 @@ const HELP: [string, string][] = [
   ["l", "이슈 키 붙이기 (비우면 해제)"],
   ["R", "Jira·PR 새로 모으기"],
   ["enter", "Jira·PR 열기"],
-  ["p", "직전 스크럼·오늘 제출본 펼치기 / 접기 (esc: 접기)"],
+  ["p / o", "직전 스크럼 / 오늘 제출본 카드 펼치기·접기 (esc: 둘 다 접기)"],
   ["클릭", "커서 (⌘/Ctrl·Shift 클릭: 선택 토글)"],
   ["더블클릭", "Jira·PR 열기"],
 ];
@@ -97,11 +97,20 @@ const STYLE = `
 .sb{--ok:#1a7f37;--prog:var(--accent,#0071e3);--attn:#9a6700;--epic:#7d3ec3}
 .sb.outer{display:grid;grid-template-columns:minmax(0,var(--z,68%)) 7px minmax(16rem,1fr);height:100%;min-width:0;min-height:0}
 .sb .scrum-board{position:relative}
-.sb .board{height:100%}
-.sb .right{position:absolute;top:.6rem;right:.6rem;bottom:.6rem;width:min(34rem,calc(100% - 1.2rem));display:grid;grid-template-rows:var(--y,50%) 7px minmax(0,1fr);min-width:0;min-height:0;background:var(--surface,#fff);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.18);z-index:5;overflow:hidden;animation:sbin .16s ease-out}
-@keyframes sbin{from{opacity:0;transform:translateX(12px)}}
-.sb .peek{float:right;margin:.2rem 0 0;padding:.25rem .7rem;font-size:.75rem;border:1px solid var(--border);border-radius:2em;background:var(--surface,#fff);color:inherit;cursor:pointer}
-.sb .peek[aria-pressed="true"]{border-color:var(--prog);color:var(--prog)}
+.sb .board{height:100%;padding-top:2.2rem;padding-bottom:3rem}
+.sb .drawer{position:absolute;left:50%;transform:translateX(-50%);width:min(42rem,calc(100% - 2rem));display:flex;flex-direction:column;align-items:flex-end;z-index:5;pointer-events:none}
+.sb .drawer.top{top:0}.sb .drawer.bottom{bottom:0;flex-direction:column-reverse}
+.sb .drawer>*{pointer-events:auto}
+.sb .drawer .card{align-self:stretch;display:grid;grid-template-rows:0fr;transition:grid-template-rows .22s ease;background:var(--surface,#fff);border:0 solid var(--border);box-shadow:0 12px 32px rgba(0,0,0,.18)}
+.sb .drawer.top .card{border-radius:0 0 12px 12px}.sb .drawer.bottom .card{border-radius:12px 12px 0 0}
+.sb .drawer.open .card{grid-template-rows:1fr;border-width:1px}
+.sb .drawer:not(.open) .card{box-shadow:none}
+.sb .drawer .card>div{min-height:0;max-height:50vh;overflow:auto;overscroll-behavior:contain;padding:0 1.25rem}
+.sb .drawer.open .card>div{padding:.9rem 1.25rem}
+.sb .drawer .card pre{margin:0;white-space:pre-wrap;font-size:.82rem;line-height:1.8}
+.sb .drawer .tab{margin:0 1rem;padding:.3rem .9rem;font-size:.75rem;font-weight:600;color:#fff;border:none;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.15)}
+.sb .drawer.top .tab{background:#d70015;border-radius:0 0 10px 10px}
+.sb .drawer.bottom .tab{background:var(--prog);border-radius:10px 10px 0 0}
 .sb .pane{overflow:auto;overscroll-behavior:contain;min-width:0;min-height:0;padding:1rem 1.25rem}
 .sb .gutter{position:relative}
 .sb .gutter::before{content:"";position:absolute;inset:-3px;z-index:1}
@@ -169,10 +178,13 @@ export function ScrumView(props: { thread?: string }) {
   const [msg, setMsg] = createSignal<{ text: string; bad: boolean }>({ text: "", bad: false });
   const [help, setHelp] = createSignal(false);
   const [pending, setPending] = createSignal<{ title: string; names: string[]; run: () => void } | undefined>();
-  // The last and today's submitted copies are a reference, not a workspace: an overlay the user opens (p) over the board.
-  const [peek, setPeekRaw] = createSignal(localStorage.getItem("scrum.peek") === "1");
-  const setPeek = (v: boolean) => (setPeekRaw(v), localStorage.setItem("scrum.peek", v ? "1" : "0"));
-  const [y, setY] = createSignal(Number(localStorage.getItem("scrum.split.y")) || 50);
+  // The last and today's submitted copies are a reference, not a workspace: cards that slide over the board (p, o) and fold away.
+  const drawer = (k: string) => {
+    const [v, set] = createSignal(localStorage.getItem(k) === "1");
+    return [v, (x: boolean) => (set(x), localStorage.setItem(k, x ? "1" : "0"))] as const;
+  };
+  const [last, setLast] = drawer("scrum.peek.last");
+  const [today, setToday] = drawer("scrum.peek.today");
   const [z, setZ] = createSignal(Number(localStorage.getItem("scrum.split.z")) || 68);
   let dialog!: HTMLDialogElement;
   let boardEl!: HTMLElement;
@@ -228,8 +240,9 @@ export function ScrumView(props: { thread?: string }) {
     else if (k === " ") {
       handled();
       if (r) setSel((s) => { const n = new Set(s); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; });
-    } else if (k === "Escape") (setSel(new Set<string>()), setHelp(false), setPeek(false));
-    else if (k === "p") setPeek(!peek());
+    } else if (k === "Escape") (setSel(new Set<string>()), setHelp(false), setLast(false), setToday(false));
+    else if (k === "p") setLast(!last());
+    else if (k === "o") setToday(!today());
     else if (k === "?") setHelp(!help());
     else if (k === "b") {
       // big3 replaces the whole set, so a toggle is the symmetric difference with the current one
@@ -261,9 +274,6 @@ export function ScrumView(props: { thread?: string }) {
       <main id="main" class="scrum-board" style={{ "min-width": "0", "min-height": "0", overflow: "hidden" }}>
         {/* The board takes the full width; the submitted copies float over its right side only while opened. */}
         <section ref={boardEl} class="pane board" tabindex="0" onKeyDown={key} aria-label="스크럼 보드 (단축키는 ?)" style={{ outline: "none" }}>
-            <button class="peek" aria-pressed={peek() ? "true" : "false"} onClick={() => (setPeek(!peek()), boardEl.focus())} title="직전 스크럼·오늘 제출본 (p)">
-              제출본 {peek() ? "닫기" : "보기"}
-            </button>
             <h1 style={{ margin: "0 0 1rem" }}>
               {data()?.board.date ?? ""} 스크럼
             </h1>
@@ -309,7 +319,7 @@ export function ScrumView(props: { thread?: string }) {
             <p class={`meta msg${msg().bad ? " bad" : ""}`} aria-live="polite" style={{ "white-space": "pre-wrap" }}>{msg().text}</p>
             {/* The key guide stays put; a command's result shows above it instead of replacing it. */}
             <p class="keys">
-              <b>j/k</b> 이동 · <b>Space</b> 선택 · <b>c</b> 완료 · <b>d</b> 보류 · <b>b</b> big3 · <b>x</b> 제거 · <b>g</b> 묶기 · <b>G</b> 해제 · <b>[ ]</b> 순서 · <b>r</b> 제목 · <b>s</b> 상태 · <b>a</b> 추가 · <b>l</b> 키 · <b>R</b> 모으기 · <b>Enter</b> 링크 · <b>p</b> 제출본 · <b>?</b> 도움말
+              <b>j/k</b> 이동 · <b>Space</b> 선택 · <b>c</b> 완료 · <b>d</b> 보류 · <b>b</b> big3 · <b>x</b> 제거 · <b>g</b> 묶기 · <b>G</b> 해제 · <b>[ ]</b> 순서 · <b>r</b> 제목 · <b>s</b> 상태 · <b>a</b> 추가 · <b>l</b> 키 · <b>R</b> 모으기 · <b>Enter</b> 링크 · <b>p</b> 직전 · <b>o</b> 오늘 제출본 · <b>?</b> 도움말
             </p>
             <Show when={help()}>
               <table class="meta">
@@ -319,19 +329,27 @@ export function ScrumView(props: { thread?: string }) {
               </table>
             </Show>
           </section>
-          <Show when={peek()}>
-          <div class="right" style={{ "--y": `${y()}%` }}>
-            <section class="pane stale">
-              <h2>직전 스크럼{data()?.panes.last.date ? ` (${data()!.panes.last.date})` : ""}</h2>
-              <pre innerHTML={mdlite(stripHeader(data()?.panes.last.text ?? ""))} />
-            </section>
-            <div class="gutter h" onPointerDown={splitter("y", "scrum.split.y", setY)} />
-            <section class="pane">
-              <h2>오늘 제출본 — 미제출 ({data()?.panes.today.date ?? ""})</h2>
-              <pre innerHTML={mdlite(stripHeader(data()?.panes.today.text ?? ""))} />
-            </section>
+          {/* Two sliding cards: the last scrum hangs from the top edge, today's copy rises from the bottom; each tab opens its own. */}
+          <div class={`drawer top${last() ? " open" : ""}`}>
+            <div class="card stale">
+              <div>
+                <pre innerHTML={mdlite(stripHeader(data()?.panes.last.text ?? ""))} />
+              </div>
+            </div>
+            <button class="tab" aria-expanded={last() ? "true" : "false"} title="직전 스크럼 (p)" onClick={() => (setLast(!last()), boardEl.focus())}>
+              {last() ? "▴" : "▾"} 직전 스크럼{data()?.panes.last.date ? ` ${data()!.panes.last.date}` : ""}
+            </button>
           </div>
-          </Show>
+          <div class={`drawer bottom${today() ? " open" : ""}`}>
+            <div class="card">
+              <div>
+                <pre innerHTML={mdlite(stripHeader(data()?.panes.today.text ?? ""))} />
+              </div>
+            </div>
+            <button class="tab" aria-expanded={today() ? "true" : "false"} title="오늘 제출본 (o)" onClick={() => (setToday(!today()), boardEl.focus())}>
+              {today() ? "▾" : "▴"} 오늘 제출본 — 미제출{data()?.panes.today.date ? ` ${data()!.panes.today.date}` : ""}
+            </button>
+          </div>
         <dialog
           ref={dialog}
           onKeyDown={(e) => {
