@@ -217,7 +217,7 @@ export function Sidebar() {
                     <span class="tt">
                       <Marks busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} />
                       <span class="hash" aria-hidden="true"># </span>
-                      {PAGES.find((p) => p.widget === r().node.widget)?.label ?? r().node.title ?? r().node.id}
+                      {r().node.title ?? PAGES.find((p) => p.widget === r().node.widget)?.label ?? r().node.id}
                     </span>
                     <Show when={ago(r().node.at)}>
                       {" "}
