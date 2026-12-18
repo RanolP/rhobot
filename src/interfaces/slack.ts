@@ -4,6 +4,7 @@ import type { Interface, Submit } from "./interface.ts";
 import { publicLeak } from "./discord-dm.ts";
 import { SLACK } from "../threads/guest.ts";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import type { Addressed, ChatLine } from "./slack-addressed.ts";
 
 export { SLACK };
 const API = "https://slack.com/api";
@@ -277,6 +278,8 @@ export type SlackOptions = {
   lounge?: string[];
   /** Whether the bot also posts the weekday AI news in the lounge (off: it only joins the chatter). */
   loungeNews?: boolean;
+  /** Judges whether a message nobody @mentioned is said to the bot (lounge talk, replies in a thread it spoke in). */
+  addressed?: Addressed;
   /** The mentions already taken (channel:ts → when), kept across restarts so a catch-up or Slack's retry is not answered twice. */
   heardFile?: string;
 };
@@ -482,6 +485,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   const lounge = new Set(options.lounge ?? []);
   /** Per lounge channel: chatter since the last hand-off, and when that was. */
   const chatter = new Map<string, { msgs: { from: string; bot: boolean; text: string; ts: string }[]; lastAt?: number }>();
+  /** Per lounge channel: the latest lines, the bot's own included, as the addressee judge reads them. */
+  const loungeLines = new Map<string, ChatLine[]>();
   /** The day the news went out, and the random minute picked for today. */
   let newsDay: string | undefined;
   let newsPlan: { day: string; minute: number; post: boolean } | undefined;
@@ -492,17 +497,35 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   /** A lounge message, from a person or another bot: kept, and handed to a guest thread when the cooldown allows. */
   const onLounge = async (submit: Submit, e: Json, channel: string) => {
     if (e["type"] !== "message" || (e["subtype"] !== undefined && e["subtype"] !== "bot_message")) return;
-    if (e["user"] === botId || (botAppId !== undefined && e["app_id"] === botAppId)) return;
     const text = slackToPlain(typeof e["text"] === "string" ? e["text"] : "", botId);
+    // The bot's own lines are kept as what it said (the addressee judge reads replies to it), never answered.
+    if (e["user"] === botId || (botAppId !== undefined && e["app_id"] === botAppId)) {
+      if (text.trim() !== "") loungeLines.set(channel, [...(loungeLines.get(channel) ?? []), { from: SLACK_BOT_NAME, text: text.slice(0, 1500), self: true }].slice(-THREAD_CONTEXT));
+      return;
+    }
     // A mention of this bot arrives as app_mention too and is answered there.
     if (text.trim() === "" || (botId !== undefined && String(e["text"] ?? "").includes(`<@${botId}>`))) return;
     const bot = e["bot_id"] !== undefined;
     const from = typeof e["user"] === "string" ? await nameOf(e["user"]) : String((isRecord(e["bot_profile"]) && e["bot_profile"]["name"]) || e["username"] || "bot");
+    const ts = String(e["ts"]);
+    const lines: ChatLine[] = [...(loungeLines.get(channel) ?? []), { from, text: text.slice(0, 1500) }].slice(-THREAD_CONTEXT);
+    loungeLines.set(channel, lines);
     const c = chatter.get(channel) ?? { msgs: [] };
-    c.msgs = [...c.msgs, { from, bot, text: text.slice(0, 1500), ts: String(e["ts"]) }].slice(-THREAD_CONTEXT);
+    c.msgs = [...c.msgs, { from, bot, text: text.slice(0, 1500), ts }].slice(-THREAD_CONTEXT);
     chatter.set(channel, c);
     const now = Date.now();
     heardAt.set(channel, now);
+    // Said to the bot (judged from the talk, not a keyword): answered now in its thread. Only people: two bots must not ping-pong.
+    const addressed = !bot && options.addressed !== undefined && (await options.addressed(lines, SLACK_BOT_NAME).catch((err: unknown) => (options.log(`slack: addressee judge failed: ${String(err)}`), false)));
+    if (addressed) {
+      if (!take(channel, ts)) return;
+      const threadTs = typeof e["thread_ts"] === "string" ? e["thread_ts"] : ts;
+      ack(channel, ts, threadTs);
+      c.msgs = [];
+      c.lastAt = now;
+      submit(SLACK, { type: "slack.mention", payload: { channel, threadTs, messageId: ts, asker: from, ...(e["user"] === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, addressed: true, ...(lines.length > 1 ? { threadContext: lines.slice(0, -1).map(({ from: f, text: t }) => ({ from: f, text: t })) } : {}) } });
+      return;
+    }
     if (!loungeDue(c.msgs.length, c.lastAt, now)) return;
     const last = c.msgs.at(-1)!;
     const context = c.msgs.slice(0, -1).map(({ from: f, text: t }) => ({ from: f, text: t }));
@@ -562,11 +585,22 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     if (e["type"] === "message" && e["channel_type"] !== "im" && e["subtype"] === undefined && typeof e["thread_ts"] === "string" && text.trim() !== "" && !(botId !== undefined && String(e["text"] ?? "").includes(`<@${botId}>`))) {
       const r = await call("conversations.replies", { channel, ts: e["thread_ts"], limit: THREAD_CONTEXT + 1 }).catch(() => undefined);
       const msgs = Array.isArray(r?.["messages"]) ? r["messages"].filter(isRecord) : [];
+      const mine = (m: Json) => m["user"] === botId || (botAppId !== undefined && m["app_id"] === botAppId);
       const parent = msgs[0];
-      if (parent !== undefined && (parent["user"] === botId || (botAppId !== undefined && parent["app_id"] === botAppId)) && take(channel, ts)) {
+      const ownPost = parent !== undefined && mine(parent);
+      // A thread the bot was called into and answered: a later reply without a mention is the bot's only when the judge
+      // reads it as said to the bot (people in that thread may also be talking among themselves).
+      let addressed = false;
+      if (!ownPost && options.addressed !== undefined && msgs.some(mine)) {
+        const lines: ChatLine[] = [];
+        for (const m of msgs.slice(-THREAD_CONTEXT)) lines.push(mine(m) ? { from: SLACK_BOT_NAME, text: slackToPlain(String(m["text"] ?? ""), botId).slice(0, 1500), self: true } : { from: typeof m["user"] === "string" ? await nameOf(m["user"]) : "bot", text: slackToPlain(String(m["text"] ?? ""), botId).slice(0, 1500) });
+        if (!msgs.some((m) => String(m["ts"]) === ts)) lines.push({ from: await nameOf(user), text });
+        addressed = await options.addressed(lines, SLACK_BOT_NAME).catch((err: unknown) => (options.log(`slack: addressee judge failed: ${String(err)}`), false));
+      }
+      if ((ownPost || addressed) && take(channel, ts)) {
         ack(channel, ts, e["thread_ts"]);
         const context = await threadContext(channel, e["thread_ts"], ts);
-        submit(SLACK, { type: "slack.mention", payload: { channel, threadTs: e["thread_ts"], messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, replyToBot: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
+        submit(SLACK, { type: "slack.mention", payload: { channel, threadTs: e["thread_ts"], messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...(ownPost ? { replyToBot: true } : { addressed: true }), ...(context.length > 0 ? { threadContext: context } : {}) } });
       }
       return;
     }

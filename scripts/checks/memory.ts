@@ -180,6 +180,17 @@ try {
       assert.equal(loungeDue(0, undefined, 0), false);
       assert.equal(loungeDue(3, 1_000, 1_000 + LOUNGE_COOLDOWN_MS - 1), false);
       assert.equal(loungeDue(3, 1_000, 1_000 + LOUNGE_COOLDOWN_MS), true);
+      // A message nobody @mentioned is the bot's only when the judge says so; an unclear answer keeps the bot quiet.
+      const { parseAddressed, addressedPrompt, claudeAddressed } = await import("../../src/interfaces/slack-addressed.ts");
+      assert.equal(parseAddressed('{"addressed": true}'), true);
+      assert.equal(parseAddressed('{"addressed": false}'), false);
+      assert.equal(parseAddressed("yes"), false);
+      const judgePrompt = addressedPrompt([{ from: "마리", text: "배포는 금요일이에요", self: true }, { from: "kim", text: "그럼 롤백은요?" }], "이오치 마리");
+      assert.ok(judgePrompt.includes("이오치 마리 (the bot): 배포는 금요일이에요") && judgePrompt.trimEnd().endsWith("kim: 그럼 롤백은요?"));
+      let judgeBody = "";
+      const judge = claudeAddressed({ oauthToken: "t", fetchImpl: (async (_url: unknown, init?: { body?: unknown }) => { judgeBody = String(init?.body); return new Response(JSON.stringify({ content: [{ type: "text", text: '{"addressed": true}' }] })); }) as typeof fetch });
+      assert.equal(await judge([{ from: "kim", text: "마리야 이거 알아?" }], "이오치 마리"), true);
+      assert.ok(judgeBody.includes("마리야 이거 알아?"));
       // 01:00 UTC Monday is 10:00 Monday in Seoul.
       assert.deepEqual(seoulClock(Date.UTC(2026, 11, 14, 1)), { day: "2026-12-14", hour: 10, minute: 600, weekday: 1 });
       // A lounge post without a thread goes to the channel itself.

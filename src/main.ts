@@ -11,6 +11,7 @@ import { toolEntry } from "./panel/storybook.ts";
 import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
 import { createDiscordDm, discordMainRule } from "./interfaces/discord-dm.ts";
 import { createSlack, slackRule, type SlackSearchOptions } from "./interfaces/slack.ts";
+import { claudeAddressed } from "./interfaces/slack-addressed.ts";
 import { checkTelegramToken, createTelegramDm, telegramMainRule, telegramNewThreadRule, type FeedbackOutcome } from "./interfaces/telegram-dm.ts";
 import { createTokenUsageObserver } from "./observers/token-usage.ts";
 import { createBudget } from "./observers/budget.ts";
@@ -201,7 +202,7 @@ const [slackBot, slackApp, slackOwner, slackLounge, slackLoungeAuto] = await Pro
 const lounge = (slackLounge ?? "").split(",").map((s) => s.trim()).filter((s) => s !== "");
 const loungeMode = slackLoungeAuto?.trim();
 const loungeAuto = loungeMode !== "off" && lounge.length > 0;
-const slack = slackBot && slackApp ? createSlack({ botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode !== "chatter" } : {}), heardFile: `${dataDir}/slack-heard.json`, log: (message) => console.error(message) }) : undefined;
+const slack = slackBot && slackApp ? createSlack({ botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode !== "chatter" } : {}), addressed: claudeAddressed({ oauthToken }), heardFile: `${dataDir}/slack-heard.json`, log: (message) => console.error(message) }) : undefined;
 /** A request answered or closed without its buttons: every chat interface that showed it retires them (never throws). */
 const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
 /** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */
