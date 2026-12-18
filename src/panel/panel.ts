@@ -1687,8 +1687,8 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 .xb .rb{white-space:pre-wrap;word-break:break-word;font-size:16px;line-height:1.6;margin:1rem 0}
 .xb .orig{white-space:pre-wrap;word-break:break-word;color:var(--muted);font-size:14px;line-height:1.5;margin:.25rem 0 1.1rem;padding-left:.6rem;border-left:3px solid var(--border,#8884)}
 .xb-media{display:grid;gap:4px;margin:0 0 1.1rem;border-radius:12px;overflow:hidden}.xb-media.many{grid-template-columns:1fr 1fr}
-.xb-media img,.xb-media video{display:block;width:100%;max-height:70vh;object-fit:contain;background:#000}.xb-media.many img{height:220px;object-fit:cover}
-.xb-media-skel{height:220px;margin:0 0 1.1rem;border-radius:12px;background:linear-gradient(90deg,#8881 25%,#8883 50%,#8881 75%);background-size:200% 100%;animation:xb-skel 1.2s ease-in-out infinite}
+.xb-media img,.xb-media video{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;background:#8882}.xb-media.many img{height:220px;object-fit:cover}
+.xb-media-skel{aspect-ratio:16/9;max-height:70vh;margin:0 0 1.1rem;border-radius:12px;background:linear-gradient(90deg,#8881 25%,#8883 50%,#8881 75%);background-size:200% 100%;animation:xb-skel 1.2s ease-in-out infinite}
 @keyframes xb-skel{from{background-position:200% 0}to{background-position:-200% 0}}
 @media (prefers-reduced-motion:reduce){.xb-media-skel{animation:none}}
 .xb-quote{border:1px solid var(--border,#8884);border-radius:12px;padding:.6rem .75rem;margin:0 0 1.1rem}.xb-quote .qt{white-space:pre-wrap;word-break:break-word;margin:.25rem 0 .6rem}.xb-quote .xb-media{margin:0}

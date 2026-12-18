@@ -15,6 +15,9 @@ const nameOf = (b: Bookmark) => b.name || b.author || "?";
 type Media = { type: "photo" | "video" | "gif"; url: string; thumb?: string; width?: number; height?: number };
 type MediaResult = { media: Media[]; quote?: { author?: string; text?: string; media: Media[] } };
 
+/** Reserves the media's box before its bytes arrive (the API knows the size), so the pane does not jump when it loads. */
+const box = (m: Media) => (m.width && m.height ? { "aspect-ratio": `${m.width} / ${m.height}` } : { "aspect-ratio": "16 / 9" });
+
 function MediaGrid(props: { items: Media[] }) {
   return (
     <div class={{ "xb-media": true, many: props.items.length > 1 }}>
@@ -22,10 +25,10 @@ function MediaGrid(props: { items: Media[] }) {
         {(m: Media) =>
           m.type === "photo" ? (
             <a href={m.url} target="_blank" rel="noreferrer">
-              <img src={m.url} alt="" loading="lazy" />
+              <img src={m.url} alt="" loading="lazy" width={m.width} height={m.height} style={box(m)} />
             </a>
           ) : (
-            <video src={m.url} poster={m.thumb} controls preload="none" playsinline loop={m.type === "gif"} autoplay={m.type === "gif"} muted={m.type === "gif"} />
+            <video src={m.url} poster={m.thumb} width={m.width} height={m.height} style={box(m)} controls preload="none" playsinline loop={m.type === "gif"} autoplay={m.type === "gif"} muted={m.type === "gif"} />
           )
         }
       </For>
