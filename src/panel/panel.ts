@@ -1850,6 +1850,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         req.on("close", () => clearInterval(timer));
         return;
       }
+      // A channel's widgets: boards that belong to a thread and sit beside its chat (the scrum board lives in the scrum session).
+      const widgetsPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/widgets$/.exec(url.pathname);
+      if (req.method === "GET" && widgetsPath) {
+        const id = widgetsPath[1] as string;
+        const widgets = options.deps.scrum && scrumThread(options.deps.schedules()) === id ? ["scrum"] : [];
+        return void send(res, 200, "application/json", JSON.stringify({ widgets }));
+      }
       const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
       if (req.method === "GET" && viewPath) {
         const id = viewPath[1] as string;

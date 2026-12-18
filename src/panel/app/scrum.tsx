@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { getJson, live, on, post } from "./api.ts";
+import { getJson, live, navigate, on, post } from "./api.ts";
 import { ThreadView } from "./thread.tsx";
 
 type Row = { kind: "item" | "subgroup"; id: string; entity: string; depth: number; text: string; big3: boolean; deferred: boolean; done: boolean; url: string | null; count?: number; meta?: Record<string, unknown> };
@@ -156,7 +156,7 @@ const STYLE = `
  * defers, finishes and groups here. Keys act only while the board has focus, so typing elsewhere never fires them.
  * Each key goes straight to the store (/api/scrum/cmd); the stream's scrum stamp brings the new board back.
  */
-export function ScrumView() {
+export function ScrumView(props: { thread?: string }) {
   const [data, setData] = createSignal<Data | undefined>();
   // The cursor is kept by entity, so after an edit redraws the board the hand stays on the same item.
   const [curId, setCurId] = createSignal<string | undefined>();
@@ -173,7 +173,10 @@ export function ScrumView() {
     live(
       async () => {
         const d = await getJson<Data>("/api/scrum");
-        if (d) setData(d);
+        if (!d) return;
+        // The board is a widget of the scrum channel: the old /scrum address opens that channel.
+        if (props.thread === undefined && d.thread) return navigate(`/threads/${d.thread}`);
+        setData(d);
       },
       (run) => on("scrum", run),
     ),
@@ -341,9 +344,9 @@ export function ScrumView() {
       </main>
       {/* The board's three panes and the chat compete for width, so the chat's edge drags like the inner splits. */}
       <div class="gutter v" onPointerDown={splitter("x", "scrum.split.z", setZ)} />
-      {/* The scrum is a session too: the thread that owns the daily scrum schedule, talked to right beside its board. */}
+      {/* The board is a widget of the scrum channel (the thread that owns the daily scrum schedule), drawn beside its chat. */}
       <section aria-label="스크럼 세션" style={{ "min-width": "0", "min-height": "0", display: "grid", "grid-template-rows": "minmax(0,1fr)" }}>
-        <Show when={data()?.thread} keyed fallback={<p class="meta" style={{ padding: "1rem" }}>{data() ? "스크럼 세션이 아직 없어. 평일 스크럼 예약을 건 스레드가 여기 붙는다." : ""}</p>}>
+        <Show when={props.thread ?? data()?.thread} keyed fallback={<p class="meta" style={{ padding: "1rem" }}>{data() ? "스크럼 세션이 아직 없어. 평일 스크럼 예약을 건 스레드가 여기 붙는다." : ""}</p>}>
           {(t: string) => <ThreadView id={t} />}
         </Show>
       </section>

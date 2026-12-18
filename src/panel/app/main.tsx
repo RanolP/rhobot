@@ -1,6 +1,6 @@
 import { render } from "@solidjs/web";
-import { createMemo, Match, Switch } from "solid-js";
-import { navigate, route, VIEW, viewOf } from "./api.ts";
+import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
+import { getJson, navigate, route, VIEW, viewOf } from "./api.ts";
 import { InfoView } from "./info.tsx";
 import { Sidebar } from "./sidebar.tsx";
 import { ThreadView } from "./thread.tsx";
@@ -58,10 +58,26 @@ function App() {
           {(p: string) => <InfoView page={p} />}
         </Match>
         <Match when={thread()} keyed>
-          {(id: string) => <ThreadView id={id} />}
+          {(id: string) => <Channel id={id} />}
         </Match>
       </Switch>
     </>
+  );
+}
+
+// A channel is its chat plus the widgets that belong to it; known widget lists are kept so returning to a channel does not flash.
+const widgetsOf = new Map<string, string[]>();
+function Channel(props: { id: string }) {
+  const [widgets, setWidgets] = createSignal(widgetsOf.get(props.id) ?? []);
+  void getJson<{ widgets: string[] }>(`/api/threads/${encodeURIComponent(props.id)}/widgets`).then((w) => {
+    if (!w) return;
+    widgetsOf.set(props.id, w.widgets);
+    setWidgets(w.widgets);
+  });
+  return (
+    <Show when={widgets().includes("scrum")} fallback={<ThreadView id={props.id} />}>
+      <ScrumView thread={props.id} />
+    </Show>
   );
 }
 
