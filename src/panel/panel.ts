@@ -1626,6 +1626,9 @@ form#send .composer-foot .provider{width:14px;height:14px}form#send .composer-fo
 @media (prefers-color-scheme:dark){form#send .composer-foot .provider{filter:invert(1)}}
 form#send .composer-foot .warn{color:#c98a00}form#send .composer-foot .danger{color:#d33}
 form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-radius:50%;font-size:1.1rem;font-weight:600;line-height:1;align-self:flex-end}
+.quote-bar{position:fixed;z-index:30;display:flex;gap:.25rem;align-items:center;padding:.25rem;border:1px solid var(--border,#8884);border-radius:8px;background:var(--bg,#fff);box-shadow:0 4px 16px #0002;font-size:13px}
+.quote-bar button{padding:.15rem .6rem}
+.quote-bar input{width:12rem;padding:.15rem .4rem;font:inherit}
 form#send p.topic{display:flex;align-items:center;gap:.25rem;margin:0 0 .5rem;font-size:13px;color:var(--muted)}
 form#send p.topic span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 form#send p.topic button{flex-shrink:0;min-width:0;padding:0 .25rem;border:0;background:none;color:var(--muted);cursor:pointer}

@@ -289,17 +289,61 @@ export function ThreadView(props: { id?: string }) {
     const typed = (composer?.value ?? "").trim();
     const pics = images();
     if (!typed && pics.length === 0) return;
-    const from = id();
     // A new chat moves to its thread after the first send, so it takes one message at a time.
-    if (!from && outbox.some((o) => o.thread === "")) return;
+    if (!id() && outbox.some((o) => o.thread === "")) return;
     // A message opened from a to-do names it on its first line, so the log shows what it was about and the thread gets the note.
     const topic = todoTopic();
     const text = topic ? `↳ 할 일: ${topic.title}\n${typed}` : typed;
     setTodoTopic(undefined);
     setTray([]);
     composer?.set("");
-    drafts.set(from, "");
+    drafts.set(id(), "");
     composer?.focus();
+    dispatch(text, pics, topic?.path);
+  };
+
+  // Selecting words in rhobot's message puts them in front of the next instruction: quick answers show at once, or type one.
+  const [quote, setQuote] = createSignal<{ text: string; x: number; y: number } | undefined>(undefined);
+  let quoteBar: HTMLDivElement | undefined;
+  let quoteInput: HTMLInputElement | undefined;
+  const readSelection = () => {
+    const s = window.getSelection();
+    const text = s?.toString().trim() ?? "";
+    const range = s !== null && s.rangeCount > 0 ? s.getRangeAt(0) : undefined;
+    const msg = range?.commonAncestorContainer instanceof Element ? range.commonAncestorContainer : range?.commonAncestorContainer.parentElement;
+    if (!range || text === "" || readOnly() || !msg?.closest("#log .msg.out")) return setQuote(undefined);
+    const r = range.getBoundingClientRect();
+    setQuote({ text: text.slice(0, 600), x: Math.max(8, Math.min(r.left, window.innerWidth - 340)), y: r.bottom + 6 });
+  };
+  const sendQuoted = (reply: string) => {
+    const q = quote();
+    if (!q || !reply.trim()) return;
+    if (!id() && outbox.some((o) => o.thread === "")) return;
+    setQuote(undefined);
+    window.getSelection()?.removeAllRanges();
+    dispatch(`${q.text.split("\n").map((l) => `> ${l}`).join("\n")}\n${reply.trim()}`, []);
+  };
+  onSettled(() => {
+    const down = (e: MouseEvent) => {
+      if (quoteBar?.contains(e.target as Node)) return;
+      setQuote(undefined);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setQuote(undefined);
+    };
+    const up = () => setTimeout(readSelection, 0);
+    logEl.addEventListener("mouseup", up);
+    document.addEventListener("mousedown", down);
+    document.addEventListener("keydown", key);
+    return () => {
+      logEl.removeEventListener("mouseup", up);
+      document.removeEventListener("mousedown", down);
+      document.removeEventListener("keydown", key);
+    };
+  });
+
+  const dispatch = (text: string, pics: Att[], todoPath?: string) => {
+    const from = id();
     if (!from) logEl.querySelectorAll(":scope > p").forEach((p) => p.remove());
     const agent = from && info()?.agents !== undefined && pick() !== undefined && pick() !== info()?.agent ? pick() : undefined;
     setPick(undefined);
@@ -326,7 +370,7 @@ export function ThreadView(props: { id?: string }) {
           if (!up.ok) return fail(`${a.name}: ${await up.text()}`);
           uploads.push(((await up.json()) as { token: string }).token);
         }
-        const todo = topic ? { todo: topic.path } : {};
+        const todo = todoPath ? { todo: todoPath } : {};
         res = await post("/api/chat/send", from ? { threadId: from, text, images: imgs, uploads, ...todo, ...(agent === undefined ? {} : { agent }) } : { newThread: true, ...(debug() ? { fresh: true } : {}), text, images: imgs, uploads, ...todo });
       } catch (err) {
         return fail(String(err));
@@ -350,6 +394,23 @@ export function ThreadView(props: { id?: string }) {
         <span style={{ display: "contents" }} innerHTML={header()} />
       </header>
       <div id="log" ref={logEl} />
+      <Show when={quote()}>
+        {(q) => (
+          <div class="quote-bar" ref={quoteBar} style={{ left: `${q().x}px`, top: `${Math.min(q().y, window.innerHeight - 56)}px` }}>
+            <For each={["좋아", "아니"]}>{(a) => <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => sendQuoted(a)}>{a}</button>}</For>
+            <input
+              ref={quoteInput}
+              placeholder="이 부분에 대해…"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.isComposing) {
+                  e.preventDefault();
+                  sendQuoted(e.currentTarget.value);
+                }
+              }}
+            />
+          </div>
+        )}
+      </Show>
       <div id="reqs">
         <For each={reqs()} keyed={(r: Req) => r.id}>
           {(r) => <Request req={r()} />}
