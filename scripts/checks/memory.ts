@@ -204,6 +204,7 @@ try {
       // A footnote written as "name (url)" or a bare URL under a rich_text answer showed as dead text, not a link.
       assert.equal(htmlToSlack("끊을 수 있어요¹.\n\n¹ 설정 가이드 (https://x.dev/a.html)"), "끊을 수 있어요¹.\n\n¹ <https://x.dev/a.html|설정 가이드>");
       assert.equal(htmlToSlack("[글](https://x.dev/b)"), "<https://x.dev/b|글>");
+      assert.equal(htmlToSlack("¹ &lt;https://x.dev/d|가이드&gt; &lt;3"), "¹ <https://x.dev/d|가이드> &lt;3");
       assert.deepEqual(slackRichText(htmlToSlack("<b>콘솔</b>에서 https://x.dev/c.")), { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
         { type: "text", text: "콘솔", style: { bold: true } }, { type: "text", text: "에서 " }, { type: "link", url: "https://x.dev/c" }, { type: "text", text: "." },
       ] }] });

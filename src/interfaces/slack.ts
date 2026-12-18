@@ -76,6 +76,8 @@ export function htmlToSlack(html: string): string {
     .replace(/<\/?code>/gi, "`")
     .replace(/<blockquote[^>]*>(.*?)<\/blockquote>/gis, (_m, body: string) => body.split("\n").map((l) => `> ${l}`).join("\n"))
     .replace(/<\/?[a-zA-Z][\w-]*(\s[^>]*)?\/?>/g, "")
+    // A Slack link the model escaped as Telegram HTML (&lt;url|name&gt;) showed as literal text.
+    .replace(/&lt;(https?:[^|\s]+?)(?:\|(.*?))?&gt;/g, (_m, href: string, t: string | undefined) => (t === undefined ? `<${href}>` : `<${href}|${t.replace(/[|>]/g, "")}>`))
     // A Markdown link and "name (url)" are what a model writes when it forgets Slack's <url|name>.
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, t: string, href: string) => `<${href}|${t.replace(/[|>]/g, "")}>`)
     .replace(/(^|\n)([¹²³⁴⁵⁶⁷⁸⁹⁰]+ )([^\n<(]+?) \((https?:\/\/[^)\s]+)\)(?=\n|$)/g, (_m, lead: string, num: string, t: string, href: string) => `${lead}${num}<${href}|${t.replace(/[|>]/g, "")}>`)
