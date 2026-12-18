@@ -125,6 +125,14 @@ try {
   // adds a line, utilization in 0-1 or 0-100 is misread, or AgentThread does not append the line to the event prompt.
   const bud = createBudget({ timeZone: "Asia/Seoul", now: () => Date.parse("2026-12-04T03:00:00Z") });
   assert.equal(bud.line("s1", 0.3), undefined); // everything in band 0: no line
+  {
+    // A half-full session that sat past the cache lifetime gets a line even with no band change (cheapest point to hand off).
+    const cold = createBudget({ timeZone: "Asia/Seoul", now: () => Date.parse("2026-12-04T03:00:00Z") });
+    assert.match(cold.line("c1", 0.6) ?? "", /^\[budget\] ctx 60%$/);
+    assert.equal(cold.line("c1", 0.6, 60_000), undefined); // warm: same band, no line
+    assert.match(cold.line("c1", 0.6, 12 * 60_000) ?? "", /ctx 60% \(idle 12m, cache cold\)/);
+    assert.equal(cold.line("c2", 0.3, 60 * 60_000), undefined); // a small context re-read is cheap: no nudge
+  }
   bud.rateLimit({ rateLimitType: "five_hour", utilization: 0.2, resetsAt: Date.parse("2026-12-04T05:00:00Z") / 1000, status: "allowed" });
   assert.equal(bud.line("s1", 0.3), undefined); // a new share, still band 0
   assert.equal(bud.line("s1", 0.55), "[budget] ctx 55% · 5h 20% (resets 14:00)");

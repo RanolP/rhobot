@@ -17,7 +17,8 @@ export function createTokenUsageObserver(options: {
   log: (message: string) => void;
 }) {
   const reported = new Set<string>();
-  const latest = new Map<string, { ratio: number; sessionId: string }>();
+  /** at: when the turn ended (ms), so the next turn can tell how long the session sat idle (prompt cache gone after ~5 min). */
+  const latest = new Map<string, { ratio: number; sessionId: string; at: number }>();
   return {
     /** Share of the context window used after the thread's last observed turn. */
     usage: (threadId: string) => latest.get(threadId),
@@ -29,7 +30,7 @@ export function createTokenUsageObserver(options: {
       const ratio = usedTokens / contextWindow;
       // The window a backend reports varies by model and plan (e.g. 200K vs 1M for the same alias); log it once per session so the threshold's absolute size can be checked.
       if (latest.get(threadId)?.sessionId !== sessionId) options.log(`token-usage: thread ${threadId} session ${sessionId} window ${contextWindow} used ${usedTokens}`);
-      latest.set(threadId, { ratio, sessionId });
+      latest.set(threadId, { ratio, sessionId, at: Date.now() });
       const crossed = ratio >= options.threshold || (options.maxTokens !== undefined && usedTokens >= options.maxTokens);
       if (!crossed || reported.has(sessionId)) return;
       reported.add(sessionId);

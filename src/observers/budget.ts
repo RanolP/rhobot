@@ -13,6 +13,9 @@ export type RateLimitInfo = { status?: string; rateLimitType?: string; utilizati
 
 export const BANDS = [50, 75, 90] as const;
 
+/** The prompt cache's default lifetime: a session idle longer re-reads its whole context uncached on the next turn. */
+export const CACHE_TTL_MS = 5 * 60_000;
+
 /** The band of a percentage: 0 below the first, otherwise the highest band reached. */
 export const bandOf = (percent: number): number => BANDS.filter((b) => percent >= b).at(-1) ?? 0;
 
@@ -156,11 +159,15 @@ export function createBudget(options: { timeZone?: string; now?: () => number; s
     },
     /**
      * The line for this turn of session (any stable key), or undefined when no share changed band since the last line it got.
-     * contextRatio: the session's context use after its last turn (0-1), when known.
+     * contextRatio: the session's context use after its last turn (0-1), when known. idleMs: how long the session sat since
+     * that turn. A session at least half full that sat past the prompt cache's lifetime gets "cache cold" on its ctx part and a
+     * line even without a band change (after OPPi's idle compaction): this turn re-reads the whole context uncached anyway, so it
+     * is the cheapest point to hand off.
      */
-    line(session: string, contextRatio: number | undefined): string | undefined {
+    line(session: string, contextRatio: number | undefined, idleMs?: number): string | undefined {
       const parts: { label: string; percent: number; text: string }[] = [];
-      if (contextRatio !== undefined && Number.isFinite(contextRatio)) parts.push({ label: "ctx", percent: contextRatio * 100, text: `ctx ${Math.round(contextRatio * 100)}%` });
+      const cold = contextRatio !== undefined && contextRatio * 100 >= BANDS[0] && idleMs !== undefined && idleMs >= CACHE_TTL_MS;
+      if (contextRatio !== undefined && Number.isFinite(contextRatio)) parts.push({ label: "ctx", percent: contextRatio * 100, text: `ctx ${Math.round(contextRatio * 100)}%${cold ? ` (idle ${Math.round(idleMs! / 60_000)}m, cache cold)` : ""}` });
       for (const [type, limit] of [...limits.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
         const label = LABELS[type] ?? type;
         const forecast = forecastOf(type);
@@ -169,7 +176,7 @@ export function createBudget(options: { timeZone?: string; now?: () => number; s
       }
       // A share not shown before counts as band 0, so a new low share alone adds no line.
       const before = seen.get(session) ?? new Map<string, number>();
-      if (parts.every((p) => bandOf(p.percent) === (before.get(p.label) ?? 0))) return undefined;
+      if (!cold && parts.every((p) => bandOf(p.percent) === (before.get(p.label) ?? 0))) return undefined;
       seen.set(session, new Map(parts.map((p) => [p.label, bandOf(p.percent)])));
       return `[budget] ${parts.map((p) => p.text).join(" · ")}`;
     },
