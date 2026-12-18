@@ -1,8 +1,15 @@
 // Checks: panel. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { startPanel } from "../../src/panel/panel.ts";
+import { startPanel, titleOf } from "../../src/panel/panel.ts";
 import { tmp, logs, until, finish } from "./fixture.ts";
+
+// A split-off channel keeps its opening title even when a user message arrives first in the log order after it.
+{
+  const ev = (type: string, payload: unknown) => ({ direction: "in" as const, event: { type, payload } as never });
+  assert.equal(titleOf([ev("thread.split", { title: "스크럼", brief: "b" }), ev("webchat.message", { text: "왜 직전 스크럼 못 읽니" })]), "스크럼");
+  assert.equal(titleOf([ev("webchat.message", { text: "hello" })]), "hello");
+}
 
 let passed = false;
 try {

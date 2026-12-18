@@ -171,6 +171,9 @@ const decodeEntities = (s: string): string =>
 
 export function titleOf(log: { direction: "in" | "out"; event: Event }[]): string | undefined {
   const incoming = log.filter((e) => e.direction === "in");
+  // A thread split off as a topic is named by the title it was opened with, not by the first message that later arrives in it.
+  const split = incoming.find((e) => e.event.type === "thread.split")?.event.payload as { title?: unknown } | undefined;
+  if (typeof split?.title === "string" && split.title.trim() !== "") return split.title.trim();
   for (const { event } of incoming) {
     const text = (event.payload as { text?: unknown } | undefined)?.text;
     if (typeof text === "string" && text.trim() !== "") {
