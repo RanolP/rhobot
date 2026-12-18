@@ -206,6 +206,19 @@ export async function readAnnotate(configDir: string): Promise<AnnotateConfig> {
   return parseAnnotate(file, typeof json === "object" && json !== null ? (json as Record<string, unknown>)["annotate"] : undefined);
 }
 
+function parsePublicHost(file: string, value: unknown): string | undefined {
+  if (value !== undefined && (typeof value !== "string" || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(value))) throw new Error(`${file}: "panel.publicHost" must be a bare hostname like panel.example.com`);
+  return value;
+}
+
+/** Re-reads only panel.publicHost from <configDir>/settings.json, for hot reload. */
+export async function readPanelPublicHost(configDir: string): Promise<string | undefined> {
+  const file = join(configDir, "settings.json");
+  const json: unknown = JSON.parse(await readFile(file, "utf8"));
+  const panel = typeof json === "object" && json !== null ? (json as Record<string, unknown>)["panel"] : undefined;
+  return parsePublicHost(file, typeof panel === "object" && panel !== null ? (panel as Record<string, unknown>)["publicHost"] : undefined);
+}
+
 /** Re-reads only mcpServers from <configDir>/settings.json, for hot reload. */
 export async function readMcpServers(configDir: string): Promise<McpServers> {
   const file = join(configDir, "settings.json");
@@ -299,8 +312,7 @@ export async function loadSettings(input: { configDir: string; defaultsDir: stri
   if (typeof panelEnabled !== "boolean") throw new Error(`${file}: "panel.enabled" must be true or false`);
   const panelPort = panel["port"] ?? DEFAULTS.panel.port;
   if (typeof panelPort !== "number" || !Number.isInteger(panelPort) || panelPort < 1 || panelPort > 65535) throw new Error(`${file}: "panel.port" must be an integer from 1 to 65535`);
-  const publicHost = panel["publicHost"];
-  if (publicHost !== undefined && (typeof publicHost !== "string" || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(publicHost))) throw new Error(`${file}: "panel.publicHost" must be a bare hostname like panel.example.com`);
+  const publicHost = parsePublicHost(file, panel["publicHost"]);
   const webSearch = root["webSearch"] ?? true;
   if (typeof webSearch !== "boolean") throw new Error(`${file}: "webSearch" must be true or false`);
   const defaultAgent = root["defaultAgent"] === undefined ? DEFAULT_AGENT : str("defaultAgent", root["defaultAgent"]);

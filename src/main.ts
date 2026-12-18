@@ -24,7 +24,7 @@ import { claudeFront } from "./front/front.ts";
 import { JevRouter } from "./router/jev.ts";
 import { evaluate as evaluateRouting, RecordingRouter, RouteLog, replay, type ChooseRecord } from "./router/recording.ts";
 import { backupEnv, defaultPaths, discordViaSupervisor } from "./config/paths.ts";
-import { addMcpServer, loadSettings, readAnnotate, readDrive, readMcpServers, readSources } from "./config/settings.ts";
+import { addMcpServer, loadSettings, readAnnotate, readDrive, readMcpServers, readPanelPublicHost, readSources } from "./config/settings.ts";
 import { claudeAnnotatorRun, createAnnotator, prefetchAnnotatorRun, summarizeAnnotations } from "./annotator/annotator.ts";
 import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
 import { createIntentGuard } from "./guard/intent.ts";
@@ -271,7 +271,7 @@ const activate = async () => {
       return m.unsubscribeInfo(ids, { token });
     },
   });
-  // Edits of mcpServers apply to the next call without a restart; a broken edit is reported and the previous set stays.
+  // Edits of mcpServers, sources, drive, annotate and panel.publicHost apply to the next call without a restart; a broken edit is reported and the previous set stays.
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
   const settingsWatcher = watch(configDir, (_event, name) => {
     if (name !== "settings.json") return;
@@ -282,6 +282,7 @@ const activate = async () => {
       Promise.all([readSources(configDir), readMcpServers(configDir)]).then(([sources, servers]) => { fileWatcher.configure(sources.files); watcher.configure(sources.watch); jiraWatch.configure(sources.jira); githubWatch.configure(sources.github); fastmailWatch.configure(fastmailSource(sources.fastmail, servers)); }, failed("sources"));
       readDrive(configDir).then((config) => drive.configure(config), failed("drive"));
       readAnnotate(configDir).then((config) => { annotateConfig = config; }, failed("annotate"));
+      readPanelPublicHost(configDir).then((host) => { if (host === undefined) delete settings.panel.publicHost; else settings.panel.publicHost = host; }, failed("panel.publicHost"));
     }, 200);
   });
   const requests = new Requests(`${dataDir}/requests.jsonl`);
