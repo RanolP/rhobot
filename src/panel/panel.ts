@@ -1387,7 +1387,12 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     const side = direction === "in" && !USER_TYPES.has(event.type) ? "sys" : direction;
     // A system event (deploy result, idle compaction, watched source) is one quiet line that opens to its details; a message shows only its time.
     if (side === "sys") {
-      const t = (event.payload as { title?: unknown } | null)?.title;
+      // A context-fill mark is a place in the conversation, not news: a dashed rule with the share at its left.
+      const ratio = (event.payload as { ratio?: unknown } | null)?.ratio;
+      if (event.type === "usage.threshold" && typeof ratio === "number") {
+        return `<div class="usage-rule" title="${full} · 컨텍스트 사용률"><hr><span class="meta">${Math.round(ratio * 100)}%</span></div>${folded}${after(event.id)}`;
+      }
+      const t =(event.payload as { title?: unknown } | null)?.title;
       // A dispatch's report links back to its child page (its steps and instructions).
       const child = event.type === "task.done" ? (event.payload as { id?: unknown } | null)?.id : undefined;
       if (typeof child === "string" && /^[A-Za-z0-9_-]+$/.test(child)) {
@@ -1647,6 +1652,9 @@ form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-
 .handoff-mark{display:inline-flex;align-items:center;gap:.35rem}
 .handoff-mark .spin{width:.8em;height:.8em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:handoff-spin .8s linear infinite}
 @keyframes handoff-spin{to{transform:rotate(1turn)}}
+.usage-rule{position:relative;margin:.75rem 0}
+.usage-rule hr{margin:0;border:0;border-top:1px dashed var(--muted,#8888)}
+.usage-rule span{position:absolute;left:0;top:50%;transform:translateY(-50%);padding-right:.4rem;background:var(--bg,#fff);font-size:11px}
 .quote-bar input{width:12rem;padding:.15rem .4rem;font:inherit}
 form#send p.topic{display:flex;align-items:center;gap:.25rem;margin:0 0 .5rem;font-size:13px;color:var(--muted)}
 form#send p.topic span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

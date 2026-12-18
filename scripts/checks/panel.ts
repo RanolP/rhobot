@@ -36,6 +36,10 @@ try {
     const ev = { id: "e1", type: "webchat.message", source: "webchat", createdAt: new Date().toISOString(), payload: { text: "hi" } };
     const html = renderLog([{ direction: "in", event: ev } as never], new Map([["e1", [call]]]), false);
     assert.ok(html.includes("Handoff...") && !html.includes("새 세션으로 넘기기"), html);
+    // A context-fill event is a dashed rule with its percentage, not a raw JSON bubble.
+    const u = { id: "u1", type: "usage.threshold", source: "observer", createdAt: new Date().toISOString(), payload: { threadId: "t", sessionId: "s", ratio: 0.127525 } };
+    const uh = renderLog([{ direction: "in", event: u } as never], new Map(), false);
+    assert.ok(uh.includes('class="usage-rule"') && uh.includes("13%") && !uh.includes("sessionId"), uh);
   }
 
   // bt1q. Quick replies to a selected phrase come from the model's answer, not a fixed list; junk in the answer is dropped.
