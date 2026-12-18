@@ -168,6 +168,19 @@ try {
   const ids = JSON.parse(readFileSync(join(tmp, "scrum", "ids.json"), "utf8")) as { date: string };
   assert.equal(ids.date, "2026-12-17");
 
+  // Back-filling past boards from a folder (an attached zip unpacked): new days come in, a day kept here is not overwritten.
+  const keptDay = readFileSync(join(tmp, "scrum", "2026-12-17.jsonl"), "utf8");
+  const up = join(tmp, "upload", "boards");
+  mkdirSync(up, { recursive: true });
+  const oldRow = JSON.stringify({ id: "zz1", type: "sole-work", date: "2026-11-02", title: "옛 일", group: null, big3: true, deferred: false });
+  writeFileSync(join(up, "2026-11-02.jsonl"), oldRow);
+  writeFileSync(join(up, "2026-12-17.jsonl"), oldRow);
+  writeFileSync(join(up, "README.md"), "");
+  assert.equal(s.importFrom(join(tmp, "upload")), "1일치 가져옴(1줄, 2026-11-02~2026-11-02), 이미 있는 1일은 그대로 둠");
+  assert.equal(s.dates().includes("2026-11-02"), true);
+  assert.equal(readFileSync(join(tmp, "scrum", "2026-12-17.jsonl"), "utf8"), keptDay);
+  assert.match(s.importFrom(join(tmp, "nowhere")), /^error/);
+
   // Collection (src/scrum/sync.ts) on a fresh board, with the tracker and gh faked.
   const t = new ScrumStore({ dir: join(tmp, "scrum-sync"), memoryDir, now: () => Date.parse("2026-12-18T00:30:00Z") });
   t.addBatch([
