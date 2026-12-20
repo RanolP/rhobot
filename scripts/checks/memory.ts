@@ -370,6 +370,23 @@ try {
     await assert.rejects(() => pdfPageImage(new TextEncoder().encode(pdf), 5));
   }
 
+  // w2c. Regression caught: pdf_read cut a long PDF mid-page at a char count and only said "pass pages", so the reader did not
+  // know which pages it missed (a paper's appendix went unread). The cut must land on a page boundary and name the omitted pages.
+  {
+    const { fitPages, rangeSpec } = await import("../../src/papers/pdf.ts");
+    assert.equal(rangeSpec([1, 2, 3, 7, 9, 10]), "1-3,7,9-10");
+    const sections = Array.from({ length: 10 }, (_, i) => ({ page: i + 1, text: "x".repeat(90) }));
+    const all = fitPages("[PDF]", sections, 100_000);
+    assert.ok(all.includes("--- page 10 ---") && !all.includes("omitted"));
+    const cut = fitPages("[PDF]", sections, 500);
+    assert.ok(cut.length <= 500 + 200, String(cut.length));
+    assert.match(cut, /omitted pages \d+-10: pass pages "\d+-10"/);
+    assert.equal(cut.match(/--- page/g)?.length, cut.match(/^x{90}$/gm)?.length, "a page was cut in the middle");
+    const big = fitPages("[PDF]", [{ page: 4, text: "y".repeat(5000) }, { page: 5, text: "z" }], 1000);
+    assert.match(big, /page 4 cut/);
+    assert.match(big, /omitted pages 5/);
+  }
+
   // w3. Regression caught: a read-only turn (drive.prepare) can still send, write Jira or deploy, or its tool list changes (prompt cache).
   {
     const { toolCatalog, OUTWARD_TOOLS } = await import("../../src/threads/tools.ts");
