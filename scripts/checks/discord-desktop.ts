@@ -45,7 +45,7 @@ assert.deepEqual(backTo("@Someone - Discord"), { query: "Someone", match: "Someo
 
 // Flow against a fake driver: the window title follows the last clicked option.
 const listText = `- Discord (pid 2) "@Someone - Discord" [window_id: 1] [off-screen]structuredContent: {"windows":[{"bounds":{"height":736,"width":1164,"x":34,"y":-910}}]}`;
-const run = async (locked: boolean) => {
+const run = async (locked: boolean, otherSpace = false) => {
   const calls: string[] = [];
   let title = "@Someone - Discord";
   let typed = "";
@@ -63,6 +63,7 @@ const run = async (locked: boolean) => {
     }
     if (tool === "get_window_state") {
       if (locked) return { text: "background_input status screen_locked", isError: true };
+      if (otherSpace && !calls.includes("agent_display")) return { text: "0 of 0 elements match query \"AXHeading\".\nThis window is on another Space", isError: true };
       if (args["query"] === "qs-option") {
         const opts = typed === "news" ? `- [4] AXStaticText = "news, 공지 채널, Acme" [id=qs-option-0 actions=[pick,press]]` : typed === "Someone" ? `- [4] AXStaticText = "Someone, 사용자" [id=qs-option-0 actions=[pick,press]]` : "";
         return { text: `snapshot_id=s1\n${opts}`, isError: false };
@@ -90,6 +91,11 @@ if (!open.result.locked) {
 }
 assert.equal(open.calls.filter((c) => c === "agent_display").length, 2, "display created and removed");
 assert.equal(open.calls.filter((c) => c === "set_window_frame").length, 2, "window moved and put back");
+
+// a window on another Space reads empty before it is moved: that is not a lock
+const space = await run(false, true);
+assert.equal(space.result.locked, false, "another Space is not a locked screen");
+if (!space.result.locked) assert.equal(space.result.channels[0]?.last, "Ann 오전 10:47");
 passed = true;
 } finally {
   await finish(passed);

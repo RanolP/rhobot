@@ -77,7 +77,8 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
   const w = { pid, window_id };
 
   const probe = await call("get_window_state", { ...w, query: "AXHeading", max_elements: 5, include_screenshot: false });
-  if (probe.isError || /screen_locked/.test(probe.text)) return { locked: true, reason: probe.text.slice(0, 300) };
+  // Only a real lock stops the scan: a window on another Space or off-screen reads empty (or errors) here, and moving it to the virtual display below is what makes it readable.
+  if (/screen_locked/.test(probe.text)) return { locked: true, reason: probe.text.slice(0, 300) };
 
   const display = await call("agent_display", { action: "create", width: 1400, height: 900, session: "rhobot-discord" });
   const d = /"display_id":(\d+),"height":\d+,"width":\d+,"x":(-?\d+),"y":(-?\d+)/.exec(display.text);
