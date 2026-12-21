@@ -147,7 +147,7 @@ export type ToolDeps = {
   intent?: IntentGuard;
   /** Code tasks (src/code/code-tasks.ts): a sandboxed coding agent per task on a GitHub repo, in its own worktree; results come back as code.done events. */
   code?: {
-    start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; investigate?: boolean }): Promise<unknown>;
+    start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; investigate?: boolean; sources?: string[] }): Promise<unknown>;
     send(id: string, text: string): unknown;
     stop(id: string): boolean;
     list(threadId?: string): unknown;
@@ -1404,18 +1404,20 @@ function codeTools(tools: AgentTools, code: NonNullable<ToolDeps["code"]>, threa
   return [
     def(
       "code_task",
-      "Start a coding agent on a GitHub repository (owner/name) on this machine, in the background: rhobot clones the repo (once), makes a fresh worktree on a new branch rhobot/code/<id> from origin/<base> (default branch when absent), and a Claude Code agent with file tools and a sandboxed shell (writes only in its worktree; network only to package registries, GitHub and the repo's code_network domains) does the instructions, runs tests and commits. Nothing is pushed. It has no rhobot tools or memory: instructions must be self-contained (goal, context, constraints, how to verify). Returns {id, branch, base} at once; a code.done event (id, title, repo, ok, text, branch, commits, diffstat, dirty, costUsd) arrives in this thread when it ends. Each repo needs the user's one-time permission (the first call asks). A deploy of rhobot restarts it and interrupts running tasks (code_send resumes them). goal: a checkable done-condition (e.g. \"pnpm test passes and the header no longer overlaps on mobile\"); then a judge reads each report and, while it is not met, the task goes on by itself for up to 3 more rounds before code.done (whose goal field says met, reason, rounds). investigate: true for a question about the code instead of a change (why does X happen, where is Y handled, how does this repo or a dependency do Z): the agent only reads (no edits) and code.done (kind investigate) carries the answer with file:line evidence.",
-      { repo: STR, title: STR, instructions: STR, base: STR.optional(), goal: STR.optional(), investigate: z.boolean().optional() },
-      async ({ repo, title, instructions, base, goal, investigate }) => {
-        if (!code.grants.allowed(repo)) {
-          let id = code.grants.pendingFor(repo);
+      "Start a coding agent on a GitHub repository (owner/name) on this machine, in the background: rhobot clones the repo (once), makes a fresh worktree on a new branch rhobot/code/<id> from origin/<base> (default branch when absent), and a Claude Code agent with file tools and a sandboxed shell (writes only in its worktree; network only to package registries, GitHub and the repo's code_network domains) does the instructions, runs tests and commits. Nothing is pushed. It has no rhobot tools or memory: instructions must be self-contained (goal, context, constraints, how to verify). Returns {id, branch, base} at once; a code.done event (id, title, repo, ok, text, branch, commits, diffstat, dirty, costUsd) arrives in this thread when it ends. Each repo needs the user's one-time permission (the first call asks). A deploy of rhobot restarts it and interrupts running tasks (code_send resumes them). goal: a checkable done-condition (e.g. \"pnpm test passes and the header no longer overlaps on mobile\"); then a judge reads each report and, while it is not met, the task goes on by itself for up to 3 more rounds before code.done (whose goal field says met, reason, rounds). investigate: true for a question about the code instead of a change (why does X happen, where is Y handled, how does this repo or a dependency do Z): the agent only reads (no edits) and code.done (kind investigate) carries the answer with file:line evidence. sources: other repos (owner/name) the task must read, e.g. the origin of a migration: the sandbox cannot clone private repos or read outside its worktree, so each is checked out read-only inside the worktree (git-ignored) and its path is given to the agent; each needs the same one-time permission.",
+      { repo: STR, title: STR, instructions: STR, base: STR.optional(), goal: STR.optional(), investigate: z.boolean().optional(), sources: z.array(STR).optional() },
+      async ({ repo, title, instructions, base, goal, investigate, sources }) => {
+        // A source repo is cloned to this machine too, so it needs the same one-time permission as the repo itself.
+        for (const r of [repo, ...(sources ?? [])]) {
+          if (code.grants.allowed(r)) continue;
+          let id = code.grants.pendingFor(r);
           if (id === undefined) {
-            id = tools.requestDecision(CODE_GRANT_QUESTION(repo), [...GRANT_CHOICES]).id;
-            code.grants.stage(id, repo);
+            id = tools.requestDecision(CODE_GRANT_QUESTION(r), [...GRANT_CHOICES]).id;
+            code.grants.stage(id, r);
           }
-          throw new Error(`${repo} is not allowed for code tasks yet: the user was asked (request ${id}). End the turn; retry after the user.decision with that requestId says "${GRANT_CHOICES[0]}".`);
+          throw new Error(`${r} is not allowed for code tasks yet: the user was asked (request ${id}). End the turn; retry after the user.decision with that requestId says "${GRANT_CHOICES[0]}".`);
         }
-        return code.start(threadId, { repo, title, instructions, ...(base === undefined ? {} : { base }), ...(goal === undefined ? {} : { goal }), ...(investigate === true ? { investigate } : {}) });
+        return code.start(threadId, { repo, title, instructions, ...(base === undefined ? {} : { base }), ...(goal === undefined ? {} : { goal }), ...(investigate === true ? { investigate } : {}), ...(sources === undefined || sources.length === 0 ? {} : { sources }) });
       },
     ),
     def("code_send", "More instructions for a code task: a running one gets them after its next tool call (steer), or, if it finishes first, resumes with them before its code.done; a finished, blocked (answer its question), failed or interrupted one resumes its session with them in the same worktree, and a new code.done follows.", { id: STR, text: STR }, ({ id, text }) => code.send(id, text)),

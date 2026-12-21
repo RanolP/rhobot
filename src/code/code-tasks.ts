@@ -103,6 +103,8 @@ export type CodeTasksOptions = {
 };
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** Where a task's read-only source repos are checked out, inside its worktree. */
+export const SOURCES_DIR = ".rhobot-sources";
 const ACTIVITY = 8;
 
 export class CodeTasks {
@@ -183,8 +185,10 @@ export class CodeTasks {
   }
 
   /** Starts a task: clone or fetch, a fresh worktree on its own branch, then the agent in the background. */
-  async start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; investigate?: boolean }): Promise<{ id: string; branch: string; base: string }> {
+  async start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; investigate?: boolean; sources?: string[] }): Promise<{ id: string; branch: string; base: string; sources?: Record<string, string> }> {
     if (!REPO.test(input.repo)) throw new Error(`repo must be owner/name, got ${JSON.stringify(input.repo)}`);
+    const sourceRepos = [...new Set(input.sources ?? [])].filter((s) => s !== input.repo);
+    for (const s of sourceRepos) if (!REPO.test(s)) throw new Error(`sources must be owner/name, got ${JSON.stringify(s)}`);
     const running = [...this.#tasks.values()].filter((t) => t.state === "running").length;
     const max = this.#o.max ?? 2;
     if (running >= max) throw new Error(`${max} code tasks already run on this machine; wait for one (code_status) or continue one with code_send`);
@@ -194,16 +198,36 @@ export class CodeTasks {
     const dir = join(this.#o.dir, "work", id);
     mkdirSync(dirname(dir), { recursive: true });
     await this.#git(["-C", clone, "worktree", "add", "-b", branch, dir, `origin/${base}`], clone);
+    // Other repos the task reads from (a migration's source): the sandbox reads only the worktree, so each is checked out
+    // inside it under SOURCES_DIR (detached, at its default branch), kept out of commits by the clone's info/exclude.
+    const sources: Record<string, string> = {};
+    if (sourceRepos.length > 0) {
+      const exclude = join(await this.#gitDir(dir), "info", "exclude");
+      const current = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+      if (!current.split("\n").includes(`/${SOURCES_DIR}/`)) {
+        mkdirSync(dirname(exclude), { recursive: true });
+        writeFileSync(exclude, `${current}${current === "" || current.endsWith("\n") ? "" : "\n"}/${SOURCES_DIR}/\n`);
+      }
+      for (const s of sourceRepos) {
+        const src = await this.#prepare(s, undefined);
+        const path = join(dir, SOURCES_DIR, s.replace("/", "__"));
+        await this.#git(["-C", src.clone, "worktree", "add", "--detach", path, `origin/${src.base}`], src.clone);
+        sources[s] = `${path} (origin/${src.base} at ${(await this.#git(["rev-parse", "--short", "HEAD"], path))})`;
+      }
+    }
     const goal = input.goal?.trim();
     const task: CodeTask = { id, threadId, repo: input.repo, title: input.title, base, branch, dir, state: "running", startedAt: new Date().toISOString(), activity: [], ...(goal ? { goal } : {}), ...(input.investigate === true ? { kind: "investigate" as const } : {}) };
     this.#tasks.set(id, task);
     this.#save();
+    const sourceNote = Object.keys(sources).length === 0 ? "" : `\n\nRead-only source repositories (checked out inside this worktree, ignored by git; read them, never edit or commit them):\n${Object.entries(sources).map(([r, p]) => `- ${r}: ${p}`).join("\n")}`;
+    const out = { id, branch, base, ...(Object.keys(sources).length === 0 ? {} : { sources }) };
     if (task.kind === "investigate") {
-      this.#launch(task, investigatePrompt(task, input.instructions));
-      return { id, branch, base };
+      this.#launch(task, investigatePrompt(task, input.instructions + sourceNote));
+      return out;
     }
-    this.#launch(task, codePrompt(task, goal ?`${input.instructions}\n\nDone when: ${goal}\nIn your report, show the evidence (commands you ran and what they printed) that this holds.` : input.instructions));
-    return { id, branch, base };
+    const instructions = input.instructions + sourceNote;
+    this.#launch(task, codePrompt(task, goal ? `${instructions}\n\nDone when: ${goal}\nIn your report, show the evidence (commands you ran and what they printed) that this holds.` : instructions));
+    return out;
   }
 
   /**

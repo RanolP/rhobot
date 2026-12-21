@@ -297,6 +297,15 @@ try {
       assert.ok(goalPrompts.at(-1)?.includes("sent while you were finishing") && goalPrompts.at(-1)?.includes("and the footer"));
       await new Promise((r) => setTimeout(r, 50));
       assert.equal(goalDone.length, 3, "one code.done after the follow-up");
+      // Sources: another repo the task reads (a migration's origin) is checked out inside the worktree, since the sandbox reads
+      // nothing outside it and cannot clone a private repo; it stays out of git status and its path reaches the prompt.
+      const migrated = await goalTasks.start("t2", { repo: "acme/web", title: "migrate", instructions: "copy the notes", sources: ["acme/old"] });
+      for (let i = 0; i < 100 && goalDone.length < 4; i++) await new Promise((r) => setTimeout(r, 20));
+      const srcPath = join(cdir, "code-goal", "work", migrated.id, ".rhobot-sources", "acme__old");
+      assert.equal(await readFile(join(srcPath, "README.md"), "utf8"), "hi\n", "the source is readable inside the worktree");
+      assert.ok(goalPrompts.at(-1)?.includes("Read-only source repositories") && goalPrompts.at(-1)?.includes(srcPath), goalPrompts.at(-1));
+      assert.equal(goalDone[3]?.dirty, false, "the source checkout is not an uncommitted change");
+      await assert.rejects(goalTasks.start("t2", { repo: "acme/web", title: "x", instructions: "y", sources: ["not a repo"] }), /owner\/name/);
       assert.deepEqual(parseVerdict('ok {"met": false, "reason": "no tests"}'), { met: false, reason: "no tests" });
       assert.throws(() => parseVerdict("dunno"), /no verdict/);
       assert.deepEqual(codeToolPermission("/w", "Edit", { file_path: "/w/src/a.ts" }).behavior, "allow");
