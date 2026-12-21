@@ -11,6 +11,10 @@ import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tools.ts";
 import { validateA2ui } from "./a2ui.ts";
 import { GUEST_PROMPT, WORK_PERSONA, isGuestOrigin, isWorkOrigin, SLACK, workHubTool } from "./guest.ts";
+import { TELEGRAM_PERSONA } from "./persona.ts";
+
+/** The Telegram DM interface's name (src/interfaces/telegram-dm.ts). */
+const TELEGRAM_DM = "TelegramDM";
 import type { UsageReport } from "../observers/token-usage.ts";
 import { CallSampler, firstCallOf, statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import type { RateLimitInfo } from "../observers/budget.ts";
@@ -138,6 +142,8 @@ export type AgentTools = {
    * drive and calendar) stay out, so nothing personal surfaces where the company keeps the log.
    */
   work?: true;
+  /** Set when the thread's origin is the user's Telegram DM: the prompt gains its character (persona.ts TELEGRAM_PERSONA). */
+  telegram?: true;
   /** Reports what the turn is doing (the tool in flight, null when it ended), so the main session can answer status questions while the turn runs. */
   activity?(update: { tool?: string | null; progress?: string }): void;
   /** The backend registers how to interrupt the running turn (undefined once it ends). */
@@ -697,7 +703,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       // (pinned): a block edit in any thread would otherwise rewrite every session's cached prefix. What changed since
       // reaches the session as an update ahead of the turn's prompt instead, so it still shows on the next turn everywhere.
       // A guest's session never sees the user's prompt, memory blocks or skills: what it cannot read it cannot repeat.
-      const basePrompt = guest ? GUEST_PROMPT : (agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8")) + (workOnly ? WORK_PERSONA : "");
+      const basePrompt = guest ? GUEST_PROMPT : (agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8")) + (workOnly ? WORK_PERSONA : tools.telegram === true ? TELEGRAM_PERSONA : "");
       // A Nexus session's prompt leaves for a third party (Fireworks): it gets no memory blocks, which hold the user's private facts.
       const fresh = guest || (agent !== undefined && isNexusModel(agent.model)) ? basePrompt : withBlocks(basePrompt, options.memory);
       const pin = sessionId === undefined ? undefined : PINNED_PROMPTS.get(sessionId);
@@ -1568,7 +1574,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
                   ...(String(thread.origin?.address).split(":")[1] ? { guestChannel: String(thread.origin?.address).split(":")[1] as string } : {}),
                   ...((event.payload as { askerIsOwner?: unknown } | undefined)?.askerIsOwner === true ? { guestIsOwner: true as const } : {}),
                 }
-              : isWorkOrigin(thread.origin) ? { work: true as const } : {}),
+              : isWorkOrigin(thread.origin) ? { work: true as const } : thread.origin?.interface === TELEGRAM_DM ? { telegram: true as const } : {}),
             ...(event.type === DRIVE_PREPARE && !compacting && !retiring ? { readOnly: "drive.prepare is read-only (the user is asleep): put the result in memory prepared/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(event.type === DRIVE_IDLE && (event.payload as { quiet?: unknown } | undefined)?.quiet === true && !compacting && !retiring ? { readOnly: "drive.idle in quiet hours is read-only (the user is asleep): put the result in memory prepared/ or experiments/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => (ctx.takeSteers?.((e) => (USER_TURN_EVENTS as readonly string[]).includes(e.type)) ?? []).map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}`) } : {}),
