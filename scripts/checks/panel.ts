@@ -42,6 +42,10 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.deepEqual(items.map((i) => i.kind), ["user", "assistant", "calls", "assistant"], JSON.stringify(items));
   const calls = items[2]?.kind === "calls" ? items[2].calls : [];
   assert.deepEqual(calls.map((c) => [c.name, c.input, c.result?.text, c.result?.error]), [["shell_command", { command: "ls" }, "a\nb", undefined], ["Read", { path: "x" }, "nope", true]]);
+  // A huge tool result (a file read) is cut to its head so one fold cannot make the page megabytes.
+  const bigMd = toolMd.replace('"a\\nb"', `"${"x".repeat(50_000)}"`);
+  const bigText = (ampItems(parseAmpTurns(bigMd))[2] as { calls: { result?: { text?: string } }[] }).calls[0]?.result?.text ?? "";
+  assert.ok(bigText.length < 5000 && bigText.includes("자 생략"), String(bigText.length));
   const drawn = renderAmpThread("T-2", { at: 1, md: toolMd }, (_k, cs) => `<i>${cs.length} calls</i>`);
   assert.ok(drawn.includes("<i>2 calls</i>") && drawn.includes('data-act="amp-send"') && !drawn.includes("Tool Result"), drawn);
   // A long thread draws only its newest items, with a button for the older ones; a short one has no button.

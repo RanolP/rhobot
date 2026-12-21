@@ -14,7 +14,9 @@ type Doc = { at: number; md?: string; error?: string };
 
 const FRESH_MS = 60_000;
 /** Items (bubbles and tool-card runs) a thread view draws at first and adds per "더 보기". */
-export const AMP_PAGE = 30;let state: State = { at: 0 };
+export const AMP_PAGE = 30;
+export const AMP_RESULT_MAX = 4000;
+let state: State = { at: 0 };
 let running: Promise<void> | undefined;
 const docs = new Map<string, Doc>();
 const docRuns = new Map<string, Promise<void>>();
@@ -207,7 +209,10 @@ export function ampItems(turns: AmpTurn[]): AmpItem[] {
       const o = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : undefined;
       const text = typeof o?.["output"] === "string" ? o["output"] : typeof v === "string" ? v : JSON.stringify(v, null, 2);
       const error = (typeof o?.["exitCode"] === "number" && o["exitCode"] !== 0) || o?.["is_error"] === true || typeof o?.["error"] === "string";
-      const result = { text: error && typeof o?.["error"] === "string" ? o["error"] : text, ...(error ? { error: true as const } : {}) };
+      const full = error && typeof o?.["error"] === "string" ? o["error"] : text;
+      // A tool result (file reads, diffs) can be hundreds of KB; the fold shows the head and ampcode.com keeps the rest.
+      const shown = full.length > AMP_RESULT_MAX ? `${full.slice(0, AMP_RESULT_MAX)}\n… (${full.length - AMP_RESULT_MAX}자 생략)` : full;
+      const result = { text: shown, ...(error ? { error: true as const } : {}) };
       if (call) call.result = result;
       else run().push({ name: "tool_result", input: {}, result });
       continue;
