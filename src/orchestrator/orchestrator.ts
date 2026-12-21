@@ -492,7 +492,9 @@ export class Orchestrator {
     // for spawned threads and automation.
     const opening = payload["event"];
     const openingType = typeof opening === "object" && opening !== null ? (opening as { type?: unknown }).type : undefined;
-    const conversational = payload["conversation"] === true || (typeof openingType === "string" && FRONT_EVENTS.includes(openingType));
+    // A thread split off (split_thread) carries a piece of the user's conversation: it messages the user, edits and deploys,
+    // so it is user-facing work too. On a small model it read the brief and ended the turn without doing any of it.
+    const conversational = payload["conversation"] === true || (typeof openingType === "string" && (FRONT_EVENTS.includes(openingType) || openingType === "thread.split"));
     if (conversational) {
       const frontier = list.filter((a) => isFrontierModel(a.model));
       if (frontier.length > 0) list = frontier;
