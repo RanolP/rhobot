@@ -1,5 +1,6 @@
 // Checks: panel. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startPanel, threadForest, titleOf, topicOf } from "../../src/panel/panel.ts";
 import { tmp, logs, until, finish } from "./fixture.ts";
@@ -22,20 +23,25 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   const list = parseAmpList(JSON.stringify([{ id: "T-1", title: "old", updated: "2026-01-01T00:00:00Z" }, { id: "T-2", title: "<b>new</b>", updated: "2026-02-01T00:00:00Z" }, { title: "no id" }]));
   assert.equal(list.length, 2);
   assert.equal(list[0]?.id, "T-2");
-  // Claude cloud sessions: archived ones stay out, the CLI's session_ spelling becomes the API's cse_, newest first
+  // Claude cloud sessions: the transcript lines a session's hook pushed become bubbles and joined tool steps; sidechain and
+  // wrapped notices stay out; the report closes a finished session; nothing in the module reads a credential.
   {
-    const { parseSessions, ccItems } = await import("../../src/panel/claude-cloud.ts");
-    const s = parseSessions({ data: [{ id: "cse_old", title: "a", status: "active", created_at: "2026-01-01T00:00:00Z" }, { id: "session_new", title: "b", status: "active", last_event_at: "2026-02-01T00:00:00Z", config: { model: "claude-x" } }, { id: "cse_gone", title: "c", status: "archived" }, { id: "../x", title: "d" }] });
-    assert.deepEqual(s.map((x) => x.id), ["cse_new", "cse_old"]);
-    assert.equal(s[0]?.model, "claude-x");
+    const { ccItems, renderCcSession, ccRows } = await import("../../src/panel/claude-cloud.ts");
     const items = ccItems([
-      { payload: { type: "user", message: { content: "고쳐 줘" } } },
-      { payload: { type: "assistant", message: { content: [{ type: "text", text: "볼게" }, { type: "tool_use", id: "tu1", name: "Bash", input: { command: "ls" } }] } } },
-      { payload: { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "a.ts" }] } } },
-      { payload: { type: "user", message: { content: "<system-reminder>x</system-reminder>" } } },
-      { payload: { type: "result" } },
+      { type: "user", message: { content: "고쳐 줘" } },
+      { type: "assistant", message: { content: [{ type: "text", text: "볼게" }, { type: "tool_use", id: "tu1", name: "Bash", input: { command: "ls" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "a.ts" }] } },
+      { type: "user", message: { content: "<system-reminder>x</system-reminder>" } },
+      { type: "assistant", isSidechain: true, message: { content: "sub" } },
+      { type: "summary" },
+      null,
     ]);
     assert.deepEqual(items, [{ kind: "user", text: "고쳐 줘" }, { kind: "assistant", text: "볼게" }, { kind: "calls", calls: [{ name: "Bash", input: { command: "ls" }, result: { text: "a.ts" } }] }]);
+    const s = { id: "rt_0123456789ab", threadId: "t", title: "build", at: "2026-01-01T00:00:00Z", status: "done" as const, report: "all green" };
+    assert.ok(renderCcSession(s, []).includes("all green"));
+    assert.deepEqual(ccRows([s]).map((r) => r.status), ["끝남"]);
+    const src = await readFile(new URL("../../src/panel/claude-cloud.ts", import.meta.url), "utf8");
+    assert.ok(!/find-generic-password|api\.anthropic\.com|accessToken/.test(src), "the panel reads no claude.ai credential");
   }
   const html = renderAmp({ at: 1, threads: list });
   assert.ok(html.indexOf("T-2") < html.indexOf("T-1"), html);

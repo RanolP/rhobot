@@ -11,7 +11,8 @@ import { Cron } from "croner";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { renderStorybook, type ToolEntry } from "./storybook.ts";
-import { CC_ID, ccHeader, ccModel, ccSend, ccSession, ccSessions, ccTitle, renderCc, renderCcSession } from "./claude-cloud.ts";
+import { CC_ID, ccHeader, ccRows, renderCc, renderCcSession } from "./claude-cloud.ts";
+import type { RemoteSession } from "../relay/remote.ts";
 import { AMP_ID, ampHeader, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle, renderAmp, renderAmpThread } from "./amp.ts";
 import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
 import type { ScrumStore } from "../scrum/store.ts";
@@ -31,8 +32,6 @@ import { xMedia } from "../relay/x-media.ts";
 export const COOKIE = "rhobot_panel";
 type McpRow = { name: string; state: "running" | "idle" | "failed"; lastError?: string; auth?: "not-logged-in" | "ok" | "refresh-failing" };
 const MAX_BODY = 64 * 1024;
-/** The last Claude cloud sessions read error that was logged, so one failure is logged once and not on every poll. */
-let ccLastError: string | undefined;
 /** A chat send may carry pasted preview-sized images (base64), so it alone gets a larger body; other files go through /api/chat/upload. */
 const MAX_UPLOAD = 16 * 1024 * 1024;
 /** How a pasted image rides in a web chat message's text: the agent reads the file at that path; the chat shows the image. */
@@ -162,6 +161,8 @@ export type PanelDeps = {
   threadTopic?: (threadId: string) => string | undefined;
   /** The tool catalog the Storybook page lists; absent: none. */
   tools?: () => ToolEntry[];
+  /** The Claude Code cloud sessions remote_task started (src/relay/remote.ts) and the transcript lines their hooks pushed; absent: no Claude section. */
+  remote?: { sessions: () => RemoteSession[]; transcript: (id: string) => unknown[]; send: (id: string, text: string) => Promise<unknown> };
   /** Weekly "What's New" issues (memory whats-new/*.md), raw file text, newest first; absent: none. */
   whatsNew?: () => WhatsNewIssue[];
   /** The daily scrum board (src/scrum/store.ts) the 스크럼 page draws and edits; absent: no such page. */
@@ -2058,25 +2059,20 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         return void send(res, r.ok ? 200 : 500, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
       }
       // Claude Code cloud sessions, drawn and sent to like Amp threads.
+      // The Claude Code cloud sessions remote_task started, drawn and sent to like Amp threads.
+      const remote = options.deps.remote;
       if (req.method === "GET" && url.pathname === "/api/page/cc") {
-        return void ccSessions().then((s) => send(res, 200, "application/json", JSON.stringify({ title: "Claude 세션", html: renderCc(s) })));
+        return void send(res, 200, "application/json", JSON.stringify({ title: "Claude 세션", html: renderCc(remote?.sessions() ?? []) }));
       }
       if (req.method === "GET" && url.pathname === "/api/cc/sessions") {
-        return void ccSessions().then((s) => {
-          // The sidebar hides an empty section, so a failing read would vanish without a trace: say it in the log once per change.
-          if (s.error !== undefined && s.error !== ccLastError) log(`panel: claude cloud sessions read failed: ${s.error}`);
-          ccLastError = s.error;
-          send(res, 200, "application/json", JSON.stringify({ threads: s.sessions ?? [], ...(s.error ? { error: s.error } : {}) }));
-        });
+        return void send(res, 200, "application/json", JSON.stringify({ threads: ccRows(remote?.sessions() ?? []) }));
       }
       if (req.method === "GET" && url.pathname.startsWith("/api/page/cc/")) {
         const id = decodeURIComponent(url.pathname.slice("/api/page/cc/".length));
-        if (!CC_ID.test(id)) return void send(res, 404, "text/plain", "no such Claude session");
-        return void Promise.all([ccSession(id), ccSessions()]).then(([d]) => {
-          const model = ccModel(id);
-          const html = renderCcSession(d, (key, calls) => toolCallsSurface(key, calls), Number(url.searchParams.get("n")) || undefined);
-          send(res, 200, "application/json", JSON.stringify({ title: ccTitle(id), header: ccHeader(id), ...(model ? { composer: { model, limits: [] } } : {}), html }));
-        });
+        const s = CC_ID.test(id) ? remote?.sessions().find((x) => x.id === id) : undefined;
+        if (!remote || !s) return void send(res, 404, "text/plain", "no such Claude session");
+        const html = renderCcSession(s, remote.transcript(id), (key, calls) => toolCallsSurface(key, calls), Number(url.searchParams.get("n")) || undefined);
+        return void send(res, 200, "application/json", JSON.stringify({ title: s.title, header: ccHeader(s), composer: { model: "Claude", limits: [] }, html }));
       }
       if (req.method === "POST" && url.pathname === "/api/cc/send") {
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
@@ -2084,7 +2080,11 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const id = typeof body["id"] === "string" ? body["id"] : "";
         const text = typeof body["text"] === "string" ? body["text"].trim() : "";
         if (!CC_ID.test(id) || text === "") return void send(res, 400, "text/plain", "id and text are required");
-        const r = await ccSend(id, text);
+        if (!remote) return void send(res, 404, "text/plain", "no remote sessions");
+        const r = await remote.send(id, text).then(
+          (out) => ((out as { ok?: unknown })?.ok === false ? { ok: false, error: String((out as { error?: unknown }).error ?? "보내기 실패") } : { ok: true }),
+          (e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }),
+        );
         log(r.ok ? `panel: cc send ${id} ok` : `panel: cc send ${id} failed: ${r.error ?? "unknown"}`);
         return void send(res, r.ok ? 200 : 500, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
       }

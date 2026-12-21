@@ -5,6 +5,7 @@
 // - /secret/submit   the encrypted envelope, relayed as is; only the host holds the private key.
 // - /w, /w/data      a generative UI widget (show_widget) as a Mini App; the host checks initData and hands the page over.
 // - /remote/done    a Claude Code cloud session's task report (POST JSON); the host checks its one-time key.
+// - /remote/progress the same session's hook pushing new transcript lines (POST JSON {from, lines}); same key.
 // - /x/done         a Grok Bot routine's X search result (POST JSON); the host checks its one-time token.
 // The relay stores nothing and sees no plaintext secret.
 import { DurableObject } from "cloudflare:workers";
@@ -57,8 +58,8 @@ export class Relay extends DurableObject {
       const reply = await this.ask({ type: "secret", envelope });
       return Response.json({ ok: reply.ok === true, message: reply.message ?? "" }, { status: reply.ok ? 200 : 400 });
     }
-    if (url.pathname === "/remote/done") {
-      // A Claude Code cloud session reporting its task (src/relay/remote.ts); the host checks the one-time key in the query.
+    if (url.pathname === "/remote/done" || url.pathname === "/remote/progress") {
+      // A Claude Code cloud session reporting its task, or its hook pushing transcript lines (src/relay/remote.ts); the host checks the task's key in the query.
       if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
       const text = await request.text();
       if (text.length > MAX_BODY) return Response.json({ ok: false, message: "too large" }, { status: 413 });
@@ -68,7 +69,7 @@ export class Relay extends DurableObject {
       } catch {
         body = { text };
       }
-      const reply = await this.ask({ type: "remote", query: url.search, body });
+      const reply = await this.ask({ type: url.pathname === "/remote/done" ? "remote" : "remote-progress", query: url.search, body });
       return Response.json({ ok: reply.ok === true, message: reply.message ?? "" }, { status: reply.ok ? 200 : 400 });
     }
     if (url.pathname === "/x/done") {

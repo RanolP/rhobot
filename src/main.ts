@@ -475,6 +475,7 @@ const activate = async () => {
     },
     onSecret: (envelope) => secretIntake.receive(envelope),
     onRemote: (query, body) => remoteTasks.receive(query, body),
+    onRemoteProgress: (query, body) => remoteTasks.progress(query, body),
     onXSearch: (query, body) => xSearch.receive(query, body),
     // The Telegram menu button opens the relay's /app (a Mini App): the status board, for the allowed user only.
     onApp: async (initData) => {
@@ -1176,6 +1177,8 @@ const activate = async () => {
           scrum,
           scrumSync,
           scrumSubmitted: submittedReader((name, args) => hub.callTool(name, args), { log: (m) => console.error(m) }),
+          // The panel's Claude section: the cloud sessions remote_task started, with what their hooks pushed.
+          remote: { sessions: () => remoteTasks.sessions(), transcript: (id) => remoteTasks.transcript(id), send: (id, text) => remoteTasks.send(id, text) },
           bookmarks: (page) => inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { offset: page.offset, query: page.query, sort: (["new", "old", "author"] as const).find((s) => s === page.sort) ?? "saved", limit: 50 }),
           whatsNew: () => {
             const dir = `${dataDir}/memory/whats-new`;

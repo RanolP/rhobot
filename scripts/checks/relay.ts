@@ -101,10 +101,21 @@ try {
       assert.deepEqual(await remote.send(started.id, "also lint"), { ok: true, session_id: "session_X" });
       assert.deepEqual(cliArgs[0], ["-p", "also lint", "--cloud", "session_X", "--output-format", "json"]);
       assert.equal(new RemoteTasks({ store, relayUrl: () => undefined, file: join(rdir, "remote.json"), onDone: () => undefined }).list("t1").length, 1, "survives a restart");
+      // The session's hook pushes its transcript: the fire text sets the hook up with the progress URL; lines land at `from`.
+      assert.ok(fired[0]?.text.includes(`/remote/progress?t=${cb[1]}&k=${cb[2]}`) && fired[0]?.text.includes("settings.local.json"), "fire text sets up the push hook");
+      assert.equal(remote.progress(`?t=${cb[1]}&k=wrong`, { from: 0, lines: [{}] }).ok, false);
+      assert.equal(remote.progress(`?t=${cb[1]}&k=${cb[2]}`, { from: 0, lines: [{ type: "user" }, { type: "assistant" }] }).ok, true);
+      assert.equal(remote.progress(`?t=${cb[1]}&k=${cb[2]}`, { from: 1, lines: [{ type: "assistant", n: 2 }, { type: "user", n: 3 }] }).ok, true);
+      assert.deepEqual(remote.transcript(cb[1] as string), [{ type: "user" }, { type: "assistant", n: 2 }, { type: "user", n: 3 }]);
+      assert.equal(remote.progress(`?t=${cb[1]}&k=${cb[2]}`, { lines: [] }).ok, false);
+      assert.equal((await new RelayClient({ config: async () => undefined, onRemoteProgress: (q, b) => remote.progress(q, b) }).handle({ id: "r2", type: "remote-progress", query: "?t=nope", body: {} })).ok, false);
       assert.equal(remote.receive(`?t=${cb[1]}&k=wrong`, { ok: true, text: "x" }).ok, false);
       assert.equal(remote.receive(`?t=${cb[1]}&k=${cb[2]}`, { ok: true, text: "all green", branch: "claude/tests" }).ok, true);
       assert.deepEqual(done, [["t1", { id: started.id, title: "build", ok: true, text: "all green", branch: "claude/tests", sessionId: "session_X", url: "https://claude.ai/code/session_X" }]]);
       assert.equal(remote.receive(`?t=${cb[1]}&k=${cb[2]}`, { ok: true, text: "again" }).ok, false, "one report per task");
+      assert.equal(remote.list("t1").length, 0, "a finished task is no longer in flight");
+      assert.deepEqual(remote.sessions().map((s) => [s.status, s.report]), [["done", "all green"]], "but the panel keeps it with its report");
+      assert.equal(new RemoteTasks({ store, relayUrl: () => undefined, file: join(rdir, "remote.json"), onDone: () => undefined }).transcript(cb[1] as string).length, 3, "the transcript survives a restart");
       assert.equal((await new RelayClient({ config: async () => undefined, onRemote: (q, b) => remote.receive(q, b) }).handle({ id: "r1", type: "remote", query: "?t=nope", body: {} })).ok, false);
       await rm(rdir, { recursive: true, force: true });
     }
