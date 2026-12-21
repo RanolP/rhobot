@@ -6,12 +6,26 @@ import { ScrumStore, idxToLetters, parseTable, workdaysBetween, type Item } from
 import { SyncError, jiraSync, prSync } from "../../src/scrum/sync.ts";
 import { tmp, finish } from "./fixture.ts";
 import { scrumThread } from "../../src/panel/panel.ts";
+import { parseSubmitted, submittedReader } from "../../src/scrum/submitted.ts";
 
 let passed = false;
 try {
   // The scrum page chats with the thread holding the running scrum schedule; a paused one or another skill's is not it.
   assert.equal(scrumThread([{ id: "a", threadId: "t0", text: "", next: null, skill: "scrum", paused: true }, { id: "b", threadId: "t1", text: "", next: null, skill: "morning-brief" }, { id: "c", threadId: "t2", text: "", next: null, skill: "scrum" }]), "t2");
   assert.equal(scrumThread([]), null);
+  // The last-scrum pane shows the LAS copy: header line dropped, "none" and errors fall back, a day is read once.
+  assert.equal(parseSubmitted({ content: [{ type: "text", text: "누구님 데일리 스크럼 (2026-01-02)\n출근지: 사무실\n\n[A]\n- 일" }] }), "출근지: 사무실\n\n[A]\n- 일");
+  assert.equal(parseSubmitted({ content: [{ type: "text", text: "작성된 스크럼 없음" }] }), undefined);
+  assert.equal(parseSubmitted({ isError: true, content: [{ type: "text", text: "x\ny" }] }), undefined);
+  {
+    let calls = 0;
+    const read = submittedReader(async () => (calls++, { content: [{ type: "text", text: "h\nbody" }] }));
+    assert.equal(await read("2026-01-02"), "body");
+    assert.equal(await read("2026-01-02"), "body");
+    assert.equal(calls, 1);
+    const slow = submittedReader(() => new Promise(() => {}), { timeoutMs: 10 });
+    assert.equal(await slow("2026-01-02"), undefined);
+  }
   const memoryDir = join(tmp, "scrum-memory");
   const note = (path: string, table: string) => {
     mkdirSync(join(memoryDir, path, ".."), { recursive: true });

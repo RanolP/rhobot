@@ -77,6 +77,7 @@ import { SecretIntake } from "./relay/secrets.ts";
 import { WidgetStore } from "./relay/widgets.ts";
 import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
 import { syncAll } from "./scrum/sync.ts";
+import { submittedReader } from "./scrum/submitted.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved } from "./relay/x-bookmarks-import.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
@@ -1171,19 +1172,7 @@ const activate = async () => {
           // What's New: the weekly issues rhobot writes to the shared memory (whats-new-weekly skill), newest first.
           scrum,
           scrumSync,
-          scrumSubmitted: async (date) => {
-            try {
-              const r = (await hub.callTool("las__get_daily_scrum", { date })) as { content?: { type: string; text?: string }[]; isError?: boolean };
-              if (r.isError) return undefined;
-              const text = (r.content ?? []).map((c) => c.text ?? "").join("\n").trim();
-              // LAS answers "작성된 스크럼 없음" for a day without one; its first line is the "<name>님 데일리 스크럼 (date)" header.
-              if (!text || text.includes("작성된 스크럼 없음")) return undefined;
-              return text.split("\n").slice(1).join("\n").trim();
-            } catch (error) {
-              console.error(`scrum: LAS read failed: ${error instanceof Error ? error.message : String(error)}`);
-              return undefined;
-            }
-          },
+          scrumSubmitted: submittedReader((name, args) => hub.callTool(name, args), { log: (m) => console.error(m) }),
           bookmarks: (page) => inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { offset: page.offset, query: page.query, sort: (["new", "old", "author"] as const).find((s) => s === page.sort) ?? "saved", limit: 50 }),
           whatsNew: () => {
             const dir = `${dataDir}/memory/whats-new`;
