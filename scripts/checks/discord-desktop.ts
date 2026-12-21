@@ -1,0 +1,86 @@
+// Checks: the fixed Discord desktop read (parsers and the step flow against a fake CuaDriver). Run alone: node scripts/checks/discord-desktop.ts.
+import assert from "node:assert/strict";
+import { backTo, discordScan, parseMessages, parseOptions, sinceKey } from "../../src/media/discord-desktop.ts";
+import { finish } from "./fixture.ts";
+
+let passed = false;
+try {
+
+const tree = `window_id=1 pid=2 elements=9 snapshot_id=s00000009 ui_tree_revision=1
+- [0] AXWindow "#news | Acme - Discord" [actions=[raise]]
+  - AXGroup "news (채널)"
+    - AXHeading "news 채팅"
+    - AXList "news의 메시지"
+      - AXGroup "Bot 앱 , v1.2 "quoted" release
+second line , 2026. 12. 17. 오전 5:05"
+        - AXGroup "Bot 앱 , v1.2 "quoted" release
+second line , 2026. 12. 17. 오전 5:05" [help="반응 1개"]
+          - AXHeading "Bot 앱 2026. 12. 17. 오전 5:05"
+      - AXGroup "Ann , hello , 오전 10:47"
+        - AXGroup "Ann , hello , 오전 10:47"
+          - AXHeading "Ann 오전 10:47"`;
+
+const msgs = parseMessages(tree);
+assert.deepEqual(msgs.map((m) => m.key), ["Bot 앱 2026. 12. 17. 오전 5:05", "Ann 오전 10:47"]);
+assert.ok(msgs[0]?.text.includes('"quoted" release\nsecond line'), "multi-line body with quotes is kept whole");
+assert.ok(!msgs[0]?.text.includes("AXGroup"), "outer group does not swallow the inner one");
+
+assert.deepEqual(sinceKey(msgs, "Bot 앱 2026. 12. 17. 오전 5:05").messages.map((m) => m.key), ["Ann 오전 10:47"]);
+assert.equal(sinceKey(msgs, "Ann 오전 10:47").messages.length, 0);
+assert.equal(sinceKey(msgs, "gone").more, true);
+
+assert.deepEqual(parseOptions(`- [4] AXStaticText = "news, 공지 채널, Acme" [id=qs-option-0 actions=[pick,press]]`), [{ row: "4", text: "news, 공지 채널, Acme" }]);
+assert.deepEqual(backTo("#news | Acme - Discord"), { query: "news", match: "Acme" });
+assert.deepEqual(backTo("@Someone - Discord"), { query: "Someone", match: "Someone" });
+
+// Flow against a fake driver: the window title follows the last clicked option.
+const listText = `- Discord (pid 2) "@Someone - Discord" [window_id: 1] [off-screen]structuredContent: {"windows":[{"bounds":{"height":736,"width":1164,"x":34,"y":-910}}]}`;
+const run = async (locked: boolean) => {
+  const calls: string[] = [];
+  let title = "@Someone - Discord";
+  let typed = "";
+  const result = await discordScan([{ query: "news", match: "Acme" }, { query: "missing" }], async (tool, args) => {
+    calls.push(tool);
+    if (tool === "list_windows") return { text: listText, isError: false };
+    if (tool === "agent_display") return { text: args["action"] === "create" ? `structuredContent: {"display_id":7,"height":900,"width":1400,"x":-1400,"y":0}` : "ok", isError: false };
+    if (tool === "run_steps") {
+      typed = String(((args["steps"] as { args: { text?: string } }[])[1]?.args.text) ?? "");
+      return { text: "ok", isError: false };
+    }
+    if (tool === "click") {
+      title = typed === "news" ? "#news | Acme - Discord" : "@Someone - Discord";
+      return { text: "ok", isError: false };
+    }
+    if (tool === "get_window_state") {
+      if (locked) return { text: "background_input status screen_locked", isError: true };
+      if (args["query"] === "qs-option") {
+        const opts = typed === "news" ? `- [4] AXStaticText = "news, 공지 채널, Acme" [id=qs-option-0 actions=[pick,press]]` : typed === "Someone" ? `- [4] AXStaticText = "Someone, 사용자" [id=qs-option-0 actions=[pick,press]]` : "";
+        return { text: `snapshot_id=s1\n${opts}`, isError: false };
+      }
+      if (args["query"] === "AXGroup|AXHeading") return { text: tree, isError: false };
+      return { text: `snapshot_id=s2\n- [0] AXWindow "${title}"`, isError: false };
+    }
+    return { text: "ok", isError: false };
+  });
+  return { result, calls };
+};
+
+const locked = await run(true);
+assert.equal(locked.result.locked, true);
+assert.ok(!locked.calls.includes("agent_display"), "a locked screen gets no virtual display");
+
+const open = await run(false);
+assert.equal(open.result.locked, false);
+if (!open.result.locked) {
+  assert.equal(open.result.channels[0]?.title, "#news | Acme - Discord");
+  assert.equal(open.result.channels[0]?.last, "Ann 오전 10:47");
+  assert.match(open.result.channels[1]?.error ?? "", /no Quick Switcher option/);
+  assert.equal(open.result.restored, true);
+  assert.deepEqual(open.result.notes, []);
+}
+assert.equal(open.calls.filter((c) => c === "agent_display").length, 2, "display created and removed");
+assert.equal(open.calls.filter((c) => c === "set_window_frame").length, 2, "window moved and put back");
+passed = true;
+} finally {
+  await finish(passed);
+}

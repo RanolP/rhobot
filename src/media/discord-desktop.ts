@@ -1,0 +1,136 @@
+/**
+ * A fixed, deterministic read of channels in the Discord desktop app through CuaDriver: the same steps the agent used to
+ * take one tool call at a time (check the lock, move the window to a virtual display, Quick Switcher to each channel, read
+ * the visible messages, put everything back), run in code so a polling turn costs one call and only new messages come back.
+ */
+import { cuaCall } from "./desktop.ts";
+
+export type ChannelSpec = { query: string; match?: string; after?: string };
+export type ChannelRead = { query: string; title?: string; messages: { key: string; text: string }[]; last?: string; more?: boolean; error?: string };
+export type ScanResult = { locked: true; reason: string } | { locked: false; channels: ChannelRead[]; restored: boolean; notes: string[] };
+
+type Call = (tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError: boolean }>;
+
+const BODY_MAX = 600;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const defaultCall: Call = async (tool, args) => {
+  const res = await cuaCall(tool, args);
+  return { text: res.parts.map((p) => (p.type === "text" ? p.text : "")).join("\n"), isError: res.isError };
+};
+
+/** Pure: messages in a get_window_state markdown tree, oldest first. A message is the innermost AXGroup "author , body , time" right above its AXHeading "author time". */
+export function parseMessages(tree: string): { key: string; text: string }[] {
+  const out: { key: string; text: string }[] = [];
+  const re = /- AXGroup "((?:(?!\n\s*- AX)[\s\S])*?)"(?: \[[^\]\n]*\])?\n\s*- AXHeading "([^"\n]*)"/g;
+  for (const m of tree.matchAll(re)) {
+    const body = (m[1] ?? "").trim();
+    const key = (m[2] ?? "").trim();
+    if (!body.includes(" , ") || key === "") continue;
+    if (out.some((o) => o.key === key && o.text === body)) continue;
+    out.push({ key, text: body.length > BODY_MAX ? `${body.slice(0, BODY_MAX)}…` : body });
+  }
+  return out;
+}
+
+/** Pure: Quick Switcher options [row, text] in a tree. */
+export function parseOptions(tree: string): { row: string; text: string }[] {
+  return [...tree.matchAll(/\[(\d+)\] AXStaticText = "([^"\n]*)" \[id=qs-option-\d+/g)].map((m) => ({ row: m[1] ?? "", text: m[2] ?? "" }));
+}
+
+const snapshotId = (tree: string): string | undefined => /snapshot_id=(\S+)/.exec(tree)?.[1];
+const windowTitle = (tree: string): string | undefined => /AXWindow "([^"\n]*)"/.exec(tree)?.[1];
+
+/** Pure: Quick Switcher query and match that lead back to a window title ("#chan | Server - Discord", "@Name - Discord"). */
+export function backTo(title: string): ChannelSpec | undefined {
+  const t = title.replace(/ - Discord$/, "");
+  const channel = /^#?(.+?) \| (.+)$/.exec(t);
+  if (channel) return { query: channel[1] ?? "", match: channel[2] ?? "" };
+  if (t.startsWith("@")) return { query: t.slice(1), match: t.slice(1) };
+  return undefined;
+}
+
+/** Pure: messages after the `after` key; more when that key is not on screen (older ones may have scrolled out). */
+export function sinceKey(messages: { key: string; text: string }[], after: string | undefined): { messages: { key: string; text: string }[]; more: boolean } {
+  if (after === undefined) return { messages, more: false };
+  const i = messages.map((m) => m.key).lastIndexOf(after);
+  return i < 0 ? { messages, more: messages.length > 0 } : { messages: messages.slice(i + 1), more: false };
+}
+
+export async function discordScan(channels: ChannelSpec[], call: Call = defaultCall): Promise<ScanResult> {
+  const notes: string[] = [];
+  const list = await call("list_windows", { app: "Discord" });
+  const win = /\(pid (\d+)\) "([^"\n]*)" \[window_id: (\d+)\]/.exec(list.text);
+  if (!win) throw new Error(`Discord window not found: ${list.text.slice(0, 300)}`);
+  const pid = Number(win[1]);
+  const window_id = Number(win[3]);
+  const original = win[2] ?? "";
+  const bounds = /"bounds":\{"height":(-?\d+),"width":(-?\d+),"x":(-?\d+),"y":(-?\d+)\}/.exec(list.text);
+  const w = { pid, window_id };
+
+  const probe = await call("get_window_state", { ...w, query: "AXHeading", max_elements: 5, include_screenshot: false });
+  if (probe.isError || /screen_locked/.test(probe.text)) return { locked: true, reason: probe.text.slice(0, 300) };
+
+  const display = await call("agent_display", { action: "create", width: 1400, height: 900, session: "rhobot-discord" });
+  const d = /"display_id":(\d+),"height":\d+,"width":\d+,"x":(-?\d+),"y":(-?\d+)/.exec(display.text);
+  if (display.isError || !d) throw new Error(`agent_display create failed: ${display.text.slice(0, 300)}`);
+  const displayId = Number(d[1]);
+  let restored = false;
+  const reads: ChannelRead[] = [];
+
+  const go = async (spec: ChannelSpec): Promise<{ title?: string; error?: string }> => {
+    await call("run_steps", { ...w, steps: [{ tool: "hotkey", args: { keys: ["cmd", "k"] } }, { tool: "type_text", args: { text: spec.query } }] });
+    await sleep(600);
+    const qs = await call("get_window_state", { ...w, query: "qs-option", max_elements: 20, include_screenshot: false });
+    const options = parseOptions(qs.text);
+    const pick = options.find((o) => o.text.includes(spec.query) && (spec.match === undefined || o.text.includes(spec.match)));
+    const snap = snapshotId(qs.text);
+    if (!pick || !snap) {
+      await call("press_key", { ...w, key: "escape" });
+      return { error: `no Quick Switcher option for "${spec.query}"${spec.match ? ` in ${spec.match}` : ""} (saw: ${options.map((o) => o.text).join(" | ").slice(0, 200)})` };
+    }
+    await call("click", { ...w, element_token: `${snap}:${pick.row}` });
+    for (let i = 0; i < 3; i++) {
+      await sleep(800);
+      const head = await call("get_window_state", { ...w, query: "AXHeading", max_elements: 3, include_screenshot: false });
+      const title = windowTitle(head.text);
+      if (title && title.includes(spec.query) && (spec.match === undefined || title.includes(spec.match))) return { title };
+    }
+    return { error: `window did not switch to "${spec.query}"` };
+  };
+
+  try {
+    const moved = await call("set_window_frame", { ...w, x: Number(d[2]), y: Number(d[3]), width: 1400, height: 900 });
+    if (/no matching AXWindow/.test(moved.text)) return { locked: true, reason: moved.text.slice(0, 300) };
+    await sleep(1000);
+    for (const spec of channels) {
+      try {
+        const at = await go(spec);
+        if (at.error) {
+          reads.push({ query: spec.query, messages: [], error: at.error });
+          continue;
+        }
+        const tree = await call("get_window_state", { ...w, query: "AXGroup|AXHeading", max_elements: 400, include_screenshot: false });
+        const all = parseMessages(tree.text);
+        const { messages, more } = sinceKey(all, spec.after);
+        reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages, ...(all.length ? { last: all[all.length - 1]?.key } : {}), ...(more ? { more } : {}) });
+      } catch (error) {
+        reads.push({ query: spec.query, messages: [], error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    const back = backTo(original);
+    if (back) {
+      const r = await go(back);
+      if (r.error) notes.push(`could not return to "${original}": ${r.error}`);
+    } else notes.push(`no way back to "${original}"`);
+  } finally {
+    if (bounds) {
+      const frame = await call("set_window_frame", { ...w, x: Number(bounds[3]), y: Number(bounds[4]), width: Number(bounds[2]), height: Number(bounds[1]) }).catch((e: unknown) => ({ text: String(e), isError: true }));
+      restored = !frame.isError;
+      if (!restored) notes.push(`window frame not restored: ${frame.text.slice(0, 200)}`);
+    } else notes.push("original bounds unknown; window left on the virtual display's spot");
+    const removed = await call("agent_display", { action: "remove", display_id: displayId }).catch((e: unknown) => ({ text: String(e), isError: true }));
+    if (removed.isError) notes.push(`virtual display ${displayId} not removed: ${removed.text.slice(0, 200)}`);
+  }
+  return { locked: false, channels: reads, restored, notes };
+}
