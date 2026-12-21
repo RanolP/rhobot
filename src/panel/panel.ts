@@ -2012,7 +2012,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname.startsWith("/api/page/amp/")) {
         const id = decodeURIComponent(url.pathname.slice("/api/page/amp/".length));
         if (!AMP_ID.test(id)) return void send(res, 404, "text/plain", "no such Amp thread");
-        return void ampThread(id).then((d) => send(res, 200, "application/json", JSON.stringify({ title: ampTitle(id), html: renderAmpThread(id, d) })));
+        // The title comes from the list, so the list is read too (cached; only the first read after a restart waits for it).
+        return void Promise.all([ampThread(id), ampThreads()]).then(([d]) => send(res, 200, "application/json", JSON.stringify({ title: ampTitle(id), html: renderAmpThread(id, d) })));
       }
       if (req.method === "GET" && url.pathname === "/api/page/news") {
         return void send(res, 200, "application/json", JSON.stringify({ title: "What's New", html: renderWhatsNew(options.deps.whatsNew?.() ?? []) }));
