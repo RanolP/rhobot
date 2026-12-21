@@ -222,17 +222,35 @@ try {
       assert.equal((await git(["rev-parse", "HEAD"], join(cdir, "code", "work", verified.id))).trim(), reviewedSha);
       assert.deepEqual(parseVerifyBlock('x\n```rhobot-verify\n{"results":[{"outcome":"reproduced"},{"outcome":"not_reproduced"}]}\n```'), { reproduced: 1, notReproduced: 1, notAttempted: 0 });
       assert.equal((parseVerifyBlock('```rhobot-verify\n{"results":[{}]}\n```') as { verdict?: string }).verdict, "unrecorded");
-      // A restart: a task left running is reported interrupted once.
+      // A restart: a task left running resumes its own session by itself, with the steering that had not reached it.
       const file = join(cdir, "code", "tasks.json");
-      const saved = JSON.parse(await readFile(file, "utf8")) as { state: string }[];
+      const saved = JSON.parse(await readFile(file, "utf8")) as { state: string; queued?: string[]; restarts?: number }[];
       saved[0]!.state = "running";
+      saved[0]!.queued = ["also the logo"];
       await writeFile(file, JSON.stringify(saved));
       const after: CodeDone[] = [];
       const restarted = new CodeTasks({ dir: join(cdir, "code"), run: runCommand, coder, onDone: (_t, d) => after.push(d) });
+      const promptsBefore = prompts.length;
       restarted.recover();
       for (let i = 0; i < 100 && after.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
-      assert.equal(after[0]?.ok, false);
-      assert.equal(restarted.get(started.id)?.state, "interrupted");
+      assert.equal(prompts[promptsBefore]?.resume, "sess-1", "the restart resumes the same session");
+      assert.ok(prompts[promptsBefore]?.prompt.includes("restarted") && prompts[promptsBefore].prompt.includes("also the logo"), prompts[promptsBefore]?.prompt);
+      assert.equal(after[0]?.ok, true, "the resumed run finishes and reports");
+      assert.equal(restarted.get(started.id)?.state, "done");
+      assert.equal(restarted.get(started.id)?.queued, undefined);
+      // Resumed too many times in a row (a crash loop): reported interrupted once instead of resuming again.
+      const looped = JSON.parse(await readFile(file, "utf8")) as { state: string; restarts?: number }[];
+      looped[0]!.state = "running";
+      looped[0]!.restarts = 3;
+      await writeFile(file, JSON.stringify(looped));
+      const after2: CodeDone[] = [];
+      const restarted2 = new CodeTasks({ dir: join(cdir, "code"), run: runCommand, coder, onDone: (_t, d) => after2.push(d) });
+      const promptsBefore2 = prompts.length;
+      restarted2.recover();
+      for (let i = 0; i < 100 && after2.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(after2[0]?.ok, false);
+      assert.equal(prompts.length, promptsBefore2, "no resume past the cap");
+      assert.equal(restarted2.get(started.id)?.state, "interrupted");
       // Cleanup: asked first; a refusal keeps everything, an approval removes the worktree (a shipped task's branch is on origin).
       const cleanupQs: string[] = [];
       const staged = tasks.stageCleanup({}, (q) => { cleanupQs.push(q); return `cq${cleanupQs.length}`; });

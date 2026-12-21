@@ -53,7 +53,13 @@ export type CodeTask = {
   sha?: string;
   /** review: its last report, for a verify of it. */
   report?: string;
+  /** Times this run was resumed after a rhobot restart (reset by code_send); capped so a crash loop cannot resume forever. */
+  restarts?: number;
+  /** Steering sent while it ran that has not reached the agent yet; kept on disk so a restart does not lose it. */
+  queued?: string[];
 };
+/** Resumes of one run after restarts before it is reported interrupted instead. */
+const MAX_RESTARTS = 3;
 /** sha: the commit the user was asked about; only that commit is pushed (absent on ships staged before it was recorded). */
 /** direct: push the commits onto the base branch as a fast-forward (a repo the user commits to directly), no PR. */
 type ShipInput = { id: string; title: string; body: string; draft: boolean; direct?: boolean; sha?: string };
@@ -138,14 +144,28 @@ export class CodeTasks {
     }
   }
 
-  /** After a restart: tasks that were running were cut off; each thread hears so once (its worktree and session remain, so code_send continues it). */
+  /**
+   * After a restart: a task that was running was cut off mid-run. It resumes its own session in the same worktree by itself
+   * (with any steering that had not reached it), so a restart costs the task nothing; only when it cannot (no session yet,
+   * worktree gone, or it was already resumed MAX_RESTARTS times) is its thread told once that it stopped.
+   */
   recover(): void {
     for (const t of this.#tasks.values()) {
       if (t.state !== "running" || this.#live.has(t.id)) continue;
+      const restarts = t.restarts ?? 0;
+      if (t.sessionId !== undefined && existsSync(t.dir) && restarts < MAX_RESTARTS) {
+        t.restarts = restarts + 1;
+        const queued = t.queued ?? [];
+        delete t.queued;
+        this.#save();
+        this.#launch(t, `[rhobot restarted while you worked; your session resumes here]\nCarry on with the same task from where it stopped. First check the worktree (git status, git log) so you do not redo or duplicate work that is already done or committed.${queued.length === 0 ? "" : `\n\nInstructions rhobot sent that had not reached you yet; apply them too:\n\n${queued.join("\n\n")}`}\n\nWhen done, commit as before and end with the same kind of report.`);
+        continue;
+      }
       t.state = "interrupted";
       t.finishedAt = new Date().toISOString();
       this.#save();
-      void this.#report(t, false, "rhobot restarted while this task ran, so it stopped. Its worktree, commits and session remain: code_send continues it.");
+      const why = t.sessionId === undefined ? "before its session started" : !existsSync(t.dir) ? "and its worktree is gone" : `${restarts} times in a row`;
+      void this.#report(t, false, `rhobot restarted while this task ran (${why}), so it stopped. ${existsSync(t.dir) ? "Its worktree, commits and session remain: code_send continues it." : "Start a new code_task."}`);
     }
   }
 
@@ -301,6 +321,8 @@ export class CodeTasks {
     const live = this.#live.get(id);
     if (live !== undefined) {
       live.steer.push(text);
+      task.queued = [...live.steer];
+      this.#save();
       return { id, delivered: "steer" };
     }
     if (!existsSync(task.dir)) throw new Error(`the worktree of ${id} is gone; start a new code_task`);
@@ -310,6 +332,7 @@ export class CodeTasks {
     if (running >= max) throw new Error(`${max} code tasks already run on this machine; wait for one`);
     task.state = "running";
     delete task.finishedAt;
+    delete task.restarts;
     this.#save();
     this.#launch(task, `[follow-up from rhobot]\n${text}\n\nWhen done, commit as before and end with the same kind of report.`);
     return { id, delivered: "resumed" };
@@ -495,6 +518,8 @@ export class CodeTasks {
           steer: () => {
             if (live.steer.length === 0) return undefined;
             const text = live.steer.splice(0).join("\n\n");
+            delete task.queued;
+            this.#save();
             return `[steering] rhobot sent more instructions while you worked; apply them now:\n\n${text}`;
           },
           onActivity: (line) => {
@@ -518,6 +543,7 @@ export class CodeTasks {
         // Steering that arrived after the agent's last tool call never reached it (Cursor's "queued"): resume with it before reporting.
         if (!abort.signal.aborted && live.steer.length > 0) {
           const text = live.steer.splice(0).join("\n\n");
+          delete task.queued;
           this.#live.delete(task.id);
           this.#launch(task, `[follow-up from rhobot, sent while you were finishing]\n${text}\n\nWhen done, commit as before and end with the same kind of report.`);
           return;
