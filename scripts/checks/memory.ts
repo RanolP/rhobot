@@ -149,6 +149,13 @@ try {
     assert.ok(full.includes("릴리스 노트 카드 만들 때") && full.includes("2. 표로 정리") && full.includes("3. 검토"));
     assert.throws(() => mem.skillPatch("jira-release", "없는 줄", "x"), /not found/);
     assert.throws(() => mem.skillRead("nope"), /no skill/);
+    // memory_patch: one line into a long note keeps the rest and the front matter
+    mem.write("wiki/t.md", { type: "wiki", title: "T", tags: ["a"], basis: "observed", source: "u" }, "## STT\n- one\n## TTS\n- two");
+    mem.patch("wiki/t.md", "- one\n", "- one\n- added\n");
+    const patched = mem.read("wiki/t.md");
+    assert.ok(patched.includes("- one\n- added\n## TTS\n- two") && patched.includes('title: "T"') && patched.includes('basis: "observed"') && patched.includes('tags: ["a"]'));
+    assert.throws(() => mem.patch("wiki/t.md", "- ", "x"), /more than once/);
+    assert.throws(() => mem.patch("wiki/t.md", "없음", "x"), /not found/);
     assert.throws(() => mem.write("skills/jira-release.md", { type: "note" }, "x"), /is a skill/);
     const prompt = withBlocks("BASE", mem);
     assert.ok(prompt.indexOf("# Memory blocks") < prompt.indexOf("# Skills") && prompt.includes("- jira-release: 릴리스 노트 카드 만들 때"));

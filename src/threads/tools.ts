@@ -961,10 +961,15 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
       .catch((error) => console.error(`memory: supersede check of ${path} failed: ${error instanceof Error ? error.message : String(error)}`));
   };
   const guarded = guardSharedPromptWrites([
-    def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept.", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, basis, source, body }) => {
+    def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept; to add or change part of a long note (a wiki) use memory_patch instead of rewriting it.", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, basis, source, body }) => {
       memory.write(path, { type, ...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
       sweep(path);
       return `Saved ${path}.`;
+    }),
+    def("memory_patch", "Replace the one exact occurrence of old_text in a memory concept's body with new_text, keeping its front matter (path: relative .md). To insert, give a unique anchor line as old_text and the anchor plus the new lines as new_text. Use it for a long note (a topic wiki) instead of rewriting it whole with memory_write: a rewrite drops what another thread wrote meanwhile.", { path: STR, old_text: STR, new_text: STR }, ({ path, old_text, new_text }) => {
+      const out = memory.patch(path, old_text, new_text);
+      sweep(path);
+      return out;
     }),
     def("memory_delete", "Delete one concept from the shared memory: path (relative .md), why (one line). Use it when a note is wrong, superseded or something the user no longer wants done: delete the note that says to do it rather than writing a second note or rule that forbids it (the old note keeps being found and followed). Blocks and skills have their own edit tools. The text is kept in history, so deleting is reversible.", { path: STR, why: STR }, ({ path, why }) => memory.remove(path, why)),
     def("memory_rank_eval", "Read-only experiment: replay the logged memory searches (recall source memory) and score alternative rankers (baseline, recency, zoxide-style frecency, McFly-style selection history, combined; weights 0.5/1/2) by where the concept the agent then opened would have landed. Returns searches (with hits), unopened (had hits, none opened), empty (no hits at all), trials and per ranker MRR, hit@1, hit@3, and trials moved up (better) or down (worse) against baseline.", {}, () => evaluateMemoryRanking(memory.accessLog())),
@@ -993,7 +998,7 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
 }
 
 /** Tools whose text lands in the shared memory and is read back by later sessions. */
-const MEMORY_WRITES: ReadonlySet<string> = new Set(["memory_write", ...SHARED_PROMPT_WRITES]);
+const MEMORY_WRITES: ReadonlySet<string> = new Set(["memory_write", "memory_patch", ...SHARED_PROMPT_WRITES]);
 
 /**
  * Harness markup a later session trusts as rhobot's own frame, not memory content. Text copied from a web page or an MCP

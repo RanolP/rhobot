@@ -170,6 +170,38 @@ export class OkfMemory {
   }
 
   /**
+   * Replaces the one exact occurrence of old in a concept's body, keeping its front matter. A long note (a topic wiki) must
+   * not need a whole rewrite for one added line: a rewrite costs its size again and silently drops what another thread
+   * wrote in between.
+   */
+  patch(path: string, old: string, replacement: string, now: Date = new Date()): string {
+    if (isBlockPath(path)) throw new Error(`${path} is a memory block: change it with memory_block_replace`);
+    if (isSkillPath(path)) throw new Error(`${path} is a skill: change it with skill_patch`);
+    const file = this.#file(path);
+    if (!existsSync(file)) throw new Error(`no memory concept at ${path}`);
+    if (old === "") throw new Error("old_text is empty");
+    const text = readFileSync(file, "utf8");
+    const b = body(text);
+    const at = b.indexOf(old);
+    if (at === -1) throw new Error(`old_text not found in ${path}; read it (recall source memory with path) and copy exactly`);
+    if (b.indexOf(old, at + 1) !== -1) throw new Error(`old_text occurs more than once in ${path}; include more context`);
+    const f = fields(text);
+    const str = (k: string) => (typeof f[k] === "string" ? (f[k] as string) : undefined);
+    const known = new Set(["type", "title", "description", "tags", "basis", "source", "timestamp"]);
+    const extra = Object.fromEntries(Object.entries(f).filter(([k]) => !known.has(k)));
+    const concept = {
+      type: str("type") ?? "note",
+      ...(str("title") === undefined ? {} : { title: str("title") }),
+      ...(str("description") === undefined ? {} : { description: str("description") }),
+      ...(Array.isArray(f["tags"]) ? { tags: (f["tags"] as unknown[]).map(String) } : {}),
+      ...(str("basis") === undefined ? {} : { basis: str("basis") }),
+      ...(str("source") === undefined ? {} : { source: str("source") }),
+    } as MemoryConcept;
+    this.#put(path, concept, b.slice(0, at) + replacement + b.slice(at + old.length), extra, now);
+    return `Patched ${path}.`;
+  }
+
+  /**
    * Deletes one concept. A wrong or superseded note keeps steering every reader that finds it, and a "do not" note added
    * next to it only adds a second thing to read, so removal must be as easy as writing. The removed text is kept under
    * .history/<path>/<time>.deleted (not .md, so search never sees it) with the reason, to restore it if needed.
