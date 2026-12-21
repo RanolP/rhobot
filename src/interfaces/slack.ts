@@ -15,7 +15,7 @@ const INPUT_TTL_MS = 30 * 60_000;
 /** How many earlier messages of a Slack thread a mention carries as its context. */
 const THREAD_CONTEXT = 20;
 /** A lounge channel hands its chatter to a guest thread at most this often: each hand-off is a model turn. */
-export const LOUNGE_COOLDOWN_MS = 2 * 60 * 60_000;
+export const LOUNGE_COOLDOWN_MS = 24 * 60 * 60_000;
 /** The lounge news comes at a random minute of the weekday working hours (Asia/Seoul), not on the hour: [from, to). */
 export const LOUNGE_NEWS_HOURS: readonly [number, number] = [10, 18];
 /** A day's random news minute (minutes since Seoul midnight) inside the working hours. */
