@@ -11,6 +11,7 @@ import { addMcpServer, loadSettings, readMcpServers } from "../../src/config/set
 import { secretsFrom, type SecretStore } from "../../src/config/secrets.ts";
 import { createConsole } from "../../src/interfaces/console.ts";
 import { parseClaudeChoice } from "../../src/router/claude.ts";
+import { droppable } from "../../src/orchestrator/destinations.ts";
 import { Watch } from "../../src/sources/watch.ts";
 import { createTelegramDm } from "../../src/interfaces/telegram-dm.ts";
 import { createAgentThread, type AgentBackend } from "../../src/threads/agent-thread.ts";
@@ -216,6 +217,13 @@ try {
     debt += Math.max(0, size - audited);
   }
   assert.ok(debt <= budget.maxDebt, `prompts grew ${debt} chars since the last state-machine audit (limit ${budget.maxDebt}): run the state-machine-audit skill, refactor the patched-on rules away, then set "audited" in config/prompt-budget.json to the new sizes`);
+
+  // ab4. Invariant: a mail.received carries work (record, unsubscribe, archive) even when nothing is worth telling, so the router
+  // is never offered Null for it, alone or inside a batch (a prompt line asking the router not to pick Null was the rejected way).
+  assert.equal(droppable({ type: "mail.received", payload: {} }), false);
+  assert.equal(droppable({ type: "batch", payload: { events: [{ type: "rss.item" }, { type: "mail.received" }] } }), false);
+  assert.equal(droppable({ type: "batch", payload: { events: [{ type: "rss.item" }] } }), true);
+  assert.equal(droppable({ type: "rss.item", payload: {} }), true);
 
   // ac. Regression caught: a label the router invented is accepted and the event is sent to a destination that does not exist.
   assert.equal(parseClaudeChoice({ choice: "Console" }, ["Console", "Null"]), "Console");
