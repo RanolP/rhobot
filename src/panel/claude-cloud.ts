@@ -9,8 +9,10 @@ import { AMP_PAGE, AMP_RESULT_MAX, type AmpCall, type AmpItem, renderChatItems }
  * The user's Claude Code cloud sessions (claude.ai/code) inside the panel, like the Amp threads: the list as sidebar rows,
  * one session's conversation as chat bubbles, and a message sent into it with `claude -p <text> --cloud <id>`.
  * Reads go to the sessions API the claude CLI itself uses (not publicly documented: GET /v1/code/sessions and
- * /v1/code/sessions/{id}/events on api.anthropic.com), with the claude CLI's own claude.ai login from the keychain. The
- * token stays in this process's request headers: it is never logged, stored or handed on. Reads are cached and
+ * /v1/code/sessions/{id}/events on api.anthropic.com), with the claude CLI's own claude.ai OAuth token, read from the
+ * keychain entry that CLI writes (a credential outside rhobot's own secret store, used read-only and only for these two
+ * reads). The token stays in this process's request headers: it is never logged, stored or handed on, and no error
+ * message quotes it. Reads are cached and
  * refreshed in the background, as for Amp.
  */
 export type CloudSession = { id: string; title: string; status?: string; model?: string; updated?: string; url?: string };
@@ -48,7 +50,13 @@ async function readCred(): Promise<Cred> {
   } catch {
     throw new Error("Claude 로그인을 키체인에서 못 찾았어. 터미널에서 claude auth login을 한 번 해 줘.");
   }
-  const o = JSON.parse(raw) as { claudeAiOauth?: { accessToken?: unknown; expiresAt?: unknown } };
+  let o: { claudeAiOauth?: { accessToken?: unknown; expiresAt?: unknown } };
+  try {
+    o = JSON.parse(raw) as typeof o;
+  } catch {
+    // The parse error quotes its input, which is the credential: say only that it did not parse.
+    throw new Error("키체인의 Claude 로그인을 읽지 못했어(형식이 달라). claude auth login을 한 번 해 줘.");
+  }
   const token = str(o.claudeAiOauth?.accessToken);
   if (!token) throw new Error("키체인의 Claude 로그인에 토큰이 없어. claude auth login을 한 번 해 줘.");
   let org: string | undefined;
@@ -61,13 +69,11 @@ async function readCred(): Promise<Cred> {
   return { token, ...(org ? { org } : {}), ...(typeof exp === "number" ? { expiresAt: exp } : {}) };
 }
 
-/** An expired login is renewed by the claude CLI itself (it refreshes the keychain entry when it runs), then read again. */
+/** The panel never renews the login itself: an expired one is reported, and the claude CLI renews it the next time it runs. */
 async function cred(): Promise<Cred> {
   const c = await readCred();
-  if (c.expiresAt === undefined || c.expiresAt - Date.now() > 60_000) return c;
-  const bin = cliBin("claude");
-  if (bin) await run(bin, ["auth", "status"]).catch(() => "");
-  return readCred();
+  if (c.expiresAt !== undefined && c.expiresAt <= Date.now()) throw new Error("Claude 로그인이 만료됐어. 터미널에서 claude를 한 번 열면 갱신돼.");
+  return c;
 }
 
 async function api(path: string): Promise<unknown> {

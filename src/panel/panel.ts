@@ -12,7 +12,6 @@ import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { renderStorybook, type ToolEntry } from "./storybook.ts";
 import { CC_ID, ccHeader, ccModel, ccSend, ccSession, ccSessions, ccTitle, renderCc, renderCcSession } from "./claude-cloud.ts";
-let ccLastError: string | undefined;
 import { AMP_ID, ampHeader, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle, renderAmp, renderAmpThread } from "./amp.ts";
 import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
 import type { ScrumStore } from "../scrum/store.ts";
@@ -32,6 +31,8 @@ import { xMedia } from "../relay/x-media.ts";
 export const COOKIE = "rhobot_panel";
 type McpRow = { name: string; state: "running" | "idle" | "failed"; lastError?: string; auth?: "not-logged-in" | "ok" | "refresh-failing" };
 const MAX_BODY = 64 * 1024;
+/** The last Claude cloud sessions read error that was logged, so one failure is logged once and not on every poll. */
+let ccLastError: string | undefined;
 /** A chat send may carry pasted preview-sized images (base64), so it alone gets a larger body; other files go through /api/chat/upload. */
 const MAX_UPLOAD = 16 * 1024 * 1024;
 /** How a pasted image rides in a web chat message's text: the agent reads the file at that path; the chat shows the image. */
