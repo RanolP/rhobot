@@ -77,6 +77,18 @@ export class MemoryRepos {
     return [changed === "" ? "no uncommitted changes" : changed, `unpushed commits: ${ahead === "" ? "unknown (no upstream yet)" : ahead}`].join("\n");
   }
 
+  /** Bring in remote commits (made by a code task or another machine), replaying local commits on top and keeping uncommitted notes. */
+  async pull(prefix: string): Promise<string> {
+    const dir = this.#dir(prefix);
+    if (!existsSync(join(dir, ".git"))) throw new Error(`${prefix}/ is not linked to a repository; use memory_repo link`);
+    const before = (await this.#run(["rev-parse", "HEAD"], dir)).trim();
+    await this.#run(["-c", "commit.gpgsign=false", "pull", "--rebase", "--autostash"], dir);
+    const after = (await this.#run(["rev-parse", "HEAD"], dir)).trim();
+    if (before === after) return "Already up to date.";
+    const changed = (await this.#run(["diff", "--stat", before, after], dir)).trim();
+    return `Pulled ${before.slice(0, 7)}..${after.slice(0, 7)}:\n${changed}`;
+  }
+
   /** Commit every change under prefix with message and push it. */
   async push(prefix: string, message: string): Promise<string> {
     const dir = this.#dir(prefix);

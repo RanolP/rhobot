@@ -935,14 +935,15 @@ export function critiqueSharedPromptWrites(tools: NeutralTool[], critic: RuleCri
 function memoryRepoTool(repos: MemoryRepos): NeutralTool {
   return def(
     "memory_repo",
-    "Keep one top-level folder of the shared memory as its own GitHub repository, so that part (e.g. a taste library) lives and is shared on its own while search and memory_write still see it. action link: create repo (owner/name) as private when it does not exist and clone it into the memory folder prefix (must be absent or empty; move notes in after with memory_write). action status: uncommitted changes and unpushed commits. action push: commit every change under prefix with message and push. Push publishes to GitHub: call it only after the user approved that push (request_decision listing what changes), or under a standing approval the user gave for that repository.",
-    { action: z.enum(["link", "status", "push"]), prefix: STR, repo: STR.optional(), message: STR.optional() },
+    "Keep one top-level folder of the shared memory as its own GitHub repository, so that part (e.g. a taste library) lives and is shared on its own while search and memory_write still see it. action link: create repo (owner/name) as private when it does not exist and clone it into the memory folder prefix (must be absent or empty; move notes in after with memory_write). action status: uncommitted changes and unpushed commits. action pull: bring in commits made to the repository elsewhere (e.g. a shipped code task), rebasing local commits and keeping uncommitted notes. action push: commit every change under prefix with message and push. Push publishes to GitHub: call it only after the user approved that push (request_decision listing what changes), or under a standing approval the user gave for that repository.",
+    { action: z.enum(["link", "status", "pull", "push"]), prefix: STR, repo: STR.optional(), message: STR.optional() },
     ({ action, prefix, repo, message }) => {
       if (action === "link") {
         if (repo === undefined) throw new Error("link needs repo (owner/name)");
         return repos.link(prefix, repo);
       }
       if (action === "status") return repos.status(prefix);
+      if (action === "pull") return repos.pull(prefix);
       if (message === undefined) throw new Error("push needs message");
       return repos.push(prefix, message);
     },

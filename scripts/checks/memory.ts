@@ -41,6 +41,14 @@ try {
     await assert.rejects(repos.link("full", "me/x"), /already has files/);
     assert.equal(calls.length, 0);
     await assert.rejects(repos.push("nolink", "m"), /not linked/);
+    // A shipped code task pushed to the linked repo, and the memory clone had no way to take it in: pull rebases local
+    // commits onto the remote, keeps uncommitted notes (autostash) and never signs (no gpg reachable here).
+    await assert.rejects(repos.pull("nolink"), /not linked/);
+    const gitCalls: string[][] = [];
+    let head = 0;
+    const pulling = new MemoryRepos(mem.root, { git: async (a) => (gitCalls.push(a), { code: 0, stdout: a[0] === "rev-parse" ? `sha${head++}\n` : " 3 files changed", stderr: "" }) });
+    assert.match(await pulling.pull("taste"), /Pulled sha0\.\.sha1/);
+    assert.ok(gitCalls.some((a) => a.join(" ") === "-c commit.gpgsign=false pull --rebase --autostash"));
   }
 
   // md. A superseded note could not be deleted (only overwritten), so stale instructions stayed searchable and a "do not"
