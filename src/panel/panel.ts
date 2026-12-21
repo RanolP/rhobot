@@ -2044,6 +2044,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const text = typeof body["text"] === "string" ? body["text"].trim() : "";
         if (!AMP_ID.test(id) || text === "") return void send(res, 400, "text/plain", "id and text are required");
         const r = await ampSend(id, text);
+        log(r.ok ? `panel: amp send ${id} ok` : `panel: amp send ${id} failed: ${r.error ?? "unknown"}`);
         return void send(res, r.ok ? 200 : 502, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
       }
       if (req.method === "GET" && url.pathname === "/api/page/news") {
