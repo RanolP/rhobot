@@ -29,6 +29,16 @@ assert.deepEqual(sinceKey(msgs, "Bot 앱 2026. 12. 17. 오전 5:05").messages.ma
 assert.equal(sinceKey(msgs, "Ann 오전 10:47").messages.length, 0);
 assert.equal(sinceKey(msgs, "gone").more, true);
 
+// a key read as "어제 …" must still match the next day, when Discord shows the full date
+const day1 = new Date(2026, 11, 21, 12, 0);
+const day2 = new Date(2026, 11, 22, 12, 0);
+const rel = `- AXGroup "P , hi , 어제 오전 2:08"\n  - AXHeading "P 어제 오전 2:08"`;
+const abs = `- AXGroup "P , hi , 2026. 12. 20. 오전 2:08"\n  - AXHeading "P 2026. 12. 20. 오전 2:08"`;
+const k1 = parseMessages(rel, day1)[0]?.key;
+assert.equal(k1, "P 2026. 12. 20. 오전 2:08");
+assert.equal(sinceKey(parseMessages(abs, day2), k1).more, false, "yesterday key matches the dated key a day later");
+assert.equal(parseMessages(`- AXGroup "Q , x , 오늘 오후 1:00"\n  - AXHeading "Q 오늘 오후 1:00"`, day2)[0]?.key, "Q 2026. 12. 22. 오후 1:00");
+
 assert.deepEqual(parseOptions(`- [4] AXStaticText = "news, 공지 채널, Acme" [id=qs-option-0 actions=[pick,press]]`), [{ row: "4", text: "news, 공지 채널, Acme" }]);
 assert.deepEqual(backTo("#news | Acme - Discord"), { query: "news", match: "Acme" });
 assert.deepEqual(backTo("@Someone - Discord"), { query: "Someone", match: "Someone" });

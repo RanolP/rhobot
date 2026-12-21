@@ -20,12 +20,20 @@ const defaultCall: Call = async (tool, args) => {
 };
 
 /** Pure: messages in a get_window_state markdown tree, oldest first. A message is the innermost AXGroup "author , body , time" right above its AXHeading "author time". */
-export function parseMessages(tree: string): { key: string; text: string }[] {
+/** Pure: Discord shows recent times as "오늘 …"/"어제 …"; turn them into "YYYY. M. D. …" so a key still matches on a later day. */
+export function absoluteKey(key: string, now: Date): string {
+  return key.replace(/(^|\s)(오늘|어제)(?=\s)/, (_m, pre: string, word: string) => {
+    const d = new Date(now.getTime() - (word === "어제" ? 86_400_000 : 0));
+    return `${pre}${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+  });
+}
+
+export function parseMessages(tree: string, now: Date = new Date()): { key: string; text: string }[] {
   const out: { key: string; text: string }[] = [];
   const re = /- AXGroup "((?:(?!\n\s*- AX)[\s\S])*?)"(?: \[[^\]\n]*\])?\n\s*- AXHeading "([^"\n]*)"/g;
   for (const m of tree.matchAll(re)) {
     const body = (m[1] ?? "").trim();
-    const key = (m[2] ?? "").trim();
+    const key = absoluteKey((m[2] ?? "").trim(), now);
     if (!body.includes(" , ") || key === "") continue;
     if (out.some((o) => o.key === key && o.text === body)) continue;
     out.push({ key, text: body.length > BODY_MAX ? `${body.slice(0, BODY_MAX)}…` : body });
