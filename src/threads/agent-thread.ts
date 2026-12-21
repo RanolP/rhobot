@@ -1,5 +1,6 @@
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { homedir } from "node:os";
 import { defaultPaths } from "../config/paths.ts";
 import { createHash } from "node:crypto";
 import { HUB_SERVER } from "../mcp/hub-server.ts";
@@ -927,8 +928,9 @@ function contextWindowOf(modelUsage: Record<string, { contextWindow: number; inp
  */
 export async function sessionToolCalls(sessionId: string, cwd: string): Promise<Map<string, ToolCallRecord[]>> {
   // The panel polls a thread every few seconds; an unchanged transcript (same mtime and size) is not parsed again.
-  const info = await getSessionInfo(sessionId, { dir: cwd }).catch(() => undefined);
-  const stamp = info === undefined ? undefined : `${info.lastModified}:${info.fileSize ?? ""}`;
+  // A stat of the transcript where Claude Code keeps it; getSessionInfo also reads the file for its title and costs
+  // hundreds of ms on a long-lived thread's many sessions, so it is only the fallback when that path is not there.
+  const stamp = transcriptStamp(sessionId, cwd) ?? (await getSessionInfo(sessionId, { dir: cwd }).then((info) => info === undefined ? undefined : `${info.lastModified}:${info.fileSize ?? ""}`).catch(() => undefined));
   const key = `${cwd}\0${sessionId}`;
   const hit = toolCallCache.get(key);
   if (stamp !== undefined && hit?.stamp === stamp) return hit.calls;
@@ -941,6 +943,17 @@ export async function sessionToolCalls(sessionId: string, cwd: string): Promise<
   return calls;
 }
 const toolCallCache = new Map<string, { stamp: string; calls: Map<string, ToolCallRecord[]> }>();
+
+/** mtime:size of <config>/projects/<cwd with non-alphanumerics as "-">/<session>.jsonl; undefined when it is not there. */
+export function transcriptStamp(sessionId: string, cwd: string, config = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")): string | undefined {
+  if (!/^[A-Za-z0-9-]+$/.test(sessionId)) return undefined;
+  try {
+    const s = statSync(join(config, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), `${sessionId}.jsonl`));
+    return `stat:${s.mtimeMs}:${s.size}`;
+  } catch {
+    return undefined;
+  }
+}
 
 async function parseSessionToolCalls(sessionId: string, cwd: string): Promise<Map<string, ToolCallRecord[]>> {
   const byEvent = new Map<string, ToolCallRecord[]>();

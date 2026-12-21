@@ -6,12 +6,27 @@ import { ResourceBroker } from "../../src/orchestrator/resources.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
 import type { Interface } from "../../src/interfaces/interface.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
-import { existsSync } from "node:fs";
-import { BACKEND, createAgentThread, REDELIVERY_NOTE, type AgentBackend } from "../../src/threads/agent-thread.ts";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { BACKEND, createAgentThread, REDELIVERY_NOTE, transcriptStamp, type AgentBackend } from "../../src/threads/agent-thread.ts";
 import { tmp, unspecifiedFile, logs, until, readAll, routed, router, orchestrator, finish } from "./fixture.ts";
 
 let passed = false;
 try {
+
+  // The panel's tool-call cache stamps a transcript by a stat at Claude Code's path, not by reading it.
+  {
+    const config = join(tmp, "claude-config");
+    const cwd = "/Users/x/Library/Application Support/rhobot/agent-cwd";
+    const dir = join(config, "projects", "-Users-x-Library-Application-Support-rhobot-agent-cwd");
+    mkdirSync(dir, { recursive: true });
+    assert.equal(transcriptStamp("abc-1", cwd, config), undefined);
+    writeFileSync(join(dir, "abc-1.jsonl"), "{}\n");
+    const first = transcriptStamp("abc-1", cwd, config);
+    assert.match(first ?? "", /^stat:[\d.]+:3$/);
+    appendFileSync(join(dir, "abc-1.jsonl"), "{}\n");
+    assert.notEqual(transcriptStamp("abc-1", cwd, config), first);
+    assert.equal(transcriptStamp("../abc-1", cwd, config), undefined);
+  }
 
   // Agents over a fake backend (our own seam, not a mock of the SDK).
   const FINAL = "FINAL-TEXT-NOT-FOR-THE-USER";
