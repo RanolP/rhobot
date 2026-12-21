@@ -195,12 +195,12 @@ export const [todoTopic, setTodoTopic] = createSignal<{ path: string; title: str
  * The X bookmark open in the bookmarks view (and the part of it dragged over, if any): the chat beside it shows it on the
  * composer and each message opens with its link, id and quote, so the thread can read, archive or file it without asking which.
  */
-export type BookmarkTopic = { id: string; url: string; author?: string; text: string; quote?: string };
+export type BookmarkTopic = { id: string; url: string; author?: string; text: string; quote?: string; kind?: "mail" };
 export const [bookmarkTopic, setBookmarkTopic] = createSignal<BookmarkTopic | undefined>(undefined);
 
 /** The first lines of a message sent with a bookmark attached. */
 export const bookmarkLines = (b: BookmarkTopic): string =>
-  [`↳ X 북마크: @${b.author ?? "?"} ${b.url} (id ${b.id})`, ...(b.quote ? b.quote.split("\n").map((l) => `> ${l}`) : [])].join("\n");
+  [b.kind === "mail" ? `↳ 메일: ${b.author ?? "?"} — ${b.text} (id ${b.id})` : `↳ X 북마크: @${b.author ?? "?"} ${b.url} (id ${b.id})`,...(b.quote ? b.quote.split("\n").map((l) => `> ${l}`) : [])].join("\n");
 
 export function navigate(view: string) {
   if (view === strip(location.pathname)) return;

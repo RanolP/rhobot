@@ -173,6 +173,8 @@ export type PanelDeps = {
   scrumSubmitted?: (date: string) => Promise<string | undefined>;
   /** The X bookmarks not yet triaged (src/relay/x-bookmarks-import.ts inboxBookmarks), one page; absent: no such page. */
   bookmarks?: (page: { offset: number; query: string; sort: string }) => unknown;
+  /** The mail inbox, one page (src/sources/fastmail.ts inbox), beside the bookmarks in the Inbox widget; undefined: no mail source. */
+  mail?: () => Promise<unknown[] | undefined>;
 };
 
 /** A thread's title from its journaled log: the first incoming message's text cut to one line, else the first event's type. */
@@ -1726,6 +1728,8 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 .xb-side,.xb-read{overflow-y:auto;min-width:0;min-height:0}.xb-side{border-right:1px solid var(--border,#8884)}
 .xb-side header{position:sticky;top:0;z-index:1;background:var(--bg,#fff);padding:.75rem 1rem .6rem;border-bottom:1px solid var(--border,#8884)}
 .xb-side h1{font-size:18px;margin:0}.xb-side header .meta{margin:.15rem 0 0}
+.xb-tabs{display:flex;align-items:baseline;gap:.35rem}.xb-tabs h1{margin:0 .5rem 0 0}.xb-tabs button{all:unset;cursor:pointer;padding:.15rem .55rem;border-radius:999px;color:var(--muted,#888)}.xb-tabs button.on{background:var(--hover,#8881);color:inherit;font-weight:600}.xb-tabs button:focus-visible{outline:2px solid var(--accent,#2563eb)}
+.xb .meta button.link{all:unset;cursor:pointer;text-decoration:underline}
 .xb-bar{display:flex;gap:.5rem;margin-top:.5rem}.xb-bar input{flex:1;min-width:0;padding:.35rem .6rem;font:inherit}.xb-bar select{font:inherit}
 .xb ul{list-style:none;margin:0;padding:0}.xb li{border-bottom:1px solid var(--border,#8882)}
 .xb-row{all:unset;box-sizing:border-box;display:flex;gap:.6rem;width:100%;padding:.65rem 1rem;cursor:pointer}
@@ -1981,6 +1985,15 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/api/bookmarks/media") {
         if (!options.deps.bookmarks) return void send(res, 404, "text/plain", "no bookmark copy");
         return void xMedia(url.searchParams.get("id") ?? "").then((m) => send(res, 200, "application/json", JSON.stringify(m)));
+      }
+      // The Inbox widget's mail tab: the inbox read through the mail source's search when the tab opens.
+      if (req.method === "GET" && url.pathname === "/api/inbox/mail") {
+        const read = options.deps.mail;
+        if (!read) return void send(res, 404, "text/plain", "no mail source");
+        return void read().then(
+          (rows) => (rows === undefined ? send(res, 404, "text/plain", "no mail source") : send(res, 200, "application/json", JSON.stringify({ rows }))),
+          (error: unknown) => send(res, 502, "text/plain", error instanceof Error ? error.message : String(error)),
+        );
       }
       if (req.method === "GET" && url.pathname === "/api/scrum") {
         const scrum = options.deps.scrum;

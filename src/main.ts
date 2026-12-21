@@ -1182,6 +1182,7 @@ const activate = async () => {
           // The panel's Claude section: the cloud sessions remote_task started, with what their hooks pushed.
           remote: { sessions: () => remoteTasks.sessions(), transcript: (id) => remoteTasks.transcript(id), send: (id, text) => remoteTasks.send(id, text) },
           bookmarks: (page) => inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { offset: page.offset, query: page.query, sort: (["new", "old", "author"] as const).find((s) => s === page.sort) ?? "saved", limit: 50 }),
+          mail: () => fastmailWatch.inbox(),
           whatsNew: () => {
             const dir = `${dataDir}/memory/whats-new`;
             if (!existsSync(dir)) return [];

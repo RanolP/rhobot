@@ -18,6 +18,8 @@ const KEEP_SEEN = 500;
 
 /** Header facts of one email read over JMAP (src/mail/unsubscribe.ts): its mailing list and whether one-click unsubscribe works. */
 export type MailHeaders = { id: string; listId?: string; oneClick: boolean };
+/** One inbox message as the panel's Inbox widget lists it. */
+export type InboxMail = { id: string; threadId: string; from: string; subject: string; preview: string; receivedAt: string; read: boolean };
 type State ={ lastSeen: string; seen: string[] };
 type Address = { name?: string | null; email?: string };
 type Email = { id?: string; threadId?: string; from?: Address[] | Address | string | null; subject?: string | null; preview?: string; receivedAt?: string; isRead?: boolean };
@@ -96,6 +98,17 @@ export class FastmailWatch {
   status(): SourceStatus[] {
     if (!this.#source) return [];
     return [{ source: FASTMAIL_SOURCE, target: "inbox", ...(this.#last ? { lastPollAt: this.#last.at } : {}), ...(this.#last?.error === undefined ? {} : { lastError: this.#last.error }) }];
+  }
+
+  /**
+   * The inbox as it stands (read and unread, newest first, one page) for the panel's Inbox widget; undefined when the
+   * mail source is not configured. Throws when the search fails, so the page can say it could not read the mailbox.
+   */
+  async inbox(limit = PAGE): Promise<InboxMail[] | undefined> {
+    if (!this.#source) return undefined;
+    return searchResults(await this.#search(this.#source.server, { query: "in:inbox", limit }))
+      .filter((e): e is Email & { id: string } => typeof e.id === "string")
+      .map((e) => ({ id: e.id, threadId: e.threadId ?? "", from: sender(e.from), subject: e.subject ?? "", preview: e.preview ?? "", receivedAt: e.receivedAt ?? "", read: e.isRead === true }));
   }
 
   /** One poll; never throws, and overlapping polls are skipped. */

@@ -64,7 +64,15 @@ function PostMedia(props: { id: string }) {
   );
 }
 
+/** One inbox message (src/sources/fastmail.ts InboxMail). */
+type Mail = { id: string; threadId: string; from: string; subject: string; preview: string; receivedAt: string; read: boolean };
+/** "Name <a@b>" → "Name"; a bare address stays. */
+const fromName = (from: string) => from.replace(/\s*<[^>]*>$/, "") || from;
+
 /**
+ * Inbox: the X bookmarks and the mail inbox, one tab each, read the same way (list left, item right, the open item rides
+ * on every chat message beside it so the thread can archive or file it without asking which).
+ *
  * X 북마크: the bookmarks still on X (not yet triaged into the wiki and news notes), read like a mail inbox: the list on
  * the left (search, sort, more on scroll), the post on the right with its Korean draft over the original. Same data as
  * the Telegram Mini App (relay /xb), read straight from the local copy.
@@ -79,6 +87,27 @@ export function BookmarksView() {
   const [failed, setFailed] = createSignal(false);
   let gen = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const [tab, setTab] = createSignal<"x" | "mail">(localStorage.getItem("inbox-tab") === "mail" ? "mail" : "x");
+  const [mails, setMails] = createSignal<Mail[] | "failed" | "none" | undefined>();
+  const [curMail, setCurMail] = createSignal<Mail | undefined>();
+  const loadMail = async () => {
+    setMails(undefined);
+    const r = await fetch("/api/inbox/mail").catch(() => undefined);
+    if (r?.status === 404) return void setMails("none");
+    const body = r?.ok ? ((await r.json().catch(() => undefined)) as { rows?: Mail[] } | undefined) : undefined;
+    setMails(body?.rows ?? "failed");
+  };
+  const pick = (t: "x" | "mail") => {
+    setTab(t);
+    localStorage.setItem("inbox-tab", t);
+    setBookmarkTopic(undefined);
+    if (t === "mail" && mails() === undefined) void loadMail();
+  };
+  const openMail = (m: Mail) => {
+    setCurMail(m);
+    setBookmarkTopic({ kind: "mail", id: m.id, url: "https://app.fastmail.com/mail/Inbox/", author: fromName(m.from), text: m.subject || "(제목 없음)" });
+  };
+  const mailList = () => { const m = mails(); return Array.isArray(m) ? m : []; };
 
   const load = async (reset: boolean) => {
     if (!reset && (busy() || (info() !== undefined && rows().length >= info()!.matched))) return;
@@ -95,6 +124,7 @@ export function BookmarksView() {
   };
   onSettled(() => {
     void load(true);
+    if (tab() === "mail") void loadMail();
   });
   // The open post (and the part dragged over, if any) is the context of the chat beside it: the composer shows it and
   // every message sent while it is open carries its link, id and quote, with nothing to press.
@@ -115,9 +145,10 @@ export function BookmarksView() {
 
   return (
     <main id="main" class="xb">
+      <Show when={tab() === "x"} fallback={<MailPane mails={mails()} list={mailList()} cur={curMail()} open={openMail} reload={() => void loadMail()} pick={pick} />}>
       <section class="xb-side" onScroll={onScroll}>
         <header>
-          <h1>X 북마크</h1>
+          <Tabs tab={tab()} pick={pick} />
           <p class="meta">
             {failed() ? "북마크 사본을 못 읽었어." : info() === undefined ? "불러오는 중..." : query() ? `검색 결과 ${info()!.matched}개 · 남은 북마크 ${info()!.left}개` : `정리 안 된 북마크 ${info()!.left}개`}
           </p>
@@ -204,6 +235,77 @@ export function BookmarksView() {
           )}
         </Show>
       </section>
+      </Show>
     </main>
+  );
+}
+
+/** The Inbox's two sources as tabs over the list. */
+function Tabs(props: { tab: "x" | "mail"; pick: (t: "x" | "mail") => void }) {
+  return (
+    <div class="xb-tabs" role="tablist" aria-label="Inbox">
+      <h1>Inbox</h1>
+      <button type="button" role="tab" aria-selected={props.tab === "x" ? "true" : "false"} class={{ on: props.tab === "x" }} onClick={() => props.pick("x")}>X 북마크</button>
+      <button type="button" role="tab" aria-selected={props.tab === "mail" ? "true" : "false"} class={{ on: props.tab === "mail" }} onClick={() => props.pick("mail")}>메일</button>
+    </div>
+  );
+}
+
+/** The mail tab: the inbox, newest first (unread in bold), and the open message's sender, subject and preview. */
+function MailPane(props: { mails: Mail[] | "failed" | "none" | undefined; list: Mail[]; cur: Mail | undefined; open: (m: Mail) => void; reload: () => void; pick: (t: "x" | "mail") => void }) {
+  const when = (d: string) => (d ? new Date(d).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" }) : "");
+  return (
+    <>
+      <section class="xb-side">
+        <header>
+          <Tabs tab="mail" pick={props.pick} />
+          <p class="meta">
+            {props.mails === undefined ? "불러오는 중..." : props.mails === "none" ? "메일 연결이 설정돼 있지 않아." : props.mails === "failed" ? "메일함을 못 읽었어." : `받은편지함 ${props.list.length}통 · 안 읽음 ${props.list.filter((m) => !m.read).length}통`}{" "}
+            <button type="button" class="link" onClick={() => props.reload()}>새로고침</button>
+          </p>
+        </header>
+        <ul>
+          <For each={props.list} keyed={(m: Mail) => m.id}>
+            {(m) => (
+              <li class={{ sel: props.cur?.id === m().id }}>
+                <button type="button" class="xb-row" onClick={() => props.open(m())}>
+                  <span class="av">{Array.from(fromName(m().from))[0]?.toUpperCase()}</span>
+                  <span class="bd">
+                    <span class="top">
+                      <span class="nm" style={{ "font-weight": m().read ? "normal" : "bold" }}>{fromName(m().from)}</span>
+                      <span class="dt">{day(m().receivedAt)}</span>
+                    </span>
+                    <span class="tx" style={{ "font-weight": m().read ? "normal" : "bold" }}>{m().subject || "(제목 없음)"}</span>
+                    <span class="tx">{m().preview}</span>
+                  </span>
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+      </section>
+      <section class="xb-read">
+        <Show when={props.cur} keyed fallback={<p class="meta xb-empty">왼쪽에서 메일을 골라 줘.</p>}>
+          {(m: Mail) => (
+            <article>
+              <div class="rh">
+                <span class="av">{Array.from(fromName(m.from))[0]?.toUpperCase()}</span>
+                <div>
+                  <div class="rn">{m.subject || "(제목 없음)"}</div>
+                  <div class="meta">{m.from}{m.receivedAt ? ` · ${when(m.receivedAt)}` : ""}</div>
+                </div>
+              </div>
+              <div class="rb">{m.preview}</div>
+              <p class="meta">본문 앞부분만 보여. 옆 대화에 말하면 이 메일을 두고 읽거나 정리할게.</p>
+              <div class="xb-acts">
+                <a class="go" href="https://app.fastmail.com/mail/Inbox/" target="_blank" rel="noreferrer">
+                  Fastmail 열기
+                </a>
+              </div>
+            </article>
+          )}
+        </Show>
+      </section>
+    </>
   );
 }

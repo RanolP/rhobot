@@ -88,7 +88,7 @@ const PLATFORM: Record<string, Platform> = {
 export const PAGES = [
   { path: "/todo", label: "할 일", widget: "todo" },
   { path: "/scrum", label: "스크럼", widget: "scrum" },
-  { path: "/bookmarks", label: "X 북마크", widget: "bookmarks" },
+  { path: "/bookmarks", label: "Inbox", widget: "bookmarks" },
   { path: "/news", label: "What's New", widget: "news" },
   { path: "/storybook", label: "Storybook", widget: "storybook" },
 ];
