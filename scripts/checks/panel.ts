@@ -34,6 +34,8 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.equal(page.match(/class="msg in"/g)?.length, 2, page);
   assert.ok(!page.includes("<script>") && page.includes("https://ampcode.com/threads/T-2"), page);
   assert.deepEqual(parseAmpTurns("## User\n\nhi\n\n## User\n\n**Tool Result:** `TU-1`\n\nout\n").map((t) => t.role), ["user", "tool"]);
+  // An unclosed fence the user typed does not swallow the turns after it.
+  assert.deepEqual(parseAmpTurns("## User\n\nsee\n```ts\nconst a = 1\n\n## Assistant\n\nok\n\n## User\n\nnext\n").map((t) => t.role), ["user", "assistant", "user"]);
   assert.deepEqual(parseAmpTurns("plain notes").map((t) => t.role), ["assistant"]);
   // Tool uses and their results join into one run of steps with parsed input and the output text, not escaped JSON.
   const { ampItems } = await import("../../src/panel/amp.ts");

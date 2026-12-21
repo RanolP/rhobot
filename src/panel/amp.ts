@@ -114,8 +114,12 @@ export function parseAmpTurns(md: string): AmpTurn[] {
   let fence = false;
   for (const line of md.replace(/\r\n/g, "\n").split("\n")) {
     if (/^```/.test(line)) fence = !fence;
-    const h = fence ? null : /^#{1,3}\s*(user|human|사용자|assistant|amp|ai)\s*:?\s*$/i.exec(line);
+    // A fence the user typed may never close (a pasted snippet), and then it swallowed the rest of the thread into one
+    // bubble; only fences Amp writes itself (its replies, tool results) keep a heading inside them from being a turn.
+    const typed = cur?.role === "user" && !/^\*\*Tool Result/.test(cur.text.trimStart());
+    const h = fence && !typed ? null : /^#{1,3}\s*(user|human|사용자|assistant|amp|ai)\s*:?\s*$/i.exec(line);
     if (h) {
+      fence = false;
       if (cur) turns.push(cur);
       cur = { role: /^(user|human|사용자)$/i.test(h[1] as string) ? "user" : "assistant", text: "" };
       continue;
