@@ -149,6 +149,13 @@ try {
     assert.ok(full.includes("릴리스 노트 카드 만들 때") && full.includes("2. 표로 정리") && full.includes("3. 검토"));
     assert.throws(() => mem.skillPatch("jira-release", "없는 줄", "x"), /not found/);
     assert.throws(() => mem.skillRead("nope"), /no skill/);
+    // memory_patch: one line into a long note keeps the rest and the front matter
+    mem.write("wiki/t.md", { type: "wiki", title: "T", tags: ["a"], basis: "observed", source: "u" }, "## STT\n- one\n## TTS\n- two");
+    mem.patch("wiki/t.md", "- one\n", "- one\n- added\n");
+    const patched = mem.read("wiki/t.md");
+    assert.ok(patched.includes("- one\n- added\n## TTS\n- two") && patched.includes('title: "T"') && patched.includes('basis: "observed"') && patched.includes('tags: ["a"]'));
+    assert.throws(() => mem.patch("wiki/t.md", "- ", "x"), /more than once/);
+    assert.throws(() => mem.patch("wiki/t.md", "없음", "x"), /not found/);
     assert.throws(() => mem.write("skills/jira-release.md", { type: "note" }, "x"), /is a skill/);
     const prompt = withBlocks("BASE", mem);
     assert.ok(prompt.indexOf("# Memory blocks") < prompt.indexOf("# Skills") && prompt.includes("- jira-release: 릴리스 노트 카드 만들 때"));
@@ -306,6 +313,14 @@ try {
     assert.throws(() => mem.correctionResolve("nope", "abc"), /no correction/);
     mem.correctionResolve("message-tone", "fd4292c2", undefined, new Date("2026-12-03T00:00:00Z"));
     assert.ok(mem.correctionStats()[0]?.openSinceFix === 0 && mem.correctionStats()[0]?.recurredAfterFix === false);
+    // Regression caught: correction_stats returned every kind with its last rules and outgrew a tool result, so the open kinds went unread.
+    {
+      const d = mem.correctionDigest() as { open: unknown[]; settled: { kind: string; rule: string; recent?: unknown }[] };
+      assert.equal(d.open.length, 0, "a fixed kind is not open");
+      assert.ok(d.settled[0]?.kind === "message-tone" && d.settled[0].rule === "끝맺는 반말" && d.settled[0].recent === undefined, JSON.stringify(d));
+      assert.equal((mem.correctionDigest("message-tone") as { recent: unknown[] }).recent.length, 2);
+      assert.throws(() => mem.correctionDigest("nope"), /no correction/);
+    }
     const back = mem.correctionLog({ kind: "message-tone", what: "또 길어", rule: "r" }, new Date("2026-12-04T00:00:00Z"));
     assert.ok(back.escalate && back.recurredAfterFix && /did not hold/.test(back.advice), JSON.stringify(back));
 

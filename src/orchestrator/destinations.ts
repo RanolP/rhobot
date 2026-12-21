@@ -21,6 +21,17 @@ export type Destinations = {
   readonly criteria: Criteria;
 };
 
+/** Events that always carry work (record, unsubscribe, archive) even when nothing is worth telling: never offered the Null sink. */
+const MUST_HANDLE = new Set(["mail.received"]);
+
+/** Whether the router may drop this event to the Null sink (a batch may not when any event inside must be handled). */
+export function droppable(event: { type: string; payload?: unknown }): boolean {
+  if (MUST_HANDLE.has(event.type)) return false;
+  if (event.type !== "batch") return true;
+  const inner = (event.payload as { events?: unknown } | undefined)?.events;
+  return !(Array.isArray(inner) && inner.some((e) => MUST_HANDLE.has((e as { type?: string } | null)?.type ?? "")));
+}
+
 /**
  * Without `interfaces`: the choices for an incoming event (open threads, a new thread, the sinks).
  * With `interfaces`: the choices of the Orchestrator interface for a message (those interfaces, open threads, the sinks; no new thread).

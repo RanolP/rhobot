@@ -10,7 +10,7 @@ import { eventText } from "../memory/transcript.ts";
 import type { DispatchVia } from "../router/recording.ts";
 import type { ThreadContext, ThreadHandle, ThreadHandler } from "../threads/thread-handler.ts";
 import { DeliveryJournals, EventJournal, JsonlFile, type EventLocator, type EventRecord } from "../durable/journal.ts";
-import { buildDestinations, type Destination } from "./destinations.ts";
+import { buildDestinations, droppable, type Destination } from "./destinations.ts";
 import type { Event, EventInput, InterfaceRef } from "./event.ts";
 import { Pipeline, type Route, type Rule } from "./pipeline.ts";
 import { AsyncQueue } from "./queue.ts";
@@ -728,7 +728,7 @@ export class Orchestrator {
 
   async #choose(event: Event, forMessage: boolean, note: (text: string) => void = () => {}): Promise<Destination | undefined> {
     const built = buildDestinations({
-      sinks: [this.#unspecified, nullSink],
+      sinks: droppable(event) ? [this.#unspecified, nullSink] : [this.#unspecified],
       threads: this.threads.list(),
       ...(forMessage ? { interfaces: [...this.#interfaceMap().values()] } : {}),
       describeThread: (thread) => this.#threadContext(thread.id),
