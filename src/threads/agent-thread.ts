@@ -779,6 +779,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           // dontAsk denies whatever allowedTools misses without asking canUseTool, so self-editing needs default mode for its path check.
           permissionMode: self ? "default" : "dontAsk",
           settingSources: [],
+          // Stream events time each model call (TTFT, tok/s) for the usage ledger; the loop below ignores them otherwise.
+          includePartialMessages: true,
           cwd: options.cwd,
           env: runEnv(threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir), agent?.model, options.nexusKey),
         },
@@ -814,6 +816,9 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           if (fork !== true) running.set(threadId, seenSession);
         }
         if (message.type === "assistant" && message.parent_tool_use_id === null) { lastCall = message.message.usage; compacted = undefined; firstCall ??= message.message.usage; sampler.add(message.message); }
+        // Per-call timing (TTFT, tok/s): the stream events of top-level calls, and tool results as the moment the next request goes out.
+        if (message.type === "stream_event" && message.parent_tool_use_id === null) sampler.stream(message.event);
+        if (message.type === "user" && message.parent_tool_use_id === null) sampler.sent();
         // A suspension point: the tool results are in the session and no call is running.
         if (suspendAsked && message.type === "user" && message.parent_tool_use_id === null && toolsInFlight === 0) abort.abort();
         if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; }

@@ -254,6 +254,21 @@ try {
       const st = juice([streamed(10, 25 * 400), streamed(1, 25 * 200)], now)["claude-x medium"];
       assert.deepEqual(st?.outTokensPerCall, { recent: 200, baseline: 400 }, "output per call comes from the run total, not the streamed block usage");
       assert.equal(st?.shifted, true);
+      // Speed: stream events time a call from the request (run start or tool results) to the first delta, and its output over the streaming time
+      {
+        const { speed } = await import("../../src/observers/usage-ledger.ts");
+        const t = new CallSampler(1000);
+        t.sent(2000);
+        t.stream({ type: "message_start", message: { id: "m2", model: "claude-x" } }, 2100);
+        t.stream({ type: "content_block_delta" }, 2800);
+        t.stream({ type: "content_block_delta" }, 3000);
+        t.stream({ type: "message_delta", usage: { output_tokens: 100 } }, 4700);
+        t.stream({ type: "message_stop" }, 4800);
+        t.add({ id: "m2", model: "claude-x", usage: { output_tokens: 3 }, content: [{ type: "text", text: "hi" }] });
+        assert.deepEqual(t.samples(), [{ model: "claude-x", out: 100, think: 0, vis: 2, ttftMs: 800, tps: 50 }]);
+        const sp = speed([{ ...row(1, 0), calls: t.samples() }], now)["claude-x"];
+        assert.deepEqual(sp, { calls: 1, ttftMs: { p50: 800, p90: 800 }, tps: { p50: 50 } });
+      }
     }
     // Tinker training rows: jsonl fences of dataset notes, defaults for omitted fields, bad rows counted rather than dropped silently
     {

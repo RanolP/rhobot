@@ -7,11 +7,49 @@ export type RunStats = { costUsd: number; durationMs: number; numTurns: number; 
  * One model call of a run, for the reasoning budget ("juice") a model spends at an effort. out: output tokens the API reported (Claude folds thinking into
  * them), think: characters of the thinking block it showed (a summary on newer models, so only a hint), vis: characters of the text and tool input it wrote.
  */
-export type CallSample = { model: string; out: number; think: number; vis: number };
+export type CallSample = { model: string; out: number; think: number; vis: number; ttftMs?: number; tps?: number };
 
-/** Collects the top-level assistant messages of a run as CallSamples; the SDK sends one message per content block under the same id, so they fold by id. */
+/**
+ * Collects the top-level assistant messages of a run as CallSamples; the SDK sends one message per content block under the same id, so they fold by id.
+ * With partial messages on, stream events also time each call: ttftMs from the request being sent (the run start, or the latest tool results) to the first
+ * content delta, tps the output tokens over the time from that first delta to message_stop (thinking included, as the model generates it).
+ */
 export class CallSampler {
   readonly #byId = new Map<string, CallSample>();
+  #sent: number;
+  #open: { id: string; sent: number; first?: number; out: number } | undefined;
+
+  constructor(now = Date.now()) {
+    this.#sent = now;
+  }
+
+  /** The next model request goes out now (tool results came back). */
+  sent(now = Date.now()): void {
+    this.#sent = now;
+  }
+
+  /** One raw stream event (stream_event.event) of a top-level call. */
+  stream(event: unknown, now = Date.now()): void {
+    if (typeof event !== "object" || event === null) return;
+    const e = event as { type?: unknown; message?: { id?: unknown; model?: unknown }; usage?: Record<string, unknown> };
+    if (e.type === "message_start") {
+      const id = typeof e.message?.id === "string" ? e.message.id : `#${this.#byId.size}`;
+      this.#open = { id, sent: this.#sent, out: 0 };
+      if (!this.#byId.has(id)) this.#byId.set(id, { model: typeof e.message?.model === "string" ? e.message.model : "?", out: 0, think: 0, vis: 0 });
+    } else if (e.type === "content_block_delta" && this.#open && this.#open.first === undefined) this.#open.first = now;
+    else if (e.type === "message_delta" && this.#open) this.#open.out = Math.max(this.#open.out, num(e.usage?.["output_tokens"]));
+    else if (e.type === "message_stop" && this.#open) {
+      const o = this.#open;
+      this.#open = undefined;
+      const s = this.#byId.get(o.id);
+      if (s === undefined || o.first === undefined) return;
+      s.ttftMs = o.first - o.sent;
+      const secs = (now - o.first) / 1000;
+      // Under a quarter second the rate is mostly clock noise (a one-token call).
+      if (o.out > 0 && secs >= 0.25) s.tps = Math.round((o.out / secs) * 10) / 10;
+      if (o.out > s.out) s.out = o.out;
+    }
+  }
 
   add(message: unknown): void {
     if (typeof message !== "object" || message === null) return;
@@ -100,6 +138,26 @@ export function juice(rows: UsageRow[], now = Date.now(), recentDays = 3, baseli
         },
       ];
     }),
+  );
+}
+
+/** Per model over the last `days`: median and p90 time to first token, median output tokens per second, and how many calls were timed. */
+export function speed(rows: UsageRow[], now = Date.now(), days = 7) {
+  const from = now - days * 86_400_000;
+  const by = new Map<string, { ttft: number[]; tps: number[] }>();
+  for (const r of rows) {
+    if (!(Date.parse(r.at) >= from) || !Array.isArray(r.calls)) continue;
+    for (const c of r.calls) {
+      if (c.ttftMs === undefined && c.tps === undefined) continue;
+      const g = by.get(c.model) ?? { ttft: [], tps: [] };
+      if (typeof c.ttftMs === "number") g.ttft.push(c.ttftMs);
+      if (typeof c.tps === "number") g.tps.push(c.tps);
+      by.set(c.model, g);
+    }
+  }
+  const p90 = (xs: number[]) => (xs.length === 0 ? 0 : ([...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * 0.9))] as number));
+  return Object.fromEntries(
+    [...by.entries()].map(([model, g]) => [model, { calls: g.ttft.length, ttftMs: { p50: Math.round(median(g.ttft)), p90: Math.round(p90(g.ttft)) }, tps: { p50: Math.round(median(g.tps) * 10) / 10 } }]),
   );
 }
 
@@ -226,6 +284,7 @@ export function summarize(rows: UsageRow[], sinceMs: number) {
     total: { ...round(total), cacheHitRate: Math.round(cacheHit * 100) / 100 },
     cache: cacheMisses(rows, sinceMs),
     juice: juice(rows),
+    speed: speed(rows),
     byDay: Object.fromEntries([...by.day.entries()].sort().map(([k, b]) => [k, round(b)])),
     byKind: table(by.kind),
     byModel: table(by.model),
