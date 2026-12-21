@@ -357,7 +357,19 @@ try {
   const schedOc2 = new Scheduler({ file: join(tmp, "sched", "outcome.jsonl"), now: () => schedClock, fire: () => {}, log: (m) => logs.push(m) });
   assert.deepEqual(schedOc2.history(oc.id).map((r) => [r.by, r.ok, r.note]), [["manual", false, "login expired"]]);
   assert.equal(schedOc2.list("thr")[0]?.runs?.[0]?.note, "login expired");
+  // av5. Regression caught: a cron whose owner thread closed fires into a new thread (the router places it) that cannot report,
+  // pause or cancel it, so every run's outcome is lost. The thread that takes the run adopts the schedule, across a restart.
+  assert.equal(schedOc2.adopt("new", oc.id), false);
+  assert.equal(schedOc2.adopt(oc.id, "new"), true);
+  assert.equal(schedOc2.adopt(oc.id, "new"), false);
+  assert.equal(schedOc2.report("thr", oc.id, true), false);
+  assert.equal(schedOc2.report("new", oc.id, true, "no slack"), true);
   schedOc2.stop();
+  const schedOc3 = new Scheduler({ file: join(tmp, "sched", "outcome.jsonl"), now: () => schedClock, fire: () => {}, log: (m) => logs.push(m) });
+  assert.equal(schedOc3.list("new")[0]?.id, oc.id);
+  assert.equal(schedOc3.list("thr").length, 0);
+  assert.equal(schedOc3.history(oc.id).at(-1)?.note, "no slack");
+  schedOc3.stop();
 
   // av5. Regression caught: a held deploy approval's AI-review stage line piles up (each step appended) instead of being
   // replaced, or eats the stack log above it.

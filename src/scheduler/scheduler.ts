@@ -12,7 +12,7 @@ export type ScheduleSpec = { at?: string; in?: string; cron?: string; text: stri
 export type Schedule = { id: string; threadId: string; text: string; createdAt: number; at?: number; cron?: string; cursor: number; skill?: string; paused?: boolean };
 
 /** ran: a run started by hand (run now); it is history only and leaves the cron cursor where it was. paused: paused or resumed at `at` (a resumed cron skips the runs it missed). */
-type Record = { kind: "added"; schedule: Schedule } | { kind: "fired"; id: string; at: number } | { kind: "ran"; id: string; at: number } | { kind: "cancelled"; id: string } | { kind: "paused"; id: string; paused: boolean; at: number } | { kind: "outcome"; id: string; ok: boolean; note?: string };
+type Record = { kind: "added"; schedule: Schedule } | { kind: "fired"; id: string; at: number } | { kind: "ran"; id: string; at: number } | { kind: "cancelled"; id: string } | { kind: "paused"; id: string; paused: boolean; at: number } | { kind: "outcome"; id: string; ok: boolean; note?: string } | { kind: "adopted"; id: string; threadId: string };
 /** One past run: when, how it started, and (once the run's turn reported it) whether it did its job. */
 export type ScheduleRun = { at: number; by: "due" | "manual"; ok?: boolean; note?: string };
 /** How many past runs list() shows per schedule. */
@@ -83,6 +83,10 @@ export class Scheduler {
       else if (record.kind === "ran" && record.id !== undefined && record.at !== undefined) this.#ran(record.id, record.at, "manual");
       else if (record.kind === "paused" && record.id !== undefined && record.paused !== undefined && record.at !== undefined) this.#setPaused(record.id, record.paused, record.at);
       else if (record.kind === "outcome" && record.id !== undefined && record.ok !== undefined) this.#outcome(record.id, record.ok, record.note);
+      else if (record.kind === "adopted" && record.id !== undefined && record.threadId !== undefined) {
+        const schedule = this.#active.get(record.id);
+        if (schedule) schedule.threadId = record.threadId;
+      }
       else if (record.kind === "fired" && record.id !== undefined) {
         if (record.at !== undefined) this.#ran(record.id, record.at, "due");
         const schedule = this.#active.get(record.id);
@@ -127,6 +131,19 @@ export class Scheduler {
     last.ok = ok;
     if (note === undefined) delete last.note;
     else last.note = note;
+    return true;
+  }
+
+  /**
+   * Moves a schedule to the thread that took its run. A fire whose owner thread had closed is placed in another thread by the
+   * router; that thread is the one handling the routine now, so it must be able to report, pause and cancel it, and the next
+   * fire goes straight to it. false when there is no such schedule or it already belongs there.
+   */
+  adopt(id: string, threadId: string): boolean {
+    const schedule = this.#active.get(id);
+    if (!schedule || schedule.threadId === threadId) return false;
+    this.#file.append({ kind: "adopted", id, threadId } satisfies Record);
+    schedule.threadId = threadId;
     return true;
   }
 
