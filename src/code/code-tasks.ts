@@ -158,7 +158,7 @@ export class CodeTasks {
         const queued = t.queued ?? [];
         delete t.queued;
         this.#save();
-        this.#launch(t, `[rhobot restarted while you worked; your session resumes here]\nCarry on with the same task from where it stopped. First check the worktree (git status, git log) so you do not redo or duplicate work that is already done or committed.${queued.length === 0 ? "" : `\n\nInstructions rhobot sent that had not reached you yet; apply them too:\n\n${queued.join("\n\n")}`}\n\nWhen done, commit as before and end with the same kind of report.`);
+        this.#launch(t, `[rhobot restarted while you worked; your session resumes here]\nThe restart killed whatever was running: the tool call in flight returned nothing, and background processes you started (dev servers, watchers, long test runs) are gone; restart the ones you still need instead of waiting on their output. Carry on with the same task from where it stopped. First check the worktree (git status, git log) so you do not redo or duplicate work that is already done or committed.${queued.length === 0 ? "" : `\n\nInstructions rhobot sent that had not reached you yet; apply them too:\n\n${queued.join("\n\n")}`}\n\nWhen done, commit as before and end with the same kind of report.`);
         continue;
       }
       t.state = "interrupted";
