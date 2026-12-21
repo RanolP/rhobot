@@ -414,6 +414,7 @@ try {
       if (state.type !== "agent.choose") return "새 스레드";
       const p = state.payload as { event?: Event; need?: string };
       if (p.need !== undefined) return p.need === "가벼운 일" ? "haiku" : "made-up";
+      if (p.event?.payload === "split") return "haiku";
       return p.event?.payload === "jira" ? "jira-triage" : "made-up";
     });
     const quiet: ThreadHandler = { name: "threads", receive() {} };
@@ -426,6 +427,11 @@ try {
     await ago.idle();
     assert.deepEqual(ago.threads.list().map((t) => [t.agent, t.auto]), [["jira-triage", true], ["opus", true]]);
     assert.ok(agoLogs.some((m) => m.includes(`unknown agent "made-up"`)));
+    // Regression caught: a thread split off the user's conversation (split_thread) opens on a small model the router picked,
+    // which read the brief and ended its first turn doing nothing (no schedule, no tool, no message).
+    const agSplit = new Orchestrator({ router: agoRouter, interfaces: () => [], threadHandler: quiet, unspecifiedFile: join(agoDir, "split", "u.jsonl"), dataDir: join(agoDir, "split"), agents: catalog, log: () => {} });
+    const splitOpened = await agSplit.openThread({ interface: "Console" }, { id: "split-check", type: "thread.split", source: "AgentThread", payload: "split", createdAt: new Date().toISOString() });
+    assert.equal(splitOpened.agent, "opus", "a split-off thread runs on a frontier model, not the router's small pick");
     // Regression caught: the router sees only a model name, not what the model is good at (a custom agent must get its model's note too).
     const chooseCriteria = agoRouter.requests.find((r) => r.state.type === "agent.choose")?.criteria ?? {};
     assert.equal(chooseCriteria["jira-triage"], `Jira 정리 [모델 sonnet: ${BUILTIN_MODEL_NOTES["sonnet"]}]`);

@@ -494,7 +494,9 @@ export class Orchestrator {
     // for spawned threads and automation.
     const opening = payload["event"];
     const openingType = typeof opening === "object" && opening !== null ? (opening as { type?: unknown }).type : undefined;
-    const conversational = payload["conversation"] === true || (typeof openingType === "string" && FRONT_EVENTS.includes(openingType));
+    // A thread split off (split_thread) carries a piece of the user's conversation: it messages the user, edits and deploys,
+    // so it is user-facing work too. On a small model it read the brief and ended the turn without doing any of it.
+    const conversational = payload["conversation"] === true || (typeof openingType === "string" && (FRONT_EVENTS.includes(openingType) || openingType === "thread.split"));
     if (conversational) {
       const frontier = list.filter((a) => isFrontierModel(a.model));
       if (frontier.length > 0) list = frontier;
@@ -1401,13 +1403,19 @@ export class Orchestrator {
 
   /** ids: every event this delivery covers (a merged turn covers several), each getting its attempt and done record. */
   async #journaled(destination: string, event: Event, attempt: number, body: (emit: (input: EventInput) => string | undefined) => void | Promise<void>, ids: string[] = [event.id]): Promise<void> {
-    // Deterministic child ids make a redelivered receive re-emit the same ids, which this destination's journal recognises.
+    // Child ids are positional, so a redelivered receive that repeats the earlier run re-emits the same ids, which this
+    // destination's journal recognises. An agent turn is not a replay, though: the redelivered turn checks what the cut-off
+    // attempt already did and acts in its own order, so a slot already used holds a repeat only when it carries the same
+    // event; a different one is new work and takes the next free slot instead of being dropped as a repeat.
     let emitted = 0;
     const emit = (input: EventInput): string | undefined => {
-      const id = `${event.id}.${emitted++}`;
-      if (this.deliveries.hasEmitted(destination, event.id, id)) {
-        this.#log(`dropping re-emitted event ${id} (already emitted)`);
-        return undefined;
+      let id = `${event.id}.${emitted++}`;
+      while (this.deliveries.hasEmitted(destination, event.id, id)) {
+        if (this.#sameChild(id, input)) {
+          this.#log(`dropping re-emitted event ${id} (already emitted)`);
+          return undefined;
+        }
+        id = `${event.id}.${emitted++}`;
       }
       // Event record first: a crash between the two writes must not lose the child (startup treats it as emitted).
       const child = this.#enter(this.#sourceName(destination), input, id);
@@ -1425,6 +1433,15 @@ export class Orchestrator {
       // A throwing receive is not retried: it counts as done and the error reaches the loop's log.
       for (const id of ids) this.deliveries.done(destination, id);
     }
+  }
+
+  /** Whether the child already journaled under id is the event input would emit (same type, payload and target). */
+  #sameChild(id: string, input: EventInput): boolean {
+    const at = this.#events.locate(id);
+    const prior = at === undefined ? undefined : this.#events.read(at, id);
+    if (prior === undefined) return true; // body unreadable: keep the old behaviour and treat the slot as the repeat
+    const key = (e: { type: string; payload?: unknown; target?: unknown }) => JSON.stringify([e.type, e.payload ?? null, e.target ?? null]);
+    return key(prior) === key(input);
   }
 
   /** Name an emitted event carries as its source: the thread handler's, since only it emits. */
