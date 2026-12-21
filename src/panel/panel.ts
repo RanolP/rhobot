@@ -176,13 +176,13 @@ const decodeEntities = (s: string): string =>
   s.replace(/&(lt|gt|quot|#39|apos|amp);/g, (_, n: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", amp: "&" })[n] as string);
 
 /** The fixed topic a thread split off as a channel was opened with (its thread.split title); the title above stays the conversation's own, shown under it. */
-export function topicOf(log: { direction: "in" | "out"; event: Event }[]): string | undefined {
-  const split = log.find((e) => e.direction === "in" && e.event.type === "thread.split")?.event.payload as { title?: unknown } | undefined;
+export function topicOf(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[]): string | undefined {
+  const split = log.find((e) => e.direction === "in" && e.importedFrom === undefined && e.event.type === "thread.split")?.event.payload as { title?: unknown } | undefined;
   return typeof split?.title === "string" && split.title.trim() !== "" ? split.title.trim() : undefined;
 }
 
-export function titleOf(log: { direction: "in" | "out"; event: Event }[]): string | undefined {
-  const incoming = log.filter((e) => e.direction === "in");
+export function titleOf(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[]): string | undefined {
+  const incoming = log.filter((e) => e.direction === "in" && e.importedFrom === undefined);
   for (const { event } of incoming) {
     const text = (event.payload as { text?: unknown } | undefined)?.text;
     if (typeof text === "string" && text.trim() !== "") {
@@ -443,17 +443,32 @@ export function scrumThread(schedules: readonly ScheduleRow[]): string | null {
   return schedules.find((s) => s.skill === "scrum" && s.paused !== true)?.threadId ?? null;
 }
 
+/** How often a schedule runs, as the list's group heading; the order here is the order the groups are shown in. */
+export const FREQUENCIES = ["매시", "매일", "평일", "주간", "월간", "기타", "한 번"] as const;
+
+/** The frequency group of a cron: more than once a day (a wildcard, step or range in the minute or hour) is 매시, whatever the days. */
+export function frequency(cron: string | undefined): (typeof FREQUENCIES)[number] {
+  if (cron === undefined) return "한 번";
+  const [m, h, dom, mon, dow, extra] = cron.trim().split(/\s+/);
+  if (extra !== undefined || dow === undefined) return "기타";
+  if (/[*\/-]/.test(m as string) || /[*\/-]/.test(h as string)) return "매시";
+  if (mon !== "*") return "기타";
+  if (dom !== "*") return dow === "*" ? "월간" : "기타";
+  if (dow === "*") return "매일";
+  return dow === "1-5" ? "평일" : "주간";
+}
+
 /**
- * The Schedules section as a list, soonest first: each row a headline, its cadence in words and its thread, the latest runs
- * as marks (green ok, red failed, grey unreported), and the next run as a relative time over its date. The id, cron and full
- * text sit in the tooltip.
+ * The Schedules section as a list grouped by frequency (매시, 매일, 평일, 주간, 월간, 한 번), soonest first inside a group:
+ * each row a headline, its cadence in words and its thread, the latest runs as marks (green ok, red failed, grey unreported),
+ * and the next run as a relative time over its date. The id, cron and full text sit in the tooltip.
  */
 export function renderSchedules(schedules: readonly ScheduleRow[], titleOf: (threadId: string) => string | undefined, now = Date.now()): string {
   if (schedules.length === 0) return '<p class="empty">None.</p>';
   // Paused or spent ones (next null) go last; the rest by when they next run.
   const when = (x: ScheduleRow) => (x.next === null ? Infinity : new Date(x.next).getTime());
   const sorted = [...schedules].sort((a, b) => when(a) - when(b));
-  const rows = sorted.map((x) => {
+  const row = (x: ScheduleRow) => {
     const thread = titleOf(x.threadId);
     const threadLabel = thread === undefined ? x.threadId : thread.length > 28 ? `${thread.slice(0, 28)}…` : thread;
     const runs = (x.runs ?? []).map((r) => `<i class="${r.ok === true ? "ok" : r.ok === false ? "bad" : ""}${r.by === "manual" ? " manual" : ""}" title="${esc(`${kst(r.at)}${r.by === "manual" ? " (수동)" : ""} · ${r.ok === true ? "성공" : r.ok === false ? "실패" : "결과 미보고"}${r.note ? ` · ${r.note}` : ""}`)}"></i>`).join("");
@@ -461,8 +476,9 @@ export function renderSchedules(schedules: readonly ScheduleRow[], titleOf: (thr
     const soon = !x.paused && x.next !== null && new Date(x.next).getTime() - now < 3 * 3_600_000;
     const tip = `${x.id}${x.cron ? ` · ${x.cron}` : ""}${x.skill ? ` · skill ${x.skill}` : ""}\n\n${x.text}`;
     return `<div class="sched-row${soon ? " soon" : ""}${x.paused ? " paused" : ""}" title="${esc(tip)}"><div class="sched-main"><div class="sched-title">${esc(scheduleHeadline(x.text))}</div><div class="sched-sub">${esc(cadence(x.cron))} · <a href="/threads/${encodeURIComponent(x.threadId)}">${esc(threadLabel)}</a></div></div>${runs === "" ? "" : `<span class="sched-runs">${runs}</span>`}<div class="sched-next">${next}</div></div>`;
-  });
-  return `<div class="sched">${rows.join("")}</div>`;
+  };
+  const groups = FREQUENCIES.map((f) => ({ f, rows: sorted.filter((x) => frequency(x.cron) === f) })).filter((g) => g.rows.length > 0);
+  return `<div class="sched">${groups.map((g) => `<div class="sched-group"><h3 class="sched-group-h">${esc(g.f)}</h3>${g.rows.map(row).join("")}</div>`).join("")}</div>`;
 }
 
 const KST_MS = 9 * 3_600_000;
@@ -1380,7 +1396,7 @@ const dayKey = (at: Date) => at.toLocaleDateString("en-CA", { timeZone: "Asia/Se
 /** The date line between days in a chat log: "2026년 12월 21일 (월)". */
 export const dayRule = (at: Date) => `<div class="day-rule" role="separator"><span>${esc(at.toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "short" }))}</span></div>`;
 
-export function renderLog(log: { direction: "in" | "out"; event: Event }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }, tail?: number): string {
+export function renderLog(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }, tail?: number): string {
   const surfaces = foldSurfaces(ui);
   const known = new Set(log.map(({ event }) => event.id));
   const after = (id: string) => surfaces.filter((s) => s.anchor === id).map((s) => surfaceHtml(s)).join("");
@@ -1393,7 +1409,7 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
   for (let i = log.length - 1; i >= 0; i--) nextContinue[i] = log[i]!.event.type === "thread.continue" ? i : nextContinue[i + 1]!;
   let lastCalls = -1;
   for (let i = log.length - 1; i >= 0; i--) if ((tools.get(log[i]!.event.id) ?? []).length > 0) { lastCalls = i; break; }
-  const items = log.slice(from).map(({ direction, event }, k) => {
+  const items = log.slice(from).map(({ direction, event, importedFrom }, k) => {
     const i = from + k;
     if (reactions.consumed.has(event.id)) return after(event.id);
     const badges = reactions.on.get(event.id);
@@ -1401,7 +1417,11 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     const text = textOf(event.payload);
     const at = new Date(event.createdAt);
     const full = esc(at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }));
-    const time = esc(at.toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" }));
+    // An entry copied in from another thread's history (thread_import) says where it was moved from: a system line in its head, a message beside its time.
+    const moved = importedFrom !== undefined && /^[A-Za-z0-9_-]+$/.test(importedFrom) ? importedFrom : undefined;
+    const clock = esc(at.toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" }));
+    const sysSide = direction === "in" && !USER_TYPES.has(event.type);
+    const time = moved !== undefined && sysSide ? `↳ 이전됨 · ${esc(view?.title(moved) ?? moved)} · ${clock}` : clock;
     // Images pasted into the web chat ride in the text as [이미지: path] lines; the bubble shows them below the words.
     const pasted = direction === "in" && event.type === "webchat.message" && text !== undefined ? [...text.matchAll(IMAGE_MARK)].map((m) => fileImageHtml({ path: m[1] })).join("") : "";
     const words = pasted === "" || text === undefined ? text : text.replace(IMAGE_MARK, "");
@@ -1415,7 +1435,7 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     // The handoff is complete when the next session's start (thread.continue) is in the log.
     const movedOn = nextContinue[i + 1] !== Infinity;
     const folded = (calls.length === 0 ? "" : `<details class="calls-fold" data-ev="calls:${esc(event.id)}"${live ? " open data-auto" : ""}><summary>${esc(icons)} ${calls.length}단계</summary>${toolCallsSurface(event.id, calls)}</details>`) + handoffMark(tools.get(event.id) ?? [], movedOn);
-    const side = direction === "in" && !USER_TYPES.has(event.type) ? "sys" : direction;
+    const side = sysSide ? "sys" : direction;
     // A system event (deploy result, idle compaction, watched source) is one quiet line that opens to its details; a message shows only its time.
     if (side === "sys") {
       // The new session's start is what the handoff mark above already says ("✓ Handoff Completed"): only its turn's steps show.
@@ -1442,8 +1462,8 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
       return `<details class="msg sys" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.source)}">${esc(event.type)}${hint} · ${time}</summary>${body}</details>${folded}${after(event.id)}`;
     }
     // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
-    const other = view !== undefined && direction === "out" && event.threadId !== undefined && event.threadId !== view.id && /^[A-Za-z0-9_-]+$/.test(event.threadId) ? event.threadId : undefined;
-    const origin = other === undefined ? "" : `<a href="/threads/${other}">↳ ${esc(view?.title(other) ?? other)}</a> · `;
+    const other = moved ?? (view !== undefined && direction === "out" && event.threadId !== undefined && event.threadId !== view.id && /^[A-Za-z0-9_-]+$/.test(event.threadId) ? event.threadId : undefined);
+    const origin = other === undefined ? "" : `<a href="/threads/${other}">↳ ${moved === undefined ? "" : "이전됨 · "}${esc(view?.title(other) ?? other)}</a> · `;
     // A self-deploy approval is not something rhobot says: it is a review card (the stack log), set apart from the conversation.
     const deploy = direction === "out" && words !== undefined ? deployCard(words) : undefined;
     if (deploy !== undefined) return `<div class="msg out deploy"><div class="deploy-head">${esc(deploy.head)}</div><div class="text">${esc(deploy.body)}</div>${deploy.fields.length === 0 ? "" : `<dl class="deploy-fields">${deploy.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`}<div class="meta" title="${full} · ${esc(event.type)}">${origin}${time}</div></div>${folded}${after(event.id)}`;
@@ -1553,7 +1573,9 @@ body,form{background:var(--bg);color:var(--text)}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.6rem}
 .tile{padding:.1rem 0}.tile-label{font-size:12.5px;color:var(--muted);margin-bottom:.15rem}
 .pill{display:inline-block;font-size:12px;padding:.05rem .5rem;border-radius:999px;background:var(--sunken);border:1px solid var(--border)}
-.sched{display:flex;flex-direction:column}.sched-row{display:flex;align-items:center;gap:.75rem;padding:.6rem .25rem;border-top:1px solid var(--border)}.sched-row:first-child{border-top:0}.sched-main{flex:1;min-width:0}.sched-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-sub{color:var(--muted);font-size:13px;margin-top:.1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-runs{display:flex;gap:3px;flex:none}.sched-runs i{width:8px;height:16px;border-radius:2px;background:var(--border)}.sched-runs i.ok{background:var(--ok)}.sched-runs i.bad{background:var(--danger)}.sched-runs i.manual{opacity:.55}.sched-next{flex:none;min-width:6.5rem;text-align:right;font-variant-numeric:tabular-nums}.sched-next b{display:block;font-weight:600}.sched-next span{color:var(--muted);font-size:12px}.sched-row.soon .sched-next b{color:var(--accent)}.sched-row.paused{opacity:.6}@media (max-width:600px){.sched-runs{display:none}}
+.sched{display:flex;flex-direction:column}
+.sched-group+.sched-group{margin-top:1rem}
+.sched-group-h{margin:0 0 .2rem;padding:0 .25rem;font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.02em}.sched-row{display:flex;align-items:center;gap:.75rem;padding:.6rem .25rem;border-top:1px solid var(--border)}.sched-row:first-child{border-top:0}.sched-main{flex:1;min-width:0}.sched-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-sub{color:var(--muted);font-size:13px;margin-top:.1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-runs{display:flex;gap:3px;flex:none}.sched-runs i{width:8px;height:16px;border-radius:2px;background:var(--border)}.sched-runs i.ok{background:var(--ok)}.sched-runs i.bad{background:var(--danger)}.sched-runs i.manual{opacity:.55}.sched-next{flex:none;min-width:6.5rem;text-align:right;font-variant-numeric:tabular-nums}.sched-next b{display:block;font-weight:600}.sched-next span{color:var(--muted);font-size:12px}.sched-row.soon .sched-next b{color:var(--accent)}.sched-row.paused{opacity:.6}@media (max-width:600px){.sched-runs{display:none}}
 .sv-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.6rem}.sv-head h2{margin:0}
 .sv-tabs{display:inline-flex;gap:2px;padding:2px;background:var(--sunken);border:1px solid var(--border);border-radius:8px}.sv-tabs button{border:0;background:none;box-shadow:none;padding:.2rem .75rem;border-radius:6px;font-size:13px;color:var(--muted);cursor:pointer}.sv-tabs button:hover{color:var(--text)}
 .sv-week,.sv-month,#content[data-sched-view=week] .sv-list,#content[data-sched-view=month] .sv-list{display:none}#content[data-sched-view=week] .sv-week,#content[data-sched-view=month] .sv-month{display:block}

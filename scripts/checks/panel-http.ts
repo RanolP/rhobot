@@ -9,7 +9,7 @@ import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { type Message } from "../../src/threads/gemini-app-backend.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
-import { cadence, occurrences, renderLog, renderMonth, renderSchedules, renderWeek, scheduleHeadline, startPanel, threadForest } from "../../src/panel/panel.ts";
+import { cadence, frequency, occurrences, renderLog, renderMonth, renderSchedules, renderWeek, scheduleHeadline, startPanel, threadForest } from "../../src/panel/panel.ts";
 import { validateA2ui } from "../../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../../src/threads/message-lint.ts";
 import { answersNag, stopDecision, stopSpent } from "../../src/threads/agent-thread.ts";
@@ -378,7 +378,9 @@ try {
       { id: "s1", threadId: "T1", text: "sooner", next: "2026-12-10T13:00:00+09:00", cron: "0 13 * * *", runs: [{ at: "2026-12-09T13:00:00+09:00", by: "due", ok: false, note: "login expired" }] },
       { id: "s3", threadId: "T3", text: "held", next: null, cron: "0 9 * * *", paused: true },
     ], (id) => (id === "T1" ? "a thread" : undefined), schedNow);
-    assert.ok(schedHtml.indexOf("sooner") < schedHtml.indexOf("later") && schedHtml.indexOf("later") < schedHtml.indexOf(">held<"), schedHtml);
+    // Grouped by frequency (매일 before 주간), soonest first and paused last inside a group.
+    assert.deepEqual(["0 * * * *", "0 8-23 * * *", "30 6 * * *", "0 10,14 * * *", "30 9 * * 1-5", "0 9 * * 1", "0 20 1 * *", undefined].map(frequency), ["매시", "매시", "매일", "매일", "평일", "주간", "월간", "한 번"]);
+    assert.ok(schedHtml.indexOf(">매일<") < schedHtml.indexOf("sooner") && schedHtml.indexOf("sooner") < schedHtml.indexOf(">held<") && schedHtml.indexOf(">held<") < schedHtml.indexOf(">주간<") && schedHtml.indexOf(">주간<") < schedHtml.indexOf("later"), schedHtml);
     assert.ok(schedHtml.includes("1시간 뒤") && schedHtml.includes("오늘 13:00") && schedHtml.includes("4일 뒤") && schedHtml.includes("일시정지") && schedHtml.includes('class="bad"') && schedHtml.includes("login expired") && schedHtml.includes("a thread"), schedHtml);
     // Calendars: a weekday cron lands on Mon–Fri of this week; a 4-times-a-day cron folds into one "×4" chip per month cell.
     const weekRows = [{ id: "w", threadId: "T", text: "환율 체크: 길게", next: null, cron: "40 15 * * 1-5" }, { id: "q", threadId: "T", text: "쿼터", next: null, cron: "0 10,14,18,22 * * *" }, { id: "p", threadId: "T", text: "멈춤", next: null, cron: "0 9 * * *", paused: true as const }];

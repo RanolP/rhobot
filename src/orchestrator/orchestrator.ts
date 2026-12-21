@@ -6,6 +6,7 @@ import type { Router } from "../router/router.ts";
 import { isFrontierModel } from "../agents/agents.ts";
 import type { Front, FrontAnswer } from "../front/front.ts";
 import { isWorkOrigin } from "../threads/guest.ts";
+import { eventText } from "../memory/transcript.ts";
 import type { DispatchVia } from "../router/recording.ts";
 import type { ThreadContext, ThreadHandle, ThreadHandler } from "../threads/thread-handler.ts";
 import { DeliveryJournals, EventJournal, JsonlFile, type EventLocator, type EventRecord } from "../durable/journal.ts";
@@ -16,7 +17,7 @@ import { AsyncQueue } from "./queue.ts";
 import { OWNER_CHAT } from "./chat.ts";
 import { ResourceBroker, type ResourceHandle, type ResourceSpec } from "./resources.ts";
 import { createUnspecified, markUnspecified, nullSink, readUnspecified, type Parked, type Sink } from "./sinks.ts";
-import { FALLBACK_AGENT, ORCHESTRATOR, ThreadRegistry, type ThreadCause, type ThreadSession } from "./threads.ts";
+import { FALLBACK_AGENT, ORCHESTRATOR, placeImported, ThreadRegistry, type ThreadCause, type ThreadLogEntry, type ThreadSession } from "./threads.ts";
 
 /** What the user typed in a chat: the router may not park these in Unspecified (see #route). */
 const CHAT_MESSAGES = OWNER_CHAT;
@@ -501,6 +502,9 @@ export class Orchestrator {
       const frontier = list.filter((a) => isFrontierModel(a.model));
       if (frontier.length > 0) list = frontier;
     }
+    // A split carries on the conversation it came from, so it opens on the default agent while that is free. Left to the
+    // router it went to a Codex frontier model, which read the brief and ended its first turn without a tool call.
+    if (openingType === "thread.split" && list.some((a) => a.id === agents.default)) return agents.default;
     if (!list.some((a) => a.id === fallback)) fallback = (list.find((a) => a.id === agents.default) ?? list[0])?.id ?? fallback;
     if (list.length < 2) return list[0]?.id ?? fallback;
     // A one-shot quick question (/rqq) waits on this pick before anything answers: the router call was over half its
@@ -559,7 +563,7 @@ export class Orchestrator {
    * A thread's record for the panel, open or archived: its origin, latest session, and each journaled event with its body,
    * oldest first. Bodies come from the active and archived week files; an id found in neither is left out.
    */
-  threadLog(threadId: string): { open: boolean; origin: InterfaceRef; agent: string; auto?: true; session?: ThreadSession; sessions: ThreadSession[]; cause?: ThreadCause; parent?: string; log: { direction: "in" | "out"; event: Event }[]; ui: { afterEventId?: string; message: unknown }[] } | undefined {
+  threadLog(threadId: string): { open: boolean; origin: InterfaceRef; agent: string; auto?: true; session?: ThreadSession; sessions: ThreadSession[]; cause?: ThreadCause; parent?: string; log: ThreadLogEntry[]; ui: { afterEventId?: string; message: unknown }[] } | undefined {
     if (!/^[A-Za-z0-9_-]+$/.test(threadId)) return undefined;
     const open = this.threads.has(threadId);
     const file = join(this.#dataDir, ...(open ? ["threads"] : ["archive", "threads"]), `${threadId}.jsonl`);
@@ -570,7 +574,7 @@ export class Orchestrator {
     // Every session the thread ran on, oldest first: a handoff or compaction rollover starts a new one, and the older turns' records stay in the old.
     const sessions: ThreadSession[] = [];
     let cause: ThreadCause | undefined;
-    const refs: { eventId: string; direction: "in" | "out"; at?: EventLocator }[] = [];
+    const refs: { eventId: string; direction: "in" | "out"; at?: EventLocator; importedFrom?: string }[] = [];
     const ui: { afterEventId?: string; message: unknown }[] = [];
     for (const r of new JsonlFile(file).read(() => {}) as Record<string, unknown>[]) {
       if ((r["kind"] === "opened" || r["kind"] === "agent") && typeof r["agent"] === "string" && r["agent"] !== "") agent = { agent: r["agent"], ...(r["auto"] === true ? { auto: true as const } : {}) };
@@ -579,7 +583,7 @@ export class Orchestrator {
       else if (r["kind"] === "event" && typeof r["eventId"] === "string" && (r["direction"] === "in" || r["direction"] === "out")) {
         const at = r["at"] as Partial<EventLocator> | undefined;
         const located = typeof at?.week === "string" && typeof at.offset === "number" && typeof at.length === "number" ? { at: { week: at.week, offset: at.offset, length: at.length } } : {};
-        refs.push({ eventId: r["eventId"], direction: r["direction"], ...located });
+        refs.push({ eventId: r["eventId"], direction: r["direction"], ...located, ...(typeof r["importedFrom"] === "string" ? { importedFrom: r["importedFrom"] } : {}) });
       }
       else if (r["kind"] === "ui" && r["message"] !== undefined) ui.push({ ...(typeof r["afterEventId"] === "string" ? { afterEventId: r["afterEventId"] } : {}), message: r["message"] });
       else if (r["kind"] === "session" && typeof r["backend"] === "string") {
@@ -595,11 +599,11 @@ export class Orchestrator {
     }
     const missing = new Set(refs.map((r) => r.eventId).filter((id) => !bodies.has(id)));
     for (const [id, event] of this.#events.find(missing)) bodies.set(id, event);
-    const log = refs.flatMap((r) => {
+    const log = placeImported(refs.flatMap((r) => {
       const event = bodies.get(r.eventId);
-      return event ? [{ direction: r.direction, event }] : [];
-    });
-    const firstIn = log.find((l) => l.direction === "in")?.event;
+      return event ? [{ direction: r.direction, event, ...(r.at === undefined ? {} : { at: r.at }), ...(r.importedFrom === undefined ? {} : { importedFrom: r.importedFrom }) }] : [];
+    }));
+    const firstIn = log.find((l) => l.direction === "in" && l.importedFrom === undefined)?.event;
     const parent = cause !== undefined ? cause.parent : firstIn === undefined ? undefined : parentOf(firstIn, threadId);
     return { open, origin, ...agent, ...(session === undefined ? {} : { session }), sessions, ...(cause === undefined ? {} : { cause }), ...(parent === undefined ? {} : { parent }), log, ui };
   }
@@ -621,6 +625,51 @@ export class Orchestrator {
   /** Marks an open split-off thread as a standing topic channel; false when there is no such thread. */
   markChannel(threadId: string, widget?: string | null): boolean {
     return widget === undefined ? this.threads.markChannel(threadId) : this.threads.setWidget(threadId, widget);
+  }
+
+  /**
+   * Copies part of one thread's history (open or archived) into another open thread: each picked entry is recorded there with
+   * its own body, direction and time, marked importedFrom, and transcribed so recall finds it; the source keeps it as well.
+   * Picks: eventIds, or entries whose text holds query (case-insensitive), within since/until. by: the thread asking; when the
+   * target is another thread, it gets a thread.imported event with the copied lines so its session learns what came in.
+   */
+  importHistory(from: string, to: string, pick: { eventIds?: string[]; query?: string; since?: string; until?: string }, by?: string): { imported: number; already: number; lines: string[] } {
+    if (from === to) throw new Error("from and to are the same thread");
+    if (!this.threads.has(to)) throw new Error(`no open thread ${to}`);
+    const source = this.threadLog(from);
+    if (source === undefined) throw new Error(`no thread ${from}`);
+    if (pick.eventIds === undefined && pick.query === undefined && pick.since === undefined && pick.until === undefined) throw new Error("give eventIds, query, or a since/until range");
+    const ids = pick.eventIds === undefined ? undefined : new Set(pick.eventIds);
+    const query = pick.query?.trim().toLowerCase();
+    const since = pick.since === undefined ? undefined : Date.parse(pick.since);
+    const until = pick.until === undefined ? undefined : Date.parse(pick.until);
+    if (Number.isNaN(since) || Number.isNaN(until)) throw new Error("since/until must be ISO times");
+    // Only what the source itself said and heard: an entry it had imported stays with the thread it came from.
+    const picked = source.log.filter((l) => {
+      if (l.importedFrom !== undefined || l.event.type === "thread.imported") return false;
+      if (ids !== undefined && !ids.has(l.event.id)) return false;
+      const t = Date.parse(l.event.createdAt);
+      if (since !== undefined && t < since) return false;
+      if (until !== undefined && t > until) return false;
+      return query === undefined || query === "" || eventText(l.event).toLowerCase().includes(query);
+    });
+    if (ids !== undefined) {
+      const missing = [...ids].filter((id) => !picked.some((l) => l.event.id === id));
+      if (missing.length > 0) throw new Error(`not in thread ${from}'s history: ${missing.join(", ")}`);
+    }
+    let imported = 0;
+    const lines: string[] = [];
+    for (const l of picked) {
+      if (this.threads.holdsEvent(to, l.event.id) || !this.threads.recordEvent(to, l.event.id, l.direction, l.at ?? this.#events.locate(l.event.id), from)) continue;
+      this.#transcribe(to, l.direction, l.event);
+      imported++;
+      const text = eventText(l.event).replace(/\s+/g, " ");
+      lines.push(`${l.event.createdAt} ${l.direction === "in" ? "←" : "→"} ${l.event.type}: ${text.length > 400 ? `${text.slice(0, 400)}…` : text}`);
+    }
+    if (imported > 0 && to !== by) {
+      this.submit(ORCHESTRATOR, { type: "thread.imported", threadId: to, payload: { from, count: imported, lines, note: "Earlier conversation copied into this thread's history so it is shown and recalled here; context only, no reply is needed." } });
+    }
+    return { imported, already: picked.length - imported, lines };
   }
 
   /**
