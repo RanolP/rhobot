@@ -159,27 +159,21 @@ try {
 
     // Slack: a guest answer cannot ping a channel, Telegram HTML becomes mrkdwn, and the bot's own mention leaves the question.
     {
-      const { htmlToSlack, slackRichText,slackToPlain, slackRule, slackButtons, slackDecision, loungeDue, seoulClock, LOUNGE_COOLDOWN_MS, loungeNewsMinute, missingScopes } = await import("../../src/interfaces/slack.ts");
+      const { htmlToSlack, slackRichText,slackToPlain, slackRule, slackButtons, slackDecision, loungeCron, seoulClock, missingScopes } = await import("../../src/interfaces/slack.ts");
       // A restart names every missing scope at once: the token seen on the day the lounge could not join lacked these two.
       const seenScopes = "app_mentions:read,chat:write,im:write,reactions:write,im:history,im:read,channels:history,groups:history,users:read";
       assert.deepEqual(missingScopes(seenScopes, true), ["chat:write.customize", "channels:join", "channels:read"]);
       assert.deepEqual(missingScopes(seenScopes, false), ["chat:write.customize"]);
-      // The day's news minute falls inside the working hours, whatever the draw.
-      assert.equal(loungeNewsMinute(0), 600);
-      assert.ok(loungeNewsMinute(0.999999) < 18 * 60);
-      // The news is rare: no more than one post a week even when every weekday's draw says yes, and most days say no.
-      const { loungeNewsToday, seoulWeek } = await import("../../src/interfaces/slack.ts");
-      let newsPosted = 0;
-      for (let d = 0; d < 5; d++) if (loungeNewsToday(0, newsPosted)) newsPosted++;
-      assert.equal(newsPosted, 1);
-      assert.equal(loungeNewsToday(0.5, 0), false);
-      assert.equal(seoulWeek("2026-12-17", 4), "2026-12-14");
-      assert.equal(seoulWeek("2026-12-14", 1), "2026-12-14");
-      // Lounge chatter reaches a model at most once per cooldown, and only when something new arrived.
-      assert.equal(loungeDue(1, undefined, 0), true);
-      assert.equal(loungeDue(0, undefined, 0), false);
-      assert.equal(loungeDue(3, 1_000, 1_000 + LOUNGE_COOLDOWN_MS - 1), false);
-      assert.equal(loungeDue(3, 1_000, 1_000 + LOUNGE_COOLDOWN_MS), true);
+      // The lounge speaks on its own only on the plain cron: weekdays 15:00 Seoul, the news on Wednesday, nothing otherwise.
+      const at = (iso: string) => Date.parse(iso);
+      assert.equal(loungeCron(at("2026-12-21T06:00:00Z")), "chatter"); // Mon 15:00 KST
+      assert.equal(loungeCron(at("2026-12-23T06:00:30Z")), "news"); // Wed 15:00 KST
+      assert.equal(loungeCron(at("2026-12-21T06:01:00Z")), undefined);
+      assert.equal(loungeCron(at("2026-12-21T04:00:00Z")), undefined);
+      assert.equal(loungeCron(at("2026-12-26T06:00:00Z")), undefined); // Sat
+      let fires = 0;
+      for (let t = at("2026-12-21T00:00:00Z"); t < at("2026-12-22T00:00:00Z"); t += 60_000) if (loungeCron(t) !== undefined) fires++;
+      assert.equal(fires, 1);
       // A message nobody @mentioned is the bot's only when the judge says so; an unclear answer keeps the bot quiet.
       const { parseAddressed, addressedPrompt, claudeAddressed } = await import("../../src/interfaces/slack-addressed.ts");
       assert.equal(parseAddressed('{"addressed": true}'), true);

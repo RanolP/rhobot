@@ -14,25 +14,19 @@ const MAX_LEN = 3500;
 const INPUT_TTL_MS = 30 * 60_000;
 /** How many earlier messages of a Slack thread a mention carries as its context. */
 const THREAD_CONTEXT = 20;
-/** A lounge channel hands its chatter to a guest thread at most this often: each hand-off is a model turn. */
-export const LOUNGE_COOLDOWN_MS = 24 * 60 * 60_000;
-/** The lounge news comes at a random minute of the weekday working hours (Asia/Seoul), not on the hour: [from, to). */
-export const LOUNGE_NEWS_HOURS: readonly [number, number] = [10, 18];
-/** A day's random news minute (minutes since Seoul midnight) inside the working hours. */
-export const loungeNewsMinute = (random: number): number =>
-  LOUNGE_NEWS_HOURS[0] * 60 + Math.floor(random * (LOUNGE_NEWS_HOURS[1] - LOUNGE_NEWS_HOURS[0]) * 60);
-
-/** The lounge news is rare (daily would be noise): at most one post a week, and a weekday gets one only with this chance (about one every week and a half). */
-export const LOUNGE_NEWS_PER_WEEK = 1;
-export const LOUNGE_NEWS_DAY_CHANCE = 0.15;
-/** The news comes when the lounge is quiet ("when it's dull"): not while anyone spoke there within this long. */
-export const LOUNGE_QUIET_MS = 60 * 60_000;
-/** Whether a weekday gets a news post, given a random draw and the posts already made this week. */
-export const loungeNewsToday = (random: number, postedThisWeek: number): boolean =>
-  postedThisWeek < LOUNGE_NEWS_PER_WEEK && random < LOUNGE_NEWS_DAY_CHANCE;
-/** The Seoul date of the Monday starting the week of a Seoul date (yyyy-mm-dd). */
-export const seoulWeek = (day: string, weekday: number): string =>
-  new Date(Date.parse(`${day}T00:00:00Z`) - ((weekday + 6) % 7) * 86_400_000).toISOString().slice(0, 10);
+/**
+ * The bot speaks in the lounge on its own only on a plain cron (Asia/Seoul): weekdays at LOUNGE_CRON_MINUTE it may join the
+ * chatter heard since the last run, and on LOUNGE_NEWS_WEEKDAY that run is the news/monologue instead. No message, the
+ * bot's own or anyone's, starts a turn: the earlier message-triggered cooldown lived in memory and restarted with every
+ * deploy, so it fired far more often than it said.
+ */
+export const LOUNGE_CRON_MINUTE = 15 * 60;
+export const LOUNGE_NEWS_WEEKDAY = 3;
+export function loungeCron(now: number): "news" | "chatter" | undefined {
+  const { minute, weekday } = seoulClock(now);
+  if (weekday === 0 || weekday === 6 || minute !== LOUNGE_CRON_MINUTE) return undefined;
+  return weekday === LOUNGE_NEWS_WEEKDAY ? "news" : "chatter";
+}
 
 /** A Slack timestamp's hour and weekday in Asia/Seoul (UTC+9, no DST). */
 export function seoulClock(now: number): { day: string; hour: number; minute: number; weekday: number } {
@@ -40,10 +34,6 @@ export function seoulClock(now: number): { day: string; hour: number; minute: nu
   return { day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), minute: d.getUTCHours() * 60 + d.getUTCMinutes(), weekday: d.getUTCDay() };
 }
 
-/** Whether lounge chatter goes to a thread now: something new arrived and the last hand-off is past the cooldown. */
-export function loungeDue(buffered: number, lastAt: number | undefined, now: number): boolean {
-  return buffered > 0 && (lastAt === undefined || now - lastAt >= LOUNGE_COOLDOWN_MS);
-}
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -483,18 +473,12 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   };
 
   const lounge = new Set(options.lounge ?? []);
-  /** Per lounge channel: chatter since the last hand-off, and when that was. */
-  const chatter = new Map<string, { msgs: { from: string; bot: boolean; text: string; ts: string }[]; lastAt?: number }>();
+  /** Per lounge channel: chatter since the last cron run (read by that run, never a trigger on its own). */
+  const chatter = new Map<string, { msgs: { from: string; bot: boolean; text: string; ts: string; threadTs?: string }[] }>();
   /** Per lounge channel: the latest lines, the bot's own included, as the addressee judge reads them. */
   const loungeLines = new Map<string, ChatLine[]>();
-  /** The day the news went out, and the random minute picked for today. */
-  let newsDay: string | undefined;
-  let newsPlan: { day: string; minute: number; post: boolean } | undefined;
-  let newsWeek: { week: string; posted: number } = { week: "", posted: 0 };
-  /** Per lounge channel: when anyone last spoke there (the news waits for a quiet lounge). */
-  const heardAt = new Map<string, number>();
 
-  /** A lounge message, from a person or another bot: kept, and handed to a guest thread when the cooldown allows. */
+  /** A lounge message, from a person or another bot: kept for the cron run; answered now only when said to the bot. */
   const onLounge = async (submit: Submit, e: Json, channel: string) => {
     if (e["type"] !== "message" || (e["subtype"] !== undefined && e["subtype"] !== "bot_message")) return;
     const text = slackToPlain(typeof e["text"] === "string" ? e["text"] : "", botId);
@@ -511,10 +495,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     const lines: ChatLine[] = [...(loungeLines.get(channel) ?? []), { from, text: text.slice(0, 1500) }].slice(-THREAD_CONTEXT);
     loungeLines.set(channel, lines);
     const c = chatter.get(channel) ?? { msgs: [] };
-    c.msgs = [...c.msgs, { from, bot, text: text.slice(0, 1500), ts }].slice(-THREAD_CONTEXT);
+    c.msgs = [...c.msgs, { from, bot, text: text.slice(0, 1500), ts, ...(typeof e["thread_ts"] === "string" ? { threadTs: e["thread_ts"] } : {}) }].slice(-THREAD_CONTEXT);
     chatter.set(channel, c);
-    const now = Date.now();
-    heardAt.set(channel, now);
     // Said to the bot (judged from the talk, not a keyword): answered now in its thread. Only people: two bots must not ping-pong.
     const addressed = !bot && options.addressed !== undefined && (await options.addressed(lines, SLACK_BOT_NAME).catch((err: unknown) => (options.log(`slack: addressee judge failed: ${String(err)}`), false)));
     if (addressed) {
@@ -522,39 +504,31 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       const threadTs = typeof e["thread_ts"] === "string" ? e["thread_ts"] : ts;
       ack(channel, ts, threadTs);
       c.msgs = [];
-      c.lastAt = now;
       submit(SLACK, { type: "slack.mention", payload: { channel, threadTs, messageId: ts, asker: from, ...(e["user"] === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, addressed: true, ...(lines.length > 1 ? { threadContext: lines.slice(0, -1).map(({ from: f, text: t }) => ({ from: f, text: t })) } : {}) } });
-      return;
     }
-    if (!loungeDue(c.msgs.length, c.lastAt, now)) return;
-    const last = c.msgs.at(-1)!;
-    const context = c.msgs.slice(0, -1).map(({ from: f, text: t }) => ({ from: f, text: t }));
-    c.msgs = [];
-    c.lastAt = now;
-    submit(SLACK, { type: "slack.mention", payload: { channel, threadTs: typeof e["thread_ts"] === "string" ? e["thread_ts"] : last.ts, messageId: last.ts, asker: last.from, ...(last.bot ? { askerIsBot: true } : {}), text: last.text, guest: true, oneShot: true, public: true, chatter: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
   };
 
-  /**
-   * On a few random weekdays (at most LOUNGE_NEWS_PER_WEEK), at a random minute of the working hours: each lounge channel
-   * gets a guest thread that decides whether there is news worth posting and, if so, posts it (no fixed hour or day, so it
-   * reads as the bot dropping by, not a broadcast). It waits while the lounge is lively and gives the day up at closing time.
-   */
-  const newsTick = (submit: Submit) => {
+  /** The Seoul day the cron last ran (two ticks can land in the same minute when the event loop lags). */
+  let cronDay: string | undefined;
+  /** The lounge cron (see loungeCron): once a weekday at a fixed minute, one guest turn per lounge channel at most. */
+  const loungeTick = (submit: Submit) => {
     const now = Date.now();
-    const { day, minute, weekday } = seoulClock(now);
-    if (newsDay === day || weekday === 0 || weekday === 6) return;
-    const week = seoulWeek(day, weekday);
-    if (newsWeek.week !== week) newsWeek = { week, posted: 0 };
-    if (newsPlan?.day !== day) newsPlan = { day, minute: loungeNewsMinute(Math.random()), post: loungeNewsToday(Math.random(), newsWeek.posted) };
-    if (minute < newsPlan.minute) return;
-    if (minute >= LOUNGE_NEWS_HOURS[1] * 60) { newsDay = day; return; }
-    if (!newsPlan.post) { newsDay = day; return; }
-    const quiet = [...lounge].filter((channel) => now - (heardAt.get(channel) ?? 0) >= LOUNGE_QUIET_MS);
-    if (quiet.length === 0) return;
-    newsDay = day;
-    newsWeek.posted++;
-    for (const channel of quiet) {
-      submit(SLACK, { type: "slack.mention", payload: { channel, asker: "rhobot", text: "라운지가 한동안 조용하다. 들를 차례다.", guest: true, oneShot: true, public: true, loungeNews: true } });
+    const run = loungeCron(now);
+    const day = seoulClock(now).day;
+    if (run === undefined || cronDay === day) return;
+    cronDay = day;
+    for (const channel of lounge) {
+      const c = chatter.get(channel) ?? { msgs: [] };
+      const context = c.msgs.map(({ from: f, text: t }) => ({ from: f, text: t }));
+      const last = c.msgs.at(-1);
+      c.msgs = [];
+      chatter.set(channel, c);
+      if (run === "news") {
+        if (options.loungeNews !== true) continue;
+        submit(SLACK, { type: "slack.mention", payload: { channel, asker: "rhobot", text: "주간 라운지 들를 차례다.", guest: true, oneShot: true, public: true, loungeNews: true } });
+      } else if (last !== undefined) {
+        submit(SLACK, { type: "slack.mention", payload: { channel, threadTs: last.threadTs ?? last.ts, messageId: last.ts, asker: last.from, ...(last.bot ? { askerIsBot: true } : {}), text: last.text, guest: true, oneShot: true, public: true, chatter: true, ...(context.length > 1 ? { threadContext: context.slice(0, -1) } : {}) } });
+      }
     }
   };
 
@@ -760,7 +734,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       for (const channel of lounge) {
         await call("conversations.join", { channel }).then(() => options.log(`slack: lounge ${channel} joined`), (e: unknown) => options.log(`slack: lounge ${channel} join failed: ${e instanceof Error ? e.message : String(e)}`));
       }
-      if (lounge.size > 0 && options.loungeNews === true) setInterval(() => newsTick(submit), 60_000).unref?.();
+      if (lounge.size > 0) setInterval(() => loungeTick(submit), 60_000).unref?.();
       await connect(submit);
     },
     stop() {
