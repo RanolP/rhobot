@@ -40,7 +40,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 function App() {
   const thread = createMemo(() => /^\/threads\/([A-Za-z0-9_-]+)$/.exec(route())?.[1]);
-  const page = createMemo(() => /^\/(status|settings|journal|storybook|news|amp)$/.exec(route())?.[1]);
+  const page = createMemo(() => /^\/(status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80})$/.exec(route())?.[1]);
   // A page whose widget a channel declared opens that channel (widget beside its chat).
   const declared = createMemo(() => {
     const p = PAGES.find((x) => x.path === route());

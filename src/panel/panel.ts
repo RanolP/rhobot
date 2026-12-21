@@ -11,7 +11,7 @@ import { Cron } from "croner";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { renderStorybook, type ToolEntry } from "./storybook.ts";
-import { ampThreads, renderAmp } from "./amp.ts";
+import { AMP_ID, ampThread, ampThreads, ampTitle, renderAmp, renderAmpThread } from "./amp.ts";
 import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
 import type { ScrumStore } from "../scrum/store.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
@@ -1848,7 +1848,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
       if (!authorized(req)) return void send(res, 401, "text/plain", "unauthorized");
       // The Solid app: one page for every view; it draws the view from the path and fetches its data from /api.
-      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|todo|scrum|bookmarks)?$/.test(url.pathname)) {
+      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|todo|scrum|bookmarks)?$/.test(url.pathname)) {
         if (url.pathname === "/threads/new") return void res.writeHead(302, { Location: "/", "Cache-Control": "no-store" }).end();
         return void send(res, 200, "text/html", appPage());
       }
@@ -2005,6 +2005,14 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       }
       if (req.method === "GET" && url.pathname === "/api/page/amp") {
         return void ampThreads().then((s) => send(res, 200, "application/json", JSON.stringify({ title: "Amp", html: renderAmp(s) })));
+      }
+      if (req.method === "GET" && url.pathname === "/api/amp/threads") {
+        return void ampThreads().then((s) => send(res, 200, "application/json", JSON.stringify({ threads: s.threads ?? [], ...(s.error ? { error: s.error } : {}) })));
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/api/page/amp/")) {
+        const id = decodeURIComponent(url.pathname.slice("/api/page/amp/".length));
+        if (!AMP_ID.test(id)) return void send(res, 404, "text/plain", "no such Amp thread");
+        return void ampThread(id).then((d) => send(res, 200, "application/json", JSON.stringify({ title: ampTitle(id), html: renderAmpThread(id, d) })));
       }
       if (req.method === "GET" && url.pathname === "/api/page/news") {
         return void send(res, 200, "application/json", JSON.stringify({ title: "What's New", html: renderWhatsNew(options.deps.whatsNew?.() ?? []) }));

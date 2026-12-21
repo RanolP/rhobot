@@ -15,15 +15,26 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.equal(node?.topic, "스크럼");
 }
 
-// The Amp page reads `amp threads list --json` leniently: ids kept, titles escaped and linked to ampcode.com, newest first.
+// Amp threads read in the panel: the list (`amp threads list --json`) leniently, newest first, each opening in-panel;
+// one thread (`amp threads markdown`) split at its role headings into user/assistant bubbles, raw HTML escaped.
 {
-  const { parseAmpList, renderAmp } = await import("../../src/panel/amp.ts");
+  const { parseAmpList, renderAmp, parseAmpTurns, renderAmpThread, AMP_ID } = await import("../../src/panel/amp.ts");
   const list = parseAmpList(JSON.stringify([{ id: "T-1", title: "old", updated: "2026-01-01T00:00:00Z" }, { id: "T-2", title: "<b>new</b>", updated: "2026-02-01T00:00:00Z" }, { title: "no id" }]));
   assert.equal(list.length, 2);
+  assert.equal(list[0]?.id, "T-2");
   const html = renderAmp({ at: 1, threads: list });
   assert.ok(html.indexOf("T-2") < html.indexOf("T-1"), html);
-  assert.ok(html.includes("&lt;b&gt;new") && html.includes('href="https://ampcode.com/threads/T-2"'), html);
+  assert.ok(html.includes("&lt;b&gt;new") && html.includes('href="/amp/T-2"'), html);
   assert.ok(renderAmp({ at: 1, error: "no amp" }).includes("no amp"));
+  const md = "# Fix the bug\n\n## User\n\nwhy <script>x</script>?\n\n## Assistant\n\nBecause:\n\n```\n## User\n```\n\n- one\n\n## User\n\nok\n";
+  const turns = parseAmpTurns(md);
+  assert.deepEqual(turns.map((t) => t.role), ["user", "assistant", "user"], JSON.stringify(turns));
+  assert.ok(turns[1]?.text.includes("## User"), "a heading inside a code fence is not a turn");
+  const page = renderAmpThread("T-2", { at: 1, md });
+  assert.equal(page.match(/class="msg in"/g)?.length, 2, page);
+  assert.ok(!page.includes("<script>") && page.includes("https://ampcode.com/threads/T-2"), page);
+  assert.deepEqual(parseAmpTurns("plain notes").map((t) => t.role), ["assistant"]);
+  assert.ok(AMP_ID.test("T-019b1c2d-aaaa") && !AMP_ID.test("T-../x") && !AMP_ID.test("--help"));
 }
 
 let passed = false;

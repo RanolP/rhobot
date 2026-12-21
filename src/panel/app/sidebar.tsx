@@ -7,6 +7,9 @@ import { tooltip } from "./tooltip.ts";
 type Node = { id: string; title?: string; topic?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; widget?: string; kind?: "dispatch"; at?: string };
 type Row = { node: Node; depth: number };
 type Item = { row: Row };
+type AmpRow = { id: string; title: string; updated?: string };
+/** How many recent Amp threads the sidebar lists; the Amp page has the rest. */
+const AMP_ROWS = 8;
 type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[]; mine?: Mine[] };
 
 /**
@@ -93,6 +96,7 @@ const FOOT = [
 /** The thread list: lives for the whole app, so its scroll, folds and the ended section survive every view change. */
 export function Sidebar() {
   const [archived, setArchived] = createSignal<Set<string>>(new Set());
+  const [amp, setAmp] = createSignal<AmpRow[]>([]);
   // The server pushes the list when it changes; refresh() (after an archive) reads it at once.
   onSettled(() => {
     const stopPush = on("sidebar", (d) => setData(d as Side));
@@ -101,9 +105,17 @@ export function Sidebar() {
       if (d) setData(d);
     };
     addEventListener("rhobot:refresh", read);
+    // Amp threads live outside rhobot: read once when the panel opens and again when the window comes back into focus (no polling).
+    const readAmp = async () => {
+      const d = await getJson<{ threads: AmpRow[] }>("/api/amp/threads");
+      if (d) setAmp(d.threads);
+    };
+    void readAmp();
+    addEventListener("focus", readAmp);
     return () => {
       stopPush();
       removeEventListener("rhobot:refresh", read);
+      removeEventListener("focus", readAmp);
     };
   });
   const current = createMemo(() => /^\/threads\/(.+)$/.exec(route())?.[1]);
@@ -234,6 +246,30 @@ export function Sidebar() {
                   <button type="button" title="이 채널을 닫는다(기록은 남고 다시 쓰면 열림)" aria-label={`Archive channel ${r().node.title ?? r().node.id}`} onClick={() => archive(r().node.id, r().node.title ?? r().node.id)}>
                     ×
                   </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+        {/* The user's Amp threads, as channel rows: opening one draws its conversation here, not on ampcode.com. */}
+        <Show when={amp().length > 0}>
+          <p class="side-section">
+            <a href={href("/amp")} title="Amp 스레드 전체">Amp</a>
+          </p>
+          <ul class="tree channels topics amp">
+            <For each={amp().slice(0, AMP_ROWS)} keyed={(t: AmpRow) => t.id}>
+              {(t) => (
+                <li>
+                  <a href={href(`/amp/${encodeURIComponent(t().id)}`)} class={{ current: route() === `/amp/${t().id}` }} aria-current={route() === `/amp/${t().id}` ? "page" : undefined} title={`${t().title} · Amp`}>
+                    <span class="tt">
+                      <span class="hash" aria-hidden="true">⚡ </span>
+                      {t().title}
+                    </span>
+                    <Show when={ago(t().updated)}>
+                      {" "}
+                      <span class="meta">{ago(t().updated)}</span>
+                    </Show>
+                  </a>
                 </li>
               )}
             </For>
