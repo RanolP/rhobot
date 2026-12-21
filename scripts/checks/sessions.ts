@@ -367,6 +367,7 @@ try {
     key = "fw_test";
     assert.equal(cat.list().some((a) => a.id === "nexus"), true, "nexus offered once the key is stored");
     assert.equal(isFrontierModel("nexus"), false, "nexus never faces the user");
+    assert.deepEqual(cat.get("nexus")?.tools, ["web"], "nexus cannot open mail, Jira, GitHub, the hub or rhobot's source");
     assert.equal(nexusModelId("nexus"), "auto");
     assert.equal(nexusModelId("nexus-kimi-k3"), "kimi-k3");
     const env = runEnv({ CLAUDE_CODE_OAUTH_TOKEN: "me" }, "nexus", () => " fw_test\n");

@@ -719,7 +719,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       // reaches the session as an update ahead of the turn's prompt instead, so it still shows on the next turn everywhere.
       // A guest's session never sees the user's prompt, memory blocks or skills: what it cannot read it cannot repeat.
       const basePrompt = guest ? GUEST_PROMPT : (agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8")) + (workOnly ? WORK_PERSONA : "");
-      const fresh = guest ? basePrompt : withBlocks(basePrompt, options.memory);
+      // A Nexus session's prompt leaves for a third party (Fireworks): it gets no memory blocks, which hold the user's private facts.
+      const fresh = guest || (agent !== undefined && isNexusModel(agent.model)) ? basePrompt : withBlocks(basePrompt, options.memory);
       const pin = sessionId === undefined ? undefined : PINNED_PROMPTS.get(sessionId);
       const pinned = pin !== undefined && pin.base === basePrompt ? pin : undefined;
       const systemPrompt = pinned?.prompt ?? fresh;

@@ -71,8 +71,17 @@ export const BUILTIN_AGENTS: readonly AgentDefinition[] = [
   // The Gemini app's native protocol (src/threads/gemini-app-backend.ts): model gemini-app* routes there.
   { id: "gemini-app", model: "gemini-app", description: GENERAL, prompt: "", builtin: true },
   { id: "gemini-hydrogen", model: "gemini-app-hydrogen", description: GENERAL, prompt: "", builtin: true },
-  // Fireworks Nexus (isNexusModel): offered only once its key is stored (NEXUS_SECRET).
-  { id: "nexus", model: "nexus", description: GENERAL, prompt: "", builtin: true },
+  // Fireworks Nexus (isNexusModel): offered only once its key is stored (NEXUS_SECRET). What it reads leaves for a third
+  // party, so it gets web tools only: no mail, drive, calendar or other hub servers, no Jira, GitHub or rhobot's source.
+  {
+    id: "nexus",
+    model: "nexus",
+    tools: ["web"],
+    description:
+      "가볍다는 것만으로 고르지 않는다. 이 스레드가 읽고 쓰는 모든 것이 제3자(Fireworks와 오픈 모델 제공자)에게 나간다. 그래서 웹 도구만 있고 메일·드라이브·캘린더·Jira·GitHub·rhobot 소스는 못 연다. 고를 수 있는 일: 이미 공개된 글을 다루는 일(공개 피드·뉴스·북마크 글의 분류와 요약). 고르지 않을 일: 비밀이 섞일 수 있는 모든 일(회사·업무 정보, 메일, 개인 일정·연락처, 사용자의 사적 기억, 토큰·키·로그인, 사적 대화 원문), 판단이 애매하면 고르지 않는다",
+    prompt: "이 스레드는 Fireworks Nexus로 돌아서, 읽고 쓰는 모든 것이 제3자에게 나간다. 공개된 내용만 다룬다. 비밀이 섞일 수 있는 일(업무 정보, 메일, 개인 일정, 사적 기억이나 대화 원문, 토큰·키)이 들어오면 처리하지 말고, 다른 agent가 맡도록 agent_description을 준 handoff로 넘긴다.",
+    builtin: true,
+  },
   // The work Claude account: offered only once its token is stored (accountSecret("work")).
   {
     id: "work",
