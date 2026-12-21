@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { withUnquotedGitPaths } from "../git-env.ts";
 
 export type PathInputs = {
   platform: NodeJS.Platform;
@@ -35,6 +36,11 @@ export function defaultPaths(): AppPaths {
 /** Backup target overrides: RHOBOT_BACKUP_DIR (a directory instead of R2) and RHOBOT_BACKUP_BUCKET (another R2 bucket). */
 export function backupEnv(): { dir: string | undefined; bucket: string | undefined } {
   return { dir: process.env["RHOBOT_BACKUP_DIR"], bucket: process.env["RHOBOT_BACKUP_BUCKET"] };
+}
+
+/** Git children of this process list non-ASCII paths as written, not octal escapes (src/git-env.ts). */
+export function unquoteGitPaths(): void {
+  withUnquotedGitPaths(process.env);
 }
 
 export type SupervisorCoreEnv ={ core: boolean; repo: string | undefined; coreSha: string | undefined };

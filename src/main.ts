@@ -23,7 +23,7 @@ import { ClaudeRouter } from "./router/claude.ts";
 import { claudeFront } from "./front/front.ts";
 import { JevRouter } from "./router/jev.ts";
 import { evaluate as evaluateRouting, RecordingRouter, RouteLog, replay, type ChooseRecord } from "./router/recording.ts";
-import { backupEnv, defaultPaths, discordViaSupervisor } from "./config/paths.ts";
+import { backupEnv, defaultPaths, discordViaSupervisor, unquoteGitPaths } from "./config/paths.ts";
 import { addMcpServer, loadSettings, readAnnotate, readDrive, readMcpServers, readPanelPublicHost, readSources } from "./config/settings.ts";
 import { claudeAnnotatorRun, createAnnotator, prefetchAnnotatorRun, summarizeAnnotations } from "./annotator/annotator.ts";
 import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
@@ -37,7 +37,9 @@ import { recentLogs, stampOutput, tailLog } from "./observers/process-log.ts";
 import { silenceWarnings } from "./observers/quiet-warnings.ts";
 import { AGENDA_DUE, DRIVE_BOUNDARY, DRIVE_IDLE, DRIVE_PREPARE, DRIVE_SOURCE, DRIVE_TICK, Drive, digestKey, driveRoute, idlePayload } from "./drive/drive.ts";
 
-const roundSlack = (value: number | undefined): number | null => (value === undefined ? null : Math.round(value));
+unquoteGitPaths();
+
+const roundSlack =(value: number | undefined): number | null => (value === undefined ? null : Math.round(value));
 silenceWarnings();
 import { kst } from "./scheduler/scheduler.ts";
 import { FILE_SOURCE, FileWatcher, fileDebounce } from "./sources/files.ts";
