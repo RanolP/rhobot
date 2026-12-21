@@ -7,7 +7,7 @@ export type Req = { id: string; threadId?: string; threadTitle?: string; kind: "
 type Limit = { type: string; percent: number; resetsAt?: string; status?: string; at?: string };
 /** agents: set on an ended thread, the agents it may reopen on (its own resumes the session, another continues from a compacted handoff). */
 type ComposerInfo = { agent?: string; model?: string; limits: Limit[]; agents?: { id: string; model: string }[] };
-type View = { id: string; title: string; open: boolean; header: string; log: string; requests: Req[]; kind?: "dispatch"; composer?: ComposerInfo };
+type View = { id: string; stamp?: string; title: string; open: boolean; header: string; log: string; requests: Req[]; kind?: "dispatch"; composer?: ComposerInfo };
 
 const LIMIT_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d", seven_day_opus: "7d opus", seven_day_sonnet: "7d sonnet" };
 const limitOrder = (type: string) => { const i = Object.keys(LIMIT_LABELS).indexOf(type); return i < 0 ? 99 : i; };
@@ -187,6 +187,10 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
   let logHtml = "";
   let first = true;
   let gone = false;
+  // A view read in flight, the stamp the stream pushed meanwhile, and the stream's run (to read again when they differ).
+  let loading = false;
+  let pending: string | undefined;
+  let kick: (() => void) | undefined;
   let composerRead = false;
 
   const sentCount = (text: string) => [...logEl.querySelectorAll(".msg.in > .text")].filter((e) => e.textContent === text).length;
@@ -253,7 +257,12 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
       }
       return;
     }
-    const v = amp ? await extView(amp, tails.get(id()) ?? step) : await getJson<View>(`/api/threads/${encodeURIComponent(id())}/view?tail=${tails.get(id()) ?? PAGE}`);
+    loading = true;
+    pending = undefined;
+    const v = await (amp ? extView(amp, tails.get(id()) ?? step) : getJson<View>(`/api/threads/${encodeURIComponent(id())}/view?tail=${tails.get(id()) ?? PAGE}`)).finally(() => (loading = false));
+    const moved = pending !== undefined && pending !== v?.stamp;
+    pending = undefined;
+    if (moved) kick?.();
     if (!v || gone) return;
     views.set(id(), v);
     shown = v;
@@ -289,9 +298,15 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     const mine = id();
     // Amp has no push stream here: its thread is re-read on a timer (the server caches the CLI read and reads a thread it
     // just sent to every few seconds).
-    const stop = amp ? every(4000, load) : live(load, (run) => on("thread", (d) => {
-      if ((d as { id?: string }).id === mine) run();
-    }));
+    // A switch reconnects the stream, which pushes the thread's current stamp at once: a stamp the shown (or loading)
+    // view already has is not a change, so it reads nothing (a revisit of an unchanged thread makes no request).
+    const stop = amp ? every(4000, load) : live(load, (run) => (kick = run, on("thread", (d) => {
+      const { id: of, stamp } = d as { id?: string; stamp?: string };
+      if (of !== mine) return;
+      if (stamp !== undefined && stamp === views.get(mine)?.stamp) return;
+      if (stamp !== undefined && loading) return void (pending = stamp);
+      run();
+    })));
     return () => {
       gone = true;
       stop();

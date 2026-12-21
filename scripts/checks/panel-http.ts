@@ -337,6 +337,16 @@ try {
     const threadPage = ((await (await get(panel1, `/api/threads/${target.id}/view`)).json()) as { log: string }).log;
     assert.match(threadPage, /data-surface="s1"/);
     assert.match(threadPage, /hello surface/);
+    // The view carries the stream's stamp, so a thread switch (which reconnects the stream and gets the stamp pushed at
+    // once) does not read the same view twice.
+    const viewStamp = ((await (await get(panel1, `/api/threads/${target.id}/view`)).json()) as { stamp?: string }).stamp;
+    assert.equal(typeof viewStamp, "string");
+    const streamRes = await get(panel1, `/api/stream?thread=${target.id}`);
+    const reader = (streamRes.body as ReadableStream<Uint8Array>).getReader();
+    let sse = "";
+    while (!/event: thread\ndata: [^\n]*\n/.test(sse)) sse += new TextDecoder().decode((await reader.read()).value);
+    await reader.cancel();
+    assert.equal((JSON.parse(/event: thread\ndata: ([^\n]*)\n/.exec(sse)?.[1] ?? "{}") as { stamp?: string }).stamp, viewStamp);
     const rebuilt = new ThreadRegistry(join(dir, "threads"), () => {});
     assert.equal(rebuilt.ui(target.id).length, 2);
     const uiBody = { surfaceId: "s1", action: { name: "go", context: {} }, dataModel: { x: 1 } };

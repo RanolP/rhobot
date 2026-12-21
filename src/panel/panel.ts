@@ -1815,7 +1815,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     }
     const lastEvent = thread.log[thread.log.length - 1]?.event.id ?? "";
     const asked = askedHere(thread.log, id);
-    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui)).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => r.id), composerInfo(options.deps, thread)]);
+    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => r.id), composerInfo(options.deps, thread)]);
   };
   // Polled JSON: an unchanged body answers 304 with no body, and the browser hands fetch its cached copy.
   const sendPolled = (req: IncomingMessage, res: ServerResponse, body: string) => {
@@ -1946,6 +1946,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           return void sendPolled(req, res, JSON.stringify({ id, title: `파견 · ${dispatch.title}`, open: dispatch.finishedAt === undefined, kind: "dispatch", header, log: renderDispatch(dispatch, calls), requests: [] }));
         }
         if (!thread) return void send(res, 404, "text/plain", `no thread ${id}`);
+        // The stream's stamp, read before the view: the page skips a stamp it already has (a reconnect on every thread
+        // switch pushes the current one), and a change during this read leaves a newer stamp that reads again.
+        const stamp = await threadStamp(id);
         const raw = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
         // Screenshots stay out of the view (each is hundreds of KB of base64): the page fetches them by URL when shown.
         const tools = new Map([...raw].map(([ev, calls]): [string, ToolCall[]] => [ev, calls.map((c, i) => c.result?.image?.startsWith("data:") ? { ...c, result: { ...c.result, image: `/api/threads/${encodeURIComponent(id)}/shot?ev=${encodeURIComponent(ev)}&i=${i}` } } : c)]));
@@ -1953,7 +1956,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const tailParam = Number(url.searchParams.get("tail") ?? "150");
         const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
         const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t }, tail) +(thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off; pick another model below to continue it from a compacted handoff instead.</p>`);
-        return void sendPolled(req, res, JSON.stringify({ id, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) }));
+        return void sendPolled(req, res, JSON.stringify({ id, stamp, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) }));
       }
       // The scrum page: today's board (rows with their letters) and the two submitted-copy panes; edits go straight to the
       // store, so a keypress costs no model turn, and the stream's scrum stamp tells the page to read again.
