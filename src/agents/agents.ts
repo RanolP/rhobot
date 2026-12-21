@@ -32,6 +32,23 @@ export const accountSecret = (account: string): string => `claude-code-oauth-tok
 export const DEFAULT_AGENT = "opus";
 
 /**
+ * Fireworks Nexus: an Anthropic-compatible router in front of the Claude subscription and open models (Kimi, GLM, DeepSeek).
+ * Model "nexus" (or "nexus-<id>") runs the same Claude Agent SDK pointed at it; the SDK still sends the Claude login, which
+ * Nexus uses for the turns it routes to Claude, and the Fireworks key goes in its own header. Offered only while the key is stored.
+ */
+export const NEXUS_SECRET = "fireworks-api-key";
+export const NEXUS_BASE_URL = "https://api.fireworks.ai/inference";
+export const isNexusModel = (model: string): boolean => /^nexus(-|$)/i.test(model);
+/** The model id Nexus takes: "auto" (its router) for plain "nexus", else what follows "nexus-". */
+export const nexusModelId = (model: string): string => (model.length <= "nexus-".length ? "auto" : model.slice("nexus-".length));
+/** The SDK child's environment for a Nexus run: the given environment plus the base URL and the Fireworks key header. */
+export const nexusEnv = (env: Record<string, string | undefined>, key: string): Record<string, string | undefined> => ({
+  ...env,
+  ANTHROPIC_BASE_URL: NEXUS_BASE_URL,
+  ANTHROPIC_CUSTOM_HEADERS: `X-Fireworks-Api-Key: ${key.trim()}`,
+});
+
+/**
  * Whether a model is frontier-class (Claude Opus, Gemini Neon, OpenAI Astra). Only these may face the user: smaller
  * models (sonnet, haiku, hydrogen, luna, sol) misread the user's intent and are kept to spawned threads and automation.
  */
@@ -54,6 +71,8 @@ export const BUILTIN_AGENTS: readonly AgentDefinition[] = [
   // The Gemini app's native protocol (src/threads/gemini-app-backend.ts): model gemini-app* routes there.
   { id: "gemini-app", model: "gemini-app", description: GENERAL, prompt: "", builtin: true },
   { id: "gemini-hydrogen", model: "gemini-app-hydrogen", description: GENERAL, prompt: "", builtin: true },
+  // Fireworks Nexus (isNexusModel): offered only once its key is stored (NEXUS_SECRET).
+  { id: "nexus", model: "nexus", description: GENERAL, prompt: "", builtin: true },
   // The work Claude account: offered only once its token is stored (accountSecret("work")).
   {
     id: "work",
@@ -77,6 +96,7 @@ export const BUILTIN_MODEL_NOTES: Readonly<Record<string, string>> = {
   "gpt-6.2-sol": "OpenAI(Codex) 계열의 일상 모델. 맡길 일: 일상적인 코딩, 글쓰기, 여러 자료를 다루는 작업. 피할 일: 여러 서비스에 걸친 아주 복잡한 작업(그 일은 Astra급)",
   "gpt-6-luna": "OpenAI(Codex) 계열에서 가장 가볍고 빠르다. 맡길 일: 요약, 추출, 간단한 코드 수정, 대량의 반복 작업. 피할 일: 여러 단계의 긴 작업, 까다로운 판단",
   "gemini-app": "Gemini 앱의 네이티브 프로토콜(Gemini 4 Neon)로 직접 붙는다. rhobot 도구를 함수로 직접 선언해 바로 쓰고(웹 검색 포함), Google AI 구독이라 Claude 쿼터를 아낀다. Pro급이라 모델 호출 한 번이 Gemini 앱 5시간 한도를 Hydrogen의 수십 배 쓰고, 도구를 여러 번 부르는 일 하나로 한도가 찰 수 있다. 사용자가 Gemini(또는 Neon)를 지정하면 이걸 고른다. 맡길 일: 사용자가 Gemini를 지정한 대화 중 깊은 추론·긴 글쓰기가 필요한 것. 피할 일: 웹 검색·짧은 Q&A·잡담(gemini-app-hydrogen으로), rhobot 자신의 코드 수정·배포, 파일·브라우저 조작",
+  nexus: "Fireworks Nexus 라우터가 턴마다 모델을 고른다: 쉬운 턴은 오픈 모델(Kimi·GLM·DeepSeek)로, 어려운 턴은 Claude 구독으로 보내 Claude 쿼터를 아낀다. 어느 모델이 받을지 정해지지 않아 품질이 턴마다 흔들린다. 맡길 일: 사용자가 보지 않는 가벼운 백그라운드 일(피드·북마크 분류, 예약 점검, 정해진 형식의 정리). 피할 일: 사용자와의 대화(어떤 것이든), rhobot 자신의 코드 수정·배포, 까다로운 판단, 업무 정보를 다루는 일",
   "gemini-app-hydrogen": "Gemini 앱의 네이티브 프로토콜(Gemini 4 Hydrogen)로 붙는 빠른 모델. rhobot 도구를 함수로 직접 쓰고(웹 검색 포함), Neon보다 한도를 수십 배 덜 써서 도구를 여러 번 부르는 일에도 Gemini 앱 한도가 잘 안 찬다. Claude 쿼터도 아낀다. 맡길 일: 최신 정보 웹 검색(가격 비교, 서비스 조사), 짧은 질문 답·설명·번역·요약·잡담, 메모리·예약·agenda·Jira 읽기를 곁들이는 가벼운 일. 피할 일: 까다로운 판단·긴 추론, rhobot 자신의 코드 수정·배포, 파일·브라우저 조작",
 };
 
@@ -170,14 +190,17 @@ export class AgentCatalog {
   readonly #notes: Readonly<Record<string, string>>;
   #cache: { key: string; list: AgentDefinition[] } | undefined;
   readonly #accountReady: (account: string) => boolean;
+  readonly #nexusReady: () => boolean;
 
   /**
    * models: settings.json "models", laid over the built-in model notes. accountReady: whether a named Claude account has a
-   * token; agents on an account without one are left out of list() (absent: none of them are offered).
+   * token; agents on an account without one are left out of list() (absent: none of them are offered). nexusReady: whether
+   * the Fireworks key is stored; Nexus agents are left out of list() without it (absent: not offered).
    */
-  constructor(options: { dir: string; defaultAgent?: string; models?: Readonly<Record<string, string>>; accountReady?: (account: string) => boolean; log?: (message: string) => void }) {
+  constructor(options: { dir: string; defaultAgent?: string; models?: Readonly<Record<string, string>>; accountReady?: (account: string) => boolean; nexusReady?: () => boolean; log?: (message: string) => void }) {
     this.#dir = options.dir;
     this.#accountReady = options.accountReady ?? (() => false);
+    this.#nexusReady = options.nexusReady ?? (() => false);
     this.#defaultAgent = options.defaultAgent ?? DEFAULT_AGENT;
     this.#notes = { ...BUILTIN_MODEL_NOTES, ...options.models };
     this.#log = options.log ?? ((m) => console.error(m));
@@ -199,7 +222,7 @@ export class AgentCatalog {
 
   /** The definitions that can be picked now: an agent on a named account only while that account has a token. */
   list(): AgentDefinition[] {
-    return this.#all().filter((a) => a.account === undefined || this.#accountReady(a.account));
+    return this.#all().filter((a) => (a.account === undefined || this.#accountReady(a.account)) && (!isNexusModel(a.model) || this.#nexusReady()));
   }
 
   /** Every definition, ready or not: a thread already on an account agent keeps resolving to it (never silently to another account). */

@@ -26,7 +26,7 @@ import type { OkfMemory } from "../memory/okf.ts";
 import { selfToolPermission } from "../supervisor/self.ts";
 import type { GithubReads } from "../github/reads.ts";
 import type { GithubGrants } from "../github/grants.ts";
-import { accountSecret, sameSnapshot, type AgentSnapshot, type PromptStore, type ResolvedAgent, type ToolGroup } from "../agents/agents.ts";
+import { accountSecret, isNexusModel, NEXUS_SECRET, nexusEnv, nexusModelId, sameSnapshot, type AgentSnapshot, type PromptStore, type ResolvedAgent, type ToolGroup } from "../agents/agents.ts";
 import type { Annotator } from "../annotator/annotator.ts";
 import { DRIVE_IDLE, DRIVE_PREPARE } from "../drive/drive.ts";
 
@@ -253,6 +253,8 @@ export type ClaudeAgentSdkOptions = {
   oauthToken: string;
   /** The token of a named Claude account (an agent definition's account); undefined when none is stored. */
   accountToken?: (account: string) => string | undefined;
+  /** The Fireworks key a Nexus agent (isNexusModel) runs with; undefined when none is stored. */
+  nexusKey?: () => string | undefined;
   /**
    * Self-editing: the built-in file tools are offered, limited to the thread's own worktree of rhobot's own source, plus self_deploy.
    * The worktree is created lazily: ensure runs (memoized per thread) before the thread's first file tool. forkBefore / forkAfter
@@ -472,6 +474,14 @@ export function tokenFor(options: { oauthToken: string; accountToken?: (account:
   const token = options.accountToken?.(account);
   if (token === undefined || token === "") throw new Error(`Claude account "${account}" has no token (secret ${accountSecret(account)}): store one with secret_request`);
   return token;
+}
+
+/** A run's environment: a Nexus model's run goes through Fireworks; a missing key throws rather than running the turn elsewhere. */
+export function runEnv(env: Record<string, string | undefined>, model: string | undefined, nexusKey: (() => string | undefined) | undefined): Record<string, string | undefined> {
+  if (model === undefined || !isNexusModel(model)) return env;
+  const key = nexusKey?.();
+  if (key === undefined || key.trim() === "") throw new Error(`model "${model}" runs on Fireworks Nexus but no key is stored (secret ${NEXUS_SECRET}): store one with secret_request`);
+  return nexusEnv(env, key);
 }
 
 export const sdkEnv = (oauthToken: string) => ({ DISABLE_TELEMETRY: "1", CLAUDE_CODE_ATTRIBUTION_HEADER: "0", ...process.env, CLAUDE_CODE_OAUTH_TOKEN: oauthToken });
@@ -734,7 +744,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           // The config prompt is the same for every thread of an agent: before the boundary it gets cross-session cache scope, so a new thread reads it
           // from the cache instead of writing it again; memory blocks and skills, which edits change, follow the boundary.
           systemPrompt: { type: "custom", prompt: splitPrompt(basePrompt, systemPrompt) },
-          ...(agent === undefined ? {} : { model: agent.model }),
+          ...(agent === undefined ? {} : { model: isNexusModel(agent.model) ? nexusModelId(agent.model) : agent.model }),
           ...(effort === undefined ? {} : { effort }),
           ...(sessionId === undefined ? {} : { resume: sessionId, ...(fork === true ? { forkSession: true } : {}) }),
           mcpServers: { [SERVER]: server, ...Object.fromEntries(domainRoutes.map(({ name, route }) => [name, route.config])), ...(hub ? { [HUB_SERVER]: hub } : {}) },
@@ -794,7 +804,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           settingSources: [],
           cwd: options.cwd,
           ...(advisor === undefined ? {} : { settings: { advisorModel: advisor } }),
-          env: advisor === undefined ? threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir) : withAdvisorEnv(threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir)),
+          env: runEnv(advisor === undefined ? threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir) : withAdvisorEnv(threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir)), agent?.model, options.nexusKey),
         },
       });
       } catch (error) {

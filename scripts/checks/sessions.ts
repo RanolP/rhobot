@@ -8,7 +8,7 @@ import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { existsSync, lstatSync } from "node:fs";
 import { createConsole } from "../../src/interfaces/console.ts";
-import { tokenFor } from "../../src/threads/agent-thread.ts";
+import { runEnv, tokenFor } from "../../src/threads/agent-thread.ts";
 import { ThreadRegistry } from "../../src/orchestrator/threads.ts";
 import { releaseDir, runCommand } from "../../src/supervisor/releases.ts";
 import { writeState } from "../../src/supervisor/state.ts";
@@ -16,7 +16,7 @@ import { ensureThreadWorktree, forkBeforeWrite, removeThreadWorktree, selfCommit
 import { toolCatalog } from "../../src/threads/tools.ts";
 import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../../src/threads/agent-thread.ts";
 import { Transcript, eventText } from "../../src/memory/transcript.ts";
-import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, modelNote, parseAgent } from "../../src/agents/agents.ts";
+import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, isFrontierModel, modelNote, nexusModelId, parseAgent } from "../../src/agents/agents.ts";
 import { tmp, unspecifiedFile, logs, until, router, finish } from "./fixture.ts";
 
 let passed = false;
@@ -355,6 +355,27 @@ try {
     assert.equal(tokenFor({ oauthToken: "me", accountToken: (a) => (a === "work" ? "corp" : undefined) }, "work"), "corp");
     assert.throws(() => tokenFor({ oauthToken: "me", accountToken: () => undefined }, "work"), /no token/);
     assert.notEqual(quotaPool("opus", "work"), quotaPool("opus"));
+  }
+
+  // ag-nexus. Regression caught: the Nexus agent is offered before the Fireworks key exists, its run goes to Anthropic (no
+  // base URL or key header) or sends "nexus" as the model id, a missing key silently runs the turn on Claude, or a Claude
+  // model picks up the Nexus environment.
+  {
+    let key: string | undefined;
+    const cat = new AgentCatalog({ dir: join(tmp, "agents-nexus-none"), nexusReady: () => key !== undefined });
+    assert.equal(cat.list().some((a) => a.id === "nexus"), false, "nexus hidden without a key");
+    key = "fw_test";
+    assert.equal(cat.list().some((a) => a.id === "nexus"), true, "nexus offered once the key is stored");
+    assert.equal(isFrontierModel("nexus"), false, "nexus never faces the user");
+    assert.equal(nexusModelId("nexus"), "auto");
+    assert.equal(nexusModelId("nexus-kimi-k3"), "kimi-k3");
+    const env = runEnv({ CLAUDE_CODE_OAUTH_TOKEN: "me" }, "nexus", () => " fw_test\n");
+    assert.equal(env.ANTHROPIC_BASE_URL, "https://api.fireworks.ai/inference");
+    assert.equal(env.ANTHROPIC_CUSTOM_HEADERS, "X-Fireworks-Api-Key: fw_test");
+    assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, "me", "the Claude login still travels");
+    assert.throws(() => runEnv({}, "nexus", () => undefined), /no key/);
+    assert.equal(runEnv({ A: "1" }, "opus", () => "fw_test").ANTHROPIC_BASE_URL, undefined);
+    assert.equal(quotaPool("nexus"), "nexus");
   }
 
   // ag-a. Regression caught: an agent folder is not read (or a built-in override loses its model), a broken folder hides the others
