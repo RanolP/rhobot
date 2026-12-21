@@ -35,6 +35,15 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.ok(!page.includes("<script>") && page.includes("https://ampcode.com/threads/T-2"), page);
   assert.deepEqual(parseAmpTurns("## User\n\nhi\n\n## User\n\n**Tool Result:** `TU-1`\n\nout\n").map((t) => t.role), ["user", "tool"]);
   assert.deepEqual(parseAmpTurns("plain notes").map((t) => t.role), ["assistant"]);
+  // Tool uses and their results join into one run of steps with parsed input and the output text, not escaped JSON.
+  const { ampItems } = await import("../../src/panel/amp.ts");
+  const toolMd = '## User\n\ngo\n\n## Assistant\n\nLooking.\n\n**Tool Use:** `shell_command`\n\n```json\n{"command": "ls"}\n```\n\n## User\n\n**Tool Result:** `TU-1`\n\n```\n{"output": "a\\nb", "exitCode": 0}\n```\n\n## Assistant\n\n**Tool Use:** `Read`\n\n```json\n{"path": "x"}\n```\n\n## User\n\n**Tool Result:** `TU-2`\n\n```\n{"output": "nope", "exitCode": 1}\n```\n\n## Assistant\n\nDone.\n';
+  const items = ampItems(parseAmpTurns(toolMd));
+  assert.deepEqual(items.map((i) => i.kind), ["user", "assistant", "calls", "assistant"], JSON.stringify(items));
+  const calls = items[2]?.kind === "calls" ? items[2].calls : [];
+  assert.deepEqual(calls.map((c) => [c.name, c.input, c.result?.text, c.result?.error]), [["shell_command", { command: "ls" }, "a\nb", undefined], ["Read", { path: "x" }, "nope", true]]);
+  const drawn = renderAmpThread("T-2", { at: 1, md: toolMd }, (_k, cs) => `<i>${cs.length} calls</i>`);
+  assert.ok(drawn.includes("<i>2 calls</i>") && drawn.includes('data-act="amp-send"') && !drawn.includes("Tool Result"), drawn);
   assert.ok(AMP_ID.test("T-019b1c2d-aaaa") && !AMP_ID.test("T-../x") && !AMP_ID.test("--help"));
 }
 

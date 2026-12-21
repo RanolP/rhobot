@@ -17,7 +17,9 @@ export function InfoView(props: { page: string }) {
   const git = props.page === "status" ? ((<div class="git-host"><GitCard /></div>) as HTMLElement) : undefined;
   const load = async () => {
     // A select being picked would close under a repaint, and text being typed would be lost.
-    if (main.contains(document.activeElement) && ["SELECT", "INPUT"].includes(document.activeElement?.tagName ?? "")) return;
+    if (main.contains(document.activeElement) && ["SELECT", "INPUT", "TEXTAREA"].includes(document.activeElement?.tagName ?? "")) return;
+    // A message half-written in the Amp composer survives a repaint even when the box lost focus.
+    if ((main.querySelector<HTMLTextAreaElement>("[data-amp-text]")?.value ?? "") !== "") return;
     const v = await getJson<{ title: string; html: string }>(`/api/page/${props.page}`);
     if (!v || gone) return;
     pages.set(props.page, v);
@@ -83,6 +85,19 @@ export function InfoView(props: { page: string }) {
       if (!res.ok) toast(await res.text());
       return again();
     }
+    if (a === "amp-send") {
+      const box = main.querySelector<HTMLTextAreaElement>("[data-amp-text]");
+      const text = box?.value.trim() ?? "";
+      if (!box || text === "") return;
+      button.disabled = true;
+      box.disabled = true;
+      const res = await post("/api/amp/send", { id: button.dataset.id, text });
+      box.disabled = false;
+      button.disabled = false;
+      if (!res.ok) return toast(await res.text());
+      box.value = "";
+      return again();
+    }
     if (a === "sched-view") {
       // Pure view switch: CSS shows the matching Schedules view; remembered across visits.
       const view = button.dataset.view ?? "list";
@@ -119,6 +134,12 @@ export function InfoView(props: { page: string }) {
         onClick={(e) => {
           const button = (e.target as Element).closest<HTMLButtonElement>("button[data-act]");
           if (button) void act(button);
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || !(e.target as Element).matches("[data-amp-text]")) return;
+          e.preventDefault();
+          const b = main.querySelector<HTMLButtonElement>('button[data-act="amp-send"]');
+          if (b) void act(b);
         }}
       />
     </div>

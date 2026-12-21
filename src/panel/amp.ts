@@ -94,7 +94,7 @@ function refreshDoc(id: string): Promise<void> {
 export async function ampThread(id: string): Promise<Doc> {
   const d = docs.get(id);
   if (!d) await refreshDoc(id);
-  else if (Date.now() - d.at > FRESH_MS) void refreshDoc(id);
+  else if (Date.now() - d.at > docFresh(id)) void refreshDoc(id);
   return docs.get(id) ?? { at: 0 };
 }
 
@@ -149,15 +149,102 @@ export function renderAmp(s: State): string {
 }
 
 /** One Amp thread drawn as a conversation: the user's turns as sent bubbles, Amp's as replies, like a rhobot thread. */
-export function renderAmpThread(id: string, d: Doc): string {
+export function renderAmpThread(id: string, d: Doc, drawCalls?: (key: string, calls: AmpCall[]) => string): string {
   const err = d.error ? `<p class="meta">⚠️ ${esc(d.error)}</p>` : "";
-  const turns = d.md === undefined ? [] : parseAmpTurns(d.md);
-  const body = turns
-    .map((t) => (t.role === "tool" ? `<details class="msg sys"><summary class="meta">도구 결과</summary><div class="text">${markdown(t.text)}</div></details>` : `<div class="msg ${t.role === "user" ? "in" : "out"}"><div class="text">${markdown(t.text)}</div></div>`))
+  const items = ampItems(d.md === undefined ? [] : parseAmpTurns(d.md));
+  const body = items
+    .map((it, i) =>
+      it.kind === "calls"
+        ? `<details class="calls-fold"><summary>🔧 ${it.calls.length}단계</summary>${drawCalls ? drawCalls(`amp:${i}`, it.calls) : it.calls.map((c) => `<pre>${esc(c.name)} ${esc(JSON.stringify(c.input, null, 2))}</pre>`).join("")}</details>`
+        : `<div class="msg ${it.kind === "user" ? "in" : "out"}"><div class="text">${markdown(it.text)}</div></div>`,
+    )
     .join("");
   const foot = `<p class="meta"><a href="/amp">← Amp 스레드</a> · <a href="https://ampcode.com/threads/${encodeURIComponent(id)}" target="_blank" rel="noopener">ampcode.com ↗</a></p>`;
-  return `${err}<div class="amp-thread">${body || (err ? "" : `<p class="meta">비어 있는 스레드야.</p>`)}</div>${foot}`;
+  // The composer sends to the thread's own orb; the reply shows here as the view re-reads.
+  const send = `<div class="amp-send"><textarea data-amp-text rows="3" placeholder="Amp에게 보내기 (⌘/Ctrl+Enter)"></textarea><button type="button" data-act="amp-send" data-id="${esc(id)}">보내기</button></div>`;
+  return `${err}<div class="amp-thread">${body || (err ? "" : `<p class="meta">비어 있는 스레드야.</p>`)}</div>${send}${foot}`;
 }
+
+/** A tool call as the rhobot chat draws one (panel.ts's ToolCall), kept structural so this file needs no import of panel.ts. */
+export type AmpCall = { name: string; input: unknown; result?: { text?: string; error?: true } };
+export type AmpItem = { kind: "user" | "assistant"; text: string } | { kind: "calls"; calls: AmpCall[] };
+
+const FENCE = /```[a-z]*\n([\s\S]*?)\n```/;
+const parseJson = (s: string): unknown => {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return s;
+  }
+};
+
+/**
+ * The turns as a rhobot chat shows them: the user's and Amp's words as bubbles, and Amp's tool calls ("**Tool Use:**
+ * `name`" with its JSON input) joined with the results that follow them ("**Tool Result:**" with JSON whose `output`
+ * is the text) into one run of steps, so a thread reads like rhobot's own log rather than escaped JSON.
+ */
+export function ampItems(turns: AmpTurn[]): AmpItem[] {
+  const items: AmpItem[] = [];
+  const pending: AmpCall[] = [];
+  const run = (): AmpCall[] => {
+    const last = items[items.length - 1];
+    if (last?.kind === "calls") return last.calls;
+    const calls: AmpCall[] = [];
+    items.push({ kind: "calls", calls });
+    return calls;
+  };
+  for (const t of turns) {
+    if (t.role === "tool") {
+      const call = pending.shift();
+      const m = FENCE.exec(t.text);
+      const v = parseJson(m?.[1] ?? t.text.replace(/^\*\*Tool Result:?\*\*.*\n?/, ""));
+      const o = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : undefined;
+      const text = typeof o?.["output"] === "string" ? o["output"] : typeof v === "string" ? v : JSON.stringify(v, null, 2);
+      const error = (typeof o?.["exitCode"] === "number" && o["exitCode"] !== 0) || o?.["is_error"] === true || typeof o?.["error"] === "string";
+      const result = { text: error && typeof o?.["error"] === "string" ? o["error"] : text, ...(error ? { error: true as const } : {}) };
+      if (call) call.result = result;
+      else run().push({ name: "tool_result", input: {}, result });
+      continue;
+    }
+    if (t.role === "user") {
+      items.push({ kind: "user", text: t.text });
+      continue;
+    }
+    // An assistant turn: words, then any number of "**Tool Use:** `name`" blocks each followed by its fenced input.
+    const parts = t.text.split(/^\*\*Tool Use:?\*\*\s*/m);
+    const words = (parts.shift() ?? "").trim();
+    if (words !== "") items.push({ kind: "assistant", text: words });
+    for (const p of parts) {
+      const name = /^`([^`]+)`/.exec(p)?.[1] ?? "tool";
+      const m = FENCE.exec(p);
+      const call: AmpCall = { name, input: m ? parseJson(m[1] as string) : {} };
+      run().push(call);
+      pending.push(call);
+      const after = (m ? p.slice((m.index ?? 0) + m[0].length) : p.replace(/^`[^`]+`/, "")).trim();
+      if (after !== "") items.push({ kind: "assistant", text: after });
+    }
+  }
+  return items;
+}
+
+/** Sends one message to the thread on its own orb (`amp threads continue <id> -ox`); the orb keeps working after this returns. */
+export function ampSend(id: string, text: string): Promise<{ ok: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    const bin = ampBin();
+    if (!AMP_ID.test(id)) return resolve({ ok: false, error: "Amp 스레드 id가 아니야." });
+    if (!bin) return resolve({ ok: false, error: "이 맥에서 amp CLI를 찾지 못했어." });
+    execFile(bin, ["threads", "continue", id, "-ox", text], { timeout: 60_000, maxBuffer: 1 << 20 }, (err, _stdout, stderr) => {
+      // The reply lands on the thread over the next minutes: read it often for a while instead of once a minute.
+      hot.set(id, Date.now() + 15 * 60_000);
+      docs.delete(id);
+      resolve(err ? { ok: false, error: tail(stderr || err.message) } : { ok: true });
+    });
+  });
+}
+
+/** Threads a message was just sent to, until when: their view is re-read every few seconds, not once a minute. */
+const hot = new Map<string, number>();
+export const docFresh = (id: string) => ((hot.get(id) ?? 0) > Date.now() ? 4_000 : FRESH_MS);
 
 /** The thread's title from the cached list, else its id. */
 export function ampTitle(id: string): string {
