@@ -134,10 +134,13 @@ const PAGE = 150;
 const AMP_STEP = 30;
 const tails = new Map<string, number>();
 
-/** An Amp thread's page as a thread view: no requests (Amp keeps those itself); the composer foot names the thread's model when known. */
-async function ampView(amp: string, n: number): Promise<View | undefined> {
-  const p = await getJson<{ title: string; header?: string; html: string; composer?: ComposerInfo }>(`/api/page/amp/${encodeURIComponent(amp)}?n=${n}`);
-  return p ? { id: `amp:${amp}`, title: p.title, open: true, header: p.header ?? "", log: p.html, requests: [], ...(p.composer ? { composer: p.composer } : {}) } : undefined;
+/** An outside agent's conversation shown in this view: an Amp thread or a Claude Code cloud session, read and sent to through the server's /api/page/<kind>/<id> and /api/<kind>/send. */
+type Ext = { kind: "amp" | "cc"; id: string };
+
+/** An outside thread's page as a thread view: no requests (the other agent keeps those itself); the composer foot names the thread's model when known. */
+async function extView(ext: Ext, n: number): Promise<View | undefined> {
+  const p = await getJson<{ title: string; header?: string; html: string; composer?: ComposerInfo }>(`/api/page/${ext.kind}/${encodeURIComponent(ext.id)}?n=${n}`);
+  return p ? { id: `${ext.kind}:${ext.id}`, title: p.title, open: true, header: p.header ?? "", log: p.html, requests: [], ...(p.composer ? { composer: p.composer } : {}) } : undefined;
 }
 
 function bubble(text: string, atts: Att[]): HTMLElement {
@@ -163,10 +166,11 @@ function bubble(text: string, atts: Att[]): HTMLElement {
 }
 
 /** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. */
-export function ThreadView(props: { id?: string; amp?: string }) {
-  // An Amp thread (amp: its T-… id) shows in this same view: its log is read from and its messages sent through Amp.
-  const amp = props.amp;
-  const id = () => (amp ? `amp:${amp}` : props.id ?? "");
+export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
+  // An Amp thread (amp: its T-… id) or a Claude cloud session (cc: its cse_… id) shows in this same view: its log is
+  // read from and its messages sent through that agent.
+  const amp: Ext | undefined = props.amp ? { kind: "amp", id: props.amp } : props.cc ? { kind: "cc", id: props.cc } : undefined;
+  const id = () => (amp ? `${amp.kind}:${amp.id}` : props.id ?? "");
   const step = amp ? AMP_STEP : PAGE;
   const [title, setTitle] = createSignal(id() ? (views.get(id()) ?? shown)?.title ?? "" : "New chat");
   const [header, setHeader] = createSignal("");
@@ -249,7 +253,7 @@ export function ThreadView(props: { id?: string; amp?: string }) {
       }
       return;
     }
-    const v = amp ? await ampView(amp, tails.get(id()) ?? step) : await getJson<View>(`/api/threads/${encodeURIComponent(id())}/view?tail=${tails.get(id()) ?? PAGE}`);
+    const v = amp ? await extView(amp, tails.get(id()) ?? step) : await getJson<View>(`/api/threads/${encodeURIComponent(id())}/view?tail=${tails.get(id()) ?? PAGE}`);
     if (!v || gone) return;
     views.set(id(), v);
     shown = v;
@@ -274,7 +278,7 @@ export function ThreadView(props: { id?: string; amp?: string }) {
     const draftOf = id();
     composer = createComposer(box, {
       value: drafts.get(draftOf) ?? "",
-      placeholder: amp ? "Message Amp…" : "Message rhobot…",
+      placeholder: amp ? (amp.kind === "amp" ? "Message Amp…" : "Message Claude…") : "Message rhobot…",
       onChange: (text) => drafts.set(draftOf, text),
       onSubmit: () => submit(),
       onFiles: (files) => attach(files),
@@ -415,7 +419,7 @@ export function ThreadView(props: { id?: string; amp?: string }) {
       if (amp) {
         // Amp takes text only; the reply lands on its thread over the next minutes and shows as the view re-reads.
         try {
-          res = await post("/api/amp/send", { id: amp, text });
+          res = await post(`/api/${amp.kind}/send`, { id: amp.id, text });
         } catch (err) {
           return fail(String(err));
         }

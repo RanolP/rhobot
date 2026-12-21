@@ -11,6 +11,8 @@ import { Cron } from "croner";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { renderStorybook, type ToolEntry } from "./storybook.ts";
+import { CC_ID, ccHeader, ccModel, ccSend, ccSession, ccSessions, ccTitle, renderCc, renderCcSession } from "./claude-cloud.ts";
+let ccLastError: string | undefined;
 import { AMP_ID, ampHeader, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle, renderAmp, renderAmpThread } from "./amp.ts";
 import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
 import type { ScrumStore } from "../scrum/store.ts";
@@ -1870,7 +1872,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
       if (!authorized(req)) return void send(res, 401, "text/plain", "unauthorized");
       // The Solid app: one page for every view; it draws the view from the path and fetches its data from /api.
-      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|todo|scrum|bookmarks)?$/.test(url.pathname)) {
+      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/cse_[A-Za-z0-9]{1,80}|todo|scrum|bookmarks)?$/.test(url.pathname)) {
         if (url.pathname === "/threads/new") return void res.writeHead(302, { Location: "/", "Cache-Control": "no-store" }).end();
         return void send(res, 200, "text/html", appPage());
       }
@@ -2052,6 +2054,37 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const r = await ampSend(id, text);
         log(r.ok ? `panel: amp send ${id} ok` : `panel: amp send ${id} failed: ${r.error ?? "unknown"}`);
         // 500, not 502: a 502 through the Cloudflare tunnel reads as the tunnel failing and can come back as its error page.
+        return void send(res, r.ok ? 200 : 500, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
+      }
+      // Claude Code cloud sessions, drawn and sent to like Amp threads.
+      if (req.method === "GET" && url.pathname === "/api/page/cc") {
+        return void ccSessions().then((s) => send(res, 200, "application/json", JSON.stringify({ title: "Claude 세션", html: renderCc(s) })));
+      }
+      if (req.method === "GET" && url.pathname === "/api/cc/sessions") {
+        return void ccSessions().then((s) => {
+          // The sidebar hides an empty section, so a failing read would vanish without a trace: say it in the log once per change.
+          if (s.error !== undefined && s.error !== ccLastError) log(`panel: claude cloud sessions read failed: ${s.error}`);
+          ccLastError = s.error;
+          send(res, 200, "application/json", JSON.stringify({ threads: s.sessions ?? [], ...(s.error ? { error: s.error } : {}) }));
+        });
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/api/page/cc/")) {
+        const id = decodeURIComponent(url.pathname.slice("/api/page/cc/".length));
+        if (!CC_ID.test(id)) return void send(res, 404, "text/plain", "no such Claude session");
+        return void Promise.all([ccSession(id), ccSessions()]).then(([d]) => {
+          const model = ccModel(id);
+          const html = renderCcSession(d, (key, calls) => toolCallsSurface(key, calls), Number(url.searchParams.get("n")) || undefined);
+          send(res, 200, "application/json", JSON.stringify({ title: ccTitle(id), header: ccHeader(id), ...(model ? { composer: { model, limits: [] } } : {}), html }));
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/api/cc/send") {
+        if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
+        const body = await readJson(req, MAX_BODY);
+        const id = typeof body["id"] === "string" ? body["id"] : "";
+        const text = typeof body["text"] === "string" ? body["text"].trim() : "";
+        if (!CC_ID.test(id) || text === "") return void send(res, 400, "text/plain", "id and text are required");
+        const r = await ccSend(id, text);
+        log(r.ok ? `panel: cc send ${id} ok` : `panel: cc send ${id} failed: ${r.error ?? "unknown"}`);
         return void send(res, r.ok ? 200 : 500, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
       }
       if (req.method === "GET" && url.pathname === "/api/page/news") {

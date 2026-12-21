@@ -156,8 +156,12 @@ export function renderAmp(s: State): string {
 
 /** One Amp thread drawn as a conversation: the user's turns as sent bubbles, Amp's as replies, like a rhobot thread. */
 export function renderAmpThread(id: string, d: Doc, drawCalls?: (key: string, calls: AmpCall[]) => string, show = AMP_PAGE): string {
-  const err = d.error ? `<p class="meta">⚠️ ${esc(d.error)}</p>` : "";
-  const all = ampItems(d.md === undefined ? [] : parseAmpTurns(d.md));
+  return renderChatItems(ampItems(d.md === undefined ? [] : parseAmpTurns(d.md)), d.error, "amp", drawCalls, show);
+}
+
+/** Bubbles and tool-call folds of an outside agent's conversation (Amp, Claude cloud sessions), the newest `show` of them. */
+export function renderChatItems(all: AmpItem[], error: string | undefined, key: string, drawCalls?: (key: string, calls: AmpCall[]) => string, show = AMP_PAGE): string {
+  const err = error ? `<p class="meta">⚠️ ${esc(error)}</p>` : "";
   // Only the newest `show` items are drawn (a long thread's tool cards are most of the page's weight); older ones
   // load a page at a time from the button on top, like scrolling back in a chat.
   const from = Math.max(0, all.length - Math.max(1, show));
@@ -167,7 +171,7 @@ export function renderAmpThread(id: string, d: Doc, drawCalls?: (key: string, ca
     .map((it, j) => [it, from + j] as const)
     .map(([it, i]) =>
       it.kind === "calls"
-        ? `<details class="calls-fold" data-ev="calls:amp:${i}"><summary>🔧 ${it.calls.length}단계</summary>${drawCalls ? drawCalls(`amp:${i}`, it.calls) : it.calls.map((c) => `<pre>${esc(c.name)} ${esc(JSON.stringify(c.input, null, 2))}</pre>`).join("")}</details>`
+        ? `<details class="calls-fold" data-ev="calls:${key}:${i}"><summary>🔧 ${it.calls.length}단계</summary>${drawCalls ? drawCalls(`${key}:${i}`, it.calls) : it.calls.map((c) => `<pre>${esc(c.name)} ${esc(JSON.stringify(c.input, null, 2))}</pre>`).join("")}</details>`
         : `<div class="msg ${it.kind === "user" ? "in" : "out"}"><div class="text">${markdown(it.text)}</div></div>`,
     )
     .join("");

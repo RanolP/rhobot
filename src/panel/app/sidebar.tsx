@@ -97,6 +97,7 @@ const FOOT = [
 export function Sidebar() {
   const [archived, setArchived] = createSignal<Set<string>>(new Set());
   const [amp, setAmp] = createSignal<AmpRow[]>([]);
+  const [cc, setCc] = createSignal<AmpRow[]>([]);
   // The server pushes the list when it changes; refresh() (after an archive) reads it at once.
   onSettled(() => {
     const stopPush = on("sidebar", (d) => setData(d as Side));
@@ -107,8 +108,9 @@ export function Sidebar() {
     addEventListener("rhobot:refresh", read);
     // Amp threads live outside rhobot: read once when the panel opens and again when the window comes back into focus (no polling).
     const readAmp = async () => {
-      const d = await getJson<{ threads: AmpRow[] }>("/api/amp/threads");
+      const [d, c] = await Promise.all([getJson<{ threads: AmpRow[] }>("/api/amp/threads"), getJson<{ threads: AmpRow[] }>("/api/cc/sessions")]);
       if (d) setAmp(d.threads);
+      if (c) setCc(c.threads);
     };
     void readAmp();
     addEventListener("focus", readAmp);
@@ -263,6 +265,30 @@ export function Sidebar() {
                   <a href={href(`/amp/${encodeURIComponent(t().id)}`)} class={{ current: route() === `/amp/${t().id}` }} aria-current={route() === `/amp/${t().id}` ? "page" : undefined} title={`${t().title} · Amp`}>
                     <span class="tt">
                       <span class="hash" aria-hidden="true">⚡ </span>
+                      {t().title}
+                    </span>
+                    <Show when={ago(t().updated)}>
+                      {" "}
+                      <span class="meta">{ago(t().updated)}</span>
+                    </Show>
+                  </a>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+        {/* The user's Claude Code cloud sessions, the same way. */}
+        <Show when={cc().length > 0}>
+          <p class="side-section">
+            <a href={href("/cc")} title="Claude 클라우드 세션 전체">Claude</a>
+          </p>
+          <ul class="tree channels topics amp">
+            <For each={cc().slice(0, AMP_ROWS)} keyed={(t: AmpRow) => t.id}>
+              {(t) => (
+                <li>
+                  <a href={href(`/cc/${encodeURIComponent(t().id)}`)} class={{ current: route() === `/cc/${t().id}` }} aria-current={route() === `/cc/${t().id}` ? "page" : undefined} title={`${t().title} · Claude`}>
+                    <span class="tt">
+                      <span class="hash" aria-hidden="true">✳ </span>
                       {t().title}
                     </span>
                     <Show when={ago(t().updated)}>

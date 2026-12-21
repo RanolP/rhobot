@@ -22,6 +22,21 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   const list = parseAmpList(JSON.stringify([{ id: "T-1", title: "old", updated: "2026-01-01T00:00:00Z" }, { id: "T-2", title: "<b>new</b>", updated: "2026-02-01T00:00:00Z" }, { title: "no id" }]));
   assert.equal(list.length, 2);
   assert.equal(list[0]?.id, "T-2");
+  // Claude cloud sessions: archived ones stay out, the CLI's session_ spelling becomes the API's cse_, newest first
+  {
+    const { parseSessions, ccItems } = await import("../../src/panel/claude-cloud.ts");
+    const s = parseSessions({ data: [{ id: "cse_old", title: "a", status: "active", created_at: "2026-01-01T00:00:00Z" }, { id: "session_new", title: "b", status: "active", last_event_at: "2026-02-01T00:00:00Z", config: { model: "claude-x" } }, { id: "cse_gone", title: "c", status: "archived" }, { id: "../x", title: "d" }] });
+    assert.deepEqual(s.map((x) => x.id), ["cse_new", "cse_old"]);
+    assert.equal(s[0]?.model, "claude-x");
+    const items = ccItems([
+      { payload: { type: "user", message: { content: "고쳐 줘" } } },
+      { payload: { type: "assistant", message: { content: [{ type: "text", text: "볼게" }, { type: "tool_use", id: "tu1", name: "Bash", input: { command: "ls" } }] } } },
+      { payload: { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "a.ts" }] } } },
+      { payload: { type: "user", message: { content: "<system-reminder>x</system-reminder>" } } },
+      { payload: { type: "result" } },
+    ]);
+    assert.deepEqual(items, [{ kind: "user", text: "고쳐 줘" }, { kind: "assistant", text: "볼게" }, { kind: "calls", calls: [{ name: "Bash", input: { command: "ls" }, result: { text: "a.ts" } }] }]);
+  }
   const html = renderAmp({ at: 1, threads: list });
   assert.ok(html.indexOf("T-2") < html.indexOf("T-1"), html);
   assert.ok(html.includes("&lt;b&gt;new") && html.includes('href="/amp/T-2"'), html);
