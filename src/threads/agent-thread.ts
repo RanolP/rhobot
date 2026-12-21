@@ -60,7 +60,7 @@ export type AgentTools = {
   sendToChat?(chat: "telegram" | "discord" | "slack-lounge", text: string): Sent;
   /** Opens a child thread (same origin, nested under this one) that starts from the brief, for self-contained work split off this conversation. */
   /** channel: a standing topic channel (listed under 채널 in the panel), not a carved-out job. */
-  splitThread?(title: string, brief: string, channel?: boolean): void;
+  splitThread?(title: string, brief: string, channel?: boolean, schedules?: ScheduleSpec[]): void;
   /** Closes this thread's own open request_input/request_decision without an answer event (answered in chat, or no longer needed). */
   withdrawRequest?(id: string, why: string): boolean;
   /** This thread's open questions to the user (self-deploy approvals left out). */
@@ -1075,6 +1075,32 @@ ${IDLE_OVER}
 Call no user-facing tool.`;
 
 /** The facts line an idle wake carries: what will still come back to the thread (schedules, deploy approvals, open questions). */
+/**
+ * Registers the schedules a thread.split payload names (schedules: [{cron|at|in, text, skill?}]) on the new thread and
+ * returns the line telling its first turn they exist. Idempotent: a redelivered split finds the same text and cron already
+ * there and adds nothing. A spec the scheduler refuses is reported in the line, not thrown, so the turn still runs.
+ */
+export function splitSchedulesLine(scheduler: Pick<Scheduler, "add" | "list">, threadId: string, payload: unknown): string | undefined {
+  const specs = (payload as { schedules?: unknown } | undefined)?.schedules;
+  if (!Array.isArray(specs) || specs.length === 0) return undefined;
+  const lines: string[] = [];
+  for (const raw of specs as ScheduleSpec[]) {
+    const existing = scheduler.list(threadId).find((s) => s.text === raw.text && (s.cron ?? undefined) === (raw.cron ?? undefined));
+    if (existing) {
+      lines.push(`- ${existing.id}: ${raw.cron ?? raw.at ?? raw.in} — ${raw.text.slice(0, 80)}`);
+      continue;
+    }
+    try {
+      const spec: ScheduleSpec = { text: raw.text, ...(raw.at === undefined ? {} : { at: raw.at }), ...(raw.in === undefined ? {} : { in: raw.in }), ...(raw.cron === undefined ? {} : { cron: raw.cron }), ...(raw.skill === undefined ? {} : { skill: raw.skill }) };
+      const { id } = scheduler.add(threadId, spec);
+      lines.push(`- ${id}: ${raw.cron ?? raw.at ?? raw.in} — ${raw.text.slice(0, 80)}`);
+    } catch (error) {
+      lines.push(`- 실패(${error instanceof Error ? error.message : String(error)}): ${String(raw.text).slice(0, 80)}`);
+    }
+  }
+  return `[이 스레드를 연 split이 명시한 예약을 이미 걸어 뒀다. 다시 걸지 말고 list_schedules로 볼 수 있다:\n${lines.join("\n")}]`;
+}
+
 export function idleHoldsLine(threadId: string, scheduler: Pick<Scheduler, "list"> | undefined, requests: Partial<Pick<Requests, "all">> | undefined): string {
   const holds = threadHolds(threadId, scheduler, requests);
   return holds.length > 0 ? `Still pointing at this thread: ${holds.join("; ")}.` : "Nothing scheduled or awaiting an answer points at this thread (agenda items and code tasks are not listed here).";
@@ -1368,6 +1394,12 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       // The budget line rides on the event (never the system prompt, so the prompt cache holds) and only when a share changed band.
       const budget = idleWake ? undefined : options.budgetLine?.(threadId, live?.sessionId);
       if (budget !== undefined) prompt = `${prompt}\n\n${budget}`;
+      // A split that names its schedules gets them here, from the event itself, before any model reads the brief: a routine
+      // a channel exists for must not hang on its first turn choosing to set it up (on a small model it never did).
+      if (!idleWake && event.type === "thread.split" && options.scheduler) {
+        const line = splitSchedulesLine(options.scheduler, threadId, event.payload);
+        if (line !== undefined) prompt = `${prompt}\n\n${line}`;
+      }
       // No live session but a handoff document: it opens the new session.
       // It also carries the last few lines of the conversation verbatim, so the new session picks up mid-talk (same thread, same tone), not from a summary alone.
       if (live?.sessionId === undefined && live?.handoff !== undefined) {
@@ -1463,8 +1495,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               return send({ type: "message", threadId, target, payload: { text } });
             },
             // No target: the orchestrator opens a new thread on this thread's origin, with this thread recorded as its parent.
-            splitThread: (title, brief, channel) => {
-              ctx.emit({ type: "thread.split", threadId, payload: { title, brief, ...(channel === true ? { channel: true } : {}) } });
+            splitThread: (title, brief, channel, schedules) => {
+              ctx.emit({ type: "thread.split", threadId, payload: { title, brief, ...(channel === true ? { channel: true } : {}), ...(schedules === undefined || schedules.length === 0 ? {} : { schedules }) } });
             },
             // payload.text is the placeholder an interface without pinning shows instead.
             pin: (messageId, unpin) => {

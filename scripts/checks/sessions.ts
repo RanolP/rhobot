@@ -18,6 +18,8 @@ import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE
 import { Transcript, eventText } from "../../src/memory/transcript.ts";
 import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, isFrontierModel, modelNote, nexusModelId, parseAgent } from "../../src/agents/agents.ts";
 import { tmp, unspecifiedFile, logs, until, router, finish } from "./fixture.ts";
+import { Scheduler } from "../../src/scheduler/scheduler.ts";
+import { splitSchedulesLine } from "../../src/threads/agent-thread.ts";
 
 let passed = false;
 try {
@@ -253,6 +255,15 @@ try {
     const holdsLine = idleHoldsLine("t1", { list: () => [] }, { all: () => [{ id: "r1", threadId: "t1", kind: "decision", question: "rhobot self-deploy\n● abc 무엇", options: ["deploy", "discard"] }, { id: "r2", threadId: "t2", kind: "input", question: "다른 스레드" }] });
     assert.match(holdsLine, /1 self_deploy layer\(s\) waiting/);
     assert.doesNotMatch(holdsLine, /request_input/);
+    // A split that names its schedules has them on the child before any model turn, once even when the split is redelivered.
+    const splitSched = new Scheduler({ file: join(tmp, "split-sched.jsonl"), now: () => Date.parse("2026-12-21T12:00:00+09:00"), fire: () => {}, log: (m) => logs.push(m) });
+    const splitPayload = { title: "주간", brief: "상시 채널", channel: true, schedules: [{ cron: "0 9 * * 1", text: "주간 측정" }] };
+    assert.equal(splitSchedulesLine(splitSched, "ch1", { title: "x", brief: "y" }), undefined);
+    assert.match(splitSchedulesLine(splitSched, "ch1", splitPayload) ?? "", /0 9 \* \* 1 — 주간 측정/);
+    splitSchedulesLine(splitSched, "ch1", splitPayload);
+    assert.deepEqual(splitSched.list("ch1").map((s) => [s.cron, s.text, s.next]), [["0 9 * * 1", "주간 측정", "2026-12-28T09:00:00.000+09:00"]]);
+    assert.match(splitSchedulesLine(splitSched, "ch2", { schedules: [{ cron: "nope", text: "bad" }] }) ?? "", /실패/);
+    splitSched.stop();
     const ihOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole((s) => ihShown.push(s))], threadHandler: createAgentThread(ihBackend, { idle: ihIdle }), unspecifiedFile: join(ihDir, "u.jsonl"), dataDir: ihDir, transcript: ihTranscript, log: (m) => logs.push(m) });
     ihOrch.start();
     const settle = async () => { await new Promise((r) => setTimeout(r, 80)); await ihOrch.idle(); };

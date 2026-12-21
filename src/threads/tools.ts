@@ -3,6 +3,7 @@ import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
 import type { AgentTools } from "./agent-thread.ts";
 import { GUEST_TOOLS, isPersonalPath, shareWithWork, WORK_DROPPED } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
+import { nextCron } from "../scheduler/scheduler.ts";
 import type { ToolGroup } from "../agents/agents.ts";
 import type { JiraReads } from "../jira/cards.ts";
 import type { ScrumStore } from "../scrum/store.ts";
@@ -709,9 +710,17 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
       const sent = await tools.sendToChat!(chat, text);
       return `Sent to ${chat}.${idsNote(sent)}`;
     })]),
-    ...(tools.splitThread === undefined ? [] : [def("split_thread", "Move a self-contained piece of work (debugging a complaint, a fix and its deploy, a long investigation that needs your full tools) out of this conversation into a child thread of its own: same chat, nested under this thread in the panel, with its own session, so the main conversation stays free and the work's deploy events and follow-ups land there. Unlike delegate_task (a read-only fork reporting back), the child is a full thread: it can edit, self_deploy and message the user. title: a few words the user recognises; brief: everything the child needs, since it starts from this alone (본 작업, what the user said and wants, what you found so far, constraints, the next step). channel: true only for a standing topic channel the user agreed to open (listed under 채널 in the panel; say in the brief that it is a standing channel and does not exit); a carved-out job leaves it out. Tell the user in one line that you took it on; do not repeat the work here.", { title: STR, brief: STR, channel: z.boolean().optional() }, ({ title, brief, channel }) => {
-      tools.splitThread!(title, brief, channel === true);
-      return channel === true ? "Channel opening; it starts from the brief." : "Child thread opening; it starts from the brief.";
+    ...(tools.splitThread === undefined ? [] : [def("split_thread", "Move a self-contained piece of work (debugging a complaint, a fix and its deploy, a long investigation that needs your full tools) out of this conversation into a child thread of its own: same chat, nested under this thread in the panel, with its own session, so the main conversation stays free and the work's deploy events and follow-ups land there. Unlike delegate_task (a read-only fork reporting back), the child is a full thread: it can edit, self_deploy and message the user. title: a few words the user recognises; brief: everything the child needs, since it starts from this alone (본 작업, what the user said and wants, what you found so far, constraints, the next step). channel: true only for a standing topic channel the user agreed to open (listed under 채널 in the panel; say in the brief that it is a standing channel and does not exit); a carved-out job leaves it out. schedules: every schedule the child runs on (a channel's weekly routine, a reminder), each {cron|at|in, text, skill?} as in schedule; the host registers them on the child when it opens, so never write \"set up a schedule\" into the brief for the child to do. Tell the user in one line that you took it on; do not repeat the work here.", { title: STR, brief: STR, channel: z.boolean().optional(), schedules: z.array(z.object({ at: STR.optional(), in: STR.optional(), cron: STR.optional(), text: STR, skill: STR.optional() })).optional() }, ({ title, brief, channel, schedules }) => {
+      for (const s of schedules ?? []) {
+        if ([s.at, s.in, s.cron].filter((v) => v !== undefined).length !== 1) throw new Error(`schedules: give exactly one of at, in, cron (${s.text.slice(0, 40)})`);
+        if (s.cron !== undefined) {
+          try { nextCron(s.cron, Date.now()); } catch { throw new Error(`schedules: "${s.cron}" is not a valid cron expression`); }
+        }
+        if (s.skill !== undefined && memory !== undefined) memory.skillRead(s.skill, { track: false });
+      }
+      tools.splitThread!(title, brief, channel === true, schedules);
+      const n = schedules?.length ?? 0;
+      return `${channel === true ? "Channel opening" : "Child thread opening"}; it starts from the brief${n > 0 ? `, with ${n} schedule(s) registered on it as it opens` : ""}.`;
     })]),
     ...(tools.withdrawRequest === undefined || tools.openRequests === undefined ? [] : [def("request_withdraw", "Close one of this thread's own open request_input/request_decision questions without an answer event. An open question stays listed in the user's panel and keeps them waited on, so close it once it no longer needs an answer: the user answered it in plain chat instead of the reply or buttons, the matter was settled another way, or it is stale. Without id: lists this thread's open questions (id, kind, question) to judge; all: true lists every thread's (for clearing a backlog the user complains about). A listed question may already be answered in plain chat: before telling the user any question is still open, read the conversation after it with recall (the asking thread's, for another thread's question) and close the answered ones first. why: one line the user sees on the retired question. Self-deploy approvals cannot be closed here (self_deploy_withdraw).", { id: STR.optional(), why: STR.optional(), all: z.boolean().optional() }, ({ id, why, all }) => {
       if (id === undefined) {
