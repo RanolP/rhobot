@@ -44,6 +44,11 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.deepEqual(calls.map((c) => [c.name, c.input, c.result?.text, c.result?.error]), [["shell_command", { command: "ls" }, "a\nb", undefined], ["Read", { path: "x" }, "nope", true]]);
   const drawn = renderAmpThread("T-2", { at: 1, md: toolMd }, (_k, cs) => `<i>${cs.length} calls</i>`);
   assert.ok(drawn.includes("<i>2 calls</i>") && drawn.includes('data-act="amp-send"') && !drawn.includes("Tool Result"), drawn);
+  // A long thread draws only its newest items, with a button for the older ones; a short one has no button.
+  const long = Array.from({ length: 5 }, (_, i) => `## User\n\nq${i}\n\n## Assistant\n\na${i}\n`).join("\n");
+  const tail2 = renderAmpThread("T-3", { at: 1, md: long }, undefined, 2);
+  assert.ok(tail2.includes("a4") && tail2.includes("q4") && !tail2.includes("a3") && tail2.includes('data-act="amp-more"') && tail2.includes("8개 남음"), tail2);
+  assert.ok(!renderAmpThread("T-3", { at: 1, md: long }).includes("amp-more"));
   assert.ok(AMP_ID.test("T-019b1c2d-aaaa") && !AMP_ID.test("T-../x") && !AMP_ID.test("--help"));
 }
 

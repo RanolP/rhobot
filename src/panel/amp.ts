@@ -13,7 +13,8 @@ type State = { at: number; threads?: AmpThread[]; error?: string };
 type Doc = { at: number; md?: string; error?: string };
 
 const FRESH_MS = 60_000;
-let state: State = { at: 0 };
+/** Items (bubbles and tool-card runs) a thread view draws at first and adds per "더 보기". */
+export const AMP_PAGE = 30;let state: State = { at: 0 };
 let running: Promise<void> | undefined;
 const docs = new Map<string, Doc>();
 const docRuns = new Map<string, Promise<void>>();
@@ -52,8 +53,7 @@ function refresh(): Promise<void> {
       if (err) state = { at: Date.now(), ...keep, error: tail(stderr || err.message) };
       else {
         try {
-          state = { at: Date.now(), threads: parseAmpList(stdout) };
-        } catch (e) {
+          state = { at: Date.now(), threads: parseAmpList(stdout) };        } catch (e) {
           state = { at: Date.now(), ...keep, error: `amp threads list 출력이 JSON이 아니야: ${(e as Error).message}` };
         }
       }
@@ -149,11 +149,17 @@ export function renderAmp(s: State): string {
 }
 
 /** One Amp thread drawn as a conversation: the user's turns as sent bubbles, Amp's as replies, like a rhobot thread. */
-export function renderAmpThread(id: string, d: Doc, drawCalls?: (key: string, calls: AmpCall[]) => string): string {
+export function renderAmpThread(id: string, d: Doc, drawCalls?: (key: string, calls: AmpCall[]) => string, show = AMP_PAGE): string {
   const err = d.error ? `<p class="meta">⚠️ ${esc(d.error)}</p>` : "";
-  const items = ampItems(d.md === undefined ? [] : parseAmpTurns(d.md));
-  const body = items
-    .map((it, i) =>
+  const all = ampItems(d.md === undefined ? [] : parseAmpTurns(d.md));
+  // Only the newest `show` items are drawn (a long thread's tool cards are most of the page's weight); older ones
+  // load a page at a time from the button on top, like scrolling back in a chat.
+  const from = Math.max(0, all.length - Math.max(1, show));
+  const more = from > 0 ? `<p class="amp-more"><button type="button" data-act="amp-more">이전 ${Math.min(AMP_PAGE, from)}개 더 보기 (${from}개 남음)</button></p>` : "";
+  const body = more + all
+    .slice(from)
+    .map((it, j) => [it, from + j] as const)
+    .map(([it, i]) =>
       it.kind === "calls"
         ? `<details class="calls-fold"><summary>🔧 ${it.calls.length}단계</summary>${drawCalls ? drawCalls(`amp:${i}`, it.calls) : it.calls.map((c) => `<pre>${esc(c.name)} ${esc(JSON.stringify(c.input, null, 2))}</pre>`).join("")}</details>`
         : `<div class="msg ${it.kind === "user" ? "in" : "out"}"><div class="text">${markdown(it.text)}</div></div>`,

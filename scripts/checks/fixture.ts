@@ -72,8 +72,10 @@ export const orchestrator = new Orchestrator({ router, interfaces: () => plugins
 
 // The setup every check file ran before its own scenarios (and the orchestrator basics a-e it asserts).
 {
-  await plugins.start();
+  // Written before start so the initial scan loads it: waiting on fs.watch here timed out under a concurrent deploy gate.
+  await mkdir(pluginDir, { recursive: true });
   await writePlugin("echo.js", echoPlugin("echo v1", "event.payload"));
+  await plugins.start();
   await until(() => plugins.interfaces.length === 1, "plugin to load");
 
   orchestrator.start();
