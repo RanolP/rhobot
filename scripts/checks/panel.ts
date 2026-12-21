@@ -18,7 +18,7 @@ import { tmp, logs, until, finish } from "./fixture.ts";
 // Amp threads read in the panel: the list (`amp threads list --json`) leniently, newest first, each opening in-panel;
 // one thread (`amp threads markdown`) split at its role headings into user/assistant bubbles, raw HTML escaped.
 {
-  const { parseAmpList, renderAmp, parseAmpTurns, renderAmpThread, AMP_ID } = await import("../../src/panel/amp.ts");
+  const { parseAmpList, renderAmp, parseAmpTurns, renderAmpThread, ampHeader, AMP_ID } = await import("../../src/panel/amp.ts");
   const list = parseAmpList(JSON.stringify([{ id: "T-1", title: "old", updated: "2026-01-01T00:00:00Z" }, { id: "T-2", title: "<b>new</b>", updated: "2026-02-01T00:00:00Z" }, { title: "no id" }]));
   assert.equal(list.length, 2);
   assert.equal(list[0]?.id, "T-2");
@@ -32,7 +32,7 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.ok(turns[1]?.text.includes("## User"), "a heading inside a code fence is not a turn");
   const page = renderAmpThread("T-2", { at: 1, md });
   assert.equal(page.match(/class="msg in"/g)?.length, 2, page);
-  assert.ok(!page.includes("<script>") && page.includes("https://ampcode.com/threads/T-2"), page);
+  assert.ok(!page.includes("<script>") && ampHeader("T-2").includes("https://ampcode.com/threads/T-2"), page);
   assert.deepEqual(parseAmpTurns("## User\n\nhi\n\n## User\n\n**Tool Result:** `TU-1`\n\nout\n").map((t) => t.role), ["user", "tool"]);
   // An unclosed fence the user typed does not swallow the turns after it.
   assert.deepEqual(parseAmpTurns("## User\n\nsee\n```ts\nconst a = 1\n\n## Assistant\n\nok\n\n## User\n\nnext\n").map((t) => t.role), ["user", "assistant", "user"]);
@@ -49,12 +49,12 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   const bigText = (ampItems(parseAmpTurns(bigMd))[2] as { calls: { result?: { text?: string } }[] }).calls[0]?.result?.text ?? "";
   assert.ok(bigText.length < 5000 && bigText.includes("자 생략"), String(bigText.length));
   const drawn = renderAmpThread("T-2", { at: 1, md: toolMd }, (_k, cs) => `<i>${cs.length} calls</i>`);
-  assert.ok(drawn.includes("<i>2 calls</i>") && drawn.includes('data-act="amp-send"') && !drawn.includes("Tool Result"), drawn);
+  assert.ok(drawn.includes("<i>2 calls</i>") && !drawn.includes("Tool Result"), drawn);
   // A long thread draws only its newest items, with a button for the older ones; a short one has no button.
   const long = Array.from({ length: 5 }, (_, i) => `## User\n\nq${i}\n\n## Assistant\n\na${i}\n`).join("\n");
   const tail2 = renderAmpThread("T-3", { at: 1, md: long }, undefined, 2);
-  assert.ok(tail2.includes("a4") && tail2.includes("q4") && !tail2.includes("a3") && tail2.includes('data-act="amp-more"') && tail2.includes("8개 남음"), tail2);
-  assert.ok(!renderAmpThread("T-3", { at: 1, md: long }).includes("amp-more"));
+  assert.ok(tail2.includes("a4") && tail2.includes("q4") && !tail2.includes("a3") && tail2.includes("data-more-log") && tail2.includes("8개 더 보기"), tail2);
+  assert.ok(!renderAmpThread("T-3", { at: 1, md: long }).includes("data-more-log"));
   assert.ok(AMP_ID.test("T-019b1c2d-aaaa") && !AMP_ID.test("T-../x") && !AMP_ID.test("--help"));
 }
 

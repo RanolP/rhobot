@@ -4,8 +4,6 @@ import { GitCard } from "./git.tsx";
 
 /** Each page's last drawn content, so coming back paints it at once (like a thread's view) while the fresh one loads. */
 const pages = new Map<string, { title: string; html: string }>();
-/** Older Amp items added per "더 보기" (the server's AMP_PAGE). */
-const AMP_PAGE = 30;
 
 /** Status, Settings or Journal: the server draws the content; the view polls it and runs its buttons. */
 export function InfoView(props: { page: string }) {
@@ -20,33 +18,19 @@ export function InfoView(props: { page: string }) {
   const load = async () => {
     // A select being picked would close under a repaint, and text being typed would be lost.
     if (main.contains(document.activeElement) && ["SELECT", "INPUT", "TEXTAREA"].includes(document.activeElement?.tagName ?? "")) return;
-    // A message half-written in the Amp composer survives a repaint even when the box lost focus: it is carried over.
-    const v = await getJson<{ title: string; html: string }>(`/api/page/${props.page}${ampShow > 0 ? `?n=${ampShow}` : ""}`);
+    const v = await getJson<{ title: string; html: string }>(`/api/page/${props.page}`);
     if (!v || gone) return;
-    if (main.contains(document.activeElement) && document.activeElement?.tagName === "TEXTAREA") return;
-    const draft = main.querySelector<HTMLTextAreaElement>("[data-amp-text]")?.value ?? "";
     pages.set(props.page, v);
     paint(v);
-    const box = main.querySelector<HTMLTextAreaElement>("[data-amp-text]");
-    if (box && draft !== "" && box.value === "") box.value = draft;
   };
-  // An Amp thread reads like a chat: it opens at the bottom, stays there while new turns arrive if you were there,
-  // and keeps your place when older turns are loaded on top.
-  const amp = props.page.startsWith("amp/");
-  let ampShow = 0;
-  let painted = false;
   const paint = (v: { title: string; html: string }) => {
     setTitle(v.title);
     document.title = `${v.title} · rhobot`;
     if (v.html !== last) {
-      const fromBottom = main.scrollHeight - main.scrollTop;
-      const atBottom = fromBottom - main.clientHeight < 80;
       last = v.html;
       main.innerHTML = v.html;
       for (const s of main.querySelectorAll(".surface")) renderSurface(s);
       if (git) main.querySelector("#git-slot")?.append(git);
-      if (amp) main.scrollTop = !painted || atBottom ? main.scrollHeight : main.scrollHeight - fromBottom;
-      if (v.html !== "") painted = true;
     }
   };
   onSettled(() => {
@@ -99,24 +83,6 @@ export function InfoView(props: { page: string }) {
       if (!res.ok) toast(await res.text());
       return again();
     }
-    if (a === "amp-send") {
-      const box = main.querySelector<HTMLTextAreaElement>("[data-amp-text]");
-      const text = box?.value.trim() ?? "";
-      if (!box || text === "") return;
-      button.disabled = true;
-      box.disabled = true;
-      const res = await post("/api/amp/send", { id: button.dataset.id, text });
-      box.disabled = false;
-      button.disabled = false;
-      if (!res.ok) return toast(await res.text());
-      box.value = "";
-      return again();
-    }
-    if (a === "amp-more") {
-      button.disabled = true;
-      ampShow = main.querySelectorAll(".amp-thread > .msg, .amp-thread > .calls-fold").length + AMP_PAGE;
-      return again();
-    }
     if (a === "sched-view") {
       // Pure view switch: CSS shows the matching Schedules view; remembered across visits.
       const view = button.dataset.view ?? "list";
@@ -153,12 +119,6 @@ export function InfoView(props: { page: string }) {
         onClick={(e) => {
           const button = (e.target as Element).closest<HTMLButtonElement>("button[data-act]");
           if (button) void act(button);
-        }}
-        onKeyDown={(e) => {
-          if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || !(e.target as Element).matches("[data-amp-text]")) return;
-          e.preventDefault();
-          const b = main.querySelector<HTMLButtonElement>('button[data-act="amp-send"]');
-          if (b) void act(b);
         }}
       />
     </div>

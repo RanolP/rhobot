@@ -161,21 +161,22 @@ export function renderAmpThread(id: string, d: Doc, drawCalls?: (key: string, ca
   // Only the newest `show` items are drawn (a long thread's tool cards are most of the page's weight); older ones
   // load a page at a time from the button on top, like scrolling back in a chat.
   const from = Math.max(0, all.length - Math.max(1, show));
-  const more = from > 0 ? `<p class="amp-more"><button type="button" data-act="amp-more">이전 ${Math.min(AMP_PAGE, from)}개 더 보기 (${from}개 남음)</button></p>` : "";
+  const more = from > 0 ? `<button type="button" class="more-log" data-more-log>이전 대화 ${from}개 더 보기</button>` : "";
   const body = more + all
     .slice(from)
     .map((it, j) => [it, from + j] as const)
     .map(([it, i]) =>
       it.kind === "calls"
-        ? `<details class="calls-fold"><summary>🔧 ${it.calls.length}단계</summary>${drawCalls ? drawCalls(`amp:${i}`, it.calls) : it.calls.map((c) => `<pre>${esc(c.name)} ${esc(JSON.stringify(c.input, null, 2))}</pre>`).join("")}</details>`
+        ? `<details class="calls-fold" data-ev="calls:amp:${i}"><summary>🔧 ${it.calls.length}단계</summary>${drawCalls ? drawCalls(`amp:${i}`, it.calls) : it.calls.map((c) => `<pre>${esc(c.name)} ${esc(JSON.stringify(c.input, null, 2))}</pre>`).join("")}</details>`
         : `<div class="msg ${it.kind === "user" ? "in" : "out"}"><div class="text">${markdown(it.text)}</div></div>`,
     )
     .join("");
-  const foot = `<p class="meta"><a href="/amp">← Amp 스레드</a> · <a href="https://ampcode.com/threads/${encodeURIComponent(id)}" target="_blank" rel="noopener">ampcode.com ↗</a></p>`;
-  // The composer sends to the thread's own orb; the reply shows here as the view re-reads.
-  const send = `<div class="amp-send"><textarea data-amp-text rows="3" placeholder="Amp에게 보내기 (⌘/Ctrl+Enter)"></textarea><button type="button" data-act="amp-send" data-id="${esc(id)}">보내기</button></div>`;
-  return `${err}<div class="amp-thread">${body || (err ? "" : `<p class="meta">비어 있는 스레드야.</p>`)}</div>${send}${foot}`;
+  return `${err}${body || (err ? "" : `<p class="meta">비어 있는 스레드야.</p>`)}`;
 }
+
+/** The thread view's header line for an Amp thread: back to the list and the thread on ampcode.com. */
+export const ampHeader = (id: string) =>
+  `<span class="meta"><a href="/amp">← Amp</a> · <a href="https://ampcode.com/threads/${encodeURIComponent(id)}" target="_blank" rel="noopener">ampcode.com ↗</a></span>`;
 
 /** A tool call as the rhobot chat draws one (panel.ts's ToolCall), kept structural so this file needs no import of panel.ts. */
 export type AmpCall = { name: string; input: unknown; result?: { text?: string; error?: true } };

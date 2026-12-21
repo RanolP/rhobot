@@ -11,7 +11,7 @@ import { Cron } from "croner";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { renderStorybook, type ToolEntry } from "./storybook.ts";
-import { AMP_ID, ampSend, ampThread, ampThreads, ampTitle, renderAmp, renderAmpThread } from "./amp.ts";
+import { AMP_ID, ampHeader, ampSend, ampThread, ampThreads, ampTitle, renderAmp, renderAmpThread } from "./amp.ts";
 import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
 import type { ScrumStore } from "../scrum/store.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
@@ -1703,7 +1703,6 @@ form#send>div:not(.attach):focus-within{border-color:var(--accent);box-shadow:0 
 form#send textarea,form#send textarea:focus{border-color:transparent;box-shadow:none;background:transparent;padding:.375rem .5rem}
 form#send>div:not(.attach){flex-direction:column;align-items:stretch}
 form#send .composer{display:flex;min-width:0;cursor:text}
-.amp-more{text-align:center;margin:.5rem 0}.amp-send{display:flex;gap:.5rem;align-items:flex-end;margin:1rem 0 .5rem;position:sticky;bottom:0;background:var(--bg);padding:.5rem 0}.amp-send textarea{flex:1;min-width:0;font:inherit;resize:vertical;padding:.5rem .6rem;border:1px solid var(--border,#8884);border-radius:10px;background:transparent;color:inherit}
 form#send .bar{display:flex;align-items:center;justify-content:flex-end;gap:.75rem;position:relative;z-index:2}form#send .composer-foot{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 form#send .composer-foot .model{color:var(--text);opacity:.8}form#send .composer-foot b{font-weight:600}
 form#send .composer-foot>span{display:inline-flex;align-items:center;gap:.3rem}
@@ -2036,7 +2035,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const id = decodeURIComponent(url.pathname.slice("/api/page/amp/".length));
         if (!AMP_ID.test(id)) return void send(res, 404, "text/plain", "no such Amp thread");
         // The title comes from the list, so the list is read too (cached; only the first read after a restart waits for it).
-        return void Promise.all([ampThread(id), ampThreads()]).then(([d]) => send(res, 200, "application/json", JSON.stringify({ title: ampTitle(id), html: renderAmpThread(id, d, (key, calls) => toolCallsSurface(key, calls), Number(url.searchParams.get("n")) || undefined) })));
+        return void Promise.all([ampThread(id), ampThreads()]).then(([d]) => send(res, 200, "application/json", JSON.stringify({ title: ampTitle(id), header: ampHeader(id), html: renderAmpThread(id, d, (key, calls) => toolCallsSurface(key, calls), Number(url.searchParams.get("n")) || undefined) })));
       }
       if (req.method === "POST" && url.pathname === "/api/amp/send") {
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");

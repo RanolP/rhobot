@@ -40,7 +40,9 @@ window.addEventListener("unhandledrejection", (e) => {
 
 function App() {
   const thread = createMemo(() => /^\/threads\/([A-Za-z0-9_-]+)$/.exec(route())?.[1]);
-  const page = createMemo(() => /^\/(status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80})$/.exec(route())?.[1]);
+  const page = createMemo(() => /^\/(status|settings|journal|storybook|news|amp)$/.exec(route())?.[1]);
+  // An Amp thread is a chat like a rhobot thread: the same view, reading and sending through Amp.
+  const amp = createMemo(() => /^\/amp\/(T-[A-Za-z0-9-]{1,80})$/.exec(route())?.[1]);
   // A page whose widget a channel declared opens that channel (widget beside its chat).
   const declared = createMemo(() => {
     const p = PAGES.find((x) => x.path === route());
@@ -61,6 +63,9 @@ function App() {
         </Match>
         <Match when={route() === "/bookmarks"}>
           <BookmarksView />
+        </Match>
+        <Match when={amp()} keyed>
+          {(id: string) => <ThreadView amp={id} />}
         </Match>
         <Match when={page()} keyed>
           {(p: string) => <InfoView page={p} />}

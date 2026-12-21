@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { bookmarkLines, bookmarkTopic, debug, getJson, live, navigate, on, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
+import { bookmarkLines, bookmarkTopic, debug, every, getJson, live, navigate, on, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
 import { type Composer, createComposer } from "./composer.ts";
 import { Sketch } from "./sketch.tsx";
 
@@ -130,7 +130,15 @@ const views = new Map<string, View>();
 let shown: View | undefined;
 /** How many of a thread's latest log entries the view asks for; "이전 대화 더 보기" grows it a page at a time. */
 const PAGE = 150;
+/** An Amp thread's items per page (the server's AMP_PAGE): its tool cards weigh far more than a rhobot entry. */
+const AMP_STEP = 30;
 const tails = new Map<string, number>();
+
+/** An Amp thread's page as a thread view: no requests and no composer info, since Amp keeps those itself. */
+async function ampView(amp: string, n: number): Promise<View | undefined> {
+  const p = await getJson<{ title: string; header?: string; html: string }>(`/api/page/amp/${encodeURIComponent(amp)}?n=${n}`);
+  return p ? { id: `amp:${amp}`, title: p.title, open: true, header: p.header ?? "", log: p.html, requests: [] } : undefined;
+}
 
 function bubble(text: string, atts: Att[]): HTMLElement {
   const images = atts.filter(isPic).map((a) => a.url);
@@ -155,9 +163,12 @@ function bubble(text: string, atts: Att[]): HTMLElement {
 }
 
 /** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. */
-export function ThreadView(props: { id?: string }) {
-  const id = () => props.id ?? "";
-  const [title, setTitle] = createSignal(props.id ? (views.get(props.id) ?? shown)?.title ?? "" : "New chat");
+export function ThreadView(props: { id?: string; amp?: string }) {
+  // An Amp thread (amp: its T-… id) shows in this same view: its log is read from and its messages sent through Amp.
+  const amp = props.amp;
+  const id = () => (amp ? `amp:${amp}` : props.id ?? "");
+  const step = amp ? AMP_STEP : PAGE;
+  const [title, setTitle] = createSignal(id() ? (views.get(id()) ?? shown)?.title ?? "" : "New chat");
   const [header, setHeader] = createSignal("");
   const [reqs, setReqs] = createSignal<Req[]>([]);
   // A dispatch (파견) page is read only: the fork takes no messages, its parent thread does.
@@ -195,7 +206,7 @@ export function ThreadView(props: { id?: string }) {
     // The earlier part of a long thread: a page more, with the place being read kept where it was.
     logEl.querySelector<HTMLButtonElement>("[data-more-log]")?.addEventListener("click", (e) => {
       (e.currentTarget as HTMLButtonElement).disabled = true;
-      tails.set(id(), (tails.get(id()) ?? PAGE) + PAGE);
+      tails.set(id(), (tails.get(id()) ?? step) + step);
       const fromBottom = logEl.scrollHeight - logEl.scrollTop;
       void load().then(() => { logEl.scrollTop = logEl.scrollHeight - fromBottom; });
     });
@@ -238,7 +249,7 @@ export function ThreadView(props: { id?: string }) {
       }
       return;
     }
-    const v = await getJson<View>(`/api/threads/${encodeURIComponent(id())}/view?tail=${tails.get(id()) ?? PAGE}`);
+    const v = amp ? await ampView(amp, tails.get(id()) ?? step) : await getJson<View>(`/api/threads/${encodeURIComponent(id())}/view?tail=${tails.get(id()) ?? PAGE}`);
     if (!v || gone) return;
     views.set(id(), v);
     shown = v;
@@ -248,7 +259,8 @@ export function ThreadView(props: { id?: string }) {
 
   onSettled(() => {
     if (id()) {
-      document.body.dataset.thread = id();
+      if (amp) delete document.body.dataset.thread;
+      else document.body.dataset.thread = id();
       const cached = views.get(id());
       const bridge = cached ?? shown;
       if (bridge) paint(bridge, cached !== undefined);
@@ -262,7 +274,7 @@ export function ThreadView(props: { id?: string }) {
     const draftOf = id();
     composer = createComposer(box, {
       value: drafts.get(draftOf) ?? "",
-      placeholder: "Message rhobot…",
+      placeholder: amp ? "Message Amp…" : "Message rhobot…",
       onChange: (text) => drafts.set(draftOf, text),
       onSubmit: () => submit(),
       onFiles: (files) => attach(files),
@@ -271,7 +283,9 @@ export function ThreadView(props: { id?: string }) {
     composer.focus();
     // The view is read when the server's stamp for this thread moves (and once now).
     const mine = id();
-    const stop = live(load, (run) => on("thread", (d) => {
+    // Amp has no push stream here: its thread is re-read on a timer (the server caches the CLI read and reads a thread it
+    // just sent to every few seconds).
+    const stop = amp ? every(4000, load) : live(load, (run) => on("thread", (d) => {
       if ((d as { id?: string }).id === mine) run();
     }));
     return () => {
@@ -304,16 +318,16 @@ export function ThreadView(props: { id?: string }) {
 
   const submit = () => {
     const typed = (composer?.value ?? "").trim();
-    const pics = images();
+    const pics = amp ? [] : images();
     if (!typed && pics.length === 0) return;
     // A new chat moves to its thread after the first send, so it takes one message at a time.
     if (!id() && outbox.some((o) => o.thread === "")) return;
     // A message opened from a to-do names it on its first line, so the log shows what it was about and the thread gets the note.
-    const topic = todoTopic();
-    const mark = bookmarkTopic();
+    const topic = amp ? undefined : todoTopic();
+    const mark = amp ? undefined : bookmarkTopic();
     const head = [topic ? `↳ 할 일: ${topic.title}` : "", mark ? bookmarkLines(mark) : ""].filter((s) => s !== "").join("\n");
     const text = head ? `${head}\n${typed}` : typed;
-    setTodoTopic(undefined);
+    if (topic) setTodoTopic(undefined);
     // The open bookmark stays the context while it is open; only the dragged part is used once.
     if (mark?.quote) {
       const { quote: _used, ...rest } = mark;
@@ -398,6 +412,19 @@ export function ThreadView(props: { id?: string }) {
         meta.textContent = `failed: ${why}`;
       };
       let res: Response;
+      if (amp) {
+        // Amp takes text only; the reply lands on its thread over the next minutes and shows as the view re-reads.
+        try {
+          res = await post("/api/amp/send", { id: amp, text });
+        } catch (err) {
+          return fail(String(err));
+        }
+        if (!res.ok) return fail(await res.text());
+        o.state = "sent";
+        meta.textContent = "sent";
+        if (!gone) void load();
+        return;
+      }
       try {
         const imgs = pics.filter(isPic).map((a) => a.url);
         const uploads: string[] = [];
@@ -491,7 +518,7 @@ export function ThreadView(props: { id?: string }) {
             </p>
           )}
         </Show>
-        <div class="attach">
+        <div class="attach" style={amp ? { display: "none" } : undefined}>
           <For each={images()}>
             {(a, i) => (
               <button type="button" title="remove" onClick={() => setTray(images().filter((_, j) => j !== i()))}>
