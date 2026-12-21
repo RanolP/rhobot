@@ -501,6 +501,9 @@ export class Orchestrator {
       const frontier = list.filter((a) => isFrontierModel(a.model));
       if (frontier.length > 0) list = frontier;
     }
+    // A split carries on the conversation it came from, so it opens on the default agent while that is free. Left to the
+    // router it went to a Codex frontier model, which read the brief and ended its first turn without a tool call.
+    if (openingType === "thread.split" && list.some((a) => a.id === agents.default)) return agents.default;
     if (!list.some((a) => a.id === fallback)) fallback = (list.find((a) => a.id === agents.default) ?? list[0])?.id ?? fallback;
     if (list.length < 2) return list[0]?.id ?? fallback;
     // A one-shot quick question (/rqq) waits on this pick before anything answers: the router call was over half its
