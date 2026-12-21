@@ -164,6 +164,8 @@ export type PanelDeps = {
   scrum?: Pick<ScrumStore, "build" | "panes" | "command" | "stamp" | "hasToday" | "carryover">;
   /** Collects my open issues and PRs onto today's board (src/scrum/sync.ts); the log lines come back. */
   scrumSync?: () => Promise<string[]>;
+  /** The scrum as actually submitted to LAS for a date (header line dropped); undefined when none was written or LAS is unreachable. */
+  scrumSubmitted?: (date: string) => Promise<string | undefined>;
   /** The X bookmarks not yet triaged (src/relay/x-bookmarks-import.ts inboxBookmarks), one page; absent: no such page. */
   bookmarks?: (page: { offset: number; query: string; sort: string }) => unknown;
 };
@@ -1929,7 +1931,12 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         if (!scrum) return void send(res, 404, "text/plain", "no scrum board");
         // The day's first look starts the board from the last one (carryover), as the morning scrum did.
         if (!scrum.hasToday()) scrum.carryover();
-        return void send(res, 200, "application/json", JSON.stringify({ board: scrum.build(), panes: scrum.panes(), thread: scrumThread(options.deps.schedules()) }));
+        // The last pane shows what was really submitted (LAS), since the user may write or edit it there; the local
+        // board's render is only the fallback when LAS has none or cannot be read.
+        const panes = scrum.panes();
+        const submitted = panes.last.date && options.deps.scrumSubmitted ? await options.deps.scrumSubmitted(panes.last.date) : undefined;
+        if (submitted !== undefined) panes.last = { date: panes.last.date, text: submitted };
+        return void send(res, 200, "application/json", JSON.stringify({ board: scrum.build(), panes, thread: scrumThread(options.deps.schedules()) }));
       }
       if (req.method === "POST" && url.pathname === "/api/scrum/cmd") {
         const scrum = options.deps.scrum;
