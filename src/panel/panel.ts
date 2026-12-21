@@ -176,13 +176,13 @@ const decodeEntities = (s: string): string =>
   s.replace(/&(lt|gt|quot|#39|apos|amp);/g, (_, n: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", amp: "&" })[n] as string);
 
 /** The fixed topic a thread split off as a channel was opened with (its thread.split title); the title above stays the conversation's own, shown under it. */
-export function topicOf(log: { direction: "in" | "out"; event: Event }[]): string | undefined {
-  const split = log.find((e) => e.direction === "in" && e.event.type === "thread.split")?.event.payload as { title?: unknown } | undefined;
+export function topicOf(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[]): string | undefined {
+  const split = log.find((e) => e.direction === "in" && e.importedFrom === undefined && e.event.type === "thread.split")?.event.payload as { title?: unknown } | undefined;
   return typeof split?.title === "string" && split.title.trim() !== "" ? split.title.trim() : undefined;
 }
 
-export function titleOf(log: { direction: "in" | "out"; event: Event }[]): string | undefined {
-  const incoming = log.filter((e) => e.direction === "in");
+export function titleOf(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[]): string | undefined {
+  const incoming = log.filter((e) => e.direction === "in" && e.importedFrom === undefined);
   for (const { event } of incoming) {
     const text = (event.payload as { text?: unknown } | undefined)?.text;
     if (typeof text === "string" && text.trim() !== "") {
@@ -1380,7 +1380,7 @@ const dayKey = (at: Date) => at.toLocaleDateString("en-CA", { timeZone: "Asia/Se
 /** The date line between days in a chat log: "2026년 12월 21일 (월)". */
 export const dayRule = (at: Date) => `<div class="day-rule" role="separator"><span>${esc(at.toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "short" }))}</span></div>`;
 
-export function renderLog(log: { direction: "in" | "out"; event: Event }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }, tail?: number): string {
+export function renderLog(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }, tail?: number): string {
   const surfaces = foldSurfaces(ui);
   const known = new Set(log.map(({ event }) => event.id));
   const after = (id: string) => surfaces.filter((s) => s.anchor === id).map((s) => surfaceHtml(s)).join("");
@@ -1393,7 +1393,7 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
   for (let i = log.length - 1; i >= 0; i--) nextContinue[i] = log[i]!.event.type === "thread.continue" ? i : nextContinue[i + 1]!;
   let lastCalls = -1;
   for (let i = log.length - 1; i >= 0; i--) if ((tools.get(log[i]!.event.id) ?? []).length > 0) { lastCalls = i; break; }
-  const items = log.slice(from).map(({ direction, event }, k) => {
+  const items = log.slice(from).map(({ direction, event, importedFrom }, k) => {
     const i = from + k;
     if (reactions.consumed.has(event.id)) return after(event.id);
     const badges = reactions.on.get(event.id);
@@ -1401,7 +1401,11 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     const text = textOf(event.payload);
     const at = new Date(event.createdAt);
     const full = esc(at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }));
-    const time = esc(at.toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" }));
+    // An entry copied in from another thread's history (thread_import) says where it was moved from: a system line in its head, a message beside its time.
+    const moved = importedFrom !== undefined && /^[A-Za-z0-9_-]+$/.test(importedFrom) ? importedFrom : undefined;
+    const clock = esc(at.toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" }));
+    const sysSide = direction === "in" && !USER_TYPES.has(event.type);
+    const time = moved !== undefined && sysSide ? `↳ 이전됨 · ${esc(view?.title(moved) ?? moved)} · ${clock}` : clock;
     // Images pasted into the web chat ride in the text as [이미지: path] lines; the bubble shows them below the words.
     const pasted = direction === "in" && event.type === "webchat.message" && text !== undefined ? [...text.matchAll(IMAGE_MARK)].map((m) => fileImageHtml({ path: m[1] })).join("") : "";
     const words = pasted === "" || text === undefined ? text : text.replace(IMAGE_MARK, "");
@@ -1415,7 +1419,7 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     // The handoff is complete when the next session's start (thread.continue) is in the log.
     const movedOn = nextContinue[i + 1] !== Infinity;
     const folded = (calls.length === 0 ? "" : `<details class="calls-fold" data-ev="calls:${esc(event.id)}"${live ? " open data-auto" : ""}><summary>${esc(icons)} ${calls.length}단계</summary>${toolCallsSurface(event.id, calls)}</details>`) + handoffMark(tools.get(event.id) ?? [], movedOn);
-    const side = direction === "in" && !USER_TYPES.has(event.type) ? "sys" : direction;
+    const side = sysSide ? "sys" : direction;
     // A system event (deploy result, idle compaction, watched source) is one quiet line that opens to its details; a message shows only its time.
     if (side === "sys") {
       // The new session's start is what the handoff mark above already says ("✓ Handoff Completed"): only its turn's steps show.
@@ -1442,8 +1446,8 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
       return `<details class="msg sys" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.source)}">${esc(event.type)}${hint} · ${time}</summary>${body}</details>${folded}${after(event.id)}`;
     }
     // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
-    const other = view !== undefined && direction === "out" && event.threadId !== undefined && event.threadId !== view.id && /^[A-Za-z0-9_-]+$/.test(event.threadId) ? event.threadId : undefined;
-    const origin = other === undefined ? "" : `<a href="/threads/${other}">↳ ${esc(view?.title(other) ?? other)}</a> · `;
+    const other = moved ?? (view !== undefined && direction === "out" && event.threadId !== undefined && event.threadId !== view.id && /^[A-Za-z0-9_-]+$/.test(event.threadId) ? event.threadId : undefined);
+    const origin = other === undefined ? "" : `<a href="/threads/${other}">↳ ${moved === undefined ? "" : "이전됨 · "}${esc(view?.title(other) ?? other)}</a> · `;
     // A self-deploy approval is not something rhobot says: it is a review card (the stack log), set apart from the conversation.
     const deploy = direction === "out" && words !== undefined ? deployCard(words) : undefined;
     if (deploy !== undefined) return `<div class="msg out deploy"><div class="deploy-head">${esc(deploy.head)}</div><div class="text">${esc(deploy.body)}</div>${deploy.fields.length === 0 ? "" : `<dl class="deploy-fields">${deploy.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`}<div class="meta" title="${full} · ${esc(event.type)}">${origin}${time}</div></div>${folded}${after(event.id)}`;

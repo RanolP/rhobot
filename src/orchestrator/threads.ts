@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { JsonlFile, moveInto, type EventLocator } from "../durable/journal.ts";
-import type { InterfaceRef } from "./event.ts";
+import type { Event, InterfaceRef } from "./event.ts";
 import { DEFAULT_AGENT, type AgentSnapshot } from "../agents/agents.ts";
 
 /**
@@ -55,9 +55,30 @@ type ThreadRecord =
   | { kind: "agent"; agent: string; auto?: true }
   | { kind: "channel" }
   | { kind: "widget"; widget: string | null }
-  | { kind: "event"; eventId: string; direction: "in" | "out"; at?: EventLocator }
+  | { kind: "event"; eventId: string; direction: "in" | "out"; at?: EventLocator; importedFrom?: string }
   | { kind: "session"; backend: string; sessionId?: string; handoff?: string; agent?: AgentSnapshot; reason?: HandoffReason; at?: string; from?: string }
   | { kind: "ui"; message: unknown; afterEventId?: string };
+
+/** One entry of a thread's history: at, where its body sits in the event journal; importedFrom, the thread it was copied from. */
+export type ThreadLogEntry = { direction: "in" | "out"; event: Event; at?: EventLocator; importedFrom?: string };
+
+/**
+ * A thread's history with entries copied in from another thread (thread_import) put at their own time among the thread's
+ * own, which keep the order they were recorded in: copied entries land below the time they happened, not below the import.
+ */
+export function placeImported<T extends { event: { createdAt: string }; importedFrom?: string }>(log: T[]): T[] {
+  const imported = log.filter((l) => l.importedFrom !== undefined).sort((a, b) => (a.event.createdAt < b.event.createdAt ? -1 : a.event.createdAt > b.event.createdAt ? 1 : 0));
+  if (imported.length === 0) return log;
+  const out: T[] = [];
+  let i = 0;
+  for (const own of log) {
+    if (own.importedFrom !== undefined) continue;
+    while (i < imported.length && imported[i]!.event.createdAt <= own.event.createdAt) out.push(imported[i++]!);
+    out.push(own);
+  }
+  while (i < imported.length) out.push(imported[i++]!);
+  return out;
+}
 
 /** An A2UI message the agent showed, with the event it followed in the conversation. */
 export type UiRecord = { afterEventId?: string; message: unknown };
@@ -111,7 +132,7 @@ export class ThreadRegistry {
         }
         else if (record.kind === "event") {
           entry.seen.add(`${record.direction}:${record.eventId}`);
-          if (record.direction === "in" && entry.firstIn === undefined && typeof record.eventId === "string") entry.firstIn = record.eventId;
+          if (record.direction === "in" && record.importedFrom === undefined && entry.firstIn === undefined && typeof record.eventId === "string") entry.firstIn = record.eventId;
         }
         else if (record.kind === "ui" && record.message !== undefined) {
           entry.ui.push({ ...(record.afterEventId === undefined ? {} : { afterEventId: record.afterEventId }), message: record.message });
@@ -252,13 +273,22 @@ export class ThreadRegistry {
   /**
    * Event delivered to ("in") or emitted from ("out") the thread; recording the same one twice is a no-op. at: where its body
    * sits in the event journal, so the thread's history reads it directly instead of scanning every week file.
+   * importedFrom: the event was copied in later from that thread's history (thread_import); it is shown at its own time and
+   * never counts as the thread's first event. Returns whether a record was written.
    */
-  recordEvent(threadId: string, eventId: string, direction: "in" | "out", at?: EventLocator): void {
+  recordEvent(threadId: string, eventId: string, direction: "in" | "out", at?: EventLocator, importedFrom?: string): boolean {
     const entry = this.#threads.get(threadId);
-    if (!entry || entry.seen.has(`${direction}:${eventId}`)) return;
-    entry.file.append({ kind: "event", eventId, direction, ...(at === undefined ? {} : { at }) } satisfies ThreadRecord);
+    if (!entry || entry.seen.has(`${direction}:${eventId}`)) return false;
+    entry.file.append({ kind: "event", eventId, direction, ...(at === undefined ? {} : { at }), ...(importedFrom === undefined ? {} : { importedFrom }) } satisfies ThreadRecord);
     entry.seen.add(`${direction}:${eventId}`);
-    if (direction === "in") entry.firstIn ??= eventId;
+    if (direction === "in" && importedFrom === undefined) entry.firstIn ??= eventId;
+    return true;
+  }
+
+  /** Whether the thread's history already holds this event, in either direction (a split's opening event is out in its parent, in in the child). */
+  holdsEvent(threadId: string, eventId: string): boolean {
+    const seen = this.#threads.get(threadId)?.seen;
+    return seen !== undefined && (seen.has(`in:${eventId}`) || seen.has(`out:${eventId}`));
   }
 
   /** The latest session record wins; pass handoff when the new session was started from a handoff document. */
