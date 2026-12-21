@@ -44,7 +44,7 @@ function App() {
   // An Amp thread is a chat like a rhobot thread: the same view, reading and sending through Amp.
   const amp = createMemo(() => /^\/amp\/(T-[A-Za-z0-9-]{1,80})$/.exec(route())?.[1]);
   // A Claude Code cloud session, the same way through the claude CLI's login.
-  const cc = createMemo(() => /^\/cc\/(cse_[A-Za-z0-9]{1,80})$/.exec(route())?.[1]);
+  const cc = createMemo(() => /^\/cc\/(rt_[0-9a-f]{12})$/.exec(route())?.[1]);
   // A page whose widget a channel declared opens that channel (widget beside its chat).
   const declared = createMemo(() => {
     const p = PAGES.find((x) => x.path === route());

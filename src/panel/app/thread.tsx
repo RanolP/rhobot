@@ -167,7 +167,7 @@ function bubble(text: string, atts: Att[]): HTMLElement {
 
 /** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. */
 export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
-  // An Amp thread (amp: its T-… id) or a Claude cloud session (cc: its cse_… id) shows in this same view: its log is
+  // An Amp thread (amp: its T-… id) or a Claude cloud session (cc: its rt_… remote task id) shows in this same view: its log is
   // read from and its messages sent through that agent.
   const amp: Ext | undefined = props.amp ? { kind: "amp", id: props.amp } : props.cc ? { kind: "cc", id: props.cc } : undefined;
   const id = () => (amp ? `${amp.kind}:${amp.id}` : props.id ?? "");
