@@ -443,17 +443,32 @@ export function scrumThread(schedules: readonly ScheduleRow[]): string | null {
   return schedules.find((s) => s.skill === "scrum" && s.paused !== true)?.threadId ?? null;
 }
 
+/** How often a schedule runs, as the list's group heading; the order here is the order the groups are shown in. */
+export const FREQUENCIES = ["매시", "매일", "평일", "주간", "월간", "기타", "한 번"] as const;
+
+/** The frequency group of a cron: more than once a day (a wildcard, step or range in the minute or hour) is 매시, whatever the days. */
+export function frequency(cron: string | undefined): (typeof FREQUENCIES)[number] {
+  if (cron === undefined) return "한 번";
+  const [m, h, dom, mon, dow, extra] = cron.trim().split(/\s+/);
+  if (extra !== undefined || dow === undefined) return "기타";
+  if (/[*\/-]/.test(m as string) || /[*\/-]/.test(h as string)) return "매시";
+  if (mon !== "*") return "기타";
+  if (dom !== "*") return dow === "*" ? "월간" : "기타";
+  if (dow === "*") return "매일";
+  return dow === "1-5" ? "평일" : "주간";
+}
+
 /**
- * The Schedules section as a list, soonest first: each row a headline, its cadence in words and its thread, the latest runs
- * as marks (green ok, red failed, grey unreported), and the next run as a relative time over its date. The id, cron and full
- * text sit in the tooltip.
+ * The Schedules section as a list grouped by frequency (매시, 매일, 평일, 주간, 월간, 한 번), soonest first inside a group:
+ * each row a headline, its cadence in words and its thread, the latest runs as marks (green ok, red failed, grey unreported),
+ * and the next run as a relative time over its date. The id, cron and full text sit in the tooltip.
  */
 export function renderSchedules(schedules: readonly ScheduleRow[], titleOf: (threadId: string) => string | undefined, now = Date.now()): string {
   if (schedules.length === 0) return '<p class="empty">None.</p>';
   // Paused or spent ones (next null) go last; the rest by when they next run.
   const when = (x: ScheduleRow) => (x.next === null ? Infinity : new Date(x.next).getTime());
   const sorted = [...schedules].sort((a, b) => when(a) - when(b));
-  const rows = sorted.map((x) => {
+  const row = (x: ScheduleRow) => {
     const thread = titleOf(x.threadId);
     const threadLabel = thread === undefined ? x.threadId : thread.length > 28 ? `${thread.slice(0, 28)}…` : thread;
     const runs = (x.runs ?? []).map((r) => `<i class="${r.ok === true ? "ok" : r.ok === false ? "bad" : ""}${r.by === "manual" ? " manual" : ""}" title="${esc(`${kst(r.at)}${r.by === "manual" ? " (수동)" : ""} · ${r.ok === true ? "성공" : r.ok === false ? "실패" : "결과 미보고"}${r.note ? ` · ${r.note}` : ""}`)}"></i>`).join("");
@@ -461,8 +476,9 @@ export function renderSchedules(schedules: readonly ScheduleRow[], titleOf: (thr
     const soon = !x.paused && x.next !== null && new Date(x.next).getTime() - now < 3 * 3_600_000;
     const tip = `${x.id}${x.cron ? ` · ${x.cron}` : ""}${x.skill ? ` · skill ${x.skill}` : ""}\n\n${x.text}`;
     return `<div class="sched-row${soon ? " soon" : ""}${x.paused ? " paused" : ""}" title="${esc(tip)}"><div class="sched-main"><div class="sched-title">${esc(scheduleHeadline(x.text))}</div><div class="sched-sub">${esc(cadence(x.cron))} · <a href="/threads/${encodeURIComponent(x.threadId)}">${esc(threadLabel)}</a></div></div>${runs === "" ? "" : `<span class="sched-runs">${runs}</span>`}<div class="sched-next">${next}</div></div>`;
-  });
-  return `<div class="sched">${rows.join("")}</div>`;
+  };
+  const groups = FREQUENCIES.map((f) => ({ f, rows: sorted.filter((x) => frequency(x.cron) === f) })).filter((g) => g.rows.length > 0);
+  return `<div class="sched">${groups.map((g) => `<div class="sched-group"><h3 class="sched-group-h">${esc(g.f)}</h3>${g.rows.map(row).join("")}</div>`).join("")}</div>`;
 }
 
 const KST_MS = 9 * 3_600_000;
@@ -1557,7 +1573,9 @@ body,form{background:var(--bg);color:var(--text)}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.6rem}
 .tile{padding:.1rem 0}.tile-label{font-size:12.5px;color:var(--muted);margin-bottom:.15rem}
 .pill{display:inline-block;font-size:12px;padding:.05rem .5rem;border-radius:999px;background:var(--sunken);border:1px solid var(--border)}
-.sched{display:flex;flex-direction:column}.sched-row{display:flex;align-items:center;gap:.75rem;padding:.6rem .25rem;border-top:1px solid var(--border)}.sched-row:first-child{border-top:0}.sched-main{flex:1;min-width:0}.sched-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-sub{color:var(--muted);font-size:13px;margin-top:.1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-runs{display:flex;gap:3px;flex:none}.sched-runs i{width:8px;height:16px;border-radius:2px;background:var(--border)}.sched-runs i.ok{background:var(--ok)}.sched-runs i.bad{background:var(--danger)}.sched-runs i.manual{opacity:.55}.sched-next{flex:none;min-width:6.5rem;text-align:right;font-variant-numeric:tabular-nums}.sched-next b{display:block;font-weight:600}.sched-next span{color:var(--muted);font-size:12px}.sched-row.soon .sched-next b{color:var(--accent)}.sched-row.paused{opacity:.6}@media (max-width:600px){.sched-runs{display:none}}
+.sched{display:flex;flex-direction:column}
+.sched-group+.sched-group{margin-top:1rem}
+.sched-group-h{margin:0 0 .2rem;padding:0 .25rem;font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.02em}.sched-row{display:flex;align-items:center;gap:.75rem;padding:.6rem .25rem;border-top:1px solid var(--border)}.sched-row:first-child{border-top:0}.sched-main{flex:1;min-width:0}.sched-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-sub{color:var(--muted);font-size:13px;margin-top:.1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-runs{display:flex;gap:3px;flex:none}.sched-runs i{width:8px;height:16px;border-radius:2px;background:var(--border)}.sched-runs i.ok{background:var(--ok)}.sched-runs i.bad{background:var(--danger)}.sched-runs i.manual{opacity:.55}.sched-next{flex:none;min-width:6.5rem;text-align:right;font-variant-numeric:tabular-nums}.sched-next b{display:block;font-weight:600}.sched-next span{color:var(--muted);font-size:12px}.sched-row.soon .sched-next b{color:var(--accent)}.sched-row.paused{opacity:.6}@media (max-width:600px){.sched-runs{display:none}}
 .sv-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.6rem}.sv-head h2{margin:0}
 .sv-tabs{display:inline-flex;gap:2px;padding:2px;background:var(--sunken);border:1px solid var(--border);border-radius:8px}.sv-tabs button{border:0;background:none;box-shadow:none;padding:.2rem .75rem;border-radius:6px;font-size:13px;color:var(--muted);cursor:pointer}.sv-tabs button:hover{color:var(--text)}
 .sv-week,.sv-month,#content[data-sched-view=week] .sv-list,#content[data-sched-view=month] .sv-list{display:none}#content[data-sched-view=week] .sv-week,#content[data-sched-view=month] .sv-month{display:block}
