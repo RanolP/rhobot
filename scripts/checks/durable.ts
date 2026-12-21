@@ -176,6 +176,34 @@ try {
   }
   await manyRestarted.stop();
 
+  // l2. Regression caught: a redelivered agent turn that acts in a different order than its cut-off attempt has its new
+  // work dropped as "already emitted" (positional ids collide) while the tool reports success, so a split thread or message silently never happens.
+  const dirDiverge = join(tmp, "durable-diverge");
+  const divergeSeen: number[] = [];
+  const diverging: ThreadHandler = {
+    name: "worker",
+    async receive(_event, ctx) {
+      divergeSeen.push(ctx.attempt);
+      if (ctx.attempt === 1) {
+        ctx.emit({ type: "child", payload: "progress note" });
+        await new Promise(() => {}); // cut off mid-turn
+      }
+      else ctx.emit({ type: "child", payload: "split off a thread" }); // the rerun saw its note went out; its first act is new work
+    },
+  };
+  const childCallsBefore = durableRouterCalls.filter((t) => t === "child").length;
+  const divergeFirst = mk(dirDiverge, { handler: diverging });
+  divergeFirst.start();
+  const diverge = divergeFirst.submit("check", { type: "work" });
+  await until(() => divergeSeen.length === 1, "diverging worker to hang");
+  const divergeAgain = mk(dirDiverge, { handler: diverging });
+  divergeAgain.start();
+  await divergeAgain.idle();
+  const splitRouted = durableRouterCalls.filter((t) => t === "child").length - childCallsBefore;
+  assert.equal(splitRouted, 2, "the rerun's new child is delivered, not dropped as a repeat of the note in slot .0");
+  assert.ok(!logs.some((m) => m.includes(`dropping re-emitted event ${diverge.id}.0`)), "slot .0 held a different event, so nothing was a repeat there");
+  await divergeAgain.stop();
+
   // m2. Regression caught: a thread with an unfinished turn is not reported busy (no "thinking..." in the panel), or stays busy after the turn ends.
   const dirBusy = join(tmp, "durable-busy");
   let releaseTurn!: () => void;
