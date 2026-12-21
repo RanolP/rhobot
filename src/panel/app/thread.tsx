@@ -419,7 +419,11 @@ export function ThreadView(props: { id?: string; amp?: string }) {
         } catch (err) {
           return fail(String(err));
         }
-        if (!res.ok) return fail(await res.text());
+        if (!res.ok) {
+          // A proxy's error page (HTML) says nothing in a status line: show its status instead of the markup.
+          const body = (await res.text()).trim();
+          return fail(body.startsWith("<") || body === "" ? `HTTP ${res.status}` : body.slice(0, 300));
+        }
         o.state = "sent";
         meta.textContent = "sent";
         if (!gone) void load();

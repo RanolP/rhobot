@@ -249,12 +249,15 @@ export function ampSend(id: string, text: string): Promise<{ ok: boolean; error?
     const bin = ampBin();
     if (!AMP_ID.test(id)) return resolve({ ok: false, error: "Amp 스레드 id가 아니야." });
     if (!bin) return resolve({ ok: false, error: "이 맥에서 amp CLI를 찾지 못했어." });
-    execFile(bin, ["threads", "continue", id, "-ox", text], { timeout: 60_000, maxBuffer: 1 << 20 }, (err, _stdout, stderr) => {
+    const child = execFile(bin, ["threads", "continue", id, "-ox", text], { timeout: 60_000, maxBuffer: 1 << 20 }, (err, _stdout, stderr) => {
       // The reply lands on the thread over the next minutes: read it often for a while instead of once a minute.
       hot.set(id, Date.now() + 15 * 60_000);
       docs.delete(id);
       resolve(err ? { ok: false, error: tail(stderr || err.message) } : { ok: true });
     });
+    // amp reads piped stdin as part of the message and waits for it until it times out ("Timeout while reading from
+    // stdin"): the message is the argument, so stdin is closed at once.
+    child.stdin?.end();
   });
 }
 

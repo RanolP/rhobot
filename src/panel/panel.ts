@@ -2045,7 +2045,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         if (!AMP_ID.test(id) || text === "") return void send(res, 400, "text/plain", "id and text are required");
         const r = await ampSend(id, text);
         log(r.ok ? `panel: amp send ${id} ok` : `panel: amp send ${id} failed: ${r.error ?? "unknown"}`);
-        return void send(res, r.ok ? 200 : 502, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
+        // 500, not 502: a 502 through the Cloudflare tunnel reads as the tunnel failing and can come back as its error page.
+        return void send(res, r.ok ? 200 : 500, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
       }
       if (req.method === "GET" && url.pathname === "/api/page/news") {
         return void send(res, 200, "application/json", JSON.stringify({ title: "What's New", html: renderWhatsNew(options.deps.whatsNew?.() ?? []) }));
