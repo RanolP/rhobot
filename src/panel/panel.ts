@@ -1818,14 +1818,19 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => r.id), composerInfo(options.deps, thread)]);
   };
   // Polled JSON: an unchanged body answers 304 with no body, and the browser hands fetch its cached copy.
-  const sendPolled = (req: IncomingMessage, res: ServerResponse, body: string) => {
+  /** timing: phase → ms, sent as Server-Timing so the browser's network panel (or a fetch) shows where a slow view spends its time. */
+  const sendPolled = (req: IncomingMessage, res: ServerResponse, body: string, timing?: Record<string, number>) => {
+    const t0 = Date.now();
     const tag = `"${createHash("sha1").update(body).digest("base64url")}"`;
-    if (req.headers["if-none-match"] === tag) return void res.writeHead(304, { ETag: tag, "Cache-Control": "no-cache" }).end();
+    const st = (extra: Record<string, number>): Record<string, string> => timing === undefined ? {} : { "Server-Timing": Object.entries({ ...timing, ...extra }).map(([k, v]) => `${k};dur=${v}`).join(", ") };
+    if (req.headers["if-none-match"] === tag) return void res.writeHead(304, { ETag: tag, "Cache-Control": "no-cache", ...st({ hash: Date.now() - t0 }) }).end();
     // A thread's view is mostly repeated HTML: gzip shrinks it several times over.
     if (body.length > 16_384 && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""))) {
-      return void res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Encoding": "gzip", Vary: "Accept-Encoding", ETag: tag, "Cache-Control": "no-cache" }).end(gzipSync(body, { level: 4 }));
+      const hashed = Date.now() - t0;
+      const zipped = gzipSync(body, { level: 4 });
+      return void res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Encoding": "gzip", Vary: "Accept-Encoding", ETag: tag, "Cache-Control": "no-cache", ...st({ hash: hashed, gzip: Date.now() - t0 - hashed }) }).end(zipped);
     }
-    send(res, 200, "application/json", body, { ETag: tag, "Cache-Control": "no-cache" });
+    send(res, 200, "application/json", body, { ETag: tag, "Cache-Control": "no-cache", ...st({ hash: Date.now() - t0 }) });
   };
   /** Uploaded files waiting for the send that names them: token → the line the message carries. */
   const uploads = new Map<string, string>();
@@ -1948,15 +1953,20 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         if (!thread) return void send(res, 404, "text/plain", `no thread ${id}`);
         // The stream's stamp, read before the view: the page skips a stamp it already has (a reconnect on every thread
         // switch pushes the current one), and a change during this read leaves a newer stamp that reads again.
+        const t0 = Date.now();
         const stamp = await threadStamp(id);
+        const t1 = Date.now();
         const raw = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
+        const t2 = Date.now();
         // Screenshots stay out of the view (each is hundreds of KB of base64): the page fetches them by URL when shown.
         const tools = new Map([...raw].map(([ev, calls]): [string, ToolCall[]] => [ev, calls.map((c, i) => c.result?.image?.startsWith("data:") ? { ...c, result: { ...c.result, image: `/api/threads/${encodeURIComponent(id)}/shot?ev=${encodeURIComponent(ev)}&i=${i}` } } : c)]));
         // The page asks for the latest stretch (tail entries, default 150); "이전 대화 더 보기" asks again with a bigger tail.
         const tailParam = Number(url.searchParams.get("tail") ?? "150");
         const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
         const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t }, tail) +(thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off; pick another model below to continue it from a compacted handoff instead.</p>`);
-        return void sendPolled(req, res, JSON.stringify({ id, stamp, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) }));
+        const t3 = Date.now();
+        const body = JSON.stringify({ id, stamp, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) });
+        return void sendPolled(req, res, body, { stamp: t1 - t0, tools: t2 - t1, render: t3 - t2, rest: Date.now() - t3 });
       }
       // The scrum page: today's board (rows with their letters) and the two submitted-copy panes; edits go straight to the
       // store, so a keypress costs no model turn, and the stream's scrum stamp tells the page to read again.
