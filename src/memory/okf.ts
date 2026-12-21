@@ -572,6 +572,25 @@ export class OkfMemory {
     return out.sort((a, b) => b.openSinceFix - a.openSinceFix || b.lastAt.localeCompare(a.lastAt));
   }
 
+  /**
+   * correction_stats as a tool reads it. The full ledger outgrew a tool result (every kind with its last three rules), so a
+   * caller could not read the open kinds it was asked for: open kinds (corrections since the last fix) come in full, settled
+   * kinds as one row with their latest rule, enough to reuse a kind name. kind: that one kind in full.
+   */
+  correctionDigest(kind?: string): unknown {
+    const stats = this.correctionStats();
+    if (kind !== undefined && kind.trim() !== "") {
+      const one = stats.find((s) => s.kind === kind.trim());
+      if (!one) throw new Error(`no correction of kind ${kind}; call correction_stats without kind for the list`);
+      return one;
+    }
+    const open = stats.filter((s) => s.openSinceFix > 0);
+    const settled = stats
+      .filter((s) => s.openSinceFix === 0)
+      .map((s) => ({ kind: s.kind, corrections: s.corrections, fixes: s.fixes, lastAt: s.lastAt.slice(0, 10), rule: (s.recent.at(-1)?.rule ?? "").slice(0, 160) }));
+    return { open, settled };
+  }
+
   /** The skill index as a system prompt section; empty when there are no skills. */
   renderSkills(): string {
     const list = this.skills();
