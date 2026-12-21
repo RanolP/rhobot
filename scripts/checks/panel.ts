@@ -37,6 +37,14 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   // An unclosed fence the user typed does not swallow the turns after it.
   assert.deepEqual(parseAmpTurns("## User\n\nsee\n```ts\nconst a = 1\n\n## Assistant\n\nok\n\n## User\n\nnext\n").map((t) => t.role), ["user", "assistant", "user"]);
   assert.deepEqual(parseAmpTurns("plain notes").map((t) => t.role), ["assistant"]);
+  // What the thread runs on: the last model/effort/mode anywhere in the export, else the transcript's last switch; shown in the header.
+  const { parseAmpMeta, ampSwitched, ampModelId } = await import("../../src/panel/amp.ts");
+  const meta = parseAmpMeta(JSON.stringify({ id: "T-2", agentMode: "smart", messages: [{ meta: { model: "anthropic/claude-opus-5-5" } }, { meta: { model: "openai/gpt-6.1-sol", effort: "high" } }] }));
+  assert.deepEqual([meta.model, meta.effort, meta.mode], ["openai/gpt-6.1-sol", "high", "smart"], JSON.stringify(meta));
+  assert.equal(ampModelId("anthropic/claude-opus-5-5"), "claude-opus-5-5");
+  assert.deepEqual(ampSwitched("## Assistant\n\nSwitched to Claude Opus 5.5 · Medium\n\nhi\n\nSwitched to GPT-6.1 Sol · High\n"), { model: "GPT-6.1 Sol", effort: "High" });
+  const head = ampHeader("T-2", { model: "openai/gpt-6.1-sol", effort: "high", mode: "smart" });
+  assert.ok(head.includes("gpt-6.1-sol") && head.includes("high") && head.includes("mode smart"), head);
   // Tool uses and their results join into one run of steps with parsed input and the output text, not escaped JSON.
   const { ampItems } = await import("../../src/panel/amp.ts");
   const toolMd = '## User\n\ngo\n\n## Assistant\n\nLooking.\n\n**Tool Use:** `shell_command`\n\n```json\n{"command": "ls"}\n```\n\n## User\n\n**Tool Result:** `TU-1`\n\n```\n{"output": "a\\nb", "exitCode": 0}\n```\n\n## Assistant\n\n**Tool Use:** `Read`\n\n```json\n{"path": "x"}\n```\n\n## User\n\n**Tool Result:** `TU-2`\n\n```\n{"output": "nope", "exitCode": 1}\n```\n\n## Assistant\n\nDone.\n';

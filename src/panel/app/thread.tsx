@@ -134,10 +134,10 @@ const PAGE = 150;
 const AMP_STEP = 30;
 const tails = new Map<string, number>();
 
-/** An Amp thread's page as a thread view: no requests and no composer info, since Amp keeps those itself. */
+/** An Amp thread's page as a thread view: no requests (Amp keeps those itself); the composer foot names the thread's model when known. */
 async function ampView(amp: string, n: number): Promise<View | undefined> {
-  const p = await getJson<{ title: string; header?: string; html: string }>(`/api/page/amp/${encodeURIComponent(amp)}?n=${n}`);
-  return p ? { id: `amp:${amp}`, title: p.title, open: true, header: p.header ?? "", log: p.html, requests: [] } : undefined;
+  const p = await getJson<{ title: string; header?: string; html: string; composer?: ComposerInfo }>(`/api/page/amp/${encodeURIComponent(amp)}?n=${n}`);
+  return p ? { id: `amp:${amp}`, title: p.title, open: true, header: p.header ?? "", log: p.html, requests: [], ...(p.composer ? { composer: p.composer } : {}) } : undefined;
 }
 
 function bubble(text: string, atts: Att[]): HTMLElement {

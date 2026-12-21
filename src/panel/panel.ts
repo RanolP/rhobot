@@ -11,7 +11,7 @@ import { Cron } from "croner";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { renderStorybook, type ToolEntry } from "./storybook.ts";
-import { AMP_ID, ampHeader, ampSend, ampThread, ampThreads, ampTitle, renderAmp, renderAmpThread } from "./amp.ts";
+import { AMP_ID, ampHeader, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle, renderAmp, renderAmpThread } from "./amp.ts";
 import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
 import type { ScrumStore } from "../scrum/store.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
@@ -2035,7 +2035,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const id = decodeURIComponent(url.pathname.slice("/api/page/amp/".length));
         if (!AMP_ID.test(id)) return void send(res, 404, "text/plain", "no such Amp thread");
         // The title comes from the list, so the list is read too (cached; only the first read after a restart waits for it).
-        return void Promise.all([ampThread(id), ampThreads()]).then(([d]) => send(res, 200, "application/json", JSON.stringify({ title: ampTitle(id), header: ampHeader(id), html: renderAmpThread(id, d, (key, calls) => toolCallsSurface(key, calls), Number(url.searchParams.get("n")) || undefined) })));
+        return void Promise.all([ampThread(id), ampThreads()]).then(([d]) => {
+          const meta = ampMeta(id, log);
+          // The model also sits in the composer foot, named and with its provider's logo like a rhobot thread's.
+          const composer = meta.model === undefined ? undefined : { model: ampModelId(meta.model), limits: [] };
+          const html = renderAmpThread(id, d, (key, calls) => toolCallsSurface(key, calls), Number(url.searchParams.get("n")) || undefined);
+          send(res, 200, "application/json", JSON.stringify({ title: ampTitle(id), header: ampHeader(id, meta), ...(composer ? { composer } : {}), html }));
+        });
       }
       if (req.method === "POST" && url.pathname === "/api/amp/send") {
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");

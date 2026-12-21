@@ -174,9 +174,95 @@ export function renderAmpThread(id: string, d: Doc, drawCalls?: (key: string, ca
   return `${err}${body || (err ? "" : `<p class="meta">비어 있는 스레드야.</p>`)}`;
 }
 
-/** The thread view's header line for an Amp thread: back to the list and the thread on ampcode.com. */
-export const ampHeader = (id: string) =>
-  `<span class="meta"><a href="/amp">← Amp</a> · <a href="https://ampcode.com/threads/${encodeURIComponent(id)}" target="_blank" rel="noopener">ampcode.com ↗</a></span>`;
+/** What a thread runs on, from its export: the model (as Amp writes it, provider/name), its effort and agent mode. */
+export type AmpMeta = { model?: string; effort?: string; mode?: string };
+type MetaDoc = { at: number; meta?: AmpMeta };
+const metas = new Map<string, MetaDoc>();
+const metaRuns = new Map<string, Promise<void>>();
+let metaShapeLogged = false;
+
+/**
+ * Reads model, effort and mode out of `amp threads export` JSON leniently (its schema is not documented): every string
+ * under a key of that name anywhere in the document, the last one winning, since a later turn's switch is written later.
+ */
+export function parseAmpMeta(json: string): AmpMeta & { keys: string[] } {
+  const raw: unknown = JSON.parse(json);
+  const out: AmpMeta = {};
+  const want: Record<string, keyof AmpMeta> = { model: "model", modelid: "model", effort: "effort", reasoningeffort: "effort", agentmode: "mode", mode: "mode" };
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 12 || typeof v !== "object" || v === null) return;
+    if (Array.isArray(v)) return v.forEach((x) => walk(x, depth + 1));
+    for (const [k, x] of Object.entries(v)) {
+      const slot = want[k.toLowerCase()];
+      if (slot && typeof x === "string" && x.trim() !== "" && x.length < 120) out[slot] = x.trim();
+      else walk(x, depth + 1);
+    }
+  };
+  walk(raw, 0);
+  const keys = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? Object.keys(raw) : [];
+  return { ...out, keys };
+}
+
+/** The model a markdown transcript last switched to ("Switched to GPT-6.1 Sol · High"), a fallback when export has none. */
+export function ampSwitched(md: string): AmpMeta {
+  const all = [...md.matchAll(/Switched to ([^\n·*_]+?)(?:\s*·\s*([A-Za-z]+(?: [A-Za-z]+)?))?[\s*_.)]*$/gm)];
+  const last = all.at(-1);
+  return last ? { model: (last[1] as string).trim(), ...(last[2] ? { effort: last[2].trim() } : {}) } : {};
+}
+
+function refreshMeta(id: string, note?: (line: string) => void): Promise<void> {
+  const ongoing = metaRuns.get(id);
+  if (ongoing) return ongoing;
+  const run = new Promise<void>((resolve) => {
+    const bin = ampBin();
+    if (!bin) return resolve();
+    const child = execFile(bin, ["threads", "export", id], { timeout: 30_000, maxBuffer: 64 << 20 }, (err, stdout) => {
+      const prev = metas.get(id)?.meta;
+      let meta = prev;
+      if (!err) {
+        try {
+          const { keys, ...m } = parseAmpMeta(stdout);
+          meta = m;
+          // The export's shape is a guess: when no model turns up, say once what it holds, so the reader can be fixed.
+          if (m.model === undefined && !metaShapeLogged) {
+            metaShapeLogged = true;
+            note?.(`panel: amp export ${id} has no model field; top-level keys: ${keys.join(", ")}`);
+          }
+        } catch {
+          /* not JSON (an older CLI): keep the last meta, and the markdown fallback still names the model */
+        }
+      }
+      metas.set(id, { at: Date.now(), ...(meta ? { meta } : {}) });
+      resolve();
+    });
+    child.stdin?.end();
+  }).finally(() => metaRuns.delete(id));
+  metaRuns.set(id, run);
+  return run;
+}
+
+/**
+ * The thread's model, effort and mode: the export's, else the transcript's last switch. Never waits for the export (a
+ * long thread's takes seconds): the first view goes without it and the view's next re-read has it.
+ */
+export function ampMeta(id: string, note?: (line: string) => void): AmpMeta {
+  const m = metas.get(id);
+  if (!m || Date.now() - m.at > FRESH_MS) void refreshMeta(id, note);
+  const got = metas.get(id)?.meta ?? {};
+  const md = docs.get(id)?.md;
+  return got.model !== undefined || md === undefined ? got : { ...got, ...ampSwitched(md) };
+}
+
+/** A model as the composer foot names it: Amp's provider/name id loses its provider, the rest is kept as written. */
+export const ampModelId = (model: string) => model.replace(/^[a-z-]+\//, "");
+
+/** The thread view's header line for an Amp thread: what it runs on (mode, model, effort), when it last moved, back to the list and ampcode.com. */
+export const ampHeader = (id: string, meta: AmpMeta = {}) => {
+  const updated = state.threads?.find((t) => t.id === id)?.updated;
+  const runs = [meta.mode && meta.mode !== meta.model ? `mode ${esc(meta.mode)}` : "", meta.model ? `<b>${esc(ampModelId(meta.model))}</b>` : "", meta.effort ? esc(meta.effort) : "", ago(updated)].filter((s) => s !== "");
+  const sub = runs.length > 0 ? `<span class="agent">Amp · ${runs.join(" · ")}</span> ` : "";
+  return `${sub}<span class="meta"><a href="/amp">← Amp</a> · <a href="https://ampcode.com/threads/${encodeURIComponent(id)}" target="_blank" rel="noopener">ampcode.com ↗</a></span>`;
+};
 
 /** A tool call as the rhobot chat draws one (panel.ts's ToolCall), kept structural so this file needs no import of panel.ts. */
 export type AmpCall = { name: string; input: unknown; result?: { text?: string; error?: true } };
