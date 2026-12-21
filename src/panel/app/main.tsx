@@ -40,7 +40,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 function App() {
   const thread = createMemo(() => /^\/threads\/([A-Za-z0-9_-]+)$/.exec(route())?.[1]);
-  const page = createMemo(() => /^\/(status|settings|journal|storybook|news)$/.exec(route())?.[1]);
+  const page = createMemo(() => /^\/(status|settings|journal|storybook|news|amp)$/.exec(route())?.[1]);
   // A page whose widget a channel declared opens that channel (widget beside its chat).
   const declared = createMemo(() => {
     const p = PAGES.find((x) => x.path === route());
@@ -91,7 +91,7 @@ function Channel(props: { id: string }) {
               <Switch>
                 <Match when={w === "todo"}><TodoView /></Match>
                 <Match when={w === "bookmarks"}><BookmarksView /></Match>
-                <Match when={w === "news" || w === "storybook"}><InfoView page={w} /></Match>
+                <Match when={w === "news" || w === "storybook" || w === "amp"}><InfoView page={w} /></Match>
               </Switch>
             </div>
             <ThreadView id={props.id} />

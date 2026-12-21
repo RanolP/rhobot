@@ -15,6 +15,17 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.equal(node?.topic, "스크럼");
 }
 
+// The Amp page reads `amp threads list --json` leniently: ids kept, titles escaped and linked to ampcode.com, newest first.
+{
+  const { parseAmpList, renderAmp } = await import("../../src/panel/amp.ts");
+  const list = parseAmpList(JSON.stringify([{ id: "T-1", title: "old", updated: "2026-01-01T00:00:00Z" }, { id: "T-2", title: "<b>new</b>", updated: "2026-02-01T00:00:00Z" }, { title: "no id" }]));
+  assert.equal(list.length, 2);
+  const html = renderAmp({ at: 1, threads: list });
+  assert.ok(html.indexOf("T-2") < html.indexOf("T-1"), html);
+  assert.ok(html.includes("&lt;b&gt;new") && html.includes('href="https://ampcode.com/threads/T-2"'), html);
+  assert.ok(renderAmp({ at: 1, error: "no amp" }).includes("no amp"));
+}
+
 let passed = false;
 try {
   // bt1a. Regression caught: bare URLs in chat messages (footnotes "[1]: https://...") showed as plain text, not links.

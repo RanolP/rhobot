@@ -62,6 +62,7 @@ export const PAGES = [
   { path: "/scrum", label: "스크럼", widget: "scrum" },
   { path: "/bookmarks", label: "X 북마크", widget: "bookmarks" },
   { path: "/news", label: "What's New", widget: "news" },
+  { path: "/amp", label: "Amp 스레드", widget: "amp" },
   { path: "/storybook", label: "Storybook", widget: "storybook" },
 ];
 

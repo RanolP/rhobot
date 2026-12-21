@@ -75,6 +75,14 @@ export function miseShim(tool: string): string | undefined {
   return existsSync(p) ? p : undefined;
 }
 
+/** A CLI installed outside mise (its own installer): mise's shim, ~/.local/bin, ~/.<tool>/bin, Homebrew, then PATH. */
+export function cliBin(tool: string): string | undefined {
+  const home = homedir();
+  const pathDirs = (process.env["PATH"] ?? "").split(":").filter(Boolean).map((d) => join(d, tool));
+  const candidates = [miseShim(tool), join(home, ".local", "bin", tool), join(home, `.${tool}`, "bin", tool), `/opt/homebrew/bin/${tool}`, `/usr/local/bin/${tool}`, ...pathDirs];
+  return candidates.find((p) => p !== undefined && existsSync(p));
+}
+
 /** argv prefix that runs `tool` through mise (`mise exec tool@version -- tool`; mise installs it on first use), or undefined without mise. */
 export function miseExec(tool: string, version = "latest"): { cmd: string; args: string[] } | undefined {
   const mise = miseBin();
