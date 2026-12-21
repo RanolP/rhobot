@@ -22,10 +22,14 @@ const defaultCall: Call = async (tool, args) => {
 /** Pure: messages in a get_window_state markdown tree, oldest first. A message is the innermost AXGroup "author , body , time" right above its AXHeading "author time". */
 /** Pure: Discord shows recent times as "오늘 …"/"어제 …"; turn them into "YYYY. M. D. …" so a key still matches on a later day. */
 export function absoluteKey(key: string, now: Date): string {
-  return key.replace(/(^|\s)(오늘|어제)(?=\s)/, (_m, pre: string, word: string) => {
-    const d = new Date(now.getTime() - (word === "어제" ? 86_400_000 : 0));
-    return `${pre}${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
-  });
+  const date = (back: number): string => {
+    const d = new Date(now.getTime() - back * 86_400_000);
+    return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+  };
+  const rel = key.replace(/(^|\s)(오늘|어제)(?=\s)/, (_m, pre: string, word: string) => `${pre}${date(word === "어제" ? 1 : 0)}`);
+  if (rel !== key) return rel;
+  // today's messages show only the time ("오전 12:57")
+  return /\d{4}\. \d{1,2}\. \d{1,2}\./.test(key) ? key : key.replace(/(^|\s)(오전|오후) (\d{1,2}:\d{2})$/, (_m, pre: string, ap: string, t: string) => `${pre}${date(0)} ${ap} ${t}`);
 }
 
 export function parseMessages(tree: string, now: Date = new Date()): { key: string; text: string }[] {

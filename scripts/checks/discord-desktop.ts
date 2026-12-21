@@ -20,13 +20,15 @@ second line , 2026. 12. 17. 오전 5:05" [help="반응 1개"]
         - AXGroup "Ann , hello , 오전 10:47"
           - AXHeading "Ann 오전 10:47"`;
 
+const now0 = new Date();
+const ann = `Ann ${now0.getFullYear()}. ${now0.getMonth() + 1}. ${now0.getDate()}. 오전 10:47`;
 const msgs = parseMessages(tree);
-assert.deepEqual(msgs.map((m) => m.key), ["Bot 앱 2026. 12. 17. 오전 5:05", "Ann 오전 10:47"]);
+assert.deepEqual(msgs.map((m) => m.key), ["Bot 앱 2026. 12. 17. 오전 5:05", ann], "a time-only heading is today's");
 assert.ok(msgs[0]?.text.includes('"quoted" release\nsecond line'), "multi-line body with quotes is kept whole");
 assert.ok(!msgs[0]?.text.includes("AXGroup"), "outer group does not swallow the inner one");
 
-assert.deepEqual(sinceKey(msgs, "Bot 앱 2026. 12. 17. 오전 5:05").messages.map((m) => m.key), ["Ann 오전 10:47"]);
-assert.equal(sinceKey(msgs, "Ann 오전 10:47").messages.length, 0);
+assert.deepEqual(sinceKey(msgs, "Bot 앱 2026. 12. 17. 오전 5:05").messages.map((m) => m.key), [ann]);
+assert.equal(sinceKey(msgs, ann).messages.length, 0);
 assert.equal(sinceKey(msgs, "gone").more, true);
 
 // a key read as "어제 …" must still match the next day, when Discord shows the full date
@@ -38,6 +40,9 @@ const k1 = parseMessages(rel, day1)[0]?.key;
 assert.equal(k1, "P 2026. 12. 20. 오전 2:08");
 assert.equal(sinceKey(parseMessages(abs, day2), k1).more, false, "yesterday key matches the dated key a day later");
 assert.equal(parseMessages(`- AXGroup "Q , x , 오늘 오후 1:00"\n  - AXHeading "Q 오늘 오후 1:00"`, day2)[0]?.key, "Q 2026. 12. 22. 오후 1:00");
+// a time-only key read today matches tomorrow's "어제 …" heading
+const k2 = parseMessages(`- AXGroup "D , x , 오전 12:57"\n  - AXHeading "D 오전 12:57"`, day1)[0]?.key;
+assert.equal(sinceKey(parseMessages(`- AXGroup "D , x , 어제 오전 12:57"\n  - AXHeading "D 어제 오전 12:57"`, day2), k2).more, false);
 
 assert.deepEqual(parseOptions(`- [4] AXStaticText = "news, 공지 채널, Acme" [id=qs-option-0 actions=[pick,press]]`), [{ row: "4", text: "news, 공지 채널, Acme" }]);
 assert.deepEqual(backTo("#news | Acme - Discord"), { query: "news", match: "Acme" });
@@ -84,7 +89,7 @@ const open = await run(false);
 assert.equal(open.result.locked, false);
 if (!open.result.locked) {
   assert.equal(open.result.channels[0]?.title, "#news | Acme - Discord");
-  assert.equal(open.result.channels[0]?.last, "Ann 오전 10:47");
+  assert.equal(open.result.channels[0]?.last, ann);
   assert.match(open.result.channels[1]?.error ?? "", /no Quick Switcher option/);
   assert.equal(open.result.restored, true);
   assert.deepEqual(open.result.notes, []);
@@ -95,7 +100,7 @@ assert.equal(open.calls.filter((c) => c === "set_window_frame").length, 2, "wind
 // a window on another Space reads empty before it is moved: that is not a lock
 const space = await run(false, true);
 assert.equal(space.result.locked, false, "another Space is not a locked screen");
-if (!space.result.locked) assert.equal(space.result.channels[0]?.last, "Ann 오전 10:47");
+if (!space.result.locked) assert.equal(space.result.channels[0]?.last, ann);
 passed = true;
 } finally {
   await finish(passed);
