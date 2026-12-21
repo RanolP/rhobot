@@ -1375,6 +1375,10 @@ export function deployCard(text: string): { head: string; body: string; fields: 
   return { head: m[1] === undefined ? "🚀 배포 승인 요청" : `🚀 배포 승인 요청 · 스택 ${m[1]}층 (●를 승인하면 아래 층도 함께)`, body: layers.join("\n").trim(), fields };
 }
 
+const dayKey = (at: Date) => at.toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" });
+/** The date line between days in a chat log: "2026년 12월 21일 (월)". */
+export const dayRule = (at: Date) => `<div class="day-rule" role="separator"><span>${esc(at.toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "short" }))}</span></div>`;
+
 export function renderLog(log: { direction: "in" | "out"; event: Event }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }, tail?: number): string {
   const surfaces = foldSurfaces(ui);
   const known = new Set(log.map(({ event }) => event.id));
@@ -1444,6 +1448,16 @@ export function renderLog(log: { direction: "in" | "out"; event: Event }[], tool
     if (deploy !== undefined) return `<div class="msg out deploy"><div class="deploy-head">${esc(deploy.head)}</div><div class="text">${esc(deploy.body)}</div>${deploy.fields.length === 0 ? "" : `<dl class="deploy-fields">${deploy.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`}<div class="meta" title="${full} · ${esc(event.type)}">${origin}${time}</div></div>${folded}${after(event.id)}`;
     return `<div class="msg ${side}${react === "" ? "" : " reacted"}">${body}<div class="meta" title="${full} · ${esc(event.type)}">${origin}${time}</div>${react}</div>${folded}${after(event.id)}`;
   });
+  // A rule with the date where the shown log crosses into a new day (KST), and above its first entry, since message meta shows only the time.
+  let lastDay = "";
+  for (let k = 0; k < items.length; k++) {
+    if (items[k] === "") continue;
+    const at = new Date(log[from + k]!.event.createdAt);
+    const day = dayKey(at);
+    if (day === lastDay) continue;
+    lastDay = day;
+    items[k] = `${dayRule(at)}${items[k]}`;
+  }
   for (const surface of surfaces) if (surface.anchor === undefined || !known.has(surface.anchor)) items.push(surfaceHtml(surface));
   // A string is the thread's progress draft, shown where its message will land.
   if (typeof composing === "string") items.push(`<div class="msg out draft"><div class="meta">writing...</div><div class="text">${telegramHtml(esc(composing))}</div></div>`);
@@ -1708,6 +1722,8 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 .xb .go{display:inline-block;padding:.5rem 1rem;border:0;border-radius:8px;background:var(--accent,#2563eb);color:#fff;text-decoration:none;font:inherit;cursor:pointer}
 .xb-acts{display:flex;gap:.5rem;flex-wrap:wrap}
 .more-log{display:block;margin:.5rem auto 1rem;padding:.35rem .9rem;border:1px solid var(--line,#8884);border-radius:999px;background:none;color:inherit;font:inherit;font-size:.85em;opacity:.75;cursor:pointer}.more-log:hover{opacity:1}
+.day-rule{display:flex;align-items:center;gap:.6rem;margin:1rem 0 .5rem;font-size:11px;color:var(--muted,#888)}
+.day-rule::before,.day-rule::after{content:"";flex:1;border-top:1px solid var(--muted,#8884);opacity:.4}
 .usage-rule{position:relative;margin:.75rem 0}
 .usage-rule hr{margin:0;border:0;border-top:1px dashed var(--muted,#8888)}
 .usage-rule span{position:absolute;right:100%;top:50%;transform:translateY(-50%);padding-right:.4rem;white-space:nowrap;font-size:11px;line-height:1}

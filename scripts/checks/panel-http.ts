@@ -460,6 +460,11 @@ try {
         assert.ok(rows.includes("<dt>기대</dt><dd>카드가 보인다</dd>") && rows.includes("<dt>리뷰 등급</dt><dd>사람</dd>") && !/class="text">[^<]*기대:/.test(rows), rows);
         const plain = renderLog([ev("d2", "배포 올렸어, rhobot self-deploy 승인해 줘")], new Map(), false);
         assert.ok(!plain.includes("deploy-head"), plain);
+        // The log carries a date rule above its first message and where it crosses into a new KST day, not between same-day messages.
+        const at = (id: string, iso: string) => ({ direction: "out" as const, event: { id, type: "message", source: "rhobot", createdAt: Date.parse(iso), payload: { text: id } } as unknown as Parameters<typeof renderLog>[0][number]["event"] });
+        const days = renderLog([at("a", "2026-12-20T10:00:00+09:00"), at("b", "2026-12-20T23:59:00+09:00"), at("c", "2026-12-21T00:01:00+09:00")], new Map(), false);
+        assert.equal(days.match(/class="day-rule"/g)?.length, 2, days);
+        assert.ok(days.indexOf("day-rule") < days.indexOf(">a<") && /21일[^<]*<\/span><\/div><div class="msg out"><div class="text">c/.test(days), days);
       }
       // A page measurement is "verb object": the verb and its purpose, never the raw script.
       assert.deepEqual(describeCall("mcp__r__browser_eval", { expression: "(() => 1)()", purpose: "카드 너비 재기" }), { icon: "🧮", title: "검사하기", target: "카드 너비 재기" });
