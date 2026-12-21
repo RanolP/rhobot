@@ -98,7 +98,7 @@ export async function ampThread(id: string): Promise<Doc> {
   return docs.get(id) ?? { at: 0 };
 }
 
-export type AmpTurn = { role: "user" | "assistant"; text: string };
+export type AmpTurn = { role: "user" | "assistant" | "tool"; text: string };
 
 /**
  * Splits `amp threads markdown` into turns at its role headings ("## User", "## Assistant", also "Human"/"Amp"),
@@ -123,7 +123,11 @@ export function parseAmpTurns(md: string): AmpTurn[] {
   }
   if (cur) turns.push(cur);
   if (turns.length === 0) return md.trim() === "" ? [] : [{ role: "assistant", text: md }];
-  return turns.map((t) => ({ ...t, text: t.text.trim() })).filter((t) => t.text !== "");
+  // Amp writes tool results under "## User" too; they are the tool's output, not something the user said.
+  return turns
+    .map((t) => ({ ...t, text: t.text.trim() }))
+    .filter((t) => t.text !== "")
+    .map((t) => (t.role === "user" && /^\*\*Tool Result:?\*\*/.test(t.text) ? { ...t, role: "tool" as const } : t));
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
@@ -148,7 +152,9 @@ export function renderAmp(s: State): string {
 export function renderAmpThread(id: string, d: Doc): string {
   const err = d.error ? `<p class="meta">⚠️ ${esc(d.error)}</p>` : "";
   const turns = d.md === undefined ? [] : parseAmpTurns(d.md);
-  const body = turns.map((t) => `<div class="msg ${t.role === "user" ? "in" : "out"}"><div class="text">${markdown(t.text)}</div></div>`).join("");
+  const body = turns
+    .map((t) => (t.role === "tool" ? `<details class="msg sys"><summary class="meta">도구 결과</summary><div class="text">${markdown(t.text)}</div></details>` : `<div class="msg ${t.role === "user" ? "in" : "out"}"><div class="text">${markdown(t.text)}</div></div>`))
+    .join("");
   const foot = `<p class="meta"><a href="/amp">← Amp 스레드</a> · <a href="https://ampcode.com/threads/${encodeURIComponent(id)}" target="_blank" rel="noopener">ampcode.com ↗</a></p>`;
   return `${err}<div class="amp-thread">${body || (err ? "" : `<p class="meta">비어 있는 스레드야.</p>`)}</div>${foot}`;
 }

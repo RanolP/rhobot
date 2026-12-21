@@ -33,6 +33,7 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   const page = renderAmpThread("T-2", { at: 1, md });
   assert.equal(page.match(/class="msg in"/g)?.length, 2, page);
   assert.ok(!page.includes("<script>") && page.includes("https://ampcode.com/threads/T-2"), page);
+  assert.deepEqual(parseAmpTurns("## User\n\nhi\n\n## User\n\n**Tool Result:** `TU-1`\n\nout\n").map((t) => t.role), ["user", "tool"]);
   assert.deepEqual(parseAmpTurns("plain notes").map((t) => t.role), ["assistant"]);
   assert.ok(AMP_ID.test("T-019b1c2d-aaaa") && !AMP_ID.test("T-../x") && !AMP_ID.test("--help"));
 }
