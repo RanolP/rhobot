@@ -307,11 +307,13 @@ export const DISPATCH_LINGER_MS = 30 * 60_000;
 
 /** How long a temporary topic (a split-off thread that is not a standing channel, or a Slack mention's thread) stays under its chat in the sidebar after it last moved. */
 export const TOPIC_LINGER_MS = 72 * 3_600_000;
+/** The same for one that has ended: it shows dimmed this long after its end. */
+export const ENDED_TOPIC_LINGER_MS = 3_600_000;
 
 /**
  * kind dispatch: a 파견 (delegate_task fork), not a thread of its own; it stays under its parent while the parent shows.
  * temp: a temporary topic to list under its chat now. Hiding is only this flag going away: the thread stays as it is, and moving again brings it back.
- * A Slack mention's thread (guest) is one too, and keeps the flag after it ends: it ends as soon as it has answered.
+ * A Slack mention's thread (guest) is one too, and keeps the flag for a while after it ends: it ends as soon as it has answered.
  */
 type TreeNode = { id: string; title?: string; topic?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; temp?: true; widget?: string; kind?: "dispatch"; at: string };
 type TreeRow = { node: TreeNode; depth: number };
@@ -329,7 +331,7 @@ export function threadForest(open: readonly { id: string; title?: string; topic?
   for (const n of nodes.values()) if (n.open && n.causeType === "thread.split" && n.channel !== true && n.widget === undefined && now - Date.parse(n.at) < TOPIC_LINGER_MS) n.temp = true;
   for (const t of [...ended, ...open]) {
     const n = nodes.get(t.id);
-    if (t.guest === true && n !== undefined && now - Date.parse(n.at) < TOPIC_LINGER_MS) n.temp = true;
+    if (t.guest === true && n !== undefined && now - Date.parse(n.at) < (n.open ? TOPIC_LINGER_MS : ENDED_TOPIC_LINGER_MS)) n.temp = true;
   }
   // A dispatch hangs under the thread that sent it; one whose thread is gone from the list is not shown at all.
   for (const d of dispatches) if (nodes.has(d.threadId) && !nodes.has(d.id)) nodes.set(d.id, { id: d.id, title: d.title, open: d.finishedAt === undefined, origin: { interface: "dispatch" }, parent: d.threadId, causeType: "파견", kind: "dispatch", at: d.startedAt });

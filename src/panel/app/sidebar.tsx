@@ -209,13 +209,13 @@ export function Sidebar() {
       .live.filter((r) => r.node.channel === true && !archived().has(r.node.id))
       .sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? "")),
   );
-  // Temporary topics: split-off threads that are not standing channels and Slack mentions' threads (ended ones too: they end once answered), under the chat they came from. The server drops the mark after 72 quiet hours.
+  // Temporary topics: split-off threads that are not standing channels and Slack mentions' threads (ended ones too: they end once answered), under the chat they came from. The server drops the mark after 72 quiet hours, an hour after the end for an ended one (dimmed).
   const tempRows = (iface: string) => (
     <For each={[...data().live, ...data().ended].filter((r) => r.node.temp === true && r.node.origin.interface === iface && !archived().has(r.node.id)).sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? ""))} keyed={(r: Row) => r.node.id}>
       {(r) => (
         <li style={{ "padding-left": "0.9rem" }}>
           <span class="twig">└</span>
-          <a href={href(`/threads/${encodeURIComponent(r().node.id)}`)} class={{ current: current() === r().node.id, "has-unread": unread(r().node.id) !== undefined }} aria-current={current() === r().node.id ? "page" : undefined} title={`${channelName(r().node)} · 임시 토픽(72시간 조용하면 목록에서 감춰진다)`}>
+          <a href={href(`/threads/${encodeURIComponent(r().node.id)}`)} class={{ ended: !r().node.open, current: current() === r().node.id, "has-unread": unread(r().node.id) !== undefined }} aria-current={current() === r().node.id ? "page" : undefined} title={`${channelName(r().node)} · ${r().node.open ? "임시 토픽(72시간 조용하면 목록에서 감춰진다)" : "끝난 스레드(1시간 조용하면 목록에서 감춰진다)"}`}>
             <span class="tt">
               <Marks busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} unread={unread(r().node.id)} />
               {channelName(r().node)}

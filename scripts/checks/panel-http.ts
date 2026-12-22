@@ -460,7 +460,7 @@ try {
       assert.equal(temp.live.some((r) => r.node.id === "out"), true);
       // A Slack mention's thread is one too, also once it has answered and ended; a chatter the bot only read is not.
       const slack = { interface: "Slack" };
-      const asked = threadForest([{ id: "now", origin: slack, lastActivity: "2026-12-14T11:59:00Z", guest: true }], [{ id: "answered", origin: slack, endedAt: "2026-12-14T11:00:00Z", guest: true }, { id: "stale", origin: slack, endedAt: "2026-12-11T12:00:00Z", guest: true }, { id: "read", origin: slack, endedAt: "2026-12-14T11:00:00Z" }], new Map(), [], now);
+      const asked = threadForest([{ id: "now", origin: slack, lastActivity: "2026-12-14T11:59:00Z", guest: true }], [{ id: "answered", origin: slack, endedAt: "2026-12-14T11:00:01Z", guest: true }, { id: "stale", origin: slack, endedAt: "2026-12-14T11:00:00Z", guest: true }, { id: "read", origin: slack, endedAt: "2026-12-14T11:00:00Z" }], new Map(), [], now);
       assert.deepEqual([...asked.live, ...asked.ended].filter((r) => r.node.temp === true).map((r) => r.node.id), ["now", "answered"]);
       const said = (direction: "in" | "out", type: string, payload: unknown) => ({ direction, event: { id: "e", type, source: "Slack", createdAt: "2026-12-14T11:00:00Z", payload } as unknown as Event });
       const chatter = said("in", "slack.mention", { text: "잡담", chatter: true });
