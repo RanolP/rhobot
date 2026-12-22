@@ -47,6 +47,55 @@ export function markRemoved(file: string, ids: string[], at: string = new Date()
 }
 
 /**
+ * The removal queue: bookmarks triaged but still on X. The Bot takes one off per run (about 30 s, 60 runs an hour), so an agent
+ * only queues them; they leave the inbox at once and removeNext takes them off X one by one. Kept beside the copy, not in
+ * its rows: an id can be queued before a pull has brought it into the copy.
+ */
+const queueFile = (file: string) => `${file}.queue.json`;
+export function removalQueue(file: string): string[] {
+  return existsSync(queueFile(file)) ? (JSON.parse(readFileSync(queueFile(file), "utf8")) as string[]) : [];
+}
+
+/** Queues ids in the order given, after those already waiting; ids already off X or already queued are not queued again. */
+export function queueRemoval(file: string, ids: string[]): { queued: number; waiting: number } {
+  const bad = ids.find((id) => !/^\d+$/.test(id));
+  if (bad !== undefined) throw new Error(`not a tweet id: ${bad}; nothing was queued`);
+  const queue = removalQueue(file);
+  const skip = new Set([...queue, ...readBookmarks(file).filter((b) => b.removedAt !== undefined).map((b) => b.id)]);
+  const fresh = [...new Set(ids)].filter((id) => !skip.has(id));
+  if (fresh.length > 0) writeAtomic(queueFile(file), JSON.stringify([...queue, ...fresh]));
+  return { queued: fresh.length, waiting: queue.length + fresh.length };
+}
+
+export function unqueueRemoval(file: string, ids: string[]): void {
+  const queue = removalQueue(file);
+  const rest = queue.filter((id) => !ids.includes(id));
+  if (rest.length < queue.length) writeAtomic(queueFile(file), JSON.stringify(rest));
+}
+
+/** Takes the first queued bookmark off X. One the Bot fails on goes to the back, so a dead id does not hold up the rest. */
+export async function removeNext(file: string, remove: (id: string) => Promise<unknown>): Promise<{ id: string; error?: string } | undefined> {
+  const id = removalQueue(file)[0];
+  if (id === undefined) return undefined;
+  let error: string | undefined;
+  try {
+    const result = JSON.stringify(await remove(id));
+    if (!/"bookmarked"\s*:\s*false/.test(result)) error = result.slice(0, 300);
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
+  }
+  // Read again after the wait: ids queued or withdrawn meanwhile must not be written over.
+  const queue = removalQueue(file);
+  if (error === undefined) {
+    markRemoved(file, [id]);
+    unqueueRemoval(file, [id]);
+    return { id };
+  }
+  if (queue.includes(id)) writeAtomic(queueFile(file), JSON.stringify([...queue.filter((q) => q !== id), id]));
+  return { id, error };
+}
+
+/**
  * A bookmark search query as a predicate over a row's searchable text (case-insensitive substrings). Words in a group must
  * all appear (AND); groups split by `|` or a bare `OR` are alternatives, so `subtyping | OOP | "type theory"` finds a row
  * holding any of them. Double quotes keep a phrase as one word. An empty query matches everything.
@@ -64,13 +113,14 @@ export function bookmarkQuery(query: string | undefined): (haystack: string) => 
 }
 
 /**
- * The untriaged bookmarks (still on X), a page at a time: what the bookmark inbox Mini App lists.
+ * The untriaged bookmarks (on X and not queued for removal), a page at a time: what the bookmark inbox lists.
  * query keeps rows whose id, author, name or text match it (bookmarkQuery: words AND, `|` or OR between alternatives). sort: saved (the copy's order, latest bookmarked
  * first; the default), new / old (by the post's date, undated last), author (by handle, then the copy's order).
  */
 export type InboxSort = "saved" | "new" | "old" | "author";
 export function inboxBookmarks(file: string, options: { offset?: number; limit?: number; query?: string; sort?: InboxSort }): { left: number; matched: number; rows: { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string }[] } {
-  const open = readBookmarks(file).filter((b) => b.removedAt === undefined);
+  const queued = new Set(removalQueue(file));
+  const open = readBookmarks(file).filter((b) => b.removedAt === undefined && !queued.has(b.id));
   const match = bookmarkQuery(options.query);
   const hits = open.filter((b) => match(`${b.id} ${b.author ?? ""} ${b.name ?? ""} ${b.text ?? ""} ${b.ko ?? ""}`));
   const time = (d?: string): number => { const t = d ? Date.parse(d) : NaN; return Number.isNaN(t) ? NaN : t; };
@@ -110,14 +160,18 @@ function writeAtomic(file: string, text: string): void {
   renameSync(`${file}.tmp`, file);
 }
 
-/** Bookmarks in and out per KST day, newest day first, and how many are still on X. added counts rows a pull of new ones saw first that day. */
-export type BookmarkFlow = { left: number; days: { day: string; added: number; removed: number }[] };
+/**
+ * Bookmarks in and out per KST day, newest day first; left: still untriaged (what the inbox lists), waiting: triaged and
+ * queued to come off X. added counts rows a pull of new ones saw first that day.
+ */
+export type BookmarkFlow = { left: number; waiting: number; days: { day: string; added: number; removed: number }[] };
 export function bookmarkFlow(file: string, days = 7, now: number = Date.now()): BookmarkFlow {
   const dayOf = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10);
   const all = readBookmarks(file);
   const count = (field: "savedAt" | "removedAt", day: string) => all.filter((b) => b[field] !== undefined && dayOf(Date.parse(b[field]!)) === day).length;
   return {
-    left: all.filter((b) => b.removedAt === undefined).length,
+    left: inboxBookmarks(file, {}).left,
+    waiting: removalQueue(file).length,
     days: Array.from({ length: days }, (_, n) => dayOf(now - n * 86_400_000)).map((day) => ({ day, added: count("savedAt", day), removed: count("removedAt", day) })),
   };
 }

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { readBookmarks } from "./x-bookmarks-import.ts";
+import { readBookmarks, removalQueue } from "./x-bookmarks-import.ts";
 
 /**
  * Sorts the local bookmark copy with Fireworks Nexus, so no post has to pass through the agent's context to be sorted. The
@@ -117,7 +117,7 @@ async function ask(post: { author: string; text: string }, deps: ClassifyDeps): 
 }
 
 /**
- * Rows [offset, offset + limit) of the copy, those already off X skipped. next: the offset to continue from (absent at the
+ * Rows [offset, offset + limit) of the copy, those already off X or queued to come off skipped. next: the offset to continue from (absent at the
  * end). A refusal or the time budget ends the call early: the rows before it are kept, stopped says why, next is the first row left.
  */
 export async function classifyBookmarks(file: string, request: ClassifyRequest, deps: ClassifyDeps): Promise<Classified> {
@@ -131,7 +131,8 @@ export async function classifyBookmarks(file: string, request: ClassifyRequest, 
   const all = readBookmarks(file);
   const offset = Math.max(0, request.offset ?? 0);
   const end = Math.min(all.length, offset + Math.max(1, Math.min(lanes === undefined ? 200 : 5000, request.limit ?? 100)));
-  const todo = all.slice(offset, end).map((b, n) => ({ b, i: offset + n })).filter(({ b }) => b.removedAt === undefined);
+  const queued = new Set(removalQueue(file));
+  const todo = all.slice(offset, end).map((b, n) => ({ b, i: offset + n })).filter(({ b }) => b.removedAt === undefined && !queued.has(b.id));
   const rows: ClassifiedRow[] = [];
   const failed: { i: number; id: string; error: string }[] = [];
   const models: Record<string, number> = {};

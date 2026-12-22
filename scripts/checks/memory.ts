@@ -809,17 +809,21 @@ try {
     assert.deepEqual(await pull(5), { added: 2, pages: 2, caughtUp: true });
     assert.deepEqual(seen, ["top", "b", "c"]);
     assert.deepEqual(localBookmarks(fNew, {}).rows.map((r) => r.id), ["6", "5", "4", "3", "2", "1"]);
-    assert.deepEqual(bookmarkFlow(fNew, 2, Date.parse("2026-12-22T01:00:00Z")), { left: 5, days: [{ day: "2026-12-22", added: 4, removed: 1 }, { day: "2026-12-21", added: 0, removed: 0 }] });
-    // Batch remove: every id gets its own run, a failing or timing-out id is reported and does not stop the rest.
-    const { removeBookmarks } = await import("../../src/threads/tools.ts");
-    const asked: string[] = [];
-    const batch = await removeBookmarks(["1", "2", "3", "2"], async (id) => {
-      asked.push(id);
-      if (id === "2") throw new Error("Grok Bot did not answer");
-      return { ok: true, steps: [{ data: { data: { bookmarked: id === "3" } } }] };
-    }, 2);
-    assert.deepEqual([asked.sort(), batch.removed, batch.failed.map((f) => f.id).sort()], [["1", "2", "3"], ["1"], ["2", "3"]]);
-    await assert.rejects(removeBookmarks([], async () => ({})));
+    assert.deepEqual(bookmarkFlow(fNew, 2, Date.parse("2026-12-22T01:00:00Z")), { left: 5, waiting: 0, days: [{ day: "2026-12-22", added: 4, removed: 1 }, { day: "2026-12-21", added: 0, removed: 0 }] });
+    // Regression caught: triaged posts stayed in the inbox until X had dropped them. Queued ones leave it at once (also an id
+    // the copy does not have yet); one the Bot fails on goes to the back, and what is queued during a run is kept.
+    const { queueRemoval, removalQueue, removeNext, unqueueRemoval } = await import("../../src/relay/x-bookmarks-import.ts");
+    assert.deepEqual(queueRemoval(fNew, ["6", "5", "6", "2", "77"]), { queued: 3, waiting: 3 });
+    assert.deepEqual(inboxBookmarks(fNew, {}).rows.map((r) => r.id), ["4", "3", "1"]);
+    assert.deepEqual([bookmarkFlow(fNew, 1).left, bookmarkFlow(fNew, 1).waiting], [3, 3]);
+    assert.throws(() => queueRemoval(fNew, ["4", "x.com/a"]), /not a tweet id/);
+    const failedRun = await removeNext(fNew, async () => { queueRemoval(fNew, ["4"]); throw new Error("Grok Bot did not answer"); });
+    assert.deepEqual([failedRun, removalQueue(fNew)], [{ id: "6", error: "Grok Bot did not answer" }, ["5", "77", "4", "6"]]);
+    assert.deepEqual(await removeNext(fNew, async () => ({ ok: true, steps: [{ data: { data: { bookmarked: false } } }] })), { id: "5" });
+    assert.match((await removeNext(fNew, async () => ({ steps: [{ data: { data: { bookmarked: true } } }] })))?.error ?? "", /true/);
+    unqueueRemoval(fNew, ["6"]);
+    assert.deepEqual([removalQueue(fNew), inboxBookmarks(fNew, {}).rows.map((r) => r.id), localBookmarks(fNew, { query: "5" }).rows[0]!.removed], [["4", "77"], ["6", "3", "1"], true]);
+    assert.equal(await removeNext(join(dir, "none.jsonl"), async () => ({})), undefined);
     // Korean drafts: Korean posts are skipped, a post the model leaves out is not asked again in the same run (no endless loop).
     const { translateBookmarks } = await import("../../src/relay/x-bookmarks-translate.ts");
     const f3 = join(dir, "t.jsonl");

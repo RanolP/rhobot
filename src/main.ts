@@ -83,7 +83,7 @@ import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
 import { syncAll } from "./scrum/sync.ts";
 import { submittedReader } from "./scrum/submitted.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
-import { bookmarkFlow, type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved, pullNewBookmarks } from "./relay/x-bookmarks-import.ts";
+import { bookmarkFlow, type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved, pullNewBookmarks, queueRemoval, removeNext, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
 import { classifyBookmarks, type ClassifyRequest } from "./relay/x-bookmarks-classify.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
 import { claudeFeedforward } from "./panel/feedforward.ts";
@@ -533,11 +533,12 @@ const activate = async () => {
       search: (query: string, options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }) => xSearch.search(query, options),
       bookmarks: (options: { folderId?: string; next?: string; max?: number; folders?: boolean }) => xSearch.bookmarks(options),
       editBookmarks: async (edit: Parameters<XSearch["editBookmarks"]>[0]) => {
-        const result = await xSearch.editBookmarks(edit);
-        // A removed bookmark is triaged: it leaves the inbox, the local copy keeps it.
-        if (edit.action === "remove" && /"bookmarked"\s*:\s*false/.test(JSON.stringify(result))) markRemoved(`${dataDir}/x-bookmarks.jsonl`, [edit.tweetId]);
-        return result;
+        // Bookmarking or filing a post again withdraws a removal still waiting.
+        if (edit.action === "add") unqueueRemoval(`${dataDir}/x-bookmarks.jsonl`, edit.tweetIds);
+        if (edit.action === "move") unqueueRemoval(`${dataDir}/x-bookmarks.jsonl`, [edit.tweetId]);
+        return xSearch.editBookmarks(edit);
       },
+      queueRemoval: (ids: string[]) => queueRemoval(`${dataDir}/x-bookmarks.jsonl`, ids),
       markRemoved: (ids: string[]) => markRemoved(`${dataDir}/x-bookmarks.jsonl`, ids),
       classifyBookmarks: (request: ClassifyRequest) => classifyBookmarks(`${dataDir}/x-bookmarks.jsonl`, request, { key: nexusKey, saved: `${dataDir}/x-bookmarks-sorted.json` }),
       importBookmarks: async (pages: number) => {
@@ -904,6 +905,22 @@ const activate = async () => {
       .finally(() => { drafting = false; });
   }
   draftKorean();
+  // Takes queued bookmarks off X, one per tick: 48 an hour leaves room for searches under the Bot's 60-run cap. After a
+  // failure (the Bot silent, the cap reached) it rests, so an outage does not eat the runs searches need.
+  let removing = false;
+  let removalRestUntil = 0;
+  const removalTimer = setInterval(() => {
+    if (removing || Date.now() < removalRestUntil) return;
+    removing = true;
+    void removeNext(`${dataDir}/x-bookmarks.jsonl`, (id) => xSearch.editBookmarks({ action: "remove", tweetId: id }))
+      .then((r) => {
+        if (r?.error === undefined) return;
+        removalRestUntil = Date.now() + 10 * 60_000;
+        console.error(`bookmark removal: ${r.id} stays queued: ${r.error}`);
+      })
+      .catch((error: unknown) => console.error(`bookmark removal: ${error instanceof Error ? error.message : String(error)}`))
+      .finally(() => { removing = false; });
+  }, 75_000);
   // Code tasks a restart cut off: their threads hear so (code_send resumes them).
   codeTasks.recover();
   // Dispatches (delegate_task) a restart cut off: their threads would otherwise wait forever for the task.done.
@@ -1430,6 +1447,7 @@ const activate = async () => {
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
     clearInterval(cardsTimer);
+    clearInterval(removalTimer);
     newsCards.stop();
     stopBackups();
     lines.close();
@@ -1461,6 +1479,7 @@ const activate = async () => {
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
     clearInterval(cardsTimer);
+    clearInterval(removalTimer);
     newsCards.stop();
     stopBackups();
     lines.close();
