@@ -224,6 +224,33 @@ try {
     }
   }
 
+  // it. Regression caught: a quiet temporary topic is told nothing points at it, so the idle judge or exit ends it and it leaves the panel before its 72 hours.
+  {
+    const seen: { idle?: string; holds?: string[] } = {};
+    const itBackend: AgentBackend = {
+      async run({ prompt, sessionId, tools }) {
+        if (prompt.startsWith(IDLE_JUDGE_PROMPT)) seen.idle = prompt;
+        else if (!prompt.startsWith("/compact")) seen.holds = tools.holds?.() ?? [];
+        return { sessionId: sessionId ?? "it-s", text: "", usage: {}, usedTokens: 50_000 };
+      },
+    };
+    const itDir = join(tmp, "idle-it");
+    const itIdle: IdleCompaction = { afterMs: 30, minTokens: 30_000, wake: (threadId, m) => { if (itOrch.threads.has(threadId)) itOrch.submit("IdleCompactor", { type: IDLE_EVENT, threadId, payload: { mode: m } }); } };
+    const itOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(itBackend, { idle: itIdle, threads: { list: () => itOrch.threads.list(), lastActivity: (id) => itOrch.threads.lastActivity(id) } }), unspecifiedFile: join(itDir, "u.jsonl"), dataDir: itDir, log: (m) => logs.push(m) });
+    itOrch.start();
+    const topic = await itOrch.openThread({ interface: "Console" }, { id: "split-it", type: "thread.split", source: "AgentThread", payload: { title: "임시", brief: "b" }, createdAt: new Date().toISOString() });
+    itOrch.submit("Console", { type: "stdin", payload: "토픽 얘기", threadId: topic.id });
+    await itOrch.idle();
+    await new Promise((r) => setTimeout(r, 80));
+    await itOrch.idle();
+    assert.match((seen.holds ?? []).join("; "), /temporary topic/, "exit lists the temporary topic as a hold");
+    assert.match(seen.idle ?? "", /Still pointing at this thread: this is a temporary topic/);
+    await itOrch.stop();
+    const none = { list: () => [] };
+    assert.doesNotMatch(idleHoldsLine("t", none, undefined, { type: "thread.split", channel: true }), /temporary topic/);
+    assert.doesNotMatch(idleHoldsLine("t", none, undefined, { type: "stdin" }), /temporary topic/);
+  }
+
   // ih. Regression caught: a very large sleeping context compacts instead of handing off, the idle handoff can message the user,
   // its rollover is not recorded (or does not survive a restart), the next event does not start from the document, or the
   // conversation is not archived for recall (in and out, idle wakes skipped, searchable across a restart, around gives context).

@@ -1115,8 +1115,13 @@ export function splitSchedulesLine(scheduler: Pick<Scheduler, "add" | "list">, t
   return `[이 스레드를 연 split이 명시한 예약을 이미 걸어 뒀다. 다시 걸지 말고 list_schedules로 볼 수 있다:\n${lines.join("\n")}]`;
 }
 
-export function idleHoldsLine(threadId: string, scheduler: Pick<Scheduler, "list"> | undefined, requests: Partial<Pick<Requests, "all">> | undefined): string {
-  const holds = threadHolds(threadId, scheduler, requests);
+/** A temporary topic (a split that is no standing channel) stays open once its work is done: the panel hides it after 72 quiet hours, and exiting would drop it from the list at once. */
+export function topicHolds(cause: { type: string; channel?: boolean } | undefined): string[] {
+  return cause?.type === "thread.split" && cause.channel !== true ? ["this is a temporary topic: it is not over when its work is done, the panel keeps it under its chat and hides it by itself after 72 quiet hours. Do not exit; for a clean context, handoff instead"] : [];
+}
+
+export function idleHoldsLine(threadId: string, scheduler: Pick<Scheduler, "list"> | undefined, requests: Partial<Pick<Requests, "all">> | undefined, cause?: { type: string; channel?: boolean }): string {
+  const holds = [...topicHolds(cause), ...threadHolds(threadId, scheduler, requests)];
   return holds.length > 0 ? `Still pointing at this thread: ${holds.join("; ")}.` : "Nothing scheduled or awaiting an answer points at this thread (agenda items and code tasks are not listed here).";
 }
 
@@ -1200,6 +1205,7 @@ export function codeChannelTool(event: Pick<RhobotEvent, "type" | "payload">, op
 export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search">; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[]; /** Opens a Slack code channel for a mention (src/interfaces/slack.ts). */ openCodeChannel?: (request: CodeChannelRequest) => Promise<{ channel: string }> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   const selfWithdraw = options.selfWithdraw;
+  const causeOf = (threadId: string) => options.threads?.list().find((t) => t.id === threadId)?.cause;
   let taskSeq = 0;
   const runningTasks = new Map<string, number>();
   // Live dispatches by id: how to suspend each, and when it has settled. suspending: suspendAll was called (a restart drains),
@@ -1409,7 +1415,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       let prompt = compacting ? IDLE_JUDGE_PROMPT : retiring ? IDLE_HANDOFF_PROMPT : event.type === CONTINUE_EVENT ? `${marker} ${CONTINUE_PROMPT}` : `${marker} ${event.type}\n${render(event.payload)}`;
       // The idle judge decides from what it remembers, and a self_deploy approved minutes ago is easy to forget: hand it the
       // facts of what still points at this thread, so the judgement stays the agent's but is not made blind.
-      if (idleWake) prompt = `${prompt}\n${idleHoldsLine(threadId, options.scheduler, options.requests)}`;
+      if (idleWake) prompt = `${prompt}\n${idleHoldsLine(threadId, options.scheduler, options.requests, causeOf(threadId))}`;
       // A redelivery that got past finishedTurn was cut mid-turn (crash or kill): tools may already have acted (a message sent,
       // a comment posted) before their results were recorded. Say so, so the agent reconciles instead of repeating effects.
       if (!idleWake && ctx.attempt > 1) prompt = `${prompt}\n\n${REDELIVERY_NOTE}`;
@@ -1503,6 +1509,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             exit: () => { exit = true; },
             holds: () => [
               ...([options.mainThread?.()].flat().includes(threadId) ? ["this is the user's main conversation: their main-chat messages keep coming here, and exiting starts a new one with none of this context. For a clean context, handoff instead"] : []),
+              ...topicHolds(causeOf(threadId)),
               ...threadHolds(threadId, options.scheduler, options.requests),
             ],
             asks: () => threadAsks(threadId, options.requests),
