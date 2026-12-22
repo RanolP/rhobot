@@ -864,7 +864,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         const run = statsOf(message);
         const cache = firstCallOf(firstCall, promptHash, toolsHash);
         pinPrompt(message.session_id, { base: basePrompt, prompt: systemPrompt, shown });
-        const stats = run === undefined ? undefined : { ...run, ...(cache === undefined ? {} : { cache }), effort: effort ?? "default", calls: sampler.samples() };
+        const stats = run === undefined ? undefined : { ...run, session: { id: message.session_id, ...(sessionId === undefined ? {} : { from: sessionId }) }, ...(cache === undefined ? {} : { cache }), effort: effort ?? "default", calls: sampler.samples() };
         return { sessionId: message.session_id, text: message.result, usage: message.usage, ...(used === undefined ? {} : { usedTokens: used }), ...(window === undefined ? {} : { contextWindow: window }), ...(stats === undefined ? {} : { stats }) };
       }
       } catch (error) {
