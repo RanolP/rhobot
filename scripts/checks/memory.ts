@@ -269,15 +269,29 @@ try {
         // Keys that look like numbers (message ids) keep their insertion order: a JSON object sorts them, so the newest was dropped.
         next.set("9", 9).set("5", 5);
         assert.deepEqual(next.entries(), [["9", 9], ["5", 5]]);
-        // The JSON files from before the database are taken over once: an entry deleted since does not come back after a restart.
-        const { mkdirSync, writeFileSync } = await import("node:fs");
-        mkdirSync(join(dir, "kept"));
-        writeFileSync(join(dir, "kept", "was.json"), JSON.stringify({ a: [1] }));
-        writeFileSync(join(dir, "was-heard.json"), JSON.stringify({ b: 2 }));
-        assert.deepEqual(keepIn(dir)("was").entries(), [["a", [1]]]);
-        assert.deepEqual(keepIn(dir)("heard", undefined, join(dir, "was-heard.json")).entries(), [["b", 2]]);
-        keepIn(dir)("was").delete("a");
-        assert.deepEqual(keepIn(dir)("was").entries(), []);
+        // The JSON files from before the database: what was not taken over yet moves in, a map already taken over does not get
+        // its deleted entries back, and a file is deleted only when its entries are safe.
+        const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
+        {
+          const { takeOverJson } = await import("../../src/durable/json-takeover.ts");
+          const { database, STATE_DB } = await import("../../src/durable/kept.ts");
+          const db = database(join(dir, STATE_DB));
+          db.exec("CREATE TABLE imported (map TEXT PRIMARY KEY) STRICT; INSERT INTO imported VALUES ('done')");
+          mkdirSync(join(dir, "kept"));
+          const old = { was: join(dir, "kept", "was.json"), done: join(dir, "kept", "done.json"), bad: join(dir, "kept", "bad.json"), heard: join(dir, "slack-heard.json") };
+          writeFileSync(old.was, JSON.stringify({ a: [1] }));
+          writeFileSync(old.done, JSON.stringify({ gone: 1 }));
+          writeFileSync(old.bad, "{");
+          writeFileSync(old.heard, JSON.stringify({ b: 2 }));
+          takeOverJson(dir, () => {});
+          assert.deepEqual([keepIn(dir)("was").entries(), keepIn(dir)("done").entries(), keepIn(dir)("slack-heard").entries()], [[["a", [1]]], [], [["b", 2]]]);
+          assert.deepEqual(Object.values(old).map((file) => existsSync(file)), [false, false, true, false]);
+          writeFileSync(old.bad, "{}");
+          takeOverJson(dir, () => {});
+          assert.equal(existsSync(join(dir, "kept")), false);
+          assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'imported'").get(), undefined);
+          keepIn(dir)("slack-heard").delete("b");
+        }
         // A backup carries the rows still in the WAL, and a directory restored from it reads them.
         {
           const { runBackup } = await import("../../src/backup/backup.ts");

@@ -292,8 +292,6 @@ export type SlackOptions = {
   loungeNews?: boolean;
   /** Judges whether a message nobody @mentioned is said to the bot (lounge talk, replies in a thread it spoke in). */
   addressed?: Addressed;
-  /** The JSON file the mentions already taken (channel:ts → when) were in before keep held them. */
-  heardFile?: string;
   /** Where what the bot remembers between messages (an open question, 👀 to take off, the lounge's talk) outlives a restart. */
   keep?: Keep;
   /** The open thread of a code channel's address, if any: with none, a message there carries the channel's recent talk. */
@@ -429,7 +427,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   /** Channel questions wearing the pickup 👀, by guest address: each becomes ✅ when the answer is posted there. */
   const picked = keep<string[]>("slack-picked");
   /** Mentions taken, by channel:ts: one answer each, whether it came live, by Slack's retry or by a catch-up. */
-  const heard = keep<number>("slack-heard", undefined, options.heardFile);
+  const heard = keep<number>("slack-heard");
   /** Takes a mention: false when it was already taken (by this process or the one before the restart). */
   const take = (channel: string, ts: string): boolean => {
     const key = `${channel}:${ts}`;

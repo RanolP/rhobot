@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -9,12 +9,11 @@ const SCHEMA = `
   PRAGMA journal_mode = WAL;
   PRAGMA synchronous = NORMAL;
   CREATE TABLE IF NOT EXISTS kept (seq INTEGER PRIMARY KEY AUTOINCREMENT, map TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, UNIQUE (map, key)) STRICT;
-  CREATE TABLE IF NOT EXISTS imported (map TEXT PRIMARY KEY) STRICT;
 `;
 
 const open = new Map<string, DatabaseSync>();
 /** One connection per file and process. The wait covers the other process of a handover writing at the same moment. */
-function database(file: string): DatabaseSync {
+export function database(file: string): DatabaseSync {
   const had = open.get(file);
   if (had !== undefined) return had;
   mkdirSync(dirname(file), { recursive: true });
@@ -46,59 +45,27 @@ export function copyDatabase(file: string, to: string): void {
  * get hands out a copy, so a changed value is set again. Nothing is held in memory: a standby process is built while the
  * running one still works and writes, and both always see the rows as they are.
  *
- * Without a database it is a plain map (checks). max keeps the newest entries only. json: the files this map lived in before
- * the database, taken over once at the first use and left where they are for a rollback.
+ * Without a database it is a plain map (checks). max keeps the newest entries only.
  */
 export class KeptMap<V> {
   readonly #file: string | undefined;
   readonly #name: string;
   readonly #max: number;
-  readonly #json: string[];
   readonly #memory = new Map<string, V>();
-  #ready = false;
 
-  constructor(name: string, options: { file?: string; max?: number; json?: string[] } = {}) {
+  constructor(name: string, options: { file?: string; max?: number } = {}) {
     this.#name = name;
     this.#file = options.file;
     this.#max = options.max ?? 500;
-    this.#json = options.json ?? [];
   }
 
   /** Runs one operation on the database; a failing one is logged and answers as if the map were empty. */
   #on<T>(what: string, run: (db: DatabaseSync) => T, otherwise: T): T {
     try {
-      const db = database(this.#file as string);
-      if (!this.#ready) {
-        this.#import(db);
-        this.#ready = true;
-      }
-      return run(db);
+      return run(database(this.#file as string));
     } catch (error) {
       console.error(`kept ${this.#name} ${what} failed: ${(error as Error).message}`);
       return otherwise;
-    }
-  }
-
-  #import(db: DatabaseSync): void {
-    if (this.#json.length === 0 || db.prepare("SELECT 1 FROM imported WHERE map = ?").get(this.#name) !== undefined) return;
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const add = db.prepare("INSERT INTO kept (map, key, value) VALUES (?, ?, ?) ON CONFLICT (map, key) DO NOTHING");
-      for (const file of this.#json) {
-        let raw: unknown;
-        try {
-          raw = JSON.parse(readFileSync(file, "utf8"));
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error(`kept ${this.#name}: ${file} unreadable, not taken over: ${(error as Error).message}`);
-          continue;
-        }
-        if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) for (const [key, value] of Object.entries(raw)) add.run(this.#name, key, JSON.stringify(value));
-      }
-      db.prepare("INSERT OR IGNORE INTO imported (map) VALUES (?)").run(this.#name);
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
     }
   }
 
@@ -146,10 +113,10 @@ export class KeptMap<V> {
   }
 }
 
-/** Hands out kept maps by name; every part of the host that remembers something between events takes one. json: see KeptMap. */
-export type Keep = <V>(name: string, max?: number, json?: string) => KeptMap<V>;
-/** The maps of one data directory, in its state database. kept/<name>.json is where they were for the version before it. */
-export const keepIn = (dir: string): Keep => <V>(name: string, max?: number, json?: string) =>
-  new KeptMap<V>(name, { file: join(dir, STATE_DB), ...(max === undefined ? {} : { max }), json: [json ?? join(dir, "kept", `${name}.json`)] });
+/** Hands out kept maps by name; every part of the host that remembers something between events takes one. */
+export type Keep = <V>(name: string, max?: number) => KeptMap<V>;
+/** The maps of one data directory, in its state database. */
+export const keepIn = (dir: string): Keep => <V>(name: string, max?: number) =>
+  new KeptMap<V>(name, { file: join(dir, STATE_DB), ...(max === undefined ? {} : { max }) });
 /** Nothing outlives the process (checks). */
 export const keepNothing: Keep = <V>(name: string, max?: number) => new KeptMap<V>(name, max === undefined ? {} : { max });

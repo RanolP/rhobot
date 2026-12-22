@@ -105,6 +105,7 @@ import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
 import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
 import { geminiAppBackend } from "./threads/gemini-app-backend.ts";
 import { existsSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
+import { takeOverJson } from "./durable/json-takeover.ts";
 import { keepIn } from "./durable/kept.ts";
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
@@ -202,7 +203,7 @@ const telegram = settings.telegram.enabled
   : undefined;
 // Discord DM: on when the discord-bot-token secret is stored (the panel's secret page); its owner is the only user.
 const discordToken = await keyringStore().get("discord-bot-token");
-const discord = discordToken ? createDiscordDm({ token: discordToken, stateFile: `${dataDir}/discord-dm.json`, keep, external: discordViaSupervisor(), log: (message) => console.error(message) }) : undefined;
+const discord = discordToken ? createDiscordDm({ token: discordToken, keep, external: discordViaSupervisor(), log: (message) => console.error(message) }) : undefined;
 // Slack: on when both slack-bot-token (xoxb-) and slack-app-token (xapp-, Socket Mode) are stored; slack-owner-id is the
 // owner's member id, whose DMs are the Slack main conversation. A mention in a channel by anyone is a read-only guest question.
 // slack-lounge: the bots' channel ids (comma-separated); only these hear the bot on its own (other channels are for people
@@ -214,7 +215,7 @@ const loungeMode = slackLoungeAuto?.trim();
 const loungeAuto = loungeMode !== "off" && lounge.length > 0;
 /** The open thread of a Slack code channel, by address; bound once the orchestrator exists. */
 let slackCodeThread: (address: string) => string | undefined = () => undefined;
-const slack = slackBot && slackApp ? createSlack({ codeThread: (address) => slackCodeThread(address), botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode !== "chatter" } : {}), addressed: claudeAddressed({ oauthToken }), heardFile: `${dataDir}/slack-heard.json`, keep, log: (message) => console.error(message) }) : undefined;
+const slack = slackBot && slackApp ? createSlack({ codeThread: (address) => slackCodeThread(address), botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode !== "chatter" } : {}), addressed: claudeAddressed({ oauthToken }), keep, log: (message) => console.error(message) }) : undefined;
 /** A request answered or closed without its buttons: every chat interface that showed it retires them (never throws). */
 const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
 /** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */
@@ -266,6 +267,7 @@ const exitAsked = new Promise<void>((resolve) => (exitRequested = resolve));
 // Everything that owns mutable state or a singleton resource lives in activate(): a standby process (--standby, under the
 // supervisor) holds only what is safe twice and waits for the supervisor to hand it the baton.
 const activate = async () => {
+  takeOverJson(dataDir, (message) => console.error(message));
   let annotateConfig = settings.annotate;
   const fileWatcher = new FileWatcher({ emit: (input) => orchestrator.submit(FILE_SOURCE, input), log: (message) => console.error(message) });
   const watcher = new Watch({ keep, stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, itemLogFile: `${dataDir}/rss-items.jsonl`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });

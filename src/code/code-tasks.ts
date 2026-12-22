@@ -125,7 +125,7 @@ export class CodeTasks {
 
   constructor(options: CodeTasksOptions) {
     this.#o = options;
-    this.#cleanups = (options.keep ?? keepNothing)("code-cleanups", undefined, join(options.dir, "cleanups.json"));
+    this.#cleanups = (options.keep ?? keepNothing)("code-cleanups");
     try {
       const file = this.#file();
       if (existsSync(file)) for (const t of JSON.parse(readFileSync(file, "utf8")) as CodeTask[]) this.#tasks.set(t.id, t);

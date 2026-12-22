@@ -184,9 +184,9 @@ export function discordMainRule(main: () => string | undefined, unclaimed: (even
 /** external: the supervisor holds the gateway (src/supervisor/discord-gateway.ts) and hands its dispatches to dispatch(). */
 /**
  * keep: where open questions and /rqq interactions outlive a restart: a deploy restarts rhobot while its own approval question
- * waits, and a /rqq answer still lands in the command's own response. stateFile: the JSON file the questions were in before.
+ * waits, and a /rqq answer still lands in the command's own response.
  */
-export type DiscordDmOptions = { token: string; log: (message: string) => void; stateFile?: string; external?: boolean; keep?: Keep };
+export type DiscordDmOptions = { token: string; log: (message: string) => void; external?: boolean; keep?: Keep };
 
 /** channel and content: where the question's last message is and what it says, so retire/release can edit it in place. held: buttons not shown yet. */
 type Asked = { id: string; kind: string; options: string[]; at?: number; channel?: string; content?: string; held?: boolean };
@@ -225,7 +225,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
   let seq: number | null = null;
   let stopped = false;
   /** Bot message id → the request it asked (request_input / request_decision), so a button on it or the next plain message answers that request. */
-  const asked = (options.keep ?? keepNothing)<Asked>("discord-asked", 50, options.stateFile);
+  const asked = (options.keep ?? keepNothing)<Asked>("discord-asked", 50);
   const typing = new Map<string, ReturnType<typeof setInterval>>();
   /** Open /rqq interactions by id: where their answer goes (the interaction webhook) and whether it has a first part yet. */
   const rqqs = (options.keep ?? keepNothing)<{ appId: string; token: string; at: number; answered: boolean; public: boolean }>("discord-rqq");

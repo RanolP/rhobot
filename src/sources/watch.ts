@@ -203,7 +203,7 @@ export class Watch {
 
   constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; subscriptionsFile?: string; itemLogFile?: string; keep?: Keep }) {
     this.#file = options.stateFile;
-    this.#failing = (options.keep ?? keepNothing)("watch-failing", undefined, `${options.stateFile}.failing`);
+    this.#failing = (options.keep ?? keepNothing)("watch-failing");
     this.#itemLog = options.itemLogFile;
     this.#emit = options.emit;
     this.#log = options.log;
