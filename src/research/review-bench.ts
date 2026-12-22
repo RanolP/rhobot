@@ -16,7 +16,9 @@ export const OPENAI_SIGNIN_SECRET = "openai-chatgpt-signin-key";
 const OPENAI ="https://api.openai.com/v1";
 
 export type BenchItem = { sha: string; edits?: { find: string; replace: string }[]; label?: string };
-export type BenchResult = { label: string; sha: string; seeded: boolean; verdict?: ReviewVerdict; error?: string; usd?: number; tokens?: { input: number; output: number }; ms: number };
+export type BenchResult = { label: string; sha: string; seeded: boolean; verdict?: ReviewVerdict; error?: string; usd?: number; tokens?: { input: number; output: number }; /** The models that really ran: a safeguard may hand a request to an older one. */ models?: string[]; ms: number };
+export type BenchEffort = "low" | "medium" | "high" | "xhigh";
+type Answer = { text: string; usd?: number; tokens?: { input: number; output: number }; models?: string[] };
 
 export interface BenchDeps {
   worktree: string;
@@ -43,21 +45,23 @@ export async function benchPrompt(worktree: string, item: BenchItem): Promise<st
   return reviewPrompt(messages.trim(), diff);
 }
 
-async function claudeReview(token: string, model: string, prompt: string): Promise<{ text: string; usd?: number; tokens?: { input: number; output: number } }> {
+async function claudeReview(token: string, model: string, prompt: string, effort: BenchEffort | undefined): Promise<Answer> {
   let text = "";
   let usd: number | undefined;
   let tokens: { input: number; output: number } | undefined;
-  for await (const message of query({ prompt, options: { model, tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: sdkEnv(token) } })) {
+  let models: string[] = [];
+  for await (const message of query({ prompt, options: { model, tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: sdkEnv(token), ...(effort === undefined ? {} : { effort }) } })) {
     if (message.type !== "result") continue;
     const stats = statsOf(message);
     if (stats !== undefined) {
       usd = stats.costUsd;
+      models = Object.keys(stats.models);
       const all = Object.values(stats.models);
       tokens = { input: all.reduce((s, m) => s + m.input + m.cacheRead + m.cacheCreation, 0), output: all.reduce((s, m) => s + m.output, 0) };
     }
     if ("result" in message && typeof message.result === "string") text = message.result;
   }
-  return { text, ...(usd === undefined ? {} : { usd }), ...(tokens === undefined ? {} : { tokens }) };
+  return { text, models, ...(usd === undefined ? {} : { usd }), ...(tokens === undefined ? {} : { tokens }) };
 }
 
 /** The text of a Responses API answer: the output_text parts of its message items. */
@@ -96,7 +100,7 @@ export async function openaiModels(deps: Pick<BenchDeps, "openaiKey" | "fetch">)
 }
 
 /** Reviews each item with one reviewer, a few at a time; one item's failure is its result, not the batch's. */
-export async function reviewBench(deps: BenchDeps, args: { reviewer: string; items: BenchItem[]; effort?: string; concurrency?: number }): Promise<{ reviewer: string; results: BenchResult[] }> {
+export async function reviewBench(deps: BenchDeps, args: { reviewer: string; items: BenchItem[]; effort?: BenchEffort; concurrency?: number }): Promise<{ reviewer: string; results: BenchResult[] }> {
   const [vendor, model] = args.reviewer.includes(":") ? (args.reviewer.split(/:(.*)/s) as [string, string]) : ["claude", args.reviewer];
   if (vendor !== "claude" && vendor !== "openai") throw new Error(`reviewer must be claude:<model> or openai:<model>, got ${args.reviewer}`);
   const secret = vendor === "claude" ? (await deps.claudeToken())?.trim() : (await deps.openaiKey())?.trim();
@@ -110,8 +114,8 @@ export async function reviewBench(deps: BenchDeps, args: { reviewer: string; ite
       const base = { label: item.label ?? `${item.sha.slice(0, 7)}${item.edits?.length ? "+seed" : ""}`, sha: item.sha, seeded: (item.edits?.length ?? 0) > 0 };
       try {
         const prompt = await benchPrompt(deps.worktree, item);
-        const out: { text: string; usd?: number; tokens?: { input: number; output: number } } = vendor === "claude" ? await claudeReview(secret, model, prompt) : await openaiReview(secret, model, prompt, args.effort, deps.fetch ?? fetch);
-        results[i] = { ...base, verdict: parseReview(out.text), ...(out.usd === undefined ? {} : { usd: out.usd }), ...(out.tokens ? { tokens: out.tokens } : {}), ms: Date.now() - started };
+        const out: Answer = vendor === "claude" ? await claudeReview(secret, model, prompt, args.effort) : await openaiReview(secret, model, prompt, args.effort, deps.fetch ?? fetch);
+        results[i] = { ...base, verdict: parseReview(out.text), ...(out.usd === undefined ? {} : { usd: out.usd }), ...(out.tokens ? { tokens: out.tokens } : {}), ...(out.models ? { models: out.models } : {}), ms: Date.now() - started };
       } catch (error) {
         results[i] = { ...base, error: error instanceof Error ? error.message.slice(0, 300) : String(error), ms: Date.now() - started };
       }
