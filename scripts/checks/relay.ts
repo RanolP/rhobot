@@ -9,7 +9,7 @@ import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
 import { RelayClient } from "../../src/relay/client.ts";
 import { SecretIntake } from "../../src/relay/secrets.ts";
 import { REMOTE_SECRETS, RemoteTasks, type RemoteDone } from "../../src/relay/remote.ts";
-import { CODE_SECRET_PATHS, CodeTasks, codeToolPermission, coderEnv, parseVerifyBlock, parseVerdict, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
+import { CODE_SECRET_PATHS, CodeTasks, codeToolPermission, coderEnv, parseVerifyBlock, pnpmVirtualStore, parseVerdict, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
 import { cfgDir, defaultsDir, settingsFile, until, router, finish } from "./fixture.ts";
 
 let passed = false;
@@ -267,9 +267,18 @@ try {
       assert.deepEqual(new Set(staged.tasks), new Set([started.id]), "only shipped or old tasks by default");
       assert.deepEqual(await tasks.resolveCleanup("cq1", false), { threadId: "t1", removed: [] });
       assert.ok(existsSync(join(cdir, "code", "work", started.id)));
+      // pnpm's packages live outside the worktree (the sandbox refuses .vscode writes inside it), with the worktree's node_modules reachable from them, and go away with it.
+      const cache = join(cdir, "code", "cache");
+      const store = pnpmVirtualStore(cache, workDir);
+      assert.equal(pnpmVirtualStore(cache, workDir), store, "a resumed task keeps its store");
+      assert.ok(!store.startsWith(workDir), store);
+      await mkdir(join(workDir, "node_modules", "top"), { recursive: true });
+      await mkdir(store, { recursive: true });
+      assert.ok(existsSync(join(store, "..", "node_modules", "top")), "an undeclared dependency resolves to the worktree's top-level package");
       tasks.stageCleanup({ ids: [started.id, reviewed.id] }, (q) => { cleanupQs.push(q); return `cq${cleanupQs.length}`; });
       assert.deepEqual(await tasks.resolveCleanup("cq2", true), { threadId: "t1", removed: [started.id, reviewed.id] });
-      assert.ok(!existsSync(join(cdir, "code", "work", started.id)), "worktree removed");
+      assert.ok(!existsSync(workDir), "worktree removed");
+      assert.ok(!existsSync(join(store, "..")), "its pnpm packages removed");
       assert.equal(await tasks.resolveCleanup("cq2", true), undefined, "one answer per request");
       assert.throws(() => tasks.stageCleanup({ ids: ["ct_nope"] }, () => "x"), /no finished code task/);
       // Goal loop: a judge finds the goal unmet once, so the session goes on by itself; met, code.done says so with the rounds.

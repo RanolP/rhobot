@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { query, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
 import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
@@ -484,6 +485,7 @@ export class CodeTasks {
         await this.#o.run("git", ["-C", clone, "worktree", "remove", "--force", task.dir], clone);
         if (task.kind === undefined) await this.#o.run("git", ["-C", clone, "branch", "-D", task.branch], clone);
       }
+      if (task.of === undefined) await rm(pnpmTaskDir(join(this.#o.dir, "cache"), task.dir), { recursive: true, force: true });
       this.#tasks.delete(id);
       removed.push(id);
     }
@@ -815,6 +817,20 @@ function emptyDir(path: string): string {
   return path;
 }
 
+/** Where a worktree's pnpm packages live: its own directory in the shared cache, removed with the worktree. */
+export function pnpmTaskDir(cacheDir: string, dir: string): string {
+  return join(cacheDir, "vstore", basename(dir));
+}
+
+/** pnpm's virtual store for a worktree, outside it: the sandbox refuses writes to .vscode and the like anywhere under the working directory, and some packages ship such files, so an install inside fails with EPERM. The node_modules link beside it keeps the default layout's lookup: a package that does not declare a dependency still finds the worktree's top-level one. */
+export function pnpmVirtualStore(cacheDir: string, dir: string): string {
+  const own = pnpmTaskDir(cacheDir, dir);
+  mkdirSync(own, { recursive: true });
+  const link = join(own, "node_modules");
+  if (lstatSync(link, { throwIfNoEntry: false }) === undefined) symlinkSync(join(dir, "node_modules"), link);
+  return join(own, ".pnpm");
+}
+
 /** Edit and Write only inside the worktree (outside its .git); Read, Glob and Grep inside it pass on their own (the SDK's working directory). */
 export function codeToolPermission(dir: string, name: string, input: Record<string, unknown>, blockedPath?: string): { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string } {
   const path = input["file_path"] ?? input["path"];
@@ -891,6 +907,7 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
           ENV: undefined,
           npm_config_cache: join(cacheDir, "npm"),
           npm_config_store_dir: join(cacheDir, "pnpm-store"),
+          npm_config_virtual_store_dir: pnpmVirtualStore(cacheDir, dir),
           // Pushes to GitHub are rewritten to a dead URL: a push slipping past the hook still goes nowhere.
           GIT_CONFIG_COUNT: "4",
           GIT_CONFIG_KEY_0: "commit.gpgsign",
