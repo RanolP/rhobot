@@ -1,13 +1,16 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { bookmarkLines, bookmarkTopic, debug, every, getJson, live, navigate, on, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
+import type { HeadPart, Item, Log } from "../log-types.ts";
 import { type Composer, createComposer } from "./composer.ts";
+import { Head, reuse, Rows, Working } from "./messages.tsx";
+import { type Follow, followEnd } from "./scroll.ts";
 import { Sketch } from "./sketch.tsx";
 
 export type Req = { id: string; threadId?: string; threadTitle?: string; kind: "input" | "decision"; question: string; options?: string[] };
 type Limit = { type: string; percent: number; resetsAt?: string; status?: string; at?: string };
 /** agents: set on an ended thread, the agents it may reopen on (its own resumes the session, another continues from a compacted handoff). */
 type ComposerInfo = { agent?: string; model?: string; limits: Limit[]; agents?: { id: string; model: string }[] };
-type View = { id: string; stamp?: string; title: string; open: boolean; header: string; log: string; requests: Req[]; kind?: "dispatch"; composer?: ComposerInfo };
+type View = Log & { id: string; stamp?: string; title: string; open: boolean; header: HeadPart[]; requests: Req[]; kind?: "dispatch"; composer?: ComposerInfo };
 
 const LIMIT_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d", seven_day_opus: "7d opus", seven_day_sonnet: "7d sonnet" };
 const limitOrder = (type: string) => { const i = Object.keys(LIMIT_LABELS).indexOf(type); return i < 0 ? 99 : i; };
@@ -24,37 +27,6 @@ function modelName(model: string): string {
   return model.split("-").map(cap).join(" ");
 }
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
-/** Bare links in messages show the linked page's title once the panel server has read it (the short URL stays on failure). */
-type Preview = { title: string | null; author: string | null; ko?: string | null };
-const linkTitles = new Map<string, Promise<Preview | undefined>>();
-/** A tweet reads like a quoted chat line: "<b>@user</b>: words", in Korean when translated (the original on hover). */
-function titleLinks(root: HTMLElement) {
-  const anchors = [...root.querySelectorAll<HTMLAnchorElement>("a[data-autolink]")];
-  // Every link not asked yet goes in one request.
-  const fresh = [...new Set(anchors.map((a) => a.getAttribute("href") ?? "").filter((h) => h !== "" && !linkTitles.has(h)))];
-  if (fresh.length > 0) {
-    const batch = post("/api/link-titles", { urls: fresh })
-      .then((r): Promise<Record<string, Preview>> | Record<string, Preview> => (r.ok ? (r.json() as Promise<Record<string, Preview>>) : {}))
-      .catch((): Record<string, Preview> => ({}));
-    for (const h of fresh) linkTitles.set(h, batch.then((m) => m[h]));
-  }
-  anchors.forEach((a) => {
-    const href = a.getAttribute("href") ?? "";
-    const job = linkTitles.get(href);
-    if (!job) return;
-    void job.then((p) => {
-      if (!p?.title) return;
-      if (p.author) {
-        const who = document.createElement("b");
-        who.textContent = p.author;
-        a.replaceChildren(who, `: ${p.ko || p.title}`);
-        a.classList.add("quote-link");
-        if (p.ko) a.title = `${p.title}\n${href}`;
-      } else a.textContent = p.title;
-    });
-  });
-}
 
 /** AI Elements' Context icon: a ring filled to the used share of a window. */
 function Ring(props: { percent: number }) {
@@ -122,12 +94,18 @@ type Att = { name: string; url: string; file?: File };
 const isPic = (a: Att) => /^data:image\/(png|jpeg|gif|webp);/.test(a.url);
 const trays = new Map<string, Att[]>();
 /** Optimistic sends: a bubble shows at once and stays until the journal shows the message (counted by text against how many it had when sent); a failed one keeps its text. */
-type Out = { text: string; thread: string; seen: number; state: "sending" | "sent" | "failed"; el: HTMLElement };
-const outbox: Out[] = [];
+type Out = { key: number; text: string; atts: Att[]; thread: string; seen: number; state: "sending" | "sent" | "failed"; note: string };
+let outbox: readonly Out[] = [];
+const [sends, setSends] = createSignal<readonly Out[]>(outbox);
+/** The one way the outbox changes: the list and what is drawn from it move together. */
+const setOutbox = (next: readonly Out[]) => {
+  outbox = next;
+  setSends(next);
+};
+let outKey = 0;
 let sendChain = Promise.resolve();
-/** The last view each thread showed, and the last one on screen: a switched-to thread paints from them at once instead of passing through an empty "New chat" until its first fetch. */
+/** The last view each thread showed: a thread seen before paints from it at once, then its fresh view arrives. */
 const views = new Map<string, View>();
-let shown: View | undefined;
 /** How many of a thread's latest log entries the view asks for; "이전 대화 더 보기" grows it a page at a time. */
 const PAGE = 150;
 /** An Amp thread's items per page (the server's AMP_PAGE): its tool cards weigh far more than a rhobot entry. */
@@ -139,30 +117,19 @@ type Ext = { kind: "amp" | "cc"; id: string };
 
 /** An outside thread's page as a thread view: no requests (the other agent keeps those itself); the composer foot names the thread's model when known. */
 async function extView(ext: Ext, n: number): Promise<View | undefined> {
-  const p = await getJson<{ title: string; header?: string; html: string; composer?: ComposerInfo }>(`/api/page/${ext.kind}/${encodeURIComponent(ext.id)}?n=${n}`);
-  return p ? { id: `${ext.kind}:${ext.id}`, title: p.title, open: true, header: p.header ?? "", log: p.html, requests: [], ...(p.composer ? { composer: p.composer } : {}) } : undefined;
+  const p = await getJson<Log & { title: string; header: HeadPart[]; composer?: ComposerInfo }>(`/api/page/${ext.kind}/${encodeURIComponent(ext.id)}?n=${n}`);
+  return p ? { ...p, id: `${ext.kind}:${ext.id}`, open: true, requests: [] } : undefined;
 }
 
-function bubble(text: string, atts: Att[]): HTMLElement {
-  const images = atts.filter(isPic).map((a) => a.url);
-  const names = atts.filter((a) => !isPic(a)).map((a) => `📎 ${a.name}`);
-  if (names.length) text = [text, ...names].filter((s) => s !== "").join("\n");
-  const el = document.createElement("div");
-  el.className = "msg in pending";
-  const meta = document.createElement("div");
-  meta.className = "meta";
-  meta.textContent = "sending...";
-  const body = document.createElement("div");
-  body.className = "text";
-  body.textContent = text;
-  el.append(meta, body);
-  for (const url of images) {
-    const img = document.createElement("img");
-    img.className = "shot";
-    img.src = url;
-    el.append(img);
-  }
-  return el;
+/** A message on its way: drawn like the sent one it turns into. */
+function Pending(props: { out: Out }) {
+  return (
+    <div class={`msg in pending ${props.out.state}`}>
+      <Show when={props.out.text}>{(t) => <div class="text">{t()}</div>}</Show>
+      <For each={props.out.atts}>{(a) => (isPic(a) ? <img class="shot" src={a.url} alt={a.name} /> : <span class="file-chip">📎 {a.name}</span>)}</For>
+      <div class="meta">{props.out.note}</div>
+    </div>
+  );
 }
 
 /** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. */
@@ -172,20 +139,26 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
   const amp: Ext | undefined = props.amp ? { kind: "amp", id: props.amp } : props.cc ? { kind: "cc", id: props.cc } : undefined;
   const id = () => (amp ? `${amp.kind}:${amp.id}` : props.id ?? "");
   const step = amp ? AMP_STEP : PAGE;
-  const [title, setTitle] = createSignal(id() ? (views.get(id()) ?? shown)?.title ?? "" : "New chat");
-  const [header, setHeader] = createSignal("");
-  const [reqs, setReqs] = createSignal<Req[]>([]);
+  // A thread seen before is drawn at once from its last view; one not seen yet waits on a skeleton that shows only if it takes long.
+  const [view, setView] = createSignal<View | undefined>(views.get(id()));
+  const title = () => view()?.title ?? (id() ? "" : "New chat");
+  const reqs = () => view()?.requests ?? [];
   // A dispatch (파견) page is read only: the fork takes no messages, its parent thread does.
-  const [readOnly, setReadOnly] = createSignal(false);
+  const readOnly = () => view()?.kind === "dispatch";
   const [images, setImages] = createSignal<Att[]>([]);
-  const [info, setInfo] = createSignal<ComposerInfo | undefined>((props.id ? views.get(props.id) : undefined)?.composer);
+  const [fresh, setFresh] = createSignal<ComposerInfo | undefined>(undefined);
+  const info = () => (id() ? view()?.composer : fresh());
   // The agent an ended thread reopens on, when the user picked one other than its own.
   const [pick, setPick] = createSignal<string | undefined>(undefined);
+  const mySends = createMemo(() => sends().filter((o) => o.thread === id()));
+  const [away, setAway] = createSignal(false);
   let logEl!: HTMLDivElement;
+  let rowsEl!: HTMLDivElement;
+  let follow: Follow | undefined;
   let box!: HTMLDivElement;
   let composer: Composer | undefined;
-  let logHtml = "";
-  let first = true;
+  // The items on screen, as last set (a signal reads back its old value until the next flush).
+  let items: Item[] = views.get(id())?.log ?? [];
   let gone = false;
   // A view read in flight, the stamp the stream pushed meanwhile, and the stream's run (to read again when they differ).
   let loading = false;
@@ -193,67 +166,34 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
   let kick: (() => void) | undefined;
   let composerRead = false;
 
-  const sentCount = (text: string) => [...logEl.querySelectorAll(".msg.in > .text")].filter((e) => e.textContent === text).length;
+  const sentCount = (text: string) => items.filter((x) => x.kind === "msg" && x.side === "in" && (x.text ?? "") === text).length;
   const settleOutbox = () => {
-    for (let i = outbox.length - 1; i >= 0; i--) {
-      const o = outbox[i] as Out;
-      if (o.thread === id() && o.state === "sent" && sentCount(o.text) > o.seen) {
-        outbox.splice(i, 1);
-        o.el.remove();
-      }
-    }
-    for (const o of outbox) if (o.thread === id()) logEl.append(o.el);
+    const left = outbox.filter((o) => !(o.thread === id() && o.state === "sent" && sentCount(o.text) > o.seen));
+    if (left.length !== outbox.length) setOutbox(left);
   };
-  // A surface is repainted only when its data changed, so what is typed into it survives the refresh; opened system events stay open.
-  const mountLog = (html: string) => {
-    const old = new Map<string, HTMLElement>();
-    logEl.querySelectorAll<HTMLElement>(".surface").forEach((e) => old.set(e.dataset.surface ?? "", e));
-    const opened = new Set([...logEl.querySelectorAll<HTMLDetailsElement>("details[data-ev][open]:not([data-auto])")].map((d) => d.dataset.ev));
-    logEl.innerHTML = html;
-    titleLinks(logEl);
-    // The earlier part of a long thread: a page more, with the place being read kept where it was.
-    logEl.querySelector<HTMLButtonElement>("[data-more-log]")?.addEventListener("click", (e) => {
-      (e.currentTarget as HTMLButtonElement).disabled = true;
-      tails.set(id(), (tails.get(id()) ?? step) + step);
-      const fromBottom = logEl.scrollHeight - logEl.scrollTop;
-      void load().then(() => { logEl.scrollTop = logEl.scrollHeight - fromBottom; });
-    });
-    logEl.querySelectorAll<HTMLDetailsElement>("details[data-ev]").forEach((d) => { if (opened.has(d.dataset.ev)) d.open = true; });
-    logEl.querySelectorAll<HTMLElement>(".surface").forEach((e) => {
-      const o = old.get(e.dataset.surface ?? "");
-      if (o && o.dataset.json === e.dataset.json) e.replaceWith(o);
-      else {
-        // A surface that grew (a running turn's tool calls) keeps which tab or modal was open.
-        if (o) Object.assign(e, { _tab: (o as { _tab?: unknown })._tab, _open: (o as { _open?: unknown })._open });
-        renderSurface(e);
-      }
-    });
+  const show = (v: View) => {
+    items = v.log = reuse(items, v.log);
+    views.set(id(), v);
+    setView(v);
+    document.title = `${v.title} · rhobot`;
     settleOutbox();
   };
-  const paint = (v: View, own: boolean) => {
-    setTitle(v.title);
-    setHeader(v.header);
-    setReadOnly(own && v.kind === "dispatch");
-    document.title = `${v.title} · rhobot`;
-    // Another thread's view only bridges the switch: its requests are not this thread's.
-    setReqs(own ? v.requests : []);
-    if (own) setInfo(v.composer);
-    const typing = (document.activeElement as Element | null)?.closest?.(".surface");
-    if (v.log !== logHtml && !typing) {
-      const stick = first || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
-      logHtml = v.log;
-      mountLog(v.log);
-      if (stick) logEl.scrollTop = logEl.scrollHeight;
-    }
+  // The earlier part of a long thread: a page more, with the place being read kept where it was.
+  const [older, setOlder] = createSignal(false);
+  const loadOlder = async () => {
+    setOlder(true);
+    tails.set(id(), (tails.get(id()) ?? step) + step);
+    await load(() => follow?.hold());
+    setOlder(false);
   };
-  const load = async () => {
+  const load = async (before?: () => void) => {
     if (!id()) {
       // A new chat has no view: its footer shows the default agent's model, read once per visit (it does not move while you type).
       if (composerRead) return;
       const c = await getJson<ComposerInfo>("/api/composer");
       if (c && !gone) {
         composerRead = true;
-        setInfo(c);
+        setFresh(c);
       }
       return;
     }
@@ -264,26 +204,16 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     pending = undefined;
     if (moved) kick?.();
     if (!v || gone) return;
-    views.set(id(), v);
-    shown = v;
-    paint(v, true);
-    first = false;
+    before?.();
+    show(v);
   };
 
   onSettled(() => {
-    if (id()) {
-      if (amp) delete document.body.dataset.thread;
-      else document.body.dataset.thread = id();
-      const cached = views.get(id());
-      const bridge = cached ?? shown;
-      if (bridge) paint(bridge, cached !== undefined);
-    } else {
-      shown = undefined;
-      delete document.body.dataset.thread;
-      document.title = "New chat · rhobot";
-      logEl.innerHTML = "<p>Send a message to start a thread.</p>";
-      settleOutbox();
-    }
+    if (id() && !amp) document.body.dataset.thread = id();
+    else delete document.body.dataset.thread;
+    const known = views.get(id())?.title ?? (id() ? undefined : "New chat");
+    if (known !== undefined) document.title = `${known} · rhobot`;
+    follow = followEnd(logEl, rowsEl, setAway);
     const draftOf = id();
     composer = createComposer(box, {
       value: drafts.get(draftOf) ?? "",
@@ -310,6 +240,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     return () => {
       gone = true;
       stop();
+      follow?.stop();
       composer?.dispose();
     };
   });
@@ -415,21 +346,15 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
 
   const dispatch = (text: string, pics: Att[], todoPath?: string) => {
     const from = id();
-    if (!from) logEl.querySelectorAll(":scope > p").forEach((p) => p.remove());
     const agent = from && info()?.agents !== undefined && pick() !== undefined && pick() !== info()?.agent ? pick() : undefined;
     setPick(undefined);
-    const o: Out = { text, thread: from, seen: sentCount(text), state: "sending", el: bubble(text, pics) };
-    outbox.push(o);
-    logEl.append(o.el);
-    logEl.scrollTop = logEl.scrollHeight;
+    const key = ++outKey;
+    const set = (change: Partial<Out>) => setOutbox(outbox.map((o) => (o.key === key ? { ...o, ...change } : o)));
+    setOutbox([...outbox, { key, text, atts: pics, thread: from, seen: sentCount(text), state: "sending", note: "보내는 중" }]);
+    follow?.toEnd();
     // Sends go out one after another so the thread receives them in the order they were typed.
     sendChain = sendChain.then(async () => {
-      const meta = o.el.querySelector(".meta") as HTMLElement;
-      const fail = (why: string) => {
-        o.state = "failed";
-        o.el.classList.add("failed");
-        meta.textContent = `failed: ${why}`;
-      };
+      const fail = (why: string) => set({ state: "failed", note: `보내지 못했어: ${why}` });
       let res: Response;
       if (amp) {
         // Amp takes text only; the reply lands on its thread over the next minutes and shows as the view re-reads.
@@ -443,8 +368,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
           const body = (await res.text()).trim();
           return fail(body.startsWith("<") || body === "" ? `HTTP ${res.status}` : body.slice(0, 300));
         }
-        o.state = "sent";
-        meta.textContent = "sent";
+        set({ state: "sent", note: "보냈어" });
         if (!gone) void load();
         return;
       }
@@ -453,7 +377,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
         const uploads: string[] = [];
         for (const a of pics) {
           if (!a.file) continue;
-          meta.textContent = `uploading ${a.name}…`;
+          set({ note: `${a.name} 올리는 중` });
           const up = await fetch(`/api/chat/upload?name=${encodeURIComponent(a.name)}`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: a.file });
           if (!up.ok) return fail(`${a.name}: ${await up.text()}`);
           uploads.push(((await up.json()) as { token: string }).token);
@@ -464,11 +388,9 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
         return fail(String(err));
       }
       if (!res.ok) return fail(await res.text());
-      o.state = "sent";
-      meta.textContent = "sent";
       const { threadId } = (await res.json()) as { threadId: string };
+      set({ state: "sent", note: "보냈어", ...(from ? {} : { thread: threadId }) });
       if (!from) {
-        o.thread = threadId;
         if (route() === "/") navigate(`/threads/${encodeURIComponent(threadId)}`);
       }
       // The log may already show the message (the push beat this response), and then no repaint comes to settle it.
@@ -481,9 +403,29 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     <div class="chat">
       <header>
         <h1>{title()}</h1>
-        <span style={{ display: "contents" }} innerHTML={header()} />
+        <Show when={(view()?.header.length ?? 0) > 0}><Head parts={view()?.header ?? []} /></Show>
       </header>
-      <div id="log" ref={logEl} />
+      <div class="log-wrap">
+        <div id="log" ref={logEl}>
+          <div class="rows" ref={rowsEl}>
+            <Show when={(view()?.more ?? 0) > 0}>
+              <button type="button" class="more-log" disabled={older()} onClick={() => void loadOlder()}>이전 대화 {view()?.more}개 더 보기</button>
+            </Show>
+            <Show when={id() !== "" && view() === undefined}>
+              <div class="skeleton" aria-label="대화 읽는 중"><i /><i /><i /></div>
+            </Show>
+            <Show when={mySends().length === 0 && (id() === "" || view()?.log.length === 0) && !view()?.busy}>
+              <p class="meta blank">{id() ? "아직 메시지가 없어." : "메시지를 보내면 새 대화가 시작돼."}</p>
+            </Show>
+            <Rows items={view()?.log ?? []} />
+            <For each={mySends()} keyed={(o: Out) => o.key}>{(o) => <Pending out={o()} />}</For>
+            <Working draft={view()?.draft} now={view()?.now} busy={view()?.busy ?? false} />
+          </div>
+        </div>
+        <Show when={away()}>
+          <button type="button" class="to-end" title="맨 아래로" aria-label="맨 아래로" onClick={() => follow?.toEnd()}>↓</button>
+        </Show>
+      </div>
       <Show when={quote()}>
         {(q) => (
           // The input sits on top and the replies grow below it, so the input never moves when they arrive.

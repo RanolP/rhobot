@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { cliBin } from "../config/paths.ts";
-import { markdown } from "./whats-new.ts";
+import type { HeadPart, Item, Log } from "./log-types.ts";
 
 /**
  * The user's Amp threads (ampcode.com) inside the panel, read through the signed-in `amp` CLI so rhobot never holds Amp's
@@ -154,28 +154,23 @@ export function renderAmp(s: State): string {
   return `${err}<ul class="tree amp-threads">${rows}</ul>`;
 }
 
-/** One Amp thread drawn as a conversation: the user's turns as sent bubbles, Amp's as replies, like a rhobot thread. */
-export function renderAmpThread(id: string, d: Doc, drawCalls?: (key: string, calls: AmpCall[]) => string, show = AMP_PAGE): string {
-  return renderChatItems(ampItems(d.md === undefined ? [] : parseAmpTurns(d.md)), d.error, "amp", drawCalls, show);
-}
+/** The panel's own tool-call item for a run of calls (panel.ts callsItem), passed in so this file needs no import of panel.ts. */
+export type CallsOf = (key: string, calls: AmpCall[]) => Item | undefined;
 
-/** Bubbles and tool-call folds of an outside agent's conversation (Amp, Claude cloud sessions), the newest `show` of them. */
-export function renderChatItems(all: AmpItem[], error: string | undefined, key: string, drawCalls?: (key: string, calls: AmpCall[]) => string, show = AMP_PAGE): string {
-  const err = error ? `<p class="meta">⚠️ ${esc(error)}</p>` : "";
-  // Only the newest `show` items are drawn (a long thread's tool cards are most of the page's weight); older ones
-  // load a page at a time from the button on top, like scrolling back in a chat.
+/** One Amp thread as a conversation: the user's turns as sent bubbles, Amp's as replies, like a rhobot thread. */
+export const ampLog = (d: Doc, callsOf: CallsOf, show = AMP_PAGE): Log => chatLog(ampItems(d.md === undefined ? [] : parseAmpTurns(d.md)), callsOf, d.error, show);
+
+/** Bubbles and tool-call runs of an outside agent's conversation (Amp, Claude cloud sessions), the newest `show` of them. */
+export function chatLog(all: AmpItem[], callsOf: CallsOf, error: string | undefined, show = AMP_PAGE): Log {
   const from = Math.max(0, all.length - Math.max(1, show));
-  const more = from > 0 ? `<button type="button" class="more-log" data-more-log>이전 대화 ${from}개 더 보기</button>` : "";
-  const body = more + all
-    .slice(from)
-    .map((it, j) => [it, from + j] as const)
-    .map(([it, i]) =>
-      it.kind === "calls"
-        ? `<details class="calls-fold" data-ev="calls:${key}:${i}"><summary>🔧 ${it.calls.length}단계</summary>${drawCalls ? drawCalls(`${key}:${i}`, it.calls) : it.calls.map((c) => `<pre>${esc(c.name)} ${esc(JSON.stringify(c.input, null, 2))}</pre>`).join("")}</details>`
-        : `<div class="msg ${it.kind === "user" ? "in" : "out"}"><div class="text">${markdown(it.text)}</div></div>`,
-    )
-    .join("");
-  return `${err}${body || (err ? "" : `<p class="meta">비어 있는 스레드야.</p>`)}`;
+  const log = all.slice(from).flatMap((it, j): Item[] => {
+    const id = String(from + j);
+    if (it.kind !== "calls") return [{ id, kind: "msg", side: it.kind === "user" ? "in" : "out", text: it.text, format: "markdown", images: [], files: [], reacts: [] }];
+    const calls = callsOf(id, it.calls);
+    return calls === undefined ? [] : [calls];
+  });
+  if (error) log.push({ id: "error", kind: "note", text: `⚠️ ${error}` });
+  return { log: log.length > 0 ? log : [{ id: "empty", kind: "note", text: "비어 있는 스레드야." }], more: from, busy: false };
 }
 
 /** What a thread runs on, from its export: the model (as Amp writes it, provider/name), its effort and agent mode. */
@@ -261,11 +256,16 @@ export function ampMeta(id: string, note?: (line: string) => void): AmpMeta {
 export const ampModelId = (model: string) => model.replace(/^[a-z-]+\//, "");
 
 /** The thread view's header line for an Amp thread: what it runs on (mode, model, effort), when it last moved, back to the list and ampcode.com. */
-export const ampHeader = (id: string, meta: AmpMeta = {}) => {
-  const updated = state.threads?.find((t) => t.id === id)?.updated;
-  const runs = [meta.mode && meta.mode !== meta.model ? `mode ${esc(meta.mode)}` : "", meta.model ? `<b>${esc(ampModelId(meta.model))}</b>` : "", meta.effort ? esc(meta.effort) : "", ago(updated)].filter((s) => s !== "");
-  const sub = runs.length > 0 ? `<span class="agent">Amp · ${runs.join(" · ")}</span> ` : "";
-  return `${sub}<span class="meta"><a href="/amp">← Amp</a> · <a href="https://ampcode.com/threads/${encodeURIComponent(id)}" target="_blank" rel="noopener">ampcode.com ↗</a></span>`;
+export const ampHeader = (id: string, meta: AmpMeta = {}): HeadPart[] => {
+  const moved = ago(state.threads?.find((t) => t.id === id)?.updated);
+  return [
+    { t: "← Amp", href: "/amp" },
+    ...(meta.mode && meta.mode !== meta.model ? [{ t: `mode ${meta.mode}` }] : []),
+    ...(meta.model ? [{ t: ampModelId(meta.model), strong: true as const }] : []),
+    ...(meta.effort ? [{ t: meta.effort }] : []),
+    ...(moved === "" ? [] : [{ t: moved }]),
+    { t: "ampcode.com ↗", href: `https://ampcode.com/threads/${encodeURIComponent(id)}` },
+  ];
 };
 
 /** A tool call as the rhobot chat draws one (panel.ts's ToolCall), kept structural so this file needs no import of panel.ts. */

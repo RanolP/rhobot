@@ -1,5 +1,6 @@
 import type { RemoteSession } from "../relay/remote.ts";
-import { AMP_PAGE, AMP_RESULT_MAX, type AmpCall, type AmpItem, renderChatItems } from "./amp.ts";
+import { AMP_PAGE, AMP_RESULT_MAX, type AmpCall, type AmpItem, type CallsOf, chatLog } from "./amp.ts";
+import type { HeadPart, Log } from "./log-types.ts";
 
 /**
  * The Claude Code cloud sessions rhobot started (remote_task, src/relay/remote.ts) inside the panel, like the Amp threads:
@@ -81,16 +82,15 @@ export function renderCc(list: RemoteSession[]): string {
 }
 
 /** One session: its pushed conversation, then its report when it finished. */
-export function renderCcSession(s: RemoteSession, lines: unknown[], drawCalls?: (key: string, calls: AmpCall[]) => string, show = AMP_PAGE): string {
+export function ccLog(s: RemoteSession, lines: unknown[], callsOf: CallsOf, show = AMP_PAGE): Log {
   const items = ccItems(lines);
   if (s.report !== undefined) items.push({ kind: "assistant", text: `**보고 (${statusOf(s)})**${s.branch ? ` · 브랜치 \`${s.branch}\`` : ""}\n\n${s.report}` });
-  if (items.length === 0) return `<p class="meta">아직 세션이 보낸 대화가 없어. 세션 훅이 첫 턴을 마치면 보여.</p>`;
-  return renderChatItems(items, undefined, "cc", drawCalls, show);
+  if (items.length === 0) return { log: [{ id: "empty", kind: "note", text: "아직 세션이 보낸 대화가 없어. 세션 훅이 첫 턴을 마치면 보여." }], more: 0, busy: false };
+  return chatLog(items, callsOf, undefined, show);
 }
 
-/** The view's header: status and last activity, back to the list and claude.ai. */
-export function ccHeader(s: RemoteSession): string {
-  const parts = [esc(statusOf(s)), ago(updatedOf(s))].filter((x) => x !== "");
-  const url = s.url?.startsWith("http") ? s.url : undefined;
-  return `<span class="agent">Claude · ${parts.join(" · ")}</span> <span class="meta"><a href="/cc">← Claude</a>${url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener">claude.ai ↗</a>` : ""}</span>`;
+/** The view's header: back to the list, status and last activity, and claude.ai. */
+export function ccHeader(s: RemoteSession): HeadPart[] {
+  const parts = [statusOf(s), ago(updatedOf(s))].filter((x) => x !== "").map((t) => ({ t }));
+  return [{ t: "← Claude", href: "/cc" }, ...parts, ...(s.url?.startsWith("http") ? [{ t: "claude.ai ↗", href: s.url }] : [])];
 }

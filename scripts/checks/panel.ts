@@ -19,14 +19,16 @@ import { tmp, logs, until, finish } from "./fixture.ts";
 // Amp threads read in the panel: the list (`amp threads list --json`) leniently, newest first, each opening in-panel;
 // one thread (`amp threads markdown`) split at its role headings into user/assistant bubbles, raw HTML escaped.
 {
-  const { parseAmpList, renderAmp, parseAmpTurns, renderAmpThread, ampHeader, AMP_ID } = await import("../../src/panel/amp.ts");
+  const { parseAmpList, renderAmp, parseAmpTurns, ampLog, ampHeader, AMP_ID } = await import("../../src/panel/amp.ts");
+  const { callsItem } = await import("../../src/panel/panel.ts");
+  const { formatText } = await import("../../src/panel/format.ts");
   const list = parseAmpList(JSON.stringify([{ id: "T-1", title: "old", updated: "2026-01-01T00:00:00Z" }, { id: "T-2", title: "<b>new</b>", updated: "2026-02-01T00:00:00Z" }, { title: "no id" }]));
   assert.equal(list.length, 2);
   assert.equal(list[0]?.id, "T-2");
   // Claude cloud sessions: the transcript lines a session's hook pushed become bubbles and joined tool steps; sidechain and
   // wrapped notices stay out; the report closes a finished session; nothing in the module reads a credential.
   {
-    const { ccItems, renderCcSession, ccRows } = await import("../../src/panel/claude-cloud.ts");
+    const { ccItems, ccLog, ccRows } = await import("../../src/panel/claude-cloud.ts");
     const items = ccItems([
       { type: "user", message: { content: "고쳐 줘" } },
       { type: "assistant", message: { content: [{ type: "text", text: "볼게" }, { type: "tool_use", id: "tu1", name: "Bash", input: { command: "ls" } }] } },
@@ -38,7 +40,7 @@ import { tmp, logs, until, finish } from "./fixture.ts";
     ]);
     assert.deepEqual(items, [{ kind: "user", text: "고쳐 줘" }, { kind: "assistant", text: "볼게" }, { kind: "calls", calls: [{ name: "Bash", input: { command: "ls" }, result: { text: "a.ts" } }] }]);
     const s = { id: "rt_0123456789ab", threadId: "t", title: "build", at: "2026-01-01T00:00:00Z", status: "done" as const, report: "all green" };
-    assert.ok(renderCcSession(s, []).includes("all green"));
+    assert.ok(JSON.stringify(ccLog(s, [], callsItem).log).includes("all green"));
     assert.deepEqual(ccRows([s]).map((r) => r.status), ["끝남"]);
     const src = await readFile(new URL("../../src/panel/claude-cloud.ts", import.meta.url), "utf8");
     assert.ok(!/find-generic-password|api\.anthropic\.com|accessToken/.test(src), "the panel reads no claude.ai credential");
@@ -57,9 +59,11 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   const turns = parseAmpTurns(md);
   assert.deepEqual(turns.map((t) => t.role), ["user", "assistant", "user"], JSON.stringify(turns));
   assert.ok(turns[1]?.text.includes("## User"), "a heading inside a code fence is not a turn");
-  const page = renderAmpThread("T-2", { at: 1, md });
-  assert.equal(page.match(/class="msg in"/g)?.length, 2, page);
-  assert.ok(!page.includes("<script>") && ampHeader("T-2").includes("https://ampcode.com/threads/T-2"), page);
+  const page = ampLog({ at: 1, md }, callsItem).log;
+  assert.deepEqual(page.map((x) => (x.kind === "msg" ? x.side : x.kind)), ["in", "out", "in"]);
+  // The words go to the page as written; the page's formatter is what escapes them.
+  assert.ok(page[0]?.kind === "msg" && page[0].text?.includes("<script>") && !formatText(page[0].text, page[0].format).includes("<script>"));
+  assert.ok(ampHeader("T-2").some((p) => p.href === "https://ampcode.com/threads/T-2"));
   assert.deepEqual(parseAmpTurns("## User\n\nhi\n\n## User\n\n**Tool Result:** `TU-1`\n\nout\n").map((t) => t.role), ["user", "tool"]);
   // An unclosed fence the user typed does not swallow the turns after it.
   assert.deepEqual(parseAmpTurns("## User\n\nsee\n```ts\nconst a = 1\n\n## Assistant\n\nok\n\n## User\n\nnext\n").map((t) => t.role), ["user", "assistant", "user"]);
@@ -70,8 +74,8 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.deepEqual([meta.model, meta.effort, meta.mode], ["openai/gpt-6.1-sol", "high", "smart"], JSON.stringify(meta));
   assert.equal(ampModelId("anthropic/claude-opus-5-5"), "claude-opus-5-5");
   assert.deepEqual(ampSwitched("## Assistant\n\nSwitched to Claude Opus 5.5 · Medium\n\nhi\n\nSwitched to GPT-6.1 Sol · High\n"), { model: "GPT-6.1 Sol", effort: "High" });
-  const head = ampHeader("T-2", { model: "openai/gpt-6.1-sol", effort: "high", mode: "smart" });
-  assert.ok(head.includes("gpt-6.1-sol") && head.includes("high") && head.includes("mode smart"), head);
+  const head = ampHeader("T-2", { model: "openai/gpt-6.1-sol", effort: "high", mode: "smart" }).map((p) => p.t);
+  assert.ok(head.includes("gpt-6.1-sol") && head.includes("high") && head.includes("mode smart"), head.join(" "));
   // Tool uses and their results join into one run of steps with parsed input and the output text, not escaped JSON.
   const { ampItems } = await import("../../src/panel/amp.ts");
   const toolMd = '## User\n\ngo\n\n## Assistant\n\nLooking.\n\n**Tool Use:** `shell_command`\n\n```json\n{"command": "ls"}\n```\n\n## User\n\n**Tool Result:** `TU-1`\n\n```\n{"output": "a\\nb", "exitCode": 0}\n```\n\n## Assistant\n\n**Tool Use:** `Read`\n\n```json\n{"path": "x"}\n```\n\n## User\n\n**Tool Result:** `TU-2`\n\n```\n{"output": "nope", "exitCode": 1}\n```\n\n## Assistant\n\nDone.\n';
@@ -83,13 +87,15 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   const bigMd = toolMd.replace('"a\\nb"', `"${"x".repeat(50_000)}"`);
   const bigText = (ampItems(parseAmpTurns(bigMd))[2] as { calls: { result?: { text?: string } }[] }).calls[0]?.result?.text ?? "";
   assert.ok(bigText.length < 5000 && bigText.includes("자 생략"), String(bigText.length));
-  const drawn = renderAmpThread("T-2", { at: 1, md: toolMd }, (_k, cs) => `<i>${cs.length} calls</i>`);
-  assert.ok(drawn.includes("<i>2 calls</i>") && !drawn.includes("Tool Result"), drawn);
+  const drawn = ampLog({ at: 1, md: toolMd }, callsItem).log;
+  assert.ok(drawn.some((x) => x.kind === "calls" && x.count === 2 && x.failed === 1) && !JSON.stringify(drawn).includes("Tool Result"), JSON.stringify(drawn));
   // A long thread draws only its newest items, with a button for the older ones; a short one has no button.
   const long = Array.from({ length: 5 }, (_, i) => `## User\n\nq${i}\n\n## Assistant\n\na${i}\n`).join("\n");
-  const tail2 = renderAmpThread("T-3", { at: 1, md: long }, undefined, 2);
-  assert.ok(tail2.includes("a4") && tail2.includes("q4") && !tail2.includes("a3") && tail2.includes("data-more-log") && tail2.includes("8개 더 보기"), tail2);
-  assert.ok(!renderAmpThread("T-3", { at: 1, md: long }).includes("data-more-log"));
+  const tail2 = ampLog({ at: 1, md: long }, callsItem, 2);
+  assert.deepEqual([tail2.log.map((x) => (x.kind === "msg" ? x.text : "")), tail2.more], [["q4", "a4"], 8]);
+  // An item keeps its id when older ones are loaded above it, so its row stays.
+  assert.deepEqual(ampLog({ at: 1, md: long }, callsItem, 4).log.slice(-2).map((x) => x.id), tail2.log.map((x) => x.id));
+  assert.equal(ampLog({ at: 1, md: long }, callsItem).more, 0);
   assert.ok(AMP_ID.test("T-019b1c2d-aaaa") && !AMP_ID.test("T-../x") && !AMP_ID.test("--help"));
 }
 
@@ -97,7 +103,7 @@ let passed = false;
 try {
   // bt1a. Regression caught: bare URLs in chat messages (footnotes "[1]: https://...") showed as plain text, not links.
   {
-    const { telegramHtml, autolink } = await import("../../src/panel/panel.ts");
+    const { telegramHtml, autolink } = await import("../../src/panel/format.ts");
     const html = telegramHtml("[1]: https://x.com/a/status/1?s=20&amp;t=2.\n<b>x</b>");
     assert.ok(html.includes('<a href="https://x.com/a/status/1?s=20&amp;t=2" data-autolink'), html);
     assert.ok(html.includes(">x.com/a/status/1</a>."), html);
@@ -116,23 +122,26 @@ try {
 
   // bt1h. A handoff shows as one status line (spinner, then a check), not a generic tool card in the turn's steps.
   {
-    const { handoffMark, renderLog } = await import("../../src/panel/panel.ts");
+    const { handoffItem, logItems, nowDoing } = await import("../../src/panel/panel.ts");
     const call = { name: "mcp__rhobot-core__handoff", input: { document: "본 작업: x" } };
-    assert.ok(handoffMark([call], false).includes("Handoff...") && handoffMark([call], false).includes("spin"));
-    assert.ok(handoffMark([{ ...call, result: { text: "ok" } }], false).includes("✓ Handoff Completed"));
-    assert.ok(handoffMark([call], true).includes("✓ Handoff Completed"));
-    assert.equal(handoffMark([{ name: "Read", input: {} }], false), "");
-    const ev = { id: "e1", type: "webchat.message", source: "webchat", createdAt: new Date().toISOString(), payload: { text: "hi" } };
-    const html = renderLog([{ direction: "in", event: ev } as never], new Map([["e1", [call]]]), false);
-    assert.ok(html.includes("Handoff...") && !html.includes("새 세션으로 넘기기"), html);
+    const state = (calls: Parameters<typeof handoffItem>[1], movedOn: boolean) => { const x = handoffItem("e", calls, movedOn); return x?.kind === "handoff" ? x.state : undefined; };
+    assert.deepEqual([state([call], false), state([{ ...call, result: { text: "ok" } }], false), state([call], true), state([{ name: "Read", input: {} }], false)], ["running", "done", "done", undefined]);
+    const at = "2026-12-20T03:00:00.000Z";
+    const ev = { id: "e1", type: "webchat.message", source: "webchat", createdAt: at, payload: { text: "hi" } };
+    assert.deepEqual(logItems([{ direction: "in", event: ev } as never], new Map([["e1", [call]]])).log.map((x) => x.kind), ["day", "msg", "handoff"]);
     // The next session's thread.continue completes the mark and has no row of its own.
-    const cont = { id: "c1", type: "thread.continue", source: "thread", createdAt: new Date().toISOString(), payload: { text: "[handoff continue] go on" } };
-    const done = renderLog([{ direction: "in", event: ev }, { direction: "in", event: cont }] as never, new Map([["e1", [call]]]), false);
-    assert.ok(done.includes("✓ Handoff Completed") && !done.includes("Handoff...") && !done.includes("handoff continue"), done);
-    // A context-fill event is a dashed rule with its percentage, not a raw JSON bubble.
-    const u = { id: "u1", type: "usage.threshold", source: "observer", createdAt: new Date().toISOString(), payload: { threadId: "t", sessionId: "s", ratio: 0.127525 } };
-    const uh = renderLog([{ direction: "in", event: u } as never], new Map(), false);
-    assert.ok(uh.includes('class="usage-rule"') && uh.includes("13%") && !uh.includes("sessionId"), uh);
+    const cont = { id: "c1", type: "thread.continue", source: "thread", createdAt: at, payload: { text: "[handoff continue] go on" } };
+    const done = logItems([{ direction: "in", event: ev }, { direction: "in", event: cont }] as never, new Map([["e1", [call]]])).log;
+    assert.deepEqual(done.slice(1), [done[1], { id: "handoff:e1", kind: "handoff", state: "done" }]);
+    // A context-fill event is its share, not a raw JSON bubble.
+    const u = { id: "u1", type: "usage.threshold", source: "observer", createdAt: at, payload: { threadId: "t", sessionId: "s", ratio: 0.127525 } };
+    assert.deepEqual(logItems([{ direction: "in", event: u } as never]).log[1], { id: "u1", kind: "usage", at, ratio: 0.127525 });
+    // Every item has its own id, also when one event sits in the log twice: the page keeps a row per id.
+    const twice = logItems([{ direction: "in", event: ev }, { direction: "out", event: ev }] as never, new Map([["e1", [{ name: "Read", input: {} }]]])).log.map((x) => x.id);
+    assert.equal(new Set(twice).size, twice.length, twice.join());
+    // What a running turn is on: its last call until that comes back.
+    assert.equal(nowDoing([{ name: "Grep", input: { pattern: "abc" } }]), "코드 검색 · abc");
+    assert.equal(nowDoing([{ name: "Grep", input: { pattern: "abc" }, result: { text: "" } }]), undefined);
   }
 
   // bt1x. The web panel has the bookmark inbox page: its view path is routed and its API reads the untriaged copy.
@@ -334,14 +343,14 @@ try {
     assert.equal((await postA({ id: "r1" })).status, 400);
     assert.deepEqual(answered, ["r1:discard"]);
     await pa.close();
-    // A busy thread shows "thinking..." in its chat view and a mark in the sidebar; both go when the turn ends.
+    // A busy thread says so in its chat view and in the sidebar; both go when the turn ends.
     const busySet = new Set<string>(["t1"]);
     const pb = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, threads: () => [{ id: "t1", origin: { interface: "cli" } }] as never, conversation: (id: string) => (id === "t1" ? { open: true, log: [] } : undefined) as never, jiraLogin: one, busy: () => busySet }, log: (m) => logs.push(m) });
-    const getB = async (path: string) => (await fetch(`http://127.0.0.1:${pb.port}${path}`, { headers: { Cookie: "rhobot_panel=tok" } })).json() as Promise<{ log?: string; busy?: string[] }>;
-    assert.match((await getB("/api/threads/t1/view")).log ?? "", /thinking\.\.\./);
+    const getB = async (path: string) => (await fetch(`http://127.0.0.1:${pb.port}${path}`, { headers: { Cookie: "rhobot_panel=tok" } })).json() as Promise<{ busy?: string[] | boolean }>;
+    assert.equal((await getB("/api/threads/t1/view")).busy, true);
     assert.deepEqual((await getB("/api/sidebar")).busy, ["t1"]);
     busySet.delete("t1");
-    assert.doesNotMatch((await getB("/api/threads/t1/view")).log ?? "", /thinking\.\.\./);
+    assert.equal((await getB("/api/threads/t1/view")).busy, false);
     assert.deepEqual((await getB("/api/sidebar")).busy, []);
     await pb.close();
     // The close button reaches the store: an open request closes (200), an unknown one is refused (409).

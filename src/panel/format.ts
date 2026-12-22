@@ -1,0 +1,56 @@
+import { chipMentions } from "./mentions.ts";
+import { markdown } from "./whats-new.ts";
+
+/** Message text to markup, in the browser: everything is escaped first, then only known tags, links and mentions come back. */
+export const esc = (value: unknown): string =>
+  String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+
+export const formatText = (text: string, format: "telegram" | "user" | "markdown"): string =>
+  format === "markdown" ? markdown(text) : format === "telegram" ? telegramHtml(esc(text)) : autolink(chipMentions(esc(text)));
+
+const TG_TAGS = ["b", "strong", "i", "em", "u", "s", "code", "pre", "blockquote", "tg-spoiler"];
+/**
+ * The thread's own messages are written as Telegram HTML (<b>, <i>, <code>, <a href>...): on already escaped text, turn
+ * exactly those tags back into markup, close any left open (so bold never leaks into the next message), and undo the
+ * double escape of the entities the agent wrote (&amp;lt; shows as <).
+ */
+export function telegramHtml(escaped: string): string {
+  const open: string[] = [];
+  let out = escaped.replace(/&lt;(\/?)([a-z-]+)((?:\s+href=&quot;https?:\/\/[^&\s]*(?:&amp;[^&\s]*)*&quot;)?)&gt;/g, (whole, close: string, tag: string, attr: string) => {
+    if (tag === "a" ? close === "" && attr === "" : !TG_TAGS.includes(tag) || attr !== "") return whole;
+    if (close === "") { open.push(tag); return tag === "a" ? `<a${attr.replace(/&quot;/g, '"')} target="_blank" rel="noreferrer">` : tag === "tg-spoiler" ? '<span class="spoiler">' : `<${tag}>`; }
+    const at = open.lastIndexOf(tag);
+    if (at === -1) return "";
+    const closing = open.splice(at).reverse().map((t) => (t === "tg-spoiler" ? "</span>" : `</${t}>`));
+    return closing.join("");
+  });
+  out += open.reverse().map((t) => (t === "tg-spoiler" ? "</span>" : `</${t}>`)).join("");
+  return autolink(out.replace(/&amp;(lt|gt|amp|quot|#39);/g, "&$1;"));
+}
+
+/**
+ * Bare http(s) URLs in rendered HTML (footnotes like "[1]: https://...") become links. Only text between tags is
+ * touched, never inside an existing <a>, and trailing punctuation that ends a sentence stays outside the link.
+ */
+export function autolink(html: string): string {
+  let inLink = 0;
+  return html.split(/(<[^>]*>)/).map((part) => {
+    if (part.startsWith("<")) {
+      if (/^<a[\s>]/i.test(part)) inLink++;
+      else if (/^<\/a>/i.test(part)) inLink = Math.max(0, inLink - 1);
+      return part;
+    }
+    if (inLink > 0) return part;
+    return part.replace(/https?:\/\/(?:[^\s<>"'&]|&amp;)+/g, (url) => {
+      const tail = /[.,;:!?)\]]+$/.exec(url)?.[0] ?? "";
+      const href = url.slice(0, url.length - tail.length);
+      return `<a href="${href}" data-autolink target="_blank" rel="noreferrer" title="${href}">${shortUrl(href)}</a>${tail}`;
+    });
+  }).join("");
+}
+
+/** A raw URL shown short until its page title arrives: host and path without the query, cut to a readable length. */
+function shortUrl(escapedHref: string): string {
+  const bare = escapedHref.replace(/^https?:\/\/(www\.)?/, "").replace(/[?#].*$/, "").replace(/\/$/, "");
+  return bare.length > 48 ? `${bare.slice(0, 47)}…` : bare;
+}
