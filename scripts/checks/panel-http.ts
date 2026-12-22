@@ -300,6 +300,23 @@ try {
       assert.equal(sum.total.cacheHitRate, 0.75);
       assert.equal(sum.byKind["annotator"]?.runs, 1);
       assert.equal(sum.byEventType["telegram.message"]?.runs, 1);
+      // Regression caught: a resumed or forked session reports its running total, and the ledger added every total up as new spend
+      {
+        const t0 = Date.now() - 3_600_000;
+        const run = (min: number, costUsd: number, eventType: string, session?: { id: string; from?: string }) => ({ kind: "agent" as const, at: new Date(t0 + min * 60_000).toISOString(), threadId: "t9", eventType, costUsd, durationMs: 30_000, numTurns: 1, models: { "claude-x": { input: 0, output: costUsd * 100, cacheRead: 0, cacheCreation: 0, costUsd } }, ...(session === undefined ? {} : { session }) });
+        for (const [name, s] of [["with sessions", true], ["rows from before the session field", false]] as const) {
+          const file = new UsageLedger(join(dir, `cum-${s}.jsonl`));
+          const row = (min: number, cost: number, type: string, session: { id: string; from?: string }) => file.record(run(min, cost, type, s ? session : undefined));
+          row(1, 4, "first", { id: "a" });
+          row(2, 5, "second", { id: "a", from: "a" });
+          row(3, 7, "task:second", { id: "f", from: "a" }); // a fork carries its parent's total on
+          row(4, 6, "third", { id: "a", from: "a" }); // the fork's spend is not the parent's
+          row(5, 3, "after-handoff", { id: "b" }); // a new session counts from zero
+          const by = file.summary(7);
+          assert.deepEqual(Object.fromEntries(Object.entries(by.byEventType).map(([k, b]) => [k, b.costUsd])), { first: 4, second: 1, "task:second": 2, third: 1, "after-handoff": 3 }, name);
+          assert.equal(by.total.output, 1100, name);
+        }
+      }
       await rm(dir, { recursive: true, force: true });
     }
     // Message lint: messages of the kind rhobot actually sends must pass (no false positives), and the slips it exists

@@ -1,7 +1,11 @@
 import { JsonlFile } from "../durable/journal.ts";
 
-/** What one model run cost: the SDK result's total_cost_usd, duration, turns and modelUsage folded per model. */
-export type RunStats = { costUsd: number; durationMs: number; numTurns: number; models: Record<string, { input: number; output: number; cacheRead: number; cacheCreation: number; costUsd: number }>; cache?: FirstCall; effort?: string; calls?: CallSample[] };
+/**
+ * What a model run reported: the SDK result's total_cost_usd, duration, turns and modelUsage folded per model. Cost and models are running totals of the
+ * session when it was resumed or forked (sdk.d.ts, SDKResultMessage.modelUsage); perRun turns ledger rows into what each run spent. session: the session
+ * the run wrote (id) and the one it resumed or forked (from; absent: a new session).
+ */
+export type RunStats = { session?: { id: string; from?: string }; costUsd: number; durationMs: number; numTurns: number; models: Record<string, { input: number; output: number; cacheRead: number; cacheCreation: number; costUsd: number }>; cache?: FirstCall; effort?: string; calls?: CallSample[] };
 
 /**
  * One model call of a run, for the reasoning budget ("juice") a model spends at an effort. out: output tokens the API reported (Claude folds thinking into
@@ -237,6 +241,49 @@ export function statsOf(result: unknown): RunStats | undefined {
   return { costUsd: num(r["total_cost_usd"]), durationMs: num(r["duration_ms"]), numTurns: num(r["num_turns"]), models };
 }
 
+type Totals = Pick<RunStats, "costUsd" | "models">;
+const COUNTERS = ["input", "output", "cacheRead", "cacheCreation", "costUsd"] as const;
+
+/** Whether totals can be a later reading of the same running counter as base: nothing in it went down. */
+function continues(base: Totals, totals: Totals): boolean {
+  return totals.costUsd >= base.costUsd && Object.entries(base.models).every(([model, b]) => {
+    const t = totals.models[model];
+    return t !== undefined && COUNTERS.every((k) => t[k] >= b[k]);
+  });
+}
+
+/** Rows recorded before sessions were: a background fork of the thread's session, by the event type it was recorded under. */
+const isFork = (r: UsageRow) => r.eventType === "btw" || /^(task|review):/.test(r.eventType ?? "");
+
+/**
+ * Agent rows with cost and tokens of that run alone. A resumed or forked session reports its running total, so adding rows up counted a session's
+ * first turn once per later turn. The base is the last total of the session the run came from; when that is not on record (rows from before the
+ * session field, a run cut before its result), the thread's last total before the run started, if the counters only grew since. A total below its
+ * base restarted from zero and stands as it is. A cut run leaves no row, so its spend lands on the session's next one.
+ */
+export function perRun(rows: UsageRow[]): UsageRow[] {
+  const bySession = new Map<string, Totals>();
+  const byThread = new Map<string, { endMs: number; totals: Totals }[]>();
+  return rows.map((r) => {
+    if (r.kind !== "agent" || r.threadId === undefined) return r;
+    const totals: Totals = { costUsd: r.costUsd, models: r.models };
+    const endMs = Date.parse(r.at);
+    const turns = byThread.get(r.threadId) ?? [];
+    const fresh = r.session !== undefined && r.session.from === undefined;
+    const base = fresh ? undefined : ((r.session?.from === undefined ? undefined : bySession.get(r.session.from)) ?? turns.findLast((t) => t.endMs <= endMs - r.durationMs)?.totals);
+    if (r.session !== undefined) bySession.set(r.session.id, totals);
+    if (!isFork(r)) byThread.set(r.threadId, [...turns.slice(-20), { endMs, totals }]);
+    if (base === undefined || !continues(base, totals)) return r;
+    const models: RunStats["models"] = {};
+    for (const [model, t] of Object.entries(r.models)) {
+      const b = base.models[model];
+      const spent = b === undefined ? t : { input: t.input - b.input, output: t.output - b.output, cacheRead: t.cacheRead - b.cacheRead, cacheCreation: t.cacheCreation - b.cacheCreation, costUsd: t.costUsd - b.costUsd };
+      if (COUNTERS.some((k) => spent[k] > 0)) models[model] = spent;
+    }
+    return { ...r, costUsd: r.costUsd - base.costUsd, models };
+  });
+}
+
 type Bucket = { runs: number; costUsd: number; input: number; output: number; cacheRead: number; cacheCreation: number; durationMs: number };
 const empty = (): Bucket => ({ runs: 0, costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheCreation: 0, durationMs: 0 });
 const round = (b: Bucket) => ({ ...b, costUsd: Math.round(b.costUsd * 100) / 100, durationMs: Math.round(b.durationMs) });
@@ -323,7 +370,7 @@ export class UsageLedger {
   }
 
   #rows(): UsageRow[] {
-    return (this.#file.read(() => {}) as UsageRow[]).filter((r) => typeof r.at === "string" && typeof r.costUsd === "number" && typeof r.models === "object" && r.models !== null);
+    return perRun((this.#file.read(() => {}) as UsageRow[]).filter((r) => typeof r.at === "string" && typeof r.costUsd === "number" && typeof r.models === "object" && r.models !== null));
   }
 
   summary(days: number, now = Date.now()): ReturnType<typeof summarize> {

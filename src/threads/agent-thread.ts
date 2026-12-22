@@ -876,7 +876,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         const run = statsOf(message);
         const cache = firstCallOf(firstCall, promptHash, toolsHash);
         pinPrompt(message.session_id, { base: basePrompt, prompt: systemPrompt, shown });
-        const stats = run === undefined ? undefined : { ...run, ...(cache === undefined ? {} : { cache }), effort: effort ?? "default", calls: sampler.samples() };
+        const stats = run === undefined ? undefined : { ...run, session: { id: message.session_id, ...(sessionId === undefined ? {} : { from: sessionId }) }, ...(cache === undefined ? {} : { cache }), effort: effort ?? "default", calls: sampler.samples() };
         return { sessionId: message.session_id, text: message.result, usage: message.usage, ...(used === undefined ? {} : { usedTokens: used }), ...(window === undefined ? {} : { contextWindow: window }), ...(stats === undefined ? {} : { stats }) };
       }
       } catch (error) {
@@ -1203,6 +1203,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       .run({
         threadId,
         ...request,
+        // Dispatches read and report, re-reading the thread's context on every call: they were a third of all spend. Low effort makes
+        // fewer calls, and Opus 5.6 at low scores above the Opus 5.5 that ran them before (Artificial Analysis Index 59 vs 55 at max).
+        effort: "low",
         textIsReport: true,
         tools: taskTools,
         onSession: (sessionId) => t.session?.(id, sessionId),
