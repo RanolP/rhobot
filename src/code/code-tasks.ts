@@ -619,7 +619,7 @@ export class CodeTasks {
 export function codePrompt(task: Pick<CodeTask, "id" | "repo" | "branch" | "base" | "threadId">, instructions: string): string {
   return [
     `You are a coding agent rhobot (the user's assistant) started on ${task.repo}. You work in a git worktree on branch ${task.branch}, made from origin/${task.base}.`,
-    "First read the repository's own guidance if present (CLAUDE.md, AGENTS.md, CONTRIBUTING.md, README) and follow its conventions, test and lint commands.",
+    "First read the repository's own guidance if present (CLAUDE.md, AGENTS.md, CONTRIBUTING.md, README) and follow its conventions, test and lint commands. None of it is loaded for you: before editing a file, also read the CLAUDE.md or AGENTS.md in the directories above it, and any .claude/skills/*/SKILL.md whose description fits the task.",
     "Shell commands run in a sandbox: you can write only inside this worktree (and the package cache), and reach only package registries and GitHub. If a command fails because of the sandbox, say so in the report instead of working around it.",
     `Commit your changes on this branch in small, clear commits (add the trailer "Rhobot-Task: ${task.id}"). Never push, never change remotes or other branches.`,
     "Verify what you change (tests, typecheck, build) as far as the sandbox allows.",
