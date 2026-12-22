@@ -1256,6 +1256,7 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 .usage-rule{position:relative;margin:.75rem 0}
 .usage-rule hr{margin:0;border:0;border-top:1px dashed var(--muted,#8888)}
 .usage-rule span{position:absolute;right:100%;top:50%;transform:translateY(-50%);padding-right:.4rem;white-space:nowrap;font-size:11px;line-height:1}
+@media (max-width:1100px){.usage-rule span{right:auto;left:0;background:var(--bg)}}@media (max-width:640px){.msg.in{max-width:76%}}
 .quote-bar input{width:12rem;padding:.15rem .4rem;font:inherit}
 form#send p.topic{display:flex;align-items:center;gap:.25rem;margin:0 0 .5rem;font-size:13px;color:var(--muted)}
 form#send p.topic span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
