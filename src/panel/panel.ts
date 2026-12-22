@@ -16,7 +16,7 @@ import type { RemoteSession } from "../relay/remote.ts";
 import { AMP_ID, ampHeader, ampLog, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle } from "./amp.ts";
 import type { ScheduleRow } from "./schedules.ts";
 import type { WhatsNewIssue } from "./whats-new.ts";
-import type { NewsCards } from "../news/cards.ts";
+import type { NewsCard } from "../news/cards.ts";
 import type { ScrumStore } from "../scrum/store.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
 import { deployCard, foldDeploys, type Layer } from "./deploy.ts";
@@ -166,8 +166,6 @@ export type PanelDeps = {
   remote?: { sessions: () => RemoteSession[]; transcript: (id: string) => unknown[]; send: (id: string, text: string) => Promise<unknown> };
   /** Weekly "What's New" issues (memory whats-new/*.md), raw file text, newest first; absent: none. */
   whatsNew?: () => WhatsNewIssue[];
-  /** The news notes as cards (src/news/cards.ts) and which were read; absent: no such page. */
-  cards?: Pick<NewsCards, "list" | "unread" | "mark">;
   /** The daily scrum board (src/scrum/store.ts) the 스크럼 page draws and edits; absent: no such page. */
   scrum?: Pick<ScrumStore, "build" | "panes" | "command" | "stamp" | "hasToday" | "carryover">;
   /** Collects my open issues and PRs onto today's board (src/scrum/sync.ts); the log lines come back. */
@@ -1018,9 +1016,11 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
       const other = moved ?? (view !== undefined && dir === "out" && e.threadId !== undefined && e.threadId !== view.id && SAFE_ID.test(e.threadId) ? e.threadId : undefined);
       // A self-deploy approval is not something rhobot says: it is a review card, set apart from the conversation.
       const deploy = dir === "out" && words !== undefined ? deployCard(words) : undefined;
+      // The week's card news is one message: here its cards are drawn, elsewhere its text lists them.
+      const cards = dir === "out" && Array.isArray(payload["cards"]) && payload["cards"].length > 0 ? (payload["cards"] as NewsCard[]) : undefined;
       return {
         id: e.id, kind: "msg", side: dir, ...(view?.marks === true && readable({ direction: dir, event: e, ...(importedFrom === undefined ? {} : { importedFrom }) }) ? { said: true as const } : {}), at: when, type: e.type, format: dir === "out" ? "telegram" : "user", images, files, reacts: reactions.on.get(e.id) ?? [],
-        ...(deploy !== undefined ? { deploy } : words !== undefined ? { text: words } : count > 0 ? {} : { event: eventCard(e) }),
+        ...(deploy !== undefined ? { deploy } : cards !== undefined ? { cards } : words !== undefined ? { text: words } : count > 0 ? {} : { event: eventCard(e) }),
         ...(other === undefined ? {} : { origin: { ...ref(other), moved: moved !== undefined } }),
       };
     }
@@ -1256,19 +1256,14 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 .more-log{display:block;margin:.5rem auto 1rem;padding:.35rem .9rem;border:1px solid var(--line,#8884);border-radius:999px;background:none;color:inherit;font:inherit;font-size:.85em;opacity:.75;cursor:pointer}.more-log:hover{opacity:1}
 .day-rule{display:flex;align-items:center;gap:.6rem;margin:1rem 0 .5rem;font-size:11px;color:var(--muted,#888)}
 .day-rule::before,.day-rule::after{content:"";flex:1;border-top:1px solid var(--muted,#8884);opacity:.4}
-main.cards{display:flex;flex-direction:column;gap:1rem;padding:0 1.25rem 1.25rem;overflow:auto;min-width:0}main.cards>header{margin:0 -1.25rem;justify-content:space-between}
-.cards-tabs{display:flex;gap:.25rem}.cards-tabs button{border:0;box-shadow:none;background:none;color:var(--muted);padding:.25rem .6rem;border-radius:var(--radius-sm);font:inherit;font-size:13px;cursor:pointer;font-variant-numeric:tabular-nums}.cards-tabs button[aria-pressed=true]{background:var(--sunken);color:var(--text);font-weight:600}
-.card-news{box-sizing:border-box;width:100%;max-width:30rem;min-height:min(34rem,62vh);margin:0 auto;padding:1.5rem;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);touch-action:pan-y}
-.card-news .card-top{display:flex;justify-content:space-between;margin:0 0 1.25rem;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
-.card-news h2{font-size:26px;line-height:1.35;font-weight:700;margin:0 0 1.25rem;word-break:keep-all;overflow-wrap:anywhere;text-wrap:balance}
-.card-news ul{list-style:none;margin:0;padding:0;font-size:17px;line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}.card-news li+li{margin-top:.75rem}
-.card-news .card-why{margin:1.25rem 0 0;padding:.75rem 1rem;border-radius:var(--radius-sm);background:var(--accent-soft);font-size:15px;word-break:keep-all;overflow-wrap:anywhere}
+.cards{display:flex;flex-direction:column;gap:.75rem}.cards>header{display:flex;justify-content:space-between;align-items:center;min-height:0;padding:0;border:0;background:none}.cards>header h2{margin:0;font-size:14px;font-weight:600}.cards>header .meta{font-variant-numeric:tabular-nums}
+.deck{display:grid;grid-template-columns:minmax(0,1fr);touch-action:pan-y}.card-news{grid-area:1/1;box-sizing:border-box;min-width:0;padding:1.25rem;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}.card-news.off{visibility:hidden}
+.card-news .card-top{margin:0 0 .75rem;font-size:13px;color:var(--muted)}
+.card-news h3{font-size:20px;line-height:1.35;font-weight:700;margin:0 0 .75rem;word-break:keep-all;overflow-wrap:anywhere;text-wrap:balance}
+.card-news ul{list-style:none;margin:0;padding:0;font-size:15px;line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}.card-news li+li{margin-top:.4rem}
+.card-news .card-why{margin:.9rem 0 0;padding:.75rem 1rem;border-radius:var(--radius-sm);background:var(--accent-soft);font-size:14px;word-break:keep-all;overflow-wrap:anywhere}
 .card-news .card-foot{margin-top:auto;padding-top:1.25rem;display:flex;flex-wrap:wrap;justify-content:space-between;gap:.25rem 1rem;font-size:13px;color:var(--muted)}.card-news .card-foot a{margin-left:auto}
-.card-news.skel{background:var(--sunken)}
-.cards-nav{display:grid;grid-template-columns:1fr 1.6fr 1fr;gap:.5rem;width:100%;max-width:30rem;margin:0 auto}.cards-nav button{min-height:2.75rem}.cards-nav .primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
-.cards-end{margin:auto;text-align:center;color:var(--muted)}
-.cards.inline{display:flex;flex-direction:column;gap:.75rem;margin:1.75rem 0 .5rem}.cards.inline>header{display:flex;justify-content:space-between;align-items:center;min-height:0;padding:0;border:0;background:none}.cards.inline>header h2{margin:0;font-size:14px;font-weight:600}
-.cards.inline .card-news{max-width:none;min-height:19rem;padding:1.25rem}.cards.inline .card-top{margin-bottom:.75rem}.cards.inline .card-news h2{font-size:20px;margin-bottom:.75rem}.cards.inline .card-news ul{font-size:15px}.cards.inline .card-news li+li{margin-top:.4rem}.cards.inline .card-why{margin-top:.9rem;font-size:14px}.cards.inline .cards-nav{max-width:none}
+.cards-nav{display:grid;grid-template-columns:1fr 1.6fr 1fr;gap:.5rem}.cards-nav button{min-height:2.75rem}
 .new-rule{display:flex;align-items:center;gap:.6rem;margin:1rem 0 .6rem;font-size:12px;font-weight:600;color:var(--danger)}
 .new-rule::before,.new-rule::after{content:"";flex:1;border-top:1px solid currentColor;opacity:.6}
 .msg>.meta .unread-from{all:unset;cursor:pointer;text-decoration:underline;text-underline-offset:2px}.msg>.meta .unread-from:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.msg:not(.sys):focus-within>.meta{opacity:.7}
@@ -1337,7 +1332,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
     const main = options.deps.mainThread?.() ?? [];
     const mine = options.deps.userTodos?.() ?? [];
-    return JSON.stringify({ ...forest, main, todos, mine, waiting: Object.fromEntries(waiting), unread: unreadCounts(), ...(options.deps.cards ? { cards: options.deps.cards.unread() } : {}), busy: [...options.deps.busy(), ...running] });
+    return JSON.stringify({ ...forest, main, todos, mine, waiting: Object.fromEntries(waiting), unread: unreadCounts(), busy: [...options.deps.busy(), ...running] });
   };
   // What a thread's view is drawn from, cheaply: it moves whenever /api/threads/<id>/view would answer differently.
   // Tool calls are read only while a turn runs (they change without the log changing only then).
@@ -1447,7 +1442,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
       if (!authorized(req)) return void send(res, 401, "text/plain", "unauthorized");
       // The Solid app: one page for every view; it draws the view from the path and fetches its data from /api.
-      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks|cards)?$/.test(url.pathname)) {
+      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks)?$/.test(url.pathname)) {
         if (url.pathname === "/threads/new") return void res.writeHead(302, { Location: "/", "Cache-Control": "no-store" }).end();
         return void send(res, 200, "text/html", appPage());
       }
@@ -1709,10 +1704,6 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         log(r.ok ? `panel: cc send ${id} ok` : `panel: cc send ${id} failed: ${r.error ?? "unknown"}`);
         return void send(res, r.ok ? 200 : 500, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
       }
-      if (req.method === "GET" && url.pathname === "/api/cards") {
-        if (!options.deps.cards) return void send(res, 404, "text/plain", "no news cards");
-        return void sendPolled(req, res, JSON.stringify({ cards: options.deps.cards.list() }));
-      }
       if (req.method === "GET" && url.pathname === "/api/page/news") {
         return void send(res, 200, "application/json", JSON.stringify({ issues: options.deps.whatsNew?.() ?? [] }));
       }
@@ -1775,7 +1766,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         uploads.set(token, line);
         return void send(res, 200, "application/json", JSON.stringify({ token }));
       }
-      if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/threads/close", "/api/threads/read", "/api/cards/read", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/threads/close", "/api/threads/read","/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
         const body = await readJson(req, url.pathname === "/api/chat/send" ? MAX_UPLOAD : MAX_BODY);
@@ -1841,11 +1832,6 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           if (typeof id !== "string") return void send(res, 400, "text/plain", "id is required");
           if (url.pathname === "/api/deploy/decide") {
             if (!options.deps.deployDecide?.(id, body["approve"] === true)) return void send(res, 409, "text/plain", `deploy ${id} is not waiting for approval`);
-            return void ok();
-          }
-          if (url.pathname === "/api/cards/read") {
-            if (typeof body["read"] !== "boolean") return void send(res, 400, "text/plain", "read is required");
-            if (!options.deps.cards?.mark(id, body["read"])) return void send(res, 409, "text/plain", `no card ${id}`);
             return void ok();
           }
           if (url.pathname === "/api/threads/read") {

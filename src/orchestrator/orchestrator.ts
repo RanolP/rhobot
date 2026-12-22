@@ -1060,6 +1060,16 @@ export class Orchestrator {
     this.#transcribe(thread.id, "out", notice);
   }
 
+  /** An open thread says something that code wrote: it is that thread's own message, and no agent turn runs. False when it is not open. */
+  say(threadId: string, payload: { text: string } & Record<string, unknown>): boolean {
+    const target = this.threads.origin(threadId);
+    if (target === undefined) return false;
+    const event = this.#enter(this.#threadHandler?.name ?? ORCHESTRATOR, { type: "message", threadId, target, payload }, randomUUID());
+    this.threads.recordEvent(threadId, event.id, "out", this.#events.locate(event.id));
+    this.#transcribe(threadId, "out", event);
+    return true;
+  }
+
   /** The archive is a convenience: a failure to write it is logged, never fails the delivery. */
   #transcribe(threadId: string, direction: "in" | "out", event: Event): void {
     try {

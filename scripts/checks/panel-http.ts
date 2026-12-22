@@ -673,11 +673,11 @@ try {
       const outHtml = formatText(`<b>배포</b>됐어 <code>a&amp;b</code> &lt;b&gt; <script>x</script> <a href="https://x.io/?a=1&amp;b=2">l</a> <i>open`, "telegram");
       assert.ok(outHtml.includes("<b>배포</b>됐어 <code>a&amp;b</code> &lt;b&gt; &lt;script&gt;x&lt;/script&gt; <a href=\"https://x.io/?a=1&amp;b=2\" target=\"_blank\" rel=\"noreferrer\">l</a> <i>open</i>"), outHtml);
     }
-    // Card news: only a picked note becomes a card (one left out, or not judged yet, is neither shown, counted nor written),
-    // a failed pick is asked again, a failed copy shows the note's own words and is tried again, a changed note is written
-    // again without losing its read mark, and an unchanged one costs no second request.
+    // Card news: the picked notes come as one message a week, drawn as cards in the log. Between drops nothing is asked, a
+    // failed pick is tried again an hour later, a copy that keeps failing shows the note's own words, a missed drop comes at
+    // the next run with only the notes since the last one, a week without a pick says nothing, and a stopped process drops nothing.
     {
-      const { NewsCards, parseCopy, parsePick } = await import("../../src/news/cards.ts");
+      const { dropTime, NewsCards, parseCopy, parsePick } = await import("../../src/news/cards.ts");
       const { mkdirSync: mk, writeFileSync: put } = await import("node:fs");
       const news = join(dir, "cards", "news");
       mk(join(news, "2026-01-02"), { recursive: true });
@@ -688,43 +688,54 @@ try {
       note("2026-01-02/minor.md", "Minor", "small", "2026-01-02");
       note("2026-01-02/old.md", "Old", "three", "2025-12-01");
       note("ai-desk/coverage.md", "Desk", "x", "2026-01-02");
-      const asked: string[] = [];
-      let fail = true;
+      assert.deepEqual(["2026-01-02T05:00:00Z", "2026-01-03T00:59:59Z", "2026-01-03T01:00:00Z"].map((t) => new Date(dropTime(Date.parse(t))).toISOString().slice(0, 16)), ["2025-12-27T01:00", "2025-12-27T01:00", "2026-01-03T01:00"]);
       const file = join(dir, "cards", "news-cards.json");
-      const judged: string[][] = [];
+      // The state file of the deck that came before the weekly drop: it is read as "nothing dropped yet".
+      put(file, JSON.stringify({ cards: { x: {} }, read: {} }));
+      const judged: { titles: string[]; shown: string[] }[] = [];
+      const said: { text: string; cards: { path: string; head: string; url?: string }[] }[] = [];
+      let now = "2026-01-02T05:00:00Z";
       let pickFails = true;
-      const make = () => new NewsCards({ newsDir: news, file, now: () => Date.parse("2026-01-02T05:00:00Z"), pick: async (notes) => {
-        judged.push(notes.map((n) => n.title));
+      let written = 0;
+      const make = (during?: () => void) => new NewsCards({ newsDir: news, file, now: () => Date.parse(now), channel: () => "chan", say: (id, message) => said.push(message) > 0 && id === "chan", pick: async (notes, shown) => {
+        judged.push({ titles: notes.map((n) => n.title), shown });
+        during?.();
         if (pickFails) throw new Error("busy");
         return notes.filter((n) => n.title !== "Minor");
       }, write: async (n) => {
-        asked.push(n.path);
-        if (n.title === "B" && fail) throw new Error("busy");
-        return { head: `${n.title}:${n.body}`, points: ["p"] };
+        written++;
+        if (n.title === "B") throw new Error("busy");
+        return { head: `${n.title}:${n.body}<`, points: ["p"] };
       } });
       const cards = make();
       await cards.run();
-      assert.deepEqual([cards.list(), cards.unread(), asked], [[], 0, []]);
       pickFails = false;
       await cards.run();
-      assert.deepEqual(judged, [["A", "B", "Minor"], ["A", "B", "Minor"]]);
-      assert.deepEqual(cards.list().map((c) => [c.path, c.head, c.url, c.read]), [["news/2026-01-02/a.md", "A:one", "https://a.example/x", false], ["news/2026-01-02/b.md", "B", "https://a.example/x", false]]);
-      fail = false;
-      asked.length = 0;
+      assert.deepEqual([judged, said], [[{ titles: ["A", "B", "Minor"], shown: [] }], []]);
+      now = "2026-01-02T06:00:00Z";
+      const stopped: InstanceType<typeof NewsCards> = make(() => stopped.stop());
+      await stopped.run();
+      assert.equal(said.length, 0);
+      written = 0;
       await cards.run();
-      assert.deepEqual(asked, ["news/2026-01-02/b.md"]);
-      const pn = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), cards }, log: (m) => logs.push(m) });
-      const count = async () => ((await (await get(pn, "/api/sidebar")).json()) as { cards: number }).cards;
-      assert.equal(await count(), 2);
-      assert.equal((await post(pn, "/api/cards/read", { id: "news/2026-01-02/a.md", read: true })).status, 200);
-      assert.equal((await post(pn, "/api/cards/read", { id: "__proto__", read: true })).status, 409);
-      assert.equal(await count(), 1);
-      await pn.close();
-      note("2026-01-02/a.md", "A", "fixed", "2026-01-02");
+      await cards.run();
+      assert.deepEqual([judged.length, written, said.length], [3, 4, 1]);
+      assert.equal(said[0]?.text, "<b>주간 카드 뉴스</b>\n- A:one&lt;\n- B");
+      assert.deepEqual(said[0]?.cards.map((c) => [c.path, c.head, c.url]), [["news/2026-01-02/a.md", "A:one<", "https://a.example/x"], ["news/2026-01-02/b.md", "B", "https://a.example/x"]]);
+      // The message in the log: cards instead of its text, and it can be unread like anything rhobot said.
+      const [drawn] = logItems([{ direction: "out", event: { id: "w", type: "message", source: "rhobot", createdAt: now, payload: said[0] } as unknown as Event }], new Map(), [], { id: "chan", title: (t) => t, marks: true }).log.filter((x) => x.kind === "msg");
+      assert.deepEqual([drawn?.cards?.length, drawn?.text, drawn?.said], [2, undefined, true]);
+      // Restarted, and off over the drop time.
+      mk(join(news, "2026-01-04"), { recursive: true });
+      note("2026-01-04/c.md", "Minor", "later", "2026-01-04");
+      now = "2026-01-03T00:59:00Z";
       const again = make();
       await again.run();
-      assert.deepEqual(again.list().map((c) => [c.head, c.read]), [["A:fixed", true], ["B:two", false]]);
-      assert.equal(judged.length, 2);
+      assert.equal(judged.length, 3);
+      now = "2026-01-05T00:00:00Z";
+      await again.run();
+      await again.run();
+      assert.deepEqual([judged.slice(3), said.length], [[{ titles: ["Minor"], shown: ["A:one<", "B"] }], 1]);
       const two = [{ path: "x" }, { path: "y" }] as Parameters<typeof parsePick>[1];
       assert.deepEqual([parsePick('ok {"pick":[2]}', two), parsePick('{"pick":[]}', two), parsePick('{"pick":[3]}', two), parsePick("none", two)], [[two[1]], [], undefined, undefined]);
       assert.deepEqual(parseCopy('ok {"head":"h","points":["p",3],"why":null,"caveat":"c"}'), { head: "h", points: ["p"], caveat: "c" });

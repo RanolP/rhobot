@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { formatText } from "../format.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, ItemOf, Step, ThreadRef } from "../log-types.ts";
 import { post } from "./api.ts";
+import { CardDeck } from "./cards.tsx";
 
 /**
  * A conversation's rows. Each item keeps its own row for as long as its id is in the log: a new message adds a row and a
@@ -235,6 +236,7 @@ function Message(props: { item: ItemOf<"msg"> } & RowActs) {
         fallback={
           <>
             <Show when={props.item.text}>{(t) => <Words text={t()} format={props.item.format} />}</Show>
+            <Show when={props.item.cards}>{(c) => <CardDeck cards={c()} />}</Show>
             <Show when={props.item.event}>{(e) => <Event event={e()} />}</Show>
           </>
         }

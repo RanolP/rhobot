@@ -7,7 +7,6 @@ import { ThreadView } from "./thread.tsx";
 import { TodoView } from "./todo.tsx";
 import { ScrumView } from "./scrum.tsx";
 import { BookmarksView } from "./bookmarks.tsx";
-import { CardsView } from "./cards.tsx";
 import { StorybookView } from "./storybook.tsx";
 import { installZoom } from "./zoom.ts";
 
@@ -68,9 +67,6 @@ function App() {
         <Match when={route() === "/bookmarks"}>
           <BookmarksView />
         </Match>
-        <Match when={route() === "/cards"}>
-          <CardsView />
-        </Match>
         <Match when={route() === "/storybook"}>
           <StorybookView />
         </Match>
@@ -93,13 +89,13 @@ function App() {
 
 /**
  * A topic channel: its chat, with the custom view (widget) the channel declared for itself drawn beside it. The scrum board
- * lays out its own chat pane, the card news goes inside the conversation; the other widgets take the left and the chat the right.
+ * lays out its own chat pane; the other widgets take the left and the chat the right. "cards" has no view of its own: it names
+ * the channel the weekly card news comes to as a message.
  */
 function Channel(props: { id: string }) {
-  const declared = createMemo(() => widgetOf(props.id));
-  const widget = createMemo(() => (declared() === "cards" ? undefined : declared()));
+  const widget = createMemo(() => { const w = widgetOf(props.id); return w === "cards" ? undefined : w; });
   return (
-    <Switch fallback={<ThreadView id={props.id} cards={declared() === "cards"} />}>
+    <Switch fallback={<ThreadView id={props.id} />}>
       <Match when={widget() === "scrum"}>
         <ScrumView thread={props.id} />
       </Match>

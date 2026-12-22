@@ -1,32 +1,32 @@
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { RunStats } from "../observers/usage-ledger.ts";
 
 /**
- * Card news: the few news notes worth the reader's time become cards, one news item per card, by a fixed pipeline in code:
- * collect the recent notes → have a model pick the important ones among the new (one request for all of them) → have it
- * write each pick's copy (one bare request, JSON only) → check the answer → keep it by the note's hash. No agent turn is
- * involved. A note not picked stays in memory only; a pick whose copy failed shows its own title and description, and is
- * tried again on the next run.
+ * Card news: once a week the few news notes worth the reader's time come as one message of cards, one news item per card, by a
+ * fixed pipeline in code: collect the notes since the last drop → have a model pick the important ones (one request for all of
+ * them) → have it write each pick's copy (one bare request, JSON only) → check the answers → say it in the channel. No agent
+ * turn is involved. The message carries the cards themselves, so an old drop stays as it was. A note not picked stays in
+ * memory only; a pick whose copy keeps failing shows its own title and description; a week without a pick has no message.
  */
 export type CardCopy = { head: string; points: string[]; why?: string; caveat?: string };
-export type NewsNote = { path: string; at: string; title: string; description?: string; source?: string; body: string; hash: string };
-export type NewsCard = CardCopy & { path: string; at: string; url?: string; read: boolean };
+export type NewsNote = { path: string; at: string; title: string; description?: string; source?: string; body: string };
+export type NewsCard = CardCopy & { path: string; at: string; url?: string };
 export type CardWriter = (note: NewsNote) => Promise<CardCopy | undefined>;
-/** The notes that deserve a card; shown: titles of the cards already in the deck. Throws when there is no usable answer. */
+/** The notes that deserve a card; shown: heads of the cards dropped before. Throws when there is no usable answer. */
 export type CardPicker = (notes: NewsNote[], shown: string[]) => Promise<NewsNote[]>;
 
-/** keep: whether the picker chose it; absent until judged, and then it is not shown. */
-type Saved = { hash: string; at: string; url?: string; keep?: boolean; copy?: CardCopy; plain: CardCopy };
-type State = { cards: Record<string, Saved>; read: Record<string, true> };
+/** last: up to when notes were already considered; heads: the latest dropped cards, so a rewritten note does not come twice. */
+type State = { last?: string; heads: string[] };
 
-const DAY = 86_400_000;
-/** Notes written in the last days become cards; a card stays until KEEP_DAYS, read or not. */
-export const NEW_DAYS = 3;
-const KEEP_DAYS = 14;
-const PARALLEL = 3;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const WEEK = 7 * DAY;
+const KEEP_HEADS = 40;
 const MAX_TRIES = 3;
+
+/** The latest weekly drop time at or before now: Saturday 10:00 KST (01:00 UTC; the epoch was a Thursday). */
+export const dropTime = (now: number): number => now - ((now - (2 * DAY + HOUR)) % WEEK);
 /** Folders under news/ that hold the desk's own books, not news. */
 const NOT_NEWS = new Set(["ai-desk"]);
 
@@ -50,8 +50,7 @@ export function parseNote(path: string, text: string): NewsNote | undefined {
   const description = field("description");
   const source = field("source");
   const body = (m[2] as string).trim();
-  const hash = createHash("sha1").update(JSON.stringify([title, description, source, body])).digest("base64url");
-  return { path, at: new Date(at).toISOString(), title, ...(description ? { description } : {}), ...(source ? { source } : {}), body, hash };
+  return { path, at: new Date(at).toISOString(), title, ...(description ? { description } : {}), ...(source ? { source } : {}), body };
 }
 
 /** News notes written since `since`, newest first. A dated folder is opened only when its day can hold one. */
@@ -172,108 +171,85 @@ export function claudeCards(options: { oauthToken: string; model: () => string; 
   };
 }
 
-export class NewsCards {
-  #o: { newsDir: string; file: string; pick: CardPicker; write: CardWriter; log?: (message: string) => void; now?: () => number };
-  #state: State = { cards: {}, read: {} };
-  /** Failed tries by note hash, for this process: a note the model keeps failing on stops costing a request per run. */
-  #tries = new Map<string, number>();
-  #running: Promise<void> | undefined;
+/** channel: the open thread the drop goes to (none: nothing is made); say: puts the message there, false when it could not. */
+type Options = {
+  newsDir: string;
+  file: string;
+  pick: CardPicker;
+  write: CardWriter;
+  channel: () => string | undefined;
+  say: (channel: string, message: { text: string; cards: NewsCard[] }) => boolean;
+  log?: (message: string) => void;
+  now?: () => number;
+};
+const escape = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-  constructor(options: { newsDir: string; file: string; pick: CardPicker; write: CardWriter; log?: (message: string) => void; now?: () => number }) {
+export class NewsCards {
+  #o: Options;
+  #state: State = { heads: [] };
+  /** After a failure the next try waits an hour: the pick reads a whole week of notes, too much to repeat every run. */
+  #retryAt = 0;
+  #running: Promise<void> | undefined;
+  #stopped = false;
+
+  constructor(options: Options) {
     this.#o = options;
     try {
       const saved = JSON.parse(readFileSync(options.file, "utf8")) as Partial<State>;
-      this.#state = { cards: saved.cards ?? {}, read: saved.read ?? {} };
+      this.#state = { ...(saved.last === undefined ? {} : { last: saved.last }), heads: saved.heads ?? [] };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") options.log?.(`news cards ${options.file} unreadable, starting over: ${(error as Error).message}`);
     }
   }
 
-  /** One pass of the pipeline; a call during one waits for that one. */
+  /** Drops this week's cards when they are due and not yet out (one missed while rhobot was off comes at the next run); a call during a run waits for that one. */
   run(): Promise<void> {
     return (this.#running ??= this.#pass()
-      .catch((error: unknown) => this.#o.log?.(`news cards failed: ${error instanceof Error ? error.message : String(error)}`))
+      .catch((error: unknown) => {
+        this.#retryAt = this.#now() + HOUR;
+        this.#o.log?.(`news cards failed: ${error instanceof Error ? error.message : String(error)}`);
+      })
       .finally(() => (this.#running = undefined)));
   }
 
+  /** The process is going down: a drop still being made is left to the next one, so it does not come twice. */
+  stop(): void {
+    this.#stopped = true;
+  }
+
+  #now(): number {
+    return this.#o.now?.() ?? Date.now();
+  }
+
   async #pass(): Promise<void> {
-    const now = this.#o.now?.() ?? Date.now();
-    const notes = collectNotes(this.#o.newsDir, now - NEW_DAYS * DAY);
-    let changed = false;
-    for (const note of notes) {
-      const old = this.#state.cards[note.path];
-      if (old?.hash === note.hash) continue;
-      const url = firstUrl(note);
-      // A corrected note keeps its place in the deck and whether it was read; one that was left out is judged again.
-      this.#state.cards[note.path] = { hash: note.hash, at: old?.at ?? note.at, ...(url ? { url } : {}), ...(old?.keep ? { keep: true } : {}), plain: plainCopy(note) };
-      changed = true;
+    const now = this.#now();
+    const last = this.#state.last === undefined ? undefined : Date.parse(this.#state.last);
+    if (now < this.#retryAt || (last !== undefined && last >= dropTime(now))) return;
+    const channel = this.#o.channel();
+    if (channel === undefined) return;
+    const notes = collectNotes(this.#o.newsDir, last ?? now - WEEK);
+    const picked = notes.length === 0 ? [] : await this.#o.pick(notes, this.#state.heads);
+    const cards = await Promise.all(picked.map((note) => this.#card(note)));
+    if (this.#stopped) return;
+    if (cards.length > 0) {
+      const lines = cards.map((c) => `- ${escape(c.head)}`);
+      if (!this.#o.say(channel, { text: `<b>주간 카드 뉴스</b>\n${lines.join("\n")}`, cards })) throw new Error(`channel ${channel} is not open`);
     }
-    for (const [path, card] of Object.entries(this.#state.cards)) {
-      if (Date.parse(card.at) >= now - KEEP_DAYS * DAY) continue;
-      delete this.#state.cards[path];
-      delete this.#state.read[path];
-      changed = true;
-    }
-    if (changed) this.#save();
-    const unjudged = notes.filter((n) => this.#state.cards[n.path]?.keep === undefined);
-    if (unjudged.length > 0) {
-      // A failed pick leaves them unjudged, so the next run asks again; the cards already picked still get their copy.
-      try {
-        const picked = new Set((await this.#o.pick(unjudged, this.#kept().map(([, c]) => c.plain.head))).map((n) => n.path));
-        for (const { path } of unjudged) (this.#state.cards[path] as Saved).keep = picked.has(path);
-        this.#save();
-        this.#o.log?.(`news cards: ${picked.size} of ${unjudged.length} notes picked`);
-      } catch (error) {
-        this.#o.log?.(`news cards pick failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    const queue = notes.filter((n) => this.#state.cards[n.path]?.keep === true && this.#state.cards[n.path]?.copy === undefined && (this.#tries.get(n.hash) ?? 0) < MAX_TRIES);
-    if (queue.length === 0) return;
-    let written = 0;
-    const errors = new Map<string, number>();
-    const worker = async () => {
-      for (let note = queue.shift(); note !== undefined; note = queue.shift()) {
-        const { path, hash } = note;
-        const copy = await this.#o.write(note).catch((error: unknown) => {
-          const why = error instanceof Error ? error.message : String(error);
-          errors.set(why, (errors.get(why) ?? 0) + 1);
-          return undefined;
-        });
-        const card = this.#state.cards[path];
-        if (copy === undefined) this.#tries.set(hash, (this.#tries.get(hash) ?? 0) + 1);
-        else if (card?.hash === hash) {
-          card.copy = copy;
-          written++;
-          this.#save();
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: PARALLEL }, worker));
-    this.#o.log?.(`news cards: ${written} written${[...errors].map(([why, n]) => `, ${n} failed: ${why}`).join("")}`);
-  }
-
-  #kept(): [string, Saved][] {
-    return Object.entries(this.#state.cards).filter(([, c]) => c.keep === true);
-  }
-
-  /** Every picked card, newest first. */
-  list(): NewsCard[] {
-    return this.#kept()
-      .map(([path, c]) => ({ path, at: c.at, ...(c.url ? { url: c.url } : {}), ...(c.copy ?? c.plain), read: this.#state.read[path] === true }))
-      .sort((a, b) => b.at.localeCompare(a.at) || a.path.localeCompare(b.path));
-  }
-
-  unread(): number {
-    return this.#kept().filter(([p]) => this.#state.read[p] !== true).length;
-  }
-
-  /** Marks one card read or unread; false when there is no such card. */
-  mark(path: string, read: boolean): boolean {
-    if (!Object.hasOwn(this.#state.cards, path)) return false;
-    if (read) this.#state.read[path] = true;
-    else delete this.#state.read[path];
+    this.#state = { last: new Date(now).toISOString(), heads: [...cards.map((c) => c.head), ...this.#state.heads].slice(0, KEEP_HEADS) };
     this.#save();
-    return true;
+    this.#o.log?.(`news cards: dropped ${cards.length} of ${notes.length} notes`);
+  }
+
+  async #card(note: NewsNote): Promise<NewsCard> {
+    let copy: CardCopy | undefined;
+    for (let i = 0; i < MAX_TRIES && copy === undefined && !this.#stopped; i++) {
+      copy = await this.#o.write(note).catch((error: unknown) => {
+        this.#o.log?.(`news card ${note.path} not written: ${error instanceof Error ? error.message : String(error)}`);
+        return undefined;
+      });
+    }
+    const url = firstUrl(note);
+    return { path: note.path, at: note.at, ...(url ? { url } : {}), ...(copy ?? plainCopy(note)) };
   }
 
   #save(): void {
