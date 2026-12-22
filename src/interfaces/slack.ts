@@ -239,6 +239,12 @@ export function slackDecision(payload: Json): { user: string; requestId: string;
 /** A few emoji the agent reacts with, as Slack's reaction names; anything else is skipped (Slack takes names, not characters). */
 const REACTIONS: Record<string, string> = { "👌": "ok_hand", "👍": "+1", "👀": "eyes", "✅": "white_check_mark", "🙏": "pray", "❤️": "heart", "🎉": "tada", "🤔": "thinking_face", "😂": "joy", "🔥": "fire", "👏": "clap", "🫡": "saluting_face" };
 
+/** 👀 → ✅, the ✅ first: with the 👀 gone before it, the message's reaction row vanishes and comes back, and the channel jumps twice. */
+export async function seenToDone(call: (method: string, body: Json) => Promise<unknown>, channel: string, timestamp: string): Promise<void> {
+  await call("reactions.add", { channel, timestamp, name: "white_check_mark" }).catch(() => {});
+  await call("reactions.remove", { channel, timestamp, name: "eyes" }).catch(() => {});
+}
+
 /**
  * Addresses: "dm:<channel>" is the owner's DM with the bot (the Slack main conversation); "guest:<channel>:<thread ts>" is a
  * mention in a channel, answered in that Slack thread by a one-shot guest thread (src/threads/guest.ts).
@@ -484,10 +490,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       if (request !== undefined && opts.length === 0 && !guest) asking = { id: request["id"] as string, at: Date.now() };
       // A channel question's 👀 ("picked up") turns into ✅ ("answered") once the answer is in its thread.
       if (guest && address !== undefined) {
-        for (const ts of picked.get(address) ?? []) {
-          void call("reactions.remove", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
-          void call("reactions.add", { channel, timestamp: ts, name: "white_check_mark" }).catch(() => {});
-        }
+        for (const ts of picked.get(address) ?? []) void seenToDone(call, channel, ts);
         picked.delete(address);
       }
       return { where: guest ? `slack thread ${channel} ${m[3]}` : `slack DM ${channel}` };

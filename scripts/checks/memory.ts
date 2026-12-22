@@ -213,6 +213,19 @@ try {
           globalThis.fetch = realFetch;
         }
       }
+      // An answered question never stands without a reaction: ✅ has landed before 👀 comes off, even when Slack is slow with it.
+      {
+        const { seenToDone } = await import("../../src/interfaces/slack.ts");
+        const on = new Set(["eyes"]);
+        let fewest = on.size;
+        await seenToDone(async (method, body) => {
+          if (method === "reactions.add") await new Promise((r) => setTimeout(r, 5));
+          if (method === "reactions.add") on.add(String(body["name"]));
+          else on.delete(String(body["name"]));
+          fewest = Math.min(fewest, on.size);
+        }, "C1", "1.2");
+        assert.deepEqual([[...on], fewest], [["white_check_mark"], 1]);
+      }
       // The lounge speaks on its own only on the plain cron: weekdays 15:00 Seoul, the news on Wednesday, nothing otherwise.
       const at = (iso: string) => Date.parse(iso);
       assert.equal(loungeCron(at("2026-12-21T06:00:00Z")), "chatter"); // Mon 15:00 KST
