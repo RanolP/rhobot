@@ -58,9 +58,9 @@ export type AgentTools = {
   asks?(): string[];
   /** Begins composing a message: the origin interface shows it (e.g. a typing indicator). */
   startMessage(): void;
-  /** Raises the text to the origin interface as a message and ends the composing state; replyTo (a user's messageId) makes it a reply on Telegram. */
+  /** Raises the text to the origin interface as a message and ends the composing state; replyTo (a user's messageId) makes it a reply on Telegram (a number) or Discord (a string). */
   /** topic: open a DM topic with this title for the thread (Telegram), when it has none yet; the message and the rest of the thread go there. */
-  sendMessage(text: string, replyTo?: number, button?: MessageButton, initiative?: string, pin?: boolean, topic?: string): Sent;
+  sendMessage(text: string, replyTo?: number | string,button?: MessageButton, initiative?: string, pin?: boolean, topic?: string): Sent;
   /** Sends text to the user's other chat (their Telegram or Discord main conversation), not this thread's origin. */
   sendToChat?(chat: "telegram" | "discord" | "slack-lounge", text: string): Sent;
   /** Opens a child thread (same origin, nested under this one) that starts from the brief, for self-contained work split off this conversation. */
