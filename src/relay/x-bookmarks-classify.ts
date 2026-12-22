@@ -3,16 +3,32 @@ import { readBookmarks } from "./x-bookmarks-import.ts";
 /**
  * Sorts the local bookmark copy with Fireworks' Rune, a decision model: it reads one post and returns a calibrated
  * probability per question, so unsure rows can be told apart from sure ones and no post text has to pass through the agent's
- * context to be sorted (docs.fireworks.ai/api-reference/post-systemone). The lanes and flags come from the caller, which reads
- * them from the user's criteria note: a changed criterion needs no code change. Only the public post (author, text) is sent.
+ * context to be sorted (docs.fireworks.ai/api-reference/post-systemone). Only the public post (author, text) and the fixed
+ * questions below are sent: the caller passes no text of its own, so nothing from memory or a conversation can leave with them.
  */
+export const LANES: Record<string, string> = {
+  harness: "AI agents, agent harnesses, coding assistants and the tools around them",
+  voice: "Speech AI: text to speech, speech recognition, spoken dialogue models",
+  asset: "Generating images, 3D models, pixel art, animation or video with AI; Live2D, rigging and motion",
+  ai: "Other AI: language models, training, inference, benchmarks, model releases and usage reports",
+  pl: "Programming languages: design, type systems, compilers, language features",
+  css: "CSS and web styling techniques",
+  music_making: "How to make music: composing, mixing, DAWs, vocal synthesis, AI music",
+  game_dev: "Game development, including game UI and UX",
+  taste: "Works and performers to enjoy: songs, anime, games to play, manga, VTubers, fan art",
+  other: "Everything else: jokes, chat, news, daily life, other software topics",
+};
+export const FLAGS: Record<string, string> = {
+  adult: "Is this post itself sexual or pornographic content, or a link to such a work? Answer no when it only mentions the topic.",
+  minor: "Does this post sexualize a character or person who is, or looks like, a minor?",
+};
 export const RUNE_MODEL = "accounts/fireworks/models/rune";
 const RUNE_URL = "https://api.fireworks.ai/inference/v1/systemone";
 const PARALLEL = 8;
 const TRIES = 3;
 
-export type ClassifyRequest = { offset?: number; limit?: number; lanes: Record<string, string>; flags?: Record<string, string> };
-export type ClassifiedRow = { i: number; id: string; author?: string; lane: string; p: number; flags?: Record<string, number>; text: string };
+export type ClassifyRequest = { offset?: number; limit?: number };
+export type ClassifiedRow = { i: number; id: string; author?: string; lane: string; p: number; flags: Record<string, number>; text: string };
 export type ClassifyDeps = { key: () => string | undefined; fetch?: typeof fetch; sleep?: (ms: number) => Promise<void> };
 
 type Answers = Record<string, { choice?: string; probabilities?: Record<string, number>; noul?: number }>;
@@ -48,13 +64,12 @@ async function ask(state: unknown, questions: unknown, key: string, deps: Classi
 export async function classifyBookmarks(file: string, request: ClassifyRequest, deps: ClassifyDeps): Promise<{ total: number; next?: number; rows: ClassifiedRow[]; failed: { id: string; error: string }[]; inputTokens: number }> {
   const key = deps.key()?.trim();
   if (!key) throw new Error("no Fireworks key is stored (secret fireworks-api-key): store one with secret_request");
-  if (Object.keys(request.lanes).length < 2) throw new Error("lanes needs at least two entries {name: what belongs there}");
   const all = readBookmarks(file);
   const offset = Math.max(0, request.offset ?? 0);
   const end = Math.min(all.length, offset + Math.max(1, Math.min(200, request.limit ?? 100)));
-  const flags = Object.entries(request.flags ?? {});
+  const flags = Object.entries(FLAGS);
   const questions = {
-    lane: { type: "choice", instructions: "Which group does this bookmarked X post belong to? Judge by what the post is about.", criteria: request.lanes },
+    lane: { type: "choice", instructions: "Which group does this bookmarked X post belong to? Judge by what the post is about.", criteria: LANES },
     ...Object.fromEntries(flags.map(([name, instructions]) => [`flag_${name}`, { type: "noul", instructions }])),
   };
   const todo = all.slice(offset, end).map((b, n) => ({ b, i: offset + n })).filter(({ b }) => b.removedAt === undefined);
@@ -70,10 +85,11 @@ export async function classifyBookmarks(file: string, request: ClassifyRequest, 
         const { answers, tokens } = await ask({ author: b.author ?? "", text: b.text ?? "" }, questions, key, deps);
         inputTokens += tokens;
         const lane = answers["lane"]?.choice;
-        if (lane === undefined) throw new Error("Rune gave no lane");
+        // A missing flag must not read as 0, i.e. as "not adult".
+        if (lane === undefined || flags.some(([name]) => answers[`flag_${name}`]?.noul === undefined)) throw new Error("Rune left a question unanswered");
         rows.push({
           i, id: b.id, ...(b.author === undefined ? {} : { author: b.author }), lane, p: round(answers["lane"]?.probabilities?.[lane] ?? 0),
-          ...(flags.length === 0 ? {} : { flags: Object.fromEntries(flags.map(([name]) => [name, round(answers[`flag_${name}`]?.noul ?? 0)])) }),
+          flags: Object.fromEntries(flags.map(([name]) => [name, round(answers[`flag_${name}`]?.noul ?? 0)])),
           text: (b.text ?? "").replace(/\s+/g, " ").trim().slice(0, 60),
         });
       } catch (error) {

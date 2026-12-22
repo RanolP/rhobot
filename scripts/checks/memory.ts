@@ -617,14 +617,13 @@ try {
       sent.push(state.text);
       if (busy) { busy = false; return new Response("busy", { status: 503 }); }
       if (state.text === "broken") return new Response("boom", { status: 500 });
-      return Response.json({ answers: { lane: { choice: "x", probabilities: { x: 0.912, y: 0.088 } }, flag_adult: { noul: 0.034 } }, usage: { input_tokens: 10 } });
+      return Response.json({ answers: { lane: { choice: "x", probabilities: { x: 0.912, y: 0.088 } }, flag_adult: { noul: 0.034 }, flag_minor: { noul: 0 } }, usage: { input_tokens: 10 } });
     }) as unknown as typeof fetch;
-    const lanes = { x: "about x", y: "anything else" };
-    const sorted = await classifyBookmarks(f5, { lanes, flags: { adult: "Is it adult?" }, limit: 3 }, { key: () => "fw_test", fetch: rune, sleep: async () => {} });
-    assert.deepEqual(sorted.rows, [{ i: 0, id: "1", author: "a", lane: "x", p: 0.91, flags: { adult: 0.03 }, text: "one" }]);
+    const sorted = await classifyBookmarks(f5, { limit: 3 },{ key: () => "fw_test", fetch: rune, sleep: async () => {} });
+    assert.deepEqual(sorted.rows, [{ i: 0, id: "1", author: "a", lane: "x", p: 0.91, flags: { adult: 0.03, minor: 0 }, text: "one" }]);
     assert.deepEqual([sorted.failed.map((f) => f.id), sorted.next, sorted.total, sent.includes("gone")], [["3"], 3, 4, false]);
-    await assert.rejects(classifyBookmarks(f5, { lanes }, { key: () => "fw_test", fetch: (async () => new Response("no credit", { status: 402 })) as unknown as typeof fetch }), /402: no credit/);
-    await assert.rejects(classifyBookmarks(f5, { lanes }, { key: () => undefined }), /secret_request/);
+    await assert.rejects(classifyBookmarks(f5, {},{ key: () => "fw_test", fetch: (async () => new Response("no credit", { status: 402 })) as unknown as typeof fetch }), /402: no credit/);
+    await assert.rejects(classifyBookmarks(f5, {},{ key: () => undefined }), /secret_request/);
     await rm(dir, { recursive: true, force: true });
   }
 
