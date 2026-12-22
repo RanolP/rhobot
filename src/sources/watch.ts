@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { XMLParser } from "fast-xml-parser";
-import { KeptMap } from "../durable/kept.ts";
+import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 import type { EventInput } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import { stripInvisible } from "./invisible.ts";
@@ -201,9 +201,9 @@ export class Watch {
 
   readonly #itemLog: string | undefined;
 
-  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; subscriptionsFile?: string; itemLogFile?: string }) {
+  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; subscriptionsFile?: string; itemLogFile?: string; keep?: Keep }) {
     this.#file = options.stateFile;
-    this.#failing = new KeptMap(`${options.stateFile}.failing`);
+    this.#failing = (options.keep ?? keepNothing)("watch-failing", undefined, `${options.stateFile}.failing`);
     this.#itemLog = options.itemLogFile;
     this.#emit = options.emit;
     this.#log = options.log;

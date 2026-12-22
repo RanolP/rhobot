@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { query, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
-import { KeptMap } from "../durable/kept.ts";
+import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 import type { Runner } from "../supervisor/releases.ts";
 import { insideDir } from "../supervisor/self.ts";
 
@@ -107,6 +107,8 @@ export type CodeTasksOptions = {
   maxRounds?: number;
   /** The repo's extra sandbox domains (src/code/network.ts), read at each run so a newly allowed domain applies on the next code_send. */
   network?: (repo: string) => string[];
+  /** Where an open cleanup question outlives a restart. */
+  keep?: Keep;
 };
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -123,7 +125,7 @@ export class CodeTasks {
 
   constructor(options: CodeTasksOptions) {
     this.#o = options;
-    this.#cleanups = new KeptMap(join(options.dir, "cleanups.json"));
+    this.#cleanups = (options.keep ?? keepNothing)("code-cleanups", undefined, join(options.dir, "cleanups.json"));
     try {
       const file = this.#file();
       if (existsSync(file)) for (const t of JSON.parse(readFileSync(file, "utf8")) as CodeTask[]) this.#tasks.set(t.id, t);

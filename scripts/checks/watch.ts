@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { Watch, htmlToText, nextSeen, parseFeed, type WatchSource } from "../../src/sources/watch.ts";
 import type { EventInput } from "../../src/orchestrator/event.ts";
+import { keepIn } from "../../src/durable/kept.ts";
 import { McpHub } from "../../src/mcp/hub.ts";
 import { parseMcpServers, parseSources } from "../../src/config/settings.ts";
 import { tmp, until, orchestrator, finish } from "./fixture.ts";
@@ -141,7 +142,7 @@ try {
     const stateFile = join(tmp, "durable-watch", "failing-state.json");
     const got: string[] = [];
     let polls = 0;
-    const restarted = (ok = false) => new Watch({ stateFile, emit: (i) => got.push(i.type), log: () => undefined, fetch: (async () => (polls++, new Response("x", { status: ok ? 200 : 500 }))) as typeof fetch });
+    const restarted = (ok = false) => new Watch({ keep: keepIn(join(tmp, "durable-watch")), stateFile, emit: (i) => got.push(i.type), log: () => undefined, fetch: (async () => (polls++, new Response("x", { status: ok ? 200 : 500 }))) as typeof fetch });
     for (let i = 0; i < 4; i++) await restarted().poll(page, true);
     assert.deepEqual([got, polls], [[], 4]);
     for (let i = 0; i < 2; i++) await restarted().poll(page);

@@ -4,7 +4,7 @@ import type { Interface, Submit } from "./interface.ts";
 import { publicLeak } from "./discord-dm.ts";
 import { SLACK, slackLink } from "../threads/guest.ts";
 import { readFileSync } from "node:fs";
-import { KeptMap, keepNothing, type Keep } from "../durable/kept.ts";
+import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { Addressed, ChatLine } from "./slack-addressed.ts";
 
 const API = "https://slack.com/api";
@@ -292,7 +292,7 @@ export type SlackOptions = {
   loungeNews?: boolean;
   /** Judges whether a message nobody @mentioned is said to the bot (lounge talk, replies in a thread it spoke in). */
   addressed?: Addressed;
-  /** The mentions already taken (channel:ts → when), kept across restarts so a catch-up or Slack's retry is not answered twice. */
+  /** The JSON file the mentions already taken (channel:ts → when) were in before keep held them. */
   heardFile?: string;
   /** Where what the bot remembers between messages (an open question, 👀 to take off, the lounge's talk) outlives a restart. */
   keep?: Keep;
@@ -428,8 +428,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   const seen = keep<string[]>("slack-seen");
   /** Channel questions wearing the pickup 👀, by guest address: each becomes ✅ when the answer is posted there. */
   const picked = keep<string[]>("slack-picked");
-  /** Mentions taken, by channel:ts (see heardFile): one answer each, whether it came live, by Slack's retry or by a catch-up. */
-  const heard = new KeptMap<number>(options.heardFile);
+  /** Mentions taken, by channel:ts: one answer each, whether it came live, by Slack's retry or by a catch-up. */
+  const heard = keep<number>("slack-heard", undefined, options.heardFile);
   /** Takes a mention: false when it was already taken (by this process or the one before the restart). */
   const take = (channel: string, ts: string): boolean => {
     const key = `${channel}:${ts}`;

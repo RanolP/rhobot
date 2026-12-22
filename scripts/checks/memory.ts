@@ -266,6 +266,29 @@ try {
         assert.deepEqual(next.entries(), [["b", 2], ["c", 3]]);
         next.prune((v) => v === 2);
         assert.deepEqual(keepIn(dir)<number>("m").entries(), [["c", 3]]);
+        // Keys that look like numbers (message ids) keep their insertion order: a JSON object sorts them, so the newest was dropped.
+        next.set("9", 9).set("5", 5);
+        assert.deepEqual(next.entries(), [["9", 9], ["5", 5]]);
+        // The JSON files from before the database are taken over once: an entry deleted since does not come back after a restart.
+        const { mkdirSync, writeFileSync } = await import("node:fs");
+        mkdirSync(join(dir, "kept"));
+        writeFileSync(join(dir, "kept", "was.json"), JSON.stringify({ a: [1] }));
+        writeFileSync(join(dir, "was-heard.json"), JSON.stringify({ b: 2 }));
+        assert.deepEqual(keepIn(dir)("was").entries(), [["a", [1]]]);
+        assert.deepEqual(keepIn(dir)("heard", undefined, join(dir, "was-heard.json")).entries(), [["b", 2]]);
+        keepIn(dir)("was").delete("a");
+        assert.deepEqual(keepIn(dir)("was").entries(), []);
+        // A backup carries the rows still in the WAL, and a directory restored from it reads them.
+        {
+          const { runBackup } = await import("../../src/backup/backup.ts");
+          const { execFileSync } = await import("node:child_process");
+          const [out, restored] = [join(tmp, "kept-backup"), join(tmp, "kept-restored")];
+          const made = await runBackup({ dataDir: dir, dest: { kind: "dir", path: out }, keep: 2 });
+          assert.equal(made.ok, true, made.error);
+          mkdirSync(restored);
+          execFileSync("tar", ["-xzf", join(out, made.name ?? ""), "-C", restored]);
+          assert.deepEqual(keepIn(restored)<number>("m").entries(), [["9", 9], ["5", 5]]);
+        }
         // The channel question's 👀 still becomes ✅ when the answer is written by the process after the restart.
         const standby = createSlack({ botToken: "t", appToken: "a", keep: keepIn(dir), log: () => {} });
         keepIn(dir)<string[]>("slack-picked").set("guest:C1:1.0", ["1.2"]);

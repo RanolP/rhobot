@@ -178,8 +178,8 @@ const routing = {
     return evaluateRouting(routeLog.read(), target, options.instructions === undefined ? "live" : "override", { labels: options.labels, regressions: options.regressions });
   },
 };
-/** What the host remembers between events outlives a restart here, one small file per map (src/durable/kept.ts). */
-const keep = keepIn(`${dataDir}/kept`);
+/** What the host remembers between events outlives a restart here, in the state database (src/durable/kept.ts). */
+const keep = keepIn(dataDir);
 /** Telegram feedback presses reach the drive ledger through this, set once the drive exists. */
 let recordFeedback: ((id: string, outcome: FeedbackOutcome) => void) | undefined;
 /** The /status board, bound once the drive and the task registry exist. */
@@ -268,7 +268,7 @@ const exitAsked = new Promise<void>((resolve) => (exitRequested = resolve));
 const activate = async () => {
   let annotateConfig = settings.annotate;
   const fileWatcher = new FileWatcher({ emit: (input) => orchestrator.submit(FILE_SOURCE, input), log: (message) => console.error(message) });
-  const watcher = new Watch({ stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, itemLogFile: `${dataDir}/rss-items.jsonl`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });
+  const watcher = new Watch({ keep, stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, itemLogFile: `${dataDir}/rss-items.jsonl`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });
   const jiraWatch = new JiraWatch({ stateFile: `${dataDir}/jira-state.json`, emit: (input) => orchestrator.submit(JIRA_SOURCE, input), log: (message) => console.error(message), search: (jql, fields, max) => jira.searchRaw(jql, fields, max) });
   const githubWatch = new GithubWatch({ stateFile: `${dataDir}/github-state.json`, emit: (input) => orchestrator.submit(GITHUB_SOURCE, input), log: (message) => console.error(message) });
   const fastmailWatch = new FastmailWatch({
@@ -469,7 +469,7 @@ const activate = async () => {
   const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
   const ruleCritic = claudeRuleCritic({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "rule.critic", ...stats }) });
   const supersedeJudge = claudeSupersedeJudge({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "memory.supersede", ...stats }) });
-  const codeTasks = new CodeTasks({ dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
+  const codeTasks = new CodeTasks({ keep, dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
   // X search through the user's Grok Bot (src/relay/x-search.ts): a routine webhook out, its result back through the relay's /x/done.
   const xSearch = new XSearch({ store: keyringStore(), relayUrl: () => relay.url() });

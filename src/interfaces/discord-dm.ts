@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { KeptMap, keepNothing, type Keep } from "../durable/kept.ts";
+import { keepNothing, type Keep } from "../durable/kept.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultPaths } from "../config/paths.ts";
@@ -181,9 +181,11 @@ export function discordMainRule(main: () => string | undefined, unclaimed: (even
   };
 }
 
-/** stateFile keeps the open questions across restarts: a deploy restarts rhobot while its own approval question waits. */
 /** external: the supervisor holds the gateway (src/supervisor/discord-gateway.ts) and hands its dispatches to dispatch(). */
-/** keep: where open /rqq interactions outlive a restart, so their answer still lands in the command's own response. */
+/**
+ * keep: where open questions and /rqq interactions outlive a restart: a deploy restarts rhobot while its own approval question
+ * waits, and a /rqq answer still lands in the command's own response. stateFile: the JSON file the questions were in before.
+ */
 export type DiscordDmOptions = { token: string; log: (message: string) => void; stateFile?: string; external?: boolean; keep?: Keep };
 
 /** channel and content: where the question's last message is and what it says, so retire/release can edit it in place. held: buttons not shown yet. */
@@ -223,7 +225,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
   let seq: number | null = null;
   let stopped = false;
   /** Bot message id → the request it asked (request_input / request_decision), so a button on it or the next plain message answers that request. */
-  const asked = new KeptMap<Asked>(options.stateFile, 50);
+  const asked = (options.keep ?? keepNothing)<Asked>("discord-asked", 50, options.stateFile);
   const typing = new Map<string, ReturnType<typeof setInterval>>();
   /** Open /rqq interactions by id: where their answer goes (the interaction webhook) and whether it has a first part yet. */
   const rqqs = (options.keep ?? keepNothing)<{ appId: string; token: string; at: number; answered: boolean; public: boolean }>("discord-rqq");

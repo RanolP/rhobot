@@ -7,6 +7,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { copyDatabase, STATE_DB } from "../durable/kept.ts";
 
 const run = promisify(execFile);
 
@@ -39,6 +40,8 @@ export const tarArgs = (dataDir: string, file: string): string[] => [
   "-czf",
   file,
   ...BACKUP_EXCLUDES.flatMap((name) => [`--exclude=./${name}`, `--exclude=${name}`]),
+  // The live database is written while tar reads; its .snapshot copy goes in instead.
+  ...["", "-wal", "-shm"].map((part) => `--exclude=./${STATE_DB}${part}`),
   "--exclude=*.sock",
   "--exclude=*.tmp",
   "-C",
@@ -117,7 +120,13 @@ export const runBackup = async (options: {
     mkdirSync(staging, { recursive: true });
     if (!existsSync(target)) {
       const partial = `${target}.partial`;
-      await run("tar", tarArgs(dataDir, partial), { timeout: 30 * 60_000, maxBuffer: 16 * 1024 * 1024 });
+      const db = join(dataDir, STATE_DB);
+      if (existsSync(db)) copyDatabase(db, `${db}.snapshot`);
+      try {
+        await run("tar", tarArgs(dataDir, partial), { timeout: 30 * 60_000, maxBuffer: 16 * 1024 * 1024 });
+      } finally {
+        rmSync(`${db}.snapshot`, { force: true });
+      }
       renameSync(partial, target);
     }
     const bytes = statSync(target).size;
