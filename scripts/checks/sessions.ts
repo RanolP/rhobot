@@ -500,6 +500,15 @@ try {
     // A thread journaled before agents exists with the default agent.
     await writeFile(join(agoDir, "threads", "legacy01.jsonl"), JSON.stringify({ kind: "opened", createdAt: "2026-01-01T00:00:00.000Z", origin: { interface: "Console" } }) + "\n");
     assert.equal(mkAgo().threads.agent("legacy01"), "opus");
+    // Regression caught: an agent is taken out of the catalog but the open and archived threads on it keep its name, so the
+    // panel shows a model that no longer exists (they already run on the default).
+    const onGone = JSON.stringify({ kind: "opened", createdAt: "2026-01-01T00:00:00.000Z", origin: { interface: "Console" }, agent: "astra", auto: true }) + "\n";
+    await writeFile(join(agoDir, "threads", "gone01.jsonl"), onGone);
+    await mkdir(join(agoDir, "archive", "threads"), { recursive: true });
+    await writeFile(join(agoDir, "archive", "threads", "gone02.jsonl"), onGone);
+    const agoGone = mkAgo();
+    assert.equal(agoGone.reviveThread("gone02"), true);
+    assert.deepEqual([agoGone.threads.agent("gone01"), agoGone.threads.agent("gone02"), agoGone.threads.agent(jiraThread?.id as string)], ["opus", "opus", "jira-triage"]);
     // Regression caught: a model the provider refused is forgotten on restart (kept only in memory), so after a deploy the
     // router offers it again and every new thread on it fails once before moving.
     assert.equal(ago2.agentLimited(jiraThread?.id as string, Date.now() + 3_600_000, "model"), "opus");

@@ -92,7 +92,7 @@ export type OrchestratorOptions = {
    * Agent definitions a new thread can run with. With them the router picks one (agent.choose) whenever a thread opens
    * without a given agent; without them every thread gets the fallback agent and the router is not asked.
    */
-  agents?: { list(): readonly { id: string; model: string; description: string; account?: string }[]; readonly default: string; modelNote?(model: string): string | undefined };
+  agents?: { list(): readonly { id: string; model: string; description: string; account?: string }[]; readonly default: string; get?(id: string): unknown; modelNote?(model: string): string | undefined };
   /** Picks the agent (agent.choose) instead of router, e.g. a stronger model for this weightier call. router when absent. */
   agentRouter?: Router;
   /** The subscription's usage windows as last reported, put in agent.choose's payload (limits) so the pick weighs the quota. */
@@ -273,6 +273,7 @@ export class Orchestrator {
     this.#front = options.front;
     this.threads =new ThreadRegistry(join(options.dataDir, "threads"), this.#log, options.agents?.default);
     this.#dataDir = options.dataDir;
+    for (const t of this.threads.list()) this.#dropGoneAgent(t.id);
     this.#userInterface = this.#readUserInterface();
     this.#readAgentLimits();
     this.#onArchive = options.onArchive;
@@ -679,8 +680,23 @@ export class Orchestrator {
   reviveThread(threadId: string): boolean {
     if (this.threads.has(threadId)) return true;
     const revived = this.threads.revive(threadId, join(this.#dataDir, "archive", "threads"), this.#log);
-    if (revived) this.#log(`thread ${threadId} reopened`);
+    if (revived) {
+      this.#log(`thread ${threadId} reopened`);
+      this.#dropGoneAgent(threadId);
+    }
     return revived;
+  }
+
+  /**
+   * A thread recorded on an agent whose definition is gone already runs on the default (AgentCatalog.resolve): its record
+   * says so too, or the panel keeps naming a model that no longer exists and agentLimited cannot move the thread.
+   */
+  #dropGoneAgent(threadId: string): void {
+    const agents = this.#agents;
+    const current = this.threads.agent(threadId);
+    if (agents?.get === undefined || current === undefined || agents.get(current) !== undefined) return;
+    this.threads.setAgent(threadId, agents.default, true);
+    this.#log(`thread ${threadId}: agent ${current} no longer exists; moved to ${agents.default}`);
   }
 
   /** Archived threads, most recently ended first, for the panel. */

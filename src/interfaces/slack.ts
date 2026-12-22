@@ -891,10 +891,12 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     },
     search,
     async read(permalink, query) {
-      const at = parsePermalink(permalink);
-      if (!at) throw new Error("not a Slack message permalink (…/archives/<channel>/p<ts>)");
+      // A link to the channel itself: its latest messages, each with the ts that opens its thread.
+      const whole = /\/archives\/([A-Z0-9]+)\/?(?:[?#]|$)/.exec(permalink)?.[1];
+      const at = whole === undefined ? parsePermalink(permalink) : { channel: whole, ts: "", threadTs: undefined };
+      if (!at) throw new Error("not a Slack message permalink (…/archives/<channel>/p<ts>) or channel link (…/archives/<channel>)");
       const root = at.threadTs ?? at.ts;
-      const r = await call("conversations.replies", { channel: at.channel, ts: root, limit: 50 }).catch(async (e: unknown) => {
+      const r = whole !== undefined ? await call("conversations.history", { channel: whole, limit: 50 }) : await call("conversations.replies", { channel: at.channel, ts: root, limit: 50 }).catch(async (e: unknown) => {
         // A public channel the bot is not in: search as the owner instead, held to the linked message's second.
         if (!(e instanceof Error && e.message.includes("not_in_channel"))) throw e;
         const sec = Math.floor(Number(at.ts));
@@ -918,11 +920,12 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
         return names.get(user) as string;
       };
       const messages = [];
-      for (const m of raw) {
+      // Slack gives a channel's history newest first; a thread already comes oldest first.
+      for (const m of whole === undefined ? raw : raw.reverse()) {
         const user = typeof m["user"] === "string" ? await nameOf(m["user"]) : String(m["username"] ?? m["bot_id"] ?? "?");
         const ts = String(m["ts"] ?? "");
         const files = Array.isArray(m["files"]) ? m["files"].filter(isRecord).map((f) => String(f["name"] ?? f["title"] ?? "file")) : [];
-        messages.push({ user, at: new Date(Number(ts) * 1000).toISOString(), ...(ts === at.ts ? { linked: true } : {}), text: slackToPlain(String(m["text"] ?? ""), undefined), ...(files.length > 0 ? { files } : {}) });
+        messages.push({ user, at: new Date(Number(ts) * 1000).toISOString(), ...(ts === at.ts ? { linked: true } : {}), ...(whole === undefined ? {} : { ts, ...(typeof m["reply_count"] === "number" ? { replies: m["reply_count"] } : {}) }), text: slackToPlain(String(m["text"] ?? ""), undefined), ...(files.length > 0 ? { files } : {}) });
       }
       return { channel: at.channel, messages };
     },
