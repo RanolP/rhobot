@@ -809,7 +809,7 @@ try {
     assert.deepEqual(await pull(5), { added: 2, pages: 2, caughtUp: true });
     assert.deepEqual(seen, ["top", "b", "c"]);
     assert.deepEqual(localBookmarks(fNew, {}).rows.map((r) => r.id), ["6", "5", "4", "3", "2", "1"]);
-    assert.deepEqual(bookmarkFlow(fNew, 2, Date.parse("2026-12-22T01:00:00Z")), { left: 5, waiting: 0, days: [{ day: "2026-12-22", added: 4, removed: 1 }, { day: "2026-12-21", added: 0, removed: 0 }] });
+    assert.deepEqual(bookmarkFlow(fNew, 2, Date.parse("2026-12-22T01:00:00Z")), { left: 5, waiting: 0, addedSince: "2026-12-22", days: [{ day: "2026-12-22", added: 4, removed: 1 }, { day: "2026-12-21", added: 0, removed: 0 }] });
     // Regression caught: triaged posts stayed in the inbox until X had dropped them. Queued ones leave it at once (also an id
     // the copy does not have yet); one the Bot fails on goes to the back, and what is queued during a run is kept.
     const { queueRemoval, removalQueue, removeNext, unqueueRemoval } = await import("../../src/relay/x-bookmarks-import.ts");

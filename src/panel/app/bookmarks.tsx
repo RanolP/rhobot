@@ -3,7 +3,45 @@ import { getJson, setBookmarkTopic } from "./api.ts";
 
 /** One untriaged bookmark from the local copy (inboxBookmarks): ko is rhobot's Korean draft of a foreign post. */
 type Bookmark = { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string };
-type Page = { left: number; matched: number; rows: Bookmark[] };
+/** Bookmarks in and out per day, newest first (bookmarkFlow); it comes with the list's first page. */
+type Flow = { waiting: number; addedSince?: string; days: { day: string; added: number; removed: number }[] };
+type Page = { left: number; matched: number; rows: Bookmark[]; flow?: Flow };
+
+/** GitHub's additions/deletions graph for the bookmarks: in goes up in green, out goes down in red, one scale for both. */
+function FlowGraph(props: { flow: Flow }) {
+  const days = () => [...props.flow.days].reverse();
+  const top = () => Math.max(1, ...days().map((d) => d.added));
+  const bottom = () => Math.max(1, ...days().map((d) => d.removed));
+  const scale = () => 56 / (top() + bottom());
+  const zero = () => top() * scale();
+  const bar = (n: number) => (n === 0 ? 0 : Math.max(1, n * scale()));
+  const today = () => props.flow.days[0];
+  const label = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
+  const known = (d: string) => props.flow.addedSince !== undefined && d >= props.flow.addedSince;
+  const tip = (d: Flow["days"][number]) => `${label(d.day)} 들어옴 ${known(d.day) ? d.added : "기록 없음"} · 뺌 ${d.removed}`;
+  return (
+    <figure class="xb-flow">
+      <figcaption class="meta">
+        오늘 <b class="add">+{today() && known(today()!.day) ? today()!.added : "?"}</b> <b class="del">−{today()?.removed ?? 0}</b>
+        {props.flow.waiting > 0 ? ` · X에서 빠지는 중 ${props.flow.waiting}개` : ""}
+      </figcaption>
+      <svg viewBox={`0 0 ${days().length * 10} 58`} preserveAspectRatio="none" role="img" aria-label={`최근 ${days().length}일 동안 날마다 들어온 북마크와 뺀 북마크`}>
+        <For each={days()}>
+          {(d: Flow["days"][number], i) => (
+            <g>
+              <title>{tip(d)}</title>
+              <rect x={i() * 10} y="0" width="10" height="58" fill="transparent" />
+              <rect class="add" x={i() * 10 + 1} y={zero() - bar(d.added)} width="8" height={bar(d.added)} />
+              <rect class="del" x={i() * 10 + 1} y={zero() + 1} width="8" height={bar(d.removed)} />
+            </g>
+          )}
+        </For>
+        <line x1="0" x2={days().length * 10} y1={zero() + 0.5} y2={zero() + 0.5} />
+      </svg>
+      <div class="meta ends"><span>{label(days()[0]?.day ?? "")}</span><span>오늘</span></div>
+    </figure>
+  );
+}
 
 const day = (d?: string): string => {
   const t = d ? new Date(d) : undefined;
@@ -80,6 +118,7 @@ const fromName = (from: string) => from.replace(/\s*<[^>]*>$/, "") || from;
 export function BookmarksView() {
   const [rows, setRows] = createSignal<Bookmark[]>([]);
   const [info, setInfo] = createSignal<{ left: number; matched: number } | undefined>();
+  const [flow, setFlow] = createSignal<Flow | undefined>();
   const [cur, setCur] = createSignal<Bookmark | undefined>();
   const [query, setQuery] = createSignal("");
   const [sort, setSort] = createSignal(localStorage.getItem("xb-sort") ?? "saved");
@@ -120,6 +159,7 @@ export function BookmarksView() {
     setFailed(page === undefined);
     if (page === undefined) return;
     setInfo({ left: page.left, matched: page.matched });
+    if (page.flow) setFlow(page.flow);
     setRows(reset ? page.rows : [...rows(), ...page.rows]);
   };
   onSettled(() => {
@@ -152,6 +192,7 @@ export function BookmarksView() {
           <p class="meta">
             {failed() ? "북마크 사본을 못 읽었어." : info() === undefined ? "불러오는 중..." : query() ? `검색 결과 ${info()!.matched}개 · 남은 북마크 ${info()!.left}개` : `정리 안 된 북마크 ${info()!.left}개`}
           </p>
+          <Show when={flow()}>{(f) => <FlowGraph flow={f()} />}</Show>
           <div class="xb-bar">
             <input
               type="search"

@@ -162,17 +162,26 @@ function writeAtomic(file: string, text: string): void {
 
 /**
  * Bookmarks in and out per KST day, newest day first; left: still untriaged (what the inbox lists), waiting: triaged and
- * queued to come off X. added counts rows a pull of new ones saw first that day.
+ * queued to come off X. added counts rows a pull of new ones saw first that day; addedSince: the first day with such a
+ * pull, absent before any (0 added on an earlier day means not measured, not none).
  */
-export type BookmarkFlow = { left: number; waiting: number; days: { day: string; added: number; removed: number }[] };
+export type BookmarkFlow = { left: number; waiting: number; addedSince?: string; days: { day: string; added: number; removed: number }[] };
 export function bookmarkFlow(file: string, days = 7, now: number = Date.now()): BookmarkFlow {
   const dayOf = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10);
-  const all = readBookmarks(file);
-  const count = (field: "savedAt" | "removedAt", day: string) => all.filter((b) => b[field] !== undefined && dayOf(Date.parse(b[field]!)) === day).length;
+  const added = new Map<string, number>();
+  const removed = new Map<string, number>();
+  const count = (into: Map<string, number>, at: string | undefined) => {
+    if (at === undefined) return;
+    const day = dayOf(Date.parse(at));
+    into.set(day, (into.get(day) ?? 0) + 1);
+  };
+  for (const b of readBookmarks(file)) { count(added, b.savedAt); count(removed, b.removedAt); }
+  const addedSince = [...added.keys()].sort()[0];
   return {
     left: inboxBookmarks(file, {}).left,
     waiting: removalQueue(file).length,
-    days: Array.from({ length: days }, (_, n) => dayOf(now - n * 86_400_000)).map((day) => ({ day, added: count("savedAt", day), removed: count("removedAt", day) })),
+    ...(addedSince === undefined ? {} : { addedSince }),
+    days: Array.from({ length: days }, (_, n) => dayOf(now - n * 86_400_000)).map((day) => ({ day, added: added.get(day) ?? 0, removed: removed.get(day) ?? 0 })),
   };
 }
 

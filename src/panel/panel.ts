@@ -1258,6 +1258,7 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 .xb-side h1{font-size:18px;margin:0}.xb-side header .meta{margin:.15rem 0 0}
 .xb-tabs{display:flex;align-items:baseline;gap:.35rem}.xb-tabs h1{margin:0 .5rem 0 0}.xb-tabs button{all:unset;cursor:pointer;padding:.15rem .55rem;border-radius:999px;color:var(--muted,#888)}.xb-tabs button.on{background:var(--hover,#8881);color:inherit;font-weight:600}.xb-tabs button:focus-visible{outline:2px solid var(--accent,#2563eb)}
 .xb .meta button.link{all:unset;cursor:pointer;text-decoration:underline}
+.xb-flow{margin:.5rem 0 0}.xb-flow svg{display:block;width:100%;height:58px;margin-top:.25rem}.xb-flow rect.add{fill:var(--ok)}.xb-flow rect.del{fill:var(--danger)}.xb-flow b.add{color:var(--ok)}.xb-flow b.del{color:var(--danger)}.xb-flow line{stroke:var(--border-strong);vector-effect:non-scaling-stroke}.xb-flow .ends{display:flex;justify-content:space-between}
 .xb-bar{display:flex;gap:.5rem;margin-top:.5rem}.xb-bar input{flex:1;min-width:0;padding:.35rem .6rem;font:inherit}.xb-bar select{font:inherit}
 .xb ul{list-style:none;margin:0;padding:0}.xb li{border-bottom:1px solid var(--border,#8882)}
 .xb-row{all:unset;box-sizing:border-box;display:flex;gap:.6rem;width:100%;padding:.65rem 1rem;cursor:pointer}
