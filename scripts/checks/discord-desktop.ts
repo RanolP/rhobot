@@ -75,12 +75,14 @@ assert.deepEqual(backTo("@Someone - Discord"), { query: "Someone", match: "Someo
 
 // Flow against a fake driver: the window title follows the last clicked option.
 const listText = `- Discord (pid 2) "@Someone - Discord" [window_id: 1] [off-screen]structuredContent: {"windows":[{"bounds":{"height":736,"width":1164,"x":34,"y":-910}}]}`;
-const run = async (locked: boolean, otherSpace = false, blank = false) => {
+const run = async (locked: boolean, otherSpace = false, blank = false, pages: string[] = [tree]) => {
   const calls: string[] = [];
+  let page = 0;
   let title = "@Someone - Discord";
   let typed = "";
   const result = await discordScan([{ query: "news", match: "Acme" }, { query: "missing" }], async (tool, args) => {
     calls.push(tool);
+    if (tool === "scroll") page = Math.min(page + 1, pages.length - 1);
     if (tool === "list_windows") return { text: listText, isError: false };
     if (tool === "agent_display") return { text: args["action"] === "create" ? `structuredContent: {"display_id":7,"height":900,"width":1400,"x":-1400,"y":0}` : "ok", isError: false };
     if (tool === "run_steps") {
@@ -99,7 +101,7 @@ const run = async (locked: boolean, otherSpace = false, blank = false) => {
         return { text: `snapshot_id=s1\n${opts}`, isError: false };
       }
       // like CuaDriver, a query keeps only the matching lines, so multi-line labels survive only without one
-      if (args["query"] === undefined) return { text: blank ? `- [0] AXWindow "${title}"` : tree, isError: false };
+      if (args["query"] === undefined) return { text: blank ? `- [0] AXWindow "${title}"` : pages[page]!, isError: false };
       return { text: `snapshot_id=s2\n- [0] AXWindow "${title}"`, isError: false };
     }
     return { text: "ok", isError: false };
@@ -127,6 +129,16 @@ assert.equal(open.calls.filter((c) => c === "set_window_frame").length, 2, "wind
 const space = await run(false, true);
 assert.equal(space.result.locked, false, "another Space is not a locked screen");
 if (!space.result.locked) assert.equal(space.result.channels[0]?.last, ann);
+
+// a channel opens at its first unread message: the read goes on down to the newest one, overlap read once
+const at = (n: number) => `- AXGroup "U${n} , m${n} , 2026. 12. 20. 오전 1:0${n}"\n  - AXHeading "U${n} 2026. 12. 20. 오전 1:0${n}"`;
+const long = await run(false, false, false, [[1, 2], [2, 3], [3, 4]].map((p) => p.map(at).join("\n")));
+if (!long.result.locked) {
+  const read = long.result.channels[0];
+  assert.deepEqual(read?.messages.map((m) => m.key.slice(0, 2)), ["U1", "U2", "U3", "U4"]);
+  assert.equal(read?.last, "U4 2026. 12. 20. 오전 1:04");
+  assert.equal(read?.rest, undefined, "the bottom was reached");
+}
 
 // a channel where nothing could be read is an error, not "no new messages"
 const empty = await run(false, false, true);
