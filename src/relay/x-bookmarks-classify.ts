@@ -30,8 +30,8 @@ const TRIES = 3;
 /** No new row is started after this, so a slow call still returns inside the 5-minute tool timeout. */
 const BUDGET_MS = 200_000;
 
-/** minAdult: return only the rows whose adult flag is at least this (the others are still sorted and saved). */
-export type ClassifyRequest = { offset?: number; limit?: number; minAdult?: number };
+/** minAdult, lanes: return only the rows whose adult flag is at least this, or in one of these lanes (the others are still sorted and saved). */
+export type ClassifyRequest = { offset?: number; limit?: number; minAdult?: number; lanes?: string[] };
 export type ClassifiedRow = { i: number; id: string; author?: string; lane: string; p: number; flags: Record<string, number>; text: string };
 /** saved: the file that keeps the answers, so a row is asked about once and stays readable after the Nexus plan ends. */
 export type ClassifyDeps = { key: () => string | undefined; saved?: string; fetch?: typeof fetch; sleep?: (ms: number) => Promise<void>; now?: () => number };
@@ -121,13 +121,16 @@ async function ask(post: { author: string; text: string }, deps: ClassifyDeps): 
  * end). A refusal or the time budget ends the call early: the rows before it are kept, stopped says why, next is the first row left.
  */
 export async function classifyBookmarks(file: string, request: ClassifyRequest, deps: ClassifyDeps): Promise<Classified> {
+  const lanes = request.lanes;
+  const unknown = lanes?.find((lane) => !Object.hasOwn(LANES, lane));
+  if (unknown !== undefined) throw new Error(`unknown lane ${unknown}: use ${Object.keys(LANES).join(", ")}`);
   const saved = readSaved(deps.saved);
   const fresh: Record<string, Answer> = {};
   const now = deps.now ?? Date.now;
   const deadline = now() + BUDGET_MS;
   const all = readBookmarks(file);
   const offset = Math.max(0, request.offset ?? 0);
-  const end = Math.min(all.length, offset + Math.max(1, Math.min(200, request.limit ?? 100)));
+  const end = Math.min(all.length, offset + Math.max(1, Math.min(lanes === undefined ? 200 : 5000, request.limit ?? 100)));
   const todo = all.slice(offset, end).map((b, n) => ({ b, i: offset + n })).filter(({ b }) => b.removedAt === undefined);
   const rows: ClassifiedRow[] = [];
   const failed: { i: number; id: string; error: string }[] = [];
@@ -166,6 +169,6 @@ export async function classifyBookmarks(file: string, request: ClassifyRequest, 
   const next = stopped?.i ?? (end < all.length ? end : undefined);
   return {
     total: all.length, ...(next === undefined ? {} : { next }), ...(stopped === undefined ? {} : { stopped: stopped.why }),
-    rows: kept.filter((row) => row.flags["adult"]! >= (request.minAdult ?? 0)), failed: failed.filter(before).map(({ id, error }) => ({ id, error })), models, tokens,
+    rows: kept.filter((row) => row.flags["adult"]! >= (request.minAdult ?? 0) && (lanes === undefined || lanes.includes(row.lane))), failed: failed.filter(before).map(({ id, error }) => ({ id, error })), models, tokens,
   };
 }

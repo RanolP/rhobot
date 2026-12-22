@@ -863,6 +863,10 @@ try {
     await classifyBookmarks(f5, {}, { key: () => "fw_test", saved, fetch: nexus(() => reply({ lane: "taste", p: 0.9, adult: 0.7, minor: 0 })) });
     const again = await classifyBookmarks(f5, { minAdult: 0.3 }, { key: () => undefined, saved });
     assert.deepEqual([again.rows.map((r) => r.id), again.failed, again.tokens], [["3"], [], 0]);
+    // lanes lists one group over the whole copy in one call; a lane that is not ours is an error, not an empty answer.
+    const lane = await classifyBookmarks(f5, { lanes: ["pl"], limit: 5000 }, { key: () => undefined, saved });
+    assert.deepEqual([lane.rows.map((r) => r.id), lane.next], [["1", "4"], undefined]);
+    await assert.rejects(classifyBookmarks(f5, { lanes: ["llm"] }, { key: () => undefined, saved }), /unknown lane llm/);
     await rm(dir, { recursive: true, force: true });
   }
 
