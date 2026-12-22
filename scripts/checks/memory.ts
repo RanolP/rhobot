@@ -605,6 +605,26 @@ try {
     const q = (query: string) => localBookmarks(f4, { query }).rows.map((r) => r.id);
     assert.deepEqual([q("zed | bob"), q("zed OR amy"), q("zed b | amy b"), q("zed bob"), q("| |").length], [["1", "3"], ["1", "2"], ["2"], [], 4]);
     assert.deepEqual(inboxBookmarks(f4, { query: "bob | cat" }).rows.map((r) => r.id), ["3", "4"]);
+    // Classifying: rows off X are never sent, a busy answer is retried, one broken row does not lose the rest, and a refusal
+    // that would repeat for every row (bad key, no credit) stops the call instead of coming back as failed rows.
+    const { classifyBookmarks } = await import("../../src/relay/x-bookmarks-classify.ts");
+    const f5 = `${dir}/classify.jsonl`;
+    writeFileSync(f5, [{ id: "1", url: "u1", author: "a", text: "one" }, { id: "2", url: "u2", text: "gone", removedAt: "2026-01-01" }, { id: "3", url: "u3", text: "broken" }, { id: "4", url: "u4", text: "later" }].map((b) => JSON.stringify(b)).join("\n") + "\n");
+    const sent: string[] = [];
+    let busy = true;
+    const rune = (async (_url: unknown, init: { body: string }) => {
+      const { state } = JSON.parse(init.body) as { state: { text: string } };
+      sent.push(state.text);
+      if (busy) { busy = false; return new Response("busy", { status: 503 }); }
+      if (state.text === "broken") return new Response("boom", { status: 500 });
+      return Response.json({ answers: { lane: { choice: "x", probabilities: { x: 0.912, y: 0.088 } }, flag_adult: { noul: 0.034 } }, usage: { input_tokens: 10 } });
+    }) as unknown as typeof fetch;
+    const lanes = { x: "about x", y: "anything else" };
+    const sorted = await classifyBookmarks(f5, { lanes, flags: { adult: "Is it adult?" }, limit: 3 }, { key: () => "fw_test", fetch: rune, sleep: async () => {} });
+    assert.deepEqual(sorted.rows, [{ i: 0, id: "1", author: "a", lane: "x", p: 0.91, flags: { adult: 0.03 }, text: "one" }]);
+    assert.deepEqual([sorted.failed.map((f) => f.id), sorted.next, sorted.total, sent.includes("gone")], [["3"], 3, 4, false]);
+    await assert.rejects(classifyBookmarks(f5, { lanes }, { key: () => "fw_test", fetch: (async () => new Response("no credit", { status: 402 })) as unknown as typeof fetch }), /402: no credit/);
+    await assert.rejects(classifyBookmarks(f5, { lanes }, { key: () => undefined }), /secret_request/);
     await rm(dir, { recursive: true, force: true });
   }
 
