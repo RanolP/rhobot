@@ -100,7 +100,7 @@ function Channel(props: { id: string }) {
       </Match>
       <Match when={widget()} keyed>
         {(w: string) => (
-          <div style={{ display: "grid", "grid-template-columns": "minmax(0,3fr) minmax(0,2fr)", "min-width": "0", "min-height": "0", overflow: "hidden" }}>
+          <div class="widget-chat">
             <div style={{ "min-width": "0", "min-height": "0", overflow: "auto", display: "grid" }}>
               <Switch>
                 <Match when={w === "todo"}><TodoView /></Match>
