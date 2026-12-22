@@ -5,6 +5,7 @@ import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import { ResourceBroker } from "../../src/orchestrator/resources.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
 import type { Interface } from "../../src/interfaces/interface.ts";
+import { createWebChat } from "../../src/interfaces/web-chat.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { BACKEND, createAgentThread, REDELIVERY_NOTE, transcriptStamp, type AgentBackend } from "../../src/threads/agent-thread.ts";
@@ -211,6 +212,16 @@ try {
     await waiting;
     assert.ok(bGot && xb.held() && !xa.held());
     broker.stop();
+
+    // Regression caught: a web chat page showed the progress of every thread sharing its address.
+    const web = createWebChat();
+    const webBroker = new ResourceBroker({ log: (m) => logs.push(m) });
+    const hold = (kind: "typing" | "draft", holder: string) => webBroker.handle(ResourceBroker.key("WebChat", "c", kind), web.iface.resources![kind]!, "c", holder);
+    hold("typing", "A").use(); hold("typing", "B").use(); hold("draft", "A").use({ text: "A step" });
+    assert.deepEqual(["A", "B", "C"].map((t) => web.composing("c", t)), ["A step", true, false]);
+    webBroker.releaseAll("A");
+    assert.deepEqual(["A", "B"].map((t) => web.composing("c", t)), [false, true]);
+    webBroker.stop();
 
     // Through the orchestrator: two threads on one Telegram-like chat; A's turn ends while B still writes.
     const seen: string[] = [];

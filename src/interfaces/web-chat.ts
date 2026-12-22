@@ -6,11 +6,12 @@ export const WEB_CHAT = "WebChat";
 /**
  * The panel's chat page. A conversation's address is a chat id the panel makes when it opens the thread; the page reads
  * the thread's journal, so deliver() has nothing to send. Only the typing and draft resources live here, in memory: the
- * page shows "writing..", or the progress draft's text in its place.
+ * page shows "writing..", or the progress draft's text in its place. Several threads may share one address (a thread
+ * opened from the conversation inherits it), but each has its own page, so both are kept per holder and read by thread.
  */
-export function createWebChat(): { iface: Interface; newAddress(): string; isComposing(address: unknown): boolean; draft(address: unknown): string | undefined } {
-  const composing = new Set<unknown>();
-  const drafts = new Map<unknown, string>();
+export function createWebChat(): { iface: Interface; newAddress(): string; composing(address: unknown, threadId: string): boolean | string } {
+  const typing = new Map<unknown, Set<string>>();
+  const drafts = new Map<unknown, Map<string, string>>();
   const iface: Interface = {
     name: WEB_CHAT,
     describe: "로컬 웹 패널의 대화 화면에 보일 메시지",
@@ -21,22 +22,24 @@ export function createWebChat(): { iface: Interface; newAddress(): string; isCom
     deliver() {},
     resources: {
       typing: {
-        policy: "shared",
+        // mux, not shared: shared draws only the first holder, and each thread's page needs its own.
+        policy: "mux",
         render(address, holdings) {
-          if (holdings.length > 0) composing.add(address);
-          else composing.delete(address);
+          if (holdings.length > 0) typing.set(address, new Set(holdings.map((h) => h.holder)));
+          else typing.delete(address);
         },
       },
       draft: {
         policy: "mux",
         leaseMs: 10 * 60_000,
         render(address, holdings) {
-          const texts = holdings.map((h) => (typeof h.state === "object" && h.state !== null && "text" in h.state && typeof h.state.text === "string" ? h.state.text : "")).filter((t) => t !== "");
-          if (texts.length === 0) drafts.delete(address);
-          else drafts.set(address, texts.join("\n\n— — —\n\n"));
+          const texts = new Map<string, string>();
+          for (const { holder, state } of holdings) if (typeof state === "object" && state !== null && "text" in state && typeof state.text === "string" && state.text !== "") texts.set(holder, state.text);
+          if (texts.size === 0) drafts.delete(address);
+          else drafts.set(address, texts);
         },
       },
     },
   };
-  return { iface, newAddress: () => randomUUID().slice(0, 8), isComposing: (address) => composing.has(address) || drafts.has(address), draft: (address) => drafts.get(address) };
+  return { iface, newAddress: () => randomUUID().slice(0, 8), composing: (address, threadId) => drafts.get(address)?.get(threadId) ?? typing.get(address)?.has(threadId) ?? false };
 }

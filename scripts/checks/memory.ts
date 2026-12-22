@@ -122,6 +122,13 @@ try {
     assert.equal(near?.matched, "1/2", "a near match says it is one");
     assert.deepEqual(near?.lines.map((l) => l.text), ["mentions zebra once"]);
     assert.ok((near?.lines[0]?.line ?? 0) > 1, "line numbers count the frontmatter");
+    // A hit and a folder row say how old the note is, in Seoul calendar days.
+    const { editedAge } = await import("../../src/memory/okf.ts");
+    mem.write("rank/old.md", { type: "note" }, "yak", new Date(Date.now() - 7 * 86_400_000));
+    assert.match(mem.search("yak")[0]?.edited ?? "", /^\d{4}-\d\d-\d\d \(7d ago\)$/);
+    assert.match(mem.list("rank/").find((h) => h.path === "rank/a.md")?.edited ?? "", /\(today\)$/);
+    assert.deepEqual(editedAge("---\ntimestamp: 2026-01-01T15:30:00.000Z\n---\nx", new Date("2026-01-02T15:30:00Z")), { edited: "2026-01-02 (1d ago)" });
+    assert.deepEqual(editedAge("no frontmatter", new Date()), {});
     const prompt = withBlocks("BASE", mem);
     assert.ok(prompt.startsWith("BASE\n\n# Memory blocks"));
     assert.ok(prompt.includes("<human>") && prompt.includes("반말, 아주 짧게") && prompt.includes("<projects>"));
@@ -598,6 +605,25 @@ try {
     const q = (query: string) => localBookmarks(f4, { query }).rows.map((r) => r.id);
     assert.deepEqual([q("zed | bob"), q("zed OR amy"), q("zed b | amy b"), q("zed bob"), q("| |").length], [["1", "3"], ["1", "2"], ["2"], [], 4]);
     assert.deepEqual(inboxBookmarks(f4, { query: "bob | cat" }).rows.map((r) => r.id), ["3", "4"]);
+    // Classifying: rows off X are never sent, a busy answer is retried, one broken row does not lose the rest, and a refusal
+    // that would repeat for every row (bad key, no credit) stops the call instead of coming back as failed rows.
+    const { classifyBookmarks } = await import("../../src/relay/x-bookmarks-classify.ts");
+    const f5 = `${dir}/classify.jsonl`;
+    writeFileSync(f5, [{ id: "1", url: "u1", author: "a", text: "one" }, { id: "2", url: "u2", text: "gone", removedAt: "2026-01-01" }, { id: "3", url: "u3", text: "broken" }, { id: "4", url: "u4", text: "later" }].map((b) => JSON.stringify(b)).join("\n") + "\n");
+    const sent: string[] = [];
+    let busy = true;
+    const rune = (async (_url: unknown, init: { body: string }) => {
+      const { state } = JSON.parse(init.body) as { state: { text: string } };
+      sent.push(state.text);
+      if (busy) { busy = false; return new Response("busy", { status: 503 }); }
+      if (state.text === "broken") return new Response("boom", { status: 500 });
+      return Response.json({ answers: { lane: { choice: "x", probabilities: { x: 0.912, y: 0.088 } }, flag_adult: { noul: 0.034 }, flag_minor: { noul: 0 } }, usage: { input_tokens: 10 } });
+    }) as unknown as typeof fetch;
+    const sorted = await classifyBookmarks(f5, { limit: 3 },{ key: () => "fw_test", fetch: rune, sleep: async () => {} });
+    assert.deepEqual(sorted.rows, [{ i: 0, id: "1", author: "a", lane: "x", p: 0.91, flags: { adult: 0.03, minor: 0 }, text: "one" }]);
+    assert.deepEqual([sorted.failed.map((f) => f.id), sorted.next, sorted.total, sent.includes("gone")], [["3"], 3, 4, false]);
+    await assert.rejects(classifyBookmarks(f5, {},{ key: () => "fw_test", fetch: (async () => new Response("no credit", { status: 402 })) as unknown as typeof fetch }), /402: no credit/);
+    await assert.rejects(classifyBookmarks(f5, {},{ key: () => undefined }), /secret_request/);
     await rm(dir, { recursive: true, force: true });
   }
 
