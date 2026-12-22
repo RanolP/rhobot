@@ -101,8 +101,8 @@ export function markdown(src: string): string {
   return out.join("");
 }
 
-/** Splits YAML frontmatter (title, description only) from the body. */
-function parts(text: string): { title?: string; description?: string; body: string } {
+/** An issue's title and description, from its YAML frontmatter, and its body. */
+export function issueParts(text: string): { title?: string; description?: string; body: string } {
   const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text.replace(/\r\n/g, "\n"));
   if (!m) return { body: text };
   const field = (k: string) => {
@@ -112,20 +112,4 @@ function parts(text: string): { title?: string; description?: string; body: stri
   const title = field("title");
   const description = field("description");
   return { ...(title ? { title } : {}), ...(description ? { description } : {}), body: m[2] as string };
-}
-
-/** The What's New page: the newest issue open, older ones folded under their titles. */
-export function renderWhatsNew(issues: WhatsNewIssue[]): string {
-  if (issues.length === 0) return `<section class="panel-card"><p class="meta">아직 발행된 호가 없어.</p></section>`;
-  return issues
-    .map((issue, i) => {
-      const p = parts(issue.text);
-      const title = esc(p.title ?? issue.path.replace(/^.*\/|\.md$/g, ""));
-      const desc = p.description ? `<p class="meta">${esc(p.description)}</p>` : "";
-      const body = `<div class="news-body">${markdown(p.body)}</div>`;
-      return i === 0
-        ? `<section class="panel-card news"><h2>${title}</h2>${desc}${body}</section>`
-        : `<details class="panel-card news"><summary><b>${title}</b>${p.description ? ` <span class="meta">${esc(p.description)}</span>` : ""}</summary>${body}</details>`;
-    })
-    .join("");
 }

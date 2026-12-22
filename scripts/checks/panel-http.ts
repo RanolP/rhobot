@@ -9,7 +9,8 @@ import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { type Message } from "../../src/threads/gemini-app-backend.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
-import { cadence, callGroups, describeCall, editKind, exploreSteps, FILE_MARK, frequency, groupCalls, IMAGE_MARK, logItems, occurrences, renderMonth, renderSchedules, renderWeek, resultView, saveBlob, saveUpload, scheduleHeadline, startPanel, threadForest } from "../../src/panel/panel.ts";
+import { callGroups, describeCall, editKind, exploreSteps, FILE_MARK, groupCalls, IMAGE_MARK, logItems, resultView, saveBlob, saveUpload, type SettingsPage, startPanel, statusPage, type StatusPage, threadForest } from "../../src/panel/panel.ts";
+import { byFrequency, cadence, dayTime, frequency, monthOf, occurrences, scheduleHeadline, until as untilWords, weekOf } from "../../src/panel/schedules.ts";
 import type { Item, ItemOf } from "../../src/panel/log-types.ts";
 import { formatText } from "../../src/panel/format.ts";
 import { validateA2ui } from "../../src/threads/a2ui.ts";
@@ -404,9 +405,14 @@ try {
     assert.deepEqual(state.schedules.map((s) => s.text), ["panel schedule"]);
     assert.ok(state.journal.some((r) => r.kind === "dropped" && r.id === parked[2]?.id));
     assert.deepEqual([state.connections.mcp[0]?.state, state.connections.jira.login.state], ["failed", "idle"]);
-    const pageHtml = async (name: string) => ((await (await get(panel2, `/api/page/${name}`)).json()) as { html: string }).html;
-    const statusHtml = await pageHtml("status");
-    assert.ok(statusHtml.includes("Unspecified inbox") && statusHtml.includes("Deploy") && statusHtml.includes("Schedules") && statusHtml.includes("panel schedule") && statusHtml.includes('data-act="drop-all"') || statusHtml.includes("Nothing is waiting"), statusHtml);
+    // The info pages are data too; the page draws them.
+    const pageOf = async <T>(name: string) => (await (await get(panel2, `/api/page/${name}`)).json()) as T;
+    const status = await pageOf<StatusPage>("status");
+    assert.deepEqual([status.inbox.map((x) => x.id), status.schedules.map((x) => x.text)], [[parked[3]?.id], ["panel schedule"]]);
+    assert.ok(status.threads.some((t) => t.id === newSent.threadId));
+    // A layer waiting for approval reaches the Status page even when its thread (and request) is gone.
+    const layer = { box: "pending" as const, id: "L1", sha: "ccc", reason: "lost layer", threadId: "T9", since: new Date(0).toISOString() };
+    assert.deepEqual(statusPage({ ...depsOf(p2), deployHistory: () => ({ queue: [layer], history: [] }) }).queue, [layer]);
     // Schedules read as words: cadence for common crons (others stay raw), a short headline, soonest first, runs as marks.
     assert.deepEqual([cadence("40 15 * * 1-5"), cadence("0 10 * * 1"), cadence("0 10,14 * * *"), cadence("*/5 * * * *"), cadence(undefined)], ["평일 15:40", "매주 월 10:00", "매일 10·14시", "*/5 * * * *", "한 번"]);
     assert.equal(scheduleHeadline("주간 셀프리뷰: (1) 길게 이어지는 절차"), "주간 셀프리뷰");
@@ -421,27 +427,28 @@ try {
       assert.deepEqual(split.live.filter((r) => r.node.channel === true).map((r) => r.node.id), ["C"]);
     }
     const schedNow = Date.parse("2026-12-10T12:00:00+09:00");
-    const schedHtml = renderSchedules([
+    const sched = byFrequency([
       { id: "s2", threadId: "T2", text: "later", next: "2026-12-14T10:00:00+09:00", cron: "0 10 * * 1" },
       { id: "s1", threadId: "T1", text: "sooner", next: "2026-12-10T13:00:00+09:00", cron: "0 13 * * *", runs: [{ at: "2026-12-09T13:00:00+09:00", by: "due", ok: false, note: "login expired" }] },
       { id: "s3", threadId: "T3", text: "held", next: null, cron: "0 9 * * *", paused: true },
-    ], (id) => (id === "T1" ? "a thread" : undefined), schedNow);
+    ]);
     // Grouped by frequency (매일 before 주간), soonest first and paused last inside a group.
     assert.deepEqual(["0 * * * *", "0 8-23 * * *", "30 6 * * *", "0 10,14 * * *", "30 9 * * 1-5", "0 9 * * 1", "0 20 1 * *", undefined].map(frequency), ["매시", "매시", "매일", "매일", "평일", "주간", "월간", "한 번"]);
-    assert.ok(schedHtml.indexOf(">매일<") < schedHtml.indexOf("sooner") && schedHtml.indexOf("sooner") < schedHtml.indexOf(">held<") && schedHtml.indexOf(">held<") < schedHtml.indexOf(">주간<") && schedHtml.indexOf(">주간<") < schedHtml.indexOf("later"), schedHtml);
-    assert.ok(schedHtml.includes("1시간 뒤") && schedHtml.includes("오늘 13:00") && schedHtml.includes("4일 뒤") && schedHtml.includes("일시정지") && schedHtml.includes('class="bad"') && schedHtml.includes("login expired") && schedHtml.includes("a thread"), schedHtml);
+    assert.deepEqual(sched.map((g) => [g.name, g.rows.map((x) => x.text)]), [["매일", ["sooner", "held"]], ["주간", ["later"]]]);
+    const near = "2026-12-10T13:00:00+09:00", far = "2026-12-14T10:00:00+09:00";
+    assert.deepEqual([untilWords(near, schedNow), dayTime(near, schedNow), untilWords(far, schedNow), dayTime(far, schedNow), dayTime("2026-12-11T00:10:00+09:00", schedNow)], ["1시간 뒤", "오늘 13:00", "4일 뒤", "12/14 (월) 10:00", "내일 00:10"]);
     // Calendars: a weekday cron lands on Mon–Fri of this week; a 4-times-a-day cron folds into one "×4" chip per month cell.
     const weekRows = [{ id: "w", threadId: "T", text: "환율 체크: 길게", next: null, cron: "40 15 * * 1-5" }, { id: "q", threadId: "T", text: "쿼터", next: null, cron: "0 10,14,18,22 * * *" }, { id: "p", threadId: "T", text: "멈춤", next: null, cron: "0 9 * * *", paused: true as const }];
     assert.equal(occurrences(weekRows.slice(0, 1), Date.parse("2026-12-07T00:00:00+09:00"), Date.parse("2026-12-14T00:00:00+09:00")).length, 5);
-    const weekHtml = renderWeek(weekRows, schedNow);
-    assert.ok(weekHtml.includes("12/7 – 12/13") && weekHtml.includes("15:00") && weekHtml.includes("환율 체크") && !weekHtml.includes("멈춤"), weekHtml);
-    const monthHtml = renderMonth(weekRows, schedNow);
-    assert.ok(monthHtml.includes("2026년 12월") && monthHtml.includes("10:00 ×4") && monthHtml.includes('class="cal-day today"'), monthHtml);
-    assert.ok(statusHtml.includes('data-act="sched-view"'), statusHtml);
-    const settingsHtml = await pageHtml("settings");
-    assert.ok(settingsHtml.includes("MCP servers") && settingsHtml.includes("Sources") && settingsHtml.includes("Jira login") && settingsHtml.includes("boom") && settingsHtml.includes('data-act="jira-login"'), settingsHtml);
-    const journalHtml = await pageHtml("journal");
-    assert.ok(journalHtml.includes("Journal, last 100") && journalHtml.includes("<table>"), journalHtml);
+    const week = weekOf(weekRows, schedNow);
+    assert.deepEqual([week.range, week.days.findIndex((d) => d.today), week.hours.map((h) => h.hour)], ["12/7 – 12/13", 3, ["10:00", "14:00", "15:00", "18:00", "22:00"]]);
+    assert.deepEqual(week.hours[2]?.cells.map((c) => c.chips.map((x) => x.row.id)), [["w"], ["w"], ["w"], ["w"], ["w"], [], []]);
+    const month = monthOf(weekRows, schedNow);
+    const cell = month.days.find((d) => d.today);
+    assert.deepEqual([month.title, month.days.length % 7, cell?.date, cell?.chips.map((c) => [c.row.id, c.times.length])], ["2026년 12월", 0, 10, [["q", 4], ["w", 1]]]);
+    const settings = await pageOf<SettingsPage>("settings");
+    assert.deepEqual([settings.mcp[0]?.lastError, settings.jira.login.state], ["boom", "idle"]);
+    assert.ok((await pageOf<{ records: string[] }>("journal")).records.some((r) => r.includes('"dropped"')));
     // Every view path serves the one app page; the app bundle builds (Regression caught: a .tsx that does not compile reached a deploy).
     for (const path of ["/", "/status", "/settings", "/journal", `/threads/${target.id}`]) {
       const html = await (await get(panel2, path)).text();

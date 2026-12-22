@@ -7,14 +7,14 @@ import { dirname, join } from "node:path";
 import type { QuickReplies } from "./quick-replies.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Cron } from "croner";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { storybook, type ToolEntry } from "./storybook.ts";
-import { CC_ID, ccHeader, ccLog, ccRows, renderCc } from "./claude-cloud.ts";
+import { CC_ID, ccHeader, ccLog, ccRows } from "./claude-cloud.ts";
 import type { RemoteSession } from "../relay/remote.ts";
-import { AMP_ID, ampHeader, ampLog, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle, renderAmp } from "./amp.ts";
-import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
+import { AMP_ID, ampHeader, ampLog, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle } from "./amp.ts";
+import type { ScheduleRow } from "./schedules.ts";
+import type { WhatsNewIssue } from "./whats-new.ts";
 import type { ScrumStore } from "../scrum/store.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
@@ -79,9 +79,6 @@ export async function saveBlob(dir: string, name: string, source: AsyncIterable<
     return `[파일: ${path} (${bytes.length} bytes), 압축 풀기 실패: ${error instanceof Error ? error.message : String(error)}]`;
   }
 }
-
-/** A schedule as the Status page lists it: next due (null when paused or spent) and its latest runs, oldest first. */
-export type ScheduleRow = { id: string; threadId: string; text: string; next: string | null; cron?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] };
 
 /** Everything the panel reads or does; main.ts fills it from the live modules, so the panel holds no state of its own. */
 export type PanelDeps = {
@@ -213,23 +210,14 @@ export function titleOf(log: { direction: "in" | "out"; event: Event; importedFr
 export type Panel = { url: string; port: number; token: string; loginCode: () => string; close: () => Promise<void> };
 export const LOGIN_CODE_TTL_MS = 10 * 60_000;
 
-const esc = (value: unknown): string =>
-  String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
-
-const brief = (event: Event): string => {
-  const text = JSON.stringify(event.payload) ?? "";
-  return text.length > 300 ? `${text.slice(0, 300)}...` : text;
-};
-
 const withTitle = <T extends { id: string }>(deps: PanelDeps, t: T): T & { title?: string; topic?: string } => {
   const title = deps.threadTitle?.(t.id);
   const topic = deps.threadTopic?.(t.id);
   return { ...t, ...(title === undefined ? {} : { title }), ...(topic === undefined ? {} : { topic }) };
 };
 
-/** The JSON the page polls: one object, read-only. */
-/** The state the info pages draw from, without the connections (keychain reads, a Jira account lookup up to 3s). */
-function baseSnapshot(deps: PanelDeps) {
+/** Everything the panel shows as one read-only object (/api/state). */
+export async function snapshot(deps: PanelDeps) {
   return {
     inbox: deps.inbox().map((p) => ({ receivedAt: p.receivedAt, event: p.event })),
     threads: deps.threads().map((t) => withTitle(deps, t)),
@@ -242,6 +230,7 @@ function baseSnapshot(deps: PanelDeps) {
     schedules: deps.schedules(),
     requests: deps.requests(),
     journal: deps.journal(100),
+    connections: await connections(deps),
   };
 }
 
@@ -251,29 +240,21 @@ async function connections(deps: PanelDeps) {
   return { mcp, mcpLogin: deps.mcpLogin.state(), sources: deps.sources(), jira: { ...jira, login: deps.jiraLogin.state() }, geminiApp: deps.geminiApp?.loginState() };
 }
 
-export async function snapshot(deps: PanelDeps) {
-  return { ...baseSnapshot(deps), connections: await connections(deps) };
+/** What the Status page draws from. */
+export function statusPage(deps: PanelDeps) {
+  return {
+    inbox: deps.inbox().map(({ receivedAt, event }) => ({ id: event.id, type: event.type, source: event.source, receivedAt, brief: (JSON.stringify(event.payload) ?? "").slice(0, 80), json: JSON.stringify(event, null, 2) })),
+    threads: deps.threads().map((t) => ({ id: t.id, title: deps.threadTitle?.(t.id), interface: t.origin.interface })),
+    deploy: deps.deploy?.(),
+    queue: deps.deployHistory?.().queue ?? [],
+    git: deps.git !== undefined,
+    schedules: deps.schedules().map((x) => ({ ...x, title: deps.threadTitle?.(x.threadId) })),
+  };
 }
+export type StatusPage = ReturnType<typeof statusPage>;
+export type SettingsPage = Awaited<ReturnType<typeof connections>>;
 
-type Base = ReturnType<typeof baseSnapshot>;
-type State = Awaited<ReturnType<typeof snapshot>>;
-
-function renderJira(j: State["connections"]["jira"]): string {
-  const a = j.account;
-  const who = a === undefined ? "" : [a.name, a.email === undefined ? undefined : a.name === undefined ? a.email : `(${a.email})`].filter(Boolean).join(" ");
-  const credentials = j.state === "ok" ? (who === "" ? "Credentials present." : `Logged in as ${who}${a?.site ? ` on ${a.site}` : ""}.`) :j.state === "not-logged-in" ? "No credentials." : `Refresh failing: ${j.error}`;
-  const login = j.login;
-  const label = j.state === "not-logged-in" ? "Log in" : "Log in again";
-  const busy = login.state === "waiting-for-browser" || login.state === "choose-site";
-  let progress = "";
-  if (login.state === "waiting-for-browser") progress = `<p>Waiting for the browser.${login.url ? ` If it did not open, <a href="${esc(login.url)}" target="_blank" rel="noreferrer">open the authorize page</a>.` : ""}</p>`;
-  else if (login.state === "choose-site") progress = `<p><label>Site <select data-jira-site>${login.sites.map((x) => `<option value="${esc(x.id)}">${esc(x.url)}</option>`).join("")}</select></label> <button data-act="jira-site">Choose</button></p>`;
-  else if (login.state === "ok") progress = `<p>Logged in to ${esc(login.site)}.</p>`;
-  else if (login.state === "failed") progress = `<p>Login failed: ${esc(login.error)}</p>`;
-  return `<p>${esc(credentials)}</p>${progress}<p><button data-act="jira-login" data-force="${j.state === "not-logged-in" ? "false" : "true"}"${busy ? " disabled" : ""}>${label}</button></p>`;
-}
-
-type AgentRow = State["agents"][number];
+type AgentRow = NonNullable<ReturnType<NonNullable<PanelDeps["agents"]>>>[number];
 
 /**
  * The composer footer's data: the model the thread's next turn runs on (the running session's when it has one, else its
@@ -360,301 +341,9 @@ export function threadForest(open: readonly { id: string; title?: string; topic?
   return { live, ended: rest };
 }
 
-const row = (cells: unknown[]) => `<tr>${cells.map((c) => `<td>${esc(c ?? "")}</td>`).join("")}</tr>`;
-const table = (head: string[], rows: string[]) => (rows.length === 0 ? '<p class="empty">None.</p>' : `<table><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${rows.join("")}</table>`);
-
-const kst = (iso: string | undefined) => (iso === undefined ? "" : new Date(iso).toLocaleString("sv-SE", { timeZone: "Asia/Seoul" }));
-const threadLink = (id: string | undefined) => (id === undefined ? '<span class="meta">manual</span>' : `<a href="/threads/${encodeURIComponent(id)}">${esc(id)}</a>`);
-const shortSha = (sha: string | undefined) => (sha === undefined ? "" : `<code title="${esc(sha)}">${esc(sha.slice(0, 8))}</code>`);
-const rawTable = (head: string[], rows: string[][], empty: string) =>
-  rows.length === 0 ? `<p class="empty">${esc(empty)}</p>` : `<table><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${rows.map((cells) => `<tr>${cells.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</table>`;
-
-const QUEUE_LABEL: Record<DeployQueueItem["box"], string> = { inflight: "배포 중", requests: "대기열", pending: "승인 대기" };
-const STATUS_LABEL: Record<DeployRecord["status"], string> = {
-  "awaiting-approval": "승인 대기",
-  queued: "대기열",
-  deploying: "배포 중",
-  succeeded: "성공",
-  failed: "실패",
-  discarded: "폐기",
-  superseded: "대체됨",
-  closed: "닫힘",
-};
-
-/** Where a deploy's result went: the thread link when it named or was routed to one, else the router's other pick. */
-function deliveredCell(r: DeployRecord & { routedTo?: string }): string {
-  if (r.deliveredTo === undefined) return r.status === "succeeded" || r.status === "failed" ? '<span class="meta">전달 대기</span>' : "";
-  const target = r.deliveredTo.startsWith("thread:") ? r.deliveredTo : r.routedTo;
-  if (target?.startsWith("thread:")) {
-    const via = r.deliveredTo.startsWith("thread:") ? "" : ` <span class="meta">(${esc(r.deliveredTo)})</span>`;
-    return `${threadLink(target.slice("thread:".length))}${via}`;
-  }
-  return `${esc(target ?? r.deliveredTo)}${target !== undefined ? ` <span class="meta">(${esc(r.deliveredTo)})</span>` : ""}`;
-}
-
-/** The Deploy section: running versions, what waits now, and the recent deploys with their thread, result and where the result went. */
-export function renderDeploy(deploy: DeployState | undefined, d: { queue: DeployQueueItem[]; history: (DeployRecord & { routedTo?: string })[] }): string {
-  if (deploy === undefined) return "<p>Not running under the supervisor.</p>";
-  const tile = (label: string, value: string) => `<div class="tile"><div class="tile-label">${esc(label)}</div><div class="tile-value">${value}</div></div>`;
-  const last = deploy.lastDeploy;
-  const versions = `<div class="tiles">${tile("Current", shortSha(deploy.current))}${tile("Good", shortSha(deploy.good))}${tile("Previous good", shortSha(deploy.previousGood))}${tile("Last deploy", last ? `<span class="pill ${last.result === "ok" ? "ok" : last.result === "failed" ? "bad" : ""}">${esc(last.result)}</span> ${shortSha(last.sha)}${last.stage ? ` <span class="meta">(${esc(last.stage)})</span>` : ""}<div class="meta">${esc(kst(last.at))}</div>` : '<span class="meta">—</span>')}</div>`;
-  const queue = rawTable(
-    ["State", "Thread", "SHA", "Reason", "Since (KST)", ""],
-    // A layer waiting for approval gets its buttons here too: its request may be gone with its thread, and this is then the only place to answer.
-    d.queue.map((q) => [esc(QUEUE_LABEL[q.box]), threadLink(q.threadId), shortSha(q.sha), esc(q.reason), esc(kst(q.since)), q.box === "pending" ? `<span class="item" data-id="${esc(q.id)}" data-sha="${esc(q.sha.slice(0, 7))}" data-reason="${esc(q.reason)}"><button data-act="deploy-approve">deploy</button> <button data-act="deploy-discard">discard</button></span>` : ""]),
-    "Nothing is waiting to deploy.",
-  );
-  return `${versions}<h3>Queue</h3>${queue}`;
-}
-
-const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
-
-/** A cron's cadence in words for the common "m h * * dow" shapes ("평일 15:40", "매주 월 10:00", "매일 10·14시"); any other shape stays the raw expression. */
-export function cadence(cron: string | undefined): string {
-  if (cron === undefined) return "한 번";
-  const [m, h, dom, mon, dow, extra] = cron.trim().split(/\s+/);
-  if (extra !== undefined || dom !== "*" || mon !== "*" || !/^\d+$/.test(m ?? "") || !/^\d+(,\d+)*$/.test(h ?? "") || !/^(\*|1-5|\d(,\d)*)$/.test(dow ?? "")) return cron;
-  const hours = (h as string).split(",");
-  const time = hours.length > 1 ? `${hours.join("·")}시${m === "0" ? "" : ` ${m}분`}` : `${(h as string).padStart(2, "0")}:${(m as string).padStart(2, "0")}`;
-  const days = dow === "*" ? "매일" : dow === "1-5" ? "평일" : `매주 ${(dow as string).split(",").map((d) => WEEKDAYS[Number(d) % 7]).join("·")}`;
-  return `${days} ${time}`;
-}
-
-/** A schedule's text cut to a headline: the part before its first ":" or "(" when that is short, else the first 60 characters. */
-export function scheduleHeadline(text: string): string {
-  const line = text.trim().replace(/\s+/g, " ");
-  const cut = line.search(/[:：(]/);
-  const head = cut > 0 && cut <= 40 ? line.slice(0, cut).trim() : line;
-  return head.length > 60 ? `${head.slice(0, 60)}…` : head;
-}
-
-/** How far off a time is, in the coarsest unit that fits ("3분 뒤", "2시간 뒤", "4일 뒤"). */
-function until(iso: string, now: number): string {
-  const minutes = Math.round((new Date(iso).getTime() - now) / 60_000);
-  if (minutes < 1) return "곧";
-  if (minutes < 60) return `${minutes}분 뒤`;
-  if (minutes < 24 * 60) return `${Math.round(minutes / 60)}시간 뒤`;
-  return `${Math.round(minutes / (24 * 60))}일 뒤`;
-}
-
-/** A time as a short KST label: "오늘 15:40", "내일 11:00", else "12/14 (월) 10:00". */
-function dayTime(iso: string, now: number): string {
-  const shift = (ms: number) => new Date(ms + 9 * 3_600_000);
-  const at = shift(new Date(iso).getTime());
-  const today = shift(now);
-  const days = Math.round((Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()) - Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())) / 86_400_000);
-  const time = at.toISOString().slice(11, 16);
-  return days === 0 ? `오늘 ${time}` : days === 1 ? `내일 ${time}` : `${at.getUTCMonth() + 1}/${at.getUTCDate()} (${WEEKDAYS[at.getUTCDay()]}) ${time}`;
-}
-
 /** The scrum session is the thread that holds the running daily scrum schedule, so the page chats with whichever thread owns it. */
 export function scrumThread(schedules: readonly ScheduleRow[]): string | null {
   return schedules.find((s) => s.skill === "scrum" && s.paused !== true)?.threadId ?? null;
-}
-
-/** How often a schedule runs, as the list's group heading; the order here is the order the groups are shown in. */
-export const FREQUENCIES = ["매시", "매일", "평일", "주간", "월간", "기타", "한 번"] as const;
-
-/** The frequency group of a cron: more than once a day (a wildcard, step or range in the minute or hour) is 매시, whatever the days. */
-export function frequency(cron: string | undefined): (typeof FREQUENCIES)[number] {
-  if (cron === undefined) return "한 번";
-  const [m, h, dom, mon, dow, extra] = cron.trim().split(/\s+/);
-  if (extra !== undefined || dow === undefined) return "기타";
-  if (/[*\/-]/.test(m as string) || /[*\/-]/.test(h as string)) return "매시";
-  if (mon !== "*") return "기타";
-  if (dom !== "*") return dow === "*" ? "월간" : "기타";
-  if (dow === "*") return "매일";
-  return dow === "1-5" ? "평일" : "주간";
-}
-
-/**
- * The Schedules section as a list grouped by frequency (매시, 매일, 평일, 주간, 월간, 한 번), soonest first inside a group:
- * each row a headline, its cadence in words and its thread, the latest runs as marks (green ok, red failed, grey unreported),
- * and the next run as a relative time over its date. The id, cron and full text sit in the tooltip.
- */
-export function renderSchedules(schedules: readonly ScheduleRow[], titleOf: (threadId: string) => string | undefined, now = Date.now()): string {
-  if (schedules.length === 0) return '<p class="empty">None.</p>';
-  // Paused or spent ones (next null) go last; the rest by when they next run.
-  const when = (x: ScheduleRow) => (x.next === null ? Infinity : new Date(x.next).getTime());
-  const sorted = [...schedules].sort((a, b) => when(a) - when(b));
-  const row = (x: ScheduleRow) => {
-    const thread = titleOf(x.threadId);
-    const threadLabel = thread === undefined ? x.threadId : thread.length > 28 ? `${thread.slice(0, 28)}…` : thread;
-    const runs = (x.runs ?? []).map((r) => `<i class="${r.ok === true ? "ok" : r.ok === false ? "bad" : ""}${r.by === "manual" ? " manual" : ""}" title="${esc(`${kst(r.at)}${r.by === "manual" ? " (수동)" : ""} · ${r.ok === true ? "성공" : r.ok === false ? "실패" : "결과 미보고"}${r.note ? ` · ${r.note}` : ""}`)}"></i>`).join("");
-    const next = x.paused ? '<b>일시정지</b>' : x.next === null ? '<b class="meta">—</b>' : `<b>${esc(until(x.next, now))}</b><span>${esc(dayTime(x.next, now))}</span>`;
-    const soon = !x.paused && x.next !== null && new Date(x.next).getTime() - now < 3 * 3_600_000;
-    const tip = `${x.id}${x.cron ? ` · ${x.cron}` : ""}${x.skill ? ` · skill ${x.skill}` : ""}\n\n${x.text}`;
-    return `<div class="sched-row${soon ? " soon" : ""}${x.paused ? " paused" : ""}" title="${esc(tip)}"><div class="sched-main"><div class="sched-title">${esc(scheduleHeadline(x.text))}</div><div class="sched-sub">${esc(cadence(x.cron))} · <a href="/threads/${encodeURIComponent(x.threadId)}">${esc(threadLabel)}</a></div></div>${runs === "" ? "" : `<span class="sched-runs">${runs}</span>`}<div class="sched-next">${next}</div></div>`;
-  };
-  const groups = FREQUENCIES.map((f) => ({ f, rows: sorted.filter((x) => frequency(x.cron) === f) })).filter((g) => g.rows.length > 0);
-  return `<div class="sched">${groups.map((g) => `<div class="sched-group"><h3 class="sched-group-h">${esc(g.f)}</h3>${g.rows.map(row).join("")}</div>`).join("")}</div>`;
-}
-
-const KST_MS = 9 * 3_600_000;
-const DAY_MS = 86_400_000;
-/** KST midnight (epoch ms) of the day holding ms. */
-const kstDay = (ms: number) => Math.floor((ms + KST_MS) / DAY_MS) * DAY_MS - KST_MS;
-/** A KST wall-clock view of ms, read with the getUTC* methods. */
-const kstDate = (ms: number) => new Date(ms + KST_MS);
-const hhmm = (ms: number) => kstDate(ms).toISOString().slice(11, 16);
-/** A stable hue per schedule, so the same schedule keeps its color across the week and month views. */
-const hue = (id: string) => [...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
-
-/** Every run of the (unpaused) schedules in [from, to): a cron's runs in Asia/Seoul, a one-shot's due time; soonest first. */
-export function occurrences(schedules: readonly ScheduleRow[], from: number, to: number): { at: number; row: ScheduleRow }[] {
-  const out: { at: number; row: ScheduleRow }[] = [];
-  for (const row of schedules) {
-    if (row.paused) continue;
-    if (row.cron === undefined) {
-      const at = row.next === null ? NaN : Date.parse(row.next);
-      if (at >= from && at < to) out.push({ at, row });
-      continue;
-    }
-    let cron: Cron;
-    try {
-      cron = new Cron(row.cron, { timezone: "Asia/Seoul", paused: true });
-    } catch {
-      continue;
-    }
-    let after = new Date(from - 1);
-    for (let i = 0; i < 500; i++) {
-      const next = cron.nextRun(after);
-      if (next === null || next.getTime() >= to) break;
-      out.push({ at: next.getTime(), row });
-      after = next;
-    }
-  }
-  return out.sort((a, b) => a.at - b.at);
-}
-
-/** One schedule's run(s) on a calendar: its color, the time (×n when it runs several times in the cell) and its headline; runs already past are faded. */
-function calChip(row: ScheduleRow, times: number[], now: number): string {
-  const first = times[0] as number;
-  const label = times.length > 1 ? `${hhmm(first)} ×${times.length}` : hhmm(first);
-  const past = times.every((t) => t < now);
-  return `<span class="cal-ev${past ? " past" : ""}" style="--h:${hue(row.id)}" title="${esc(`${times.map(hhmm).join(", ")} · ${cadence(row.cron)}\n\n${row.text}`)}"><b>${esc(label)}</b> <span>${esc(scheduleHeadline(row.text))}</span></span>`;
-}
-
-/** Groups occurrences by schedule, keeping first-run order, for one calendar cell. */
-function cellChips(occ: readonly { at: number; row: ScheduleRow }[], now: number, max = Infinity): string {
-  const groups = new Map<string, { row: ScheduleRow; times: number[] }>();
-  for (const o of occ) {
-    const g = groups.get(o.row.id) ?? { row: o.row, times: [] };
-    g.times.push(o.at);
-    groups.set(o.row.id, g);
-  }
-  const all = [...groups.values()];
-  const shown = all.slice(0, max).map((g) => calChip(g.row, g.times, now)).join("");
-  return all.length > max ? `${shown}<span class="cal-more">+${all.length - max}</span>` : shown;
-}
-
-/** This week (Mon–Sun, KST) as a calendar: a column per day, a row per hour that has a run, each run a colored chip. */
-export function renderWeek(schedules: readonly ScheduleRow[], now = Date.now()): string {
-  const today = kstDay(now);
-  const start = today - ((kstDate(now).getUTCDay() + 6) % 7) * DAY_MS;
-  const occ = occurrences(schedules, start, start + 7 * DAY_MS);
-  const days = Array.from({ length: 7 }, (_, i) => start + i * DAY_MS);
-  const range = `${kstDate(start).getUTCMonth() + 1}/${kstDate(start).getUTCDate()} – ${kstDate(start + 6 * DAY_MS).getUTCMonth() + 1}/${kstDate(start + 6 * DAY_MS).getUTCDate()}`;
-  const head = `<div class="cal-corner"></div>${days.map((d) => `<div class="cal-dh${d === today ? " today" : ""}">${WEEKDAYS[kstDate(d).getUTCDay()]}<b>${kstDate(d).getUTCDate()}</b></div>`).join("")}`;
-  const hours = [...new Set(occ.map((o) => kstDate(o.at).getUTCHours()))].sort((a, b) => a - b);
-  if (hours.length === 0) return `<div class="cal-range">${range}</div><p class="empty">이번 주에 도는 예약이 없어.</p>`;
-  const rows = hours.map((h) => `<div class="cal-hr">${String(h).padStart(2, "0")}:00</div>${days.map((d) => `<div class="cal-cell${d === today ? " today" : ""}">${cellChips(occ.filter((o) => kstDay(o.at) === d && kstDate(o.at).getUTCHours() === h), now)}</div>`).join("")}`).join("");
-  return `<div class="cal-range">${range}</div><div class="cal-week">${head}${rows}</div>`;
-}
-
-/** This month (KST) as a calendar: whole weeks Mon–Sun, a cell per day with up to three chips (a schedule running several times a day folds into one). */
-export function renderMonth(schedules: readonly ScheduleRow[], now = Date.now()): string {
-  const today = kstDay(now);
-  const n = kstDate(now);
-  const first = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1) - KST_MS;
-  const nextMonth = Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1) - KST_MS;
-  const start = first - ((kstDate(first).getUTCDay() + 6) % 7) * DAY_MS;
-  const weeks = Math.ceil((nextMonth - start) / DAY_MS / 7);
-  const occ = occurrences(schedules, start, start + weeks * 7 * DAY_MS);
-  const head = ["월", "화", "수", "목", "금", "토", "일"].map((d) => `<div class="cal-wd">${d}</div>`).join("");
-  const cells = Array.from({ length: weeks * 7 }, (_, i) => {
-    const d = start + i * DAY_MS;
-    const out = d < first || d >= nextMonth;
-    return `<div class="cal-day${out ? " out" : ""}${d === today ? " today" : ""}"><span class="cal-dn">${kstDate(d).getUTCDate()}</span>${cellChips(occ.filter((o) => kstDay(o.at) === d), now, 3)}</div>`;
-  }).join("");
-  return `<div class="cal-range">${n.getUTCFullYear()}년 ${n.getUTCMonth() + 1}월</div><div class="cal-month">${head}${cells}</div>`;
-}
-
-/** The Schedules card: the list by default, a week or month calendar by the toggle (the choice lives on #content, so it survives repaints). */
-function renderScheduleViews(schedules: readonly ScheduleRow[], titleOf: (threadId: string) => string | undefined, now = Date.now()): string {
-  const tabs = [["list", "목록"], ["week", "주"], ["month", "월"]].map(([v, label]) => `<button data-act="sched-view" data-view="${v}">${label}</button>`).join("");
-  return `<div class="sv-head"><h2>Schedules</h2><div class="sv-tabs">${tabs}</div></div><div class="sv-list">${renderSchedules(schedules, titleOf, now)}</div><div class="sv-week">${renderWeek(schedules, now)}</div><div class="sv-month">${renderMonth(schedules, now)}</div>`;
-}
-
-function renderStatus(s: Base): string {
-  const threadOptions = s.threads.map((t) => `<option value="${esc(t.id)}">${esc(t.title ?? t.id)} (${esc(t.origin.interface)})</option>`).join("");
-  const inbox = s.inbox.length === 0 ? '<p class="empty">Nothing is waiting.</p>' : `<p><button data-act="drop-all">모두 버리기</button></p>` + s.inbox
-    .map((p) => `<div class="item" data-id="${esc(p.event.id)}"><div><b>${esc(p.event.type)}</b> from ${esc(p.event.source)} at ${esc(p.receivedAt)} <code>${esc(brief(p.event).slice(0, 80))}</code></div><details><summary>JSON</summary><pre>${esc(JSON.stringify(p.event, null, 2))}</pre></details>
-<label>Open thread <select>${threadOptions}</select></label> <button data-act="send-thread"${s.threads.length === 0 ? " disabled" : ""}>Send to thread</button> <button data-act="send-new">Send to new thread</button> <button data-act="drop">Drop</button></div>`)
-    .join("");
-  return `<section class="panel-card"><h2>Unspecified inbox</h2><div id="inbox">${inbox}</div></section>
-<section class="panel-card"><h2>Deploy</h2>${renderDeploy(s.deploy, s.deployHistory)}</section>
-${s.git ? '<section class="panel-card"><h2>Git</h2><div id="git-slot"></div></section>\n' : ""}<section class="panel-card">${renderScheduleViews(s.schedules, (id) => [...s.threads, ...s.ended].find((t) => t.id === id)?.title)}</section>`;
-}
-
-function renderSettings(s: State): string {
-  const login = s.connections.mcpLogin;
-  const mcpRows = s.connections.mcp.map((m) => {
-    const waiting = login.state === "waiting-for-browser";
-    const progress = login.state !== "idle" && login.server === m.name ? (login.state === "failed" ? `login failed: ${login.error}` : login.state === "ok" ? "logged in" : "waiting for the browser login") : "";
-    const button = m.auth === undefined ? "" : `<button data-act="mcp-login" data-server="${esc(m.name)}"${waiting ? " disabled" : ""}>${m.auth === "ok" ? "Log in again" : "Log in"}</button> ${esc(progress)}`;
-    return `<tr>${[m.name, m.state, m.lastError ?? ""].map((c) => `<td>${esc(c)}</td>`).join("")}<td>${m.auth === undefined ? "" : `${esc(m.auth)} `}${button}</td></tr>`;
-  });
-  return `<section class="panel-card"><h2>MCP servers</h2>${table(["Server", "State", "Last error", "Login"], mcpRows)}</section>
-<section class="panel-card"><h2>Sources</h2>${table(["Source", "Target", "Last poll (KST)", "Last error"], s.connections.sources.filter((x) => x.source !== "Watch").map((x) => row([x.source, x.target, kst(x.lastPollAt ?? undefined), x.lastError])))}</section>
-<section class="panel-card"><h2>Watch (${s.connections.sources.filter((x) => x.source === "Watch").length})</h2>${renderWatchList(s.connections.sources.filter((x) => x.source === "Watch"))}</section>
-<section class="panel-card"><h2>Jira login</h2>${renderJira(s.connections.jira)}</section>${s.connections.geminiApp === undefined ? "" : `
-<section class="panel-card"><h2>Gemini App login</h2>${renderGeminiApp(s.connections.geminiApp)}</section>`}`;
-}
-
-/** A watched URL as a short label: host without www, then the path (a feed's tail like /rss.xml is kept, it tells feed from page). */
-export function watchLabel(url: string): string {
-  try {
-    const u = new URL(url);
-    const path = (u.pathname + u.search).replace(/\/$/, "");
-    return u.hostname.replace(/^www\./, "") + (path.length > 40 ? `${path.slice(0, 39)}…` : path);
-  } catch { return url; }
-}
-
-/**
- * Watched feeds and pages, compactly: one group heading per category (unlabelled last), one line per source with its
- * title and short address, failing ones first and marked, the full url and poll time on hover.
- */
-function renderWatchList(rows: SourceStatus[]): string {
-  if (rows.length === 0) return '<p class="empty">No watched sources.</p>';
-  const groups = new Map<string, SourceStatus[]>();
-  for (const x of rows) groups.set(x.group ?? "", [...(groups.get(x.group ?? "") ?? []), x]);
-  const order = [...groups.keys()].sort((a, b) => Number(a === "") - Number(b === "") || a.localeCompare(b));
-  const item = (x: SourceStatus) => `<li${x.lastError === undefined ? "" : ' class="err"'}><a href="${esc(x.target)}" target="_blank" rel="noreferrer" title="${esc(`${x.target}\nlast poll ${kst(x.lastPollAt ?? undefined)}${x.lastError === undefined ? "" : `\n${x.lastError}`}`)}">${x.title === undefined ? esc(watchLabel(x.target)) : `${esc(x.title)} <span class="meta">${esc(watchLabel(x.target))}</span>`}</a></li>`;
-  return order.map((g) => {
-    const list = (groups.get(g) ?? []).sort((a, b) => Number(b.lastError !== undefined) - Number(a.lastError !== undefined) || (a.title ?? watchLabel(a.target)).localeCompare(b.title ?? watchLabel(b.target)));
-    return `<h3 class="watch-group">${esc(g === "" ? "기타" : g)} <span class="meta">${list.length}</span></h3><ul class="watch-list">${list.map(item).join("")}</ul>`;
-  }).join("");
-}
-
-function renderGeminiApp(g: { state: string; at?: string; account?: string; url?: string; error?: string }): string {
-  const text: Record<string, string> = {
-    "logged-out": "Not signed in.",
-    waiting: "Waiting for the Google sign-in.",
-    "logged-in": g.account === undefined ? "Signed in." : `Signed in as ${g.account}.`,
-    failed: `Sign-in failed: ${g.error ?? "unknown error"}`,
-  };
-  const at = g.at === undefined ? "" : ` <span class="meta">(${esc(kst(g.at))})</span>`;
-  const waiting = g.state === "waiting" && g.url !== undefined
-    ? `<p><a href="${esc(g.url)}" target="_blank" rel="noopener">Open the Google sign-in</a></p>
-<p class="meta">Signing in on another device? Its browser ends on a page that does not load: paste that address here.</p>
-<p><input data-gemini-app-redirect placeholder="http://localhost:…/?state=…&amp;code=…" size="48"> <button data-act="gemini-app-complete">Finish</button></p>`
-    : "";
-  return `<p>${esc(text[g.state] ?? g.state)}${at}</p>${waiting}<p><label><input type="checkbox" data-gemini-app-terms> also accept the native Gemini terms</label> <button data-act="gemini-app-login">${g.state === "logged-in" ? "Sign in again" : "Sign in"}</button></p>`;
-}
-
-function renderJournal(s: Base): string {
-  return `<section class="panel-card"><h2>Journal, last 100</h2><div class="scroll-x">${table(["Record"], s.journal.map((r) => row([JSON.stringify(r)])))}</div></section>`;
 }
 
 const textOf = (payload: unknown): string | undefined =>
@@ -1425,8 +1114,7 @@ body,form{background:var(--bg);color:var(--text)}
 .sched-group-h{margin:0 0 .2rem;padding:0 .25rem;font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.02em}.sched-row{display:flex;align-items:center;gap:.75rem;padding:.6rem .25rem;border-top:1px solid var(--border)}.sched-row:first-child{border-top:0}.sched-main{flex:1;min-width:0}.sched-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-sub{color:var(--muted);font-size:13px;margin-top:.1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-runs{display:flex;gap:3px;flex:none}.sched-runs i{width:8px;height:16px;border-radius:2px;background:var(--border)}.sched-runs i.ok{background:var(--ok)}.sched-runs i.bad{background:var(--danger)}.sched-runs i.manual{opacity:.55}.sched-next{flex:none;min-width:6.5rem;text-align:right;font-variant-numeric:tabular-nums}.sched-next b{display:block;font-weight:600}.sched-next span{color:var(--muted);font-size:12px}.sched-row.soon .sched-next b{color:var(--accent)}.sched-row.paused{opacity:.6}@media (max-width:600px){.sched-runs{display:none}}
 .sv-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.6rem}.sv-head h2{margin:0}
 .sv-tabs{display:inline-flex;gap:2px;padding:2px;background:var(--sunken);border:1px solid var(--border);border-radius:8px}.sv-tabs button{border:0;background:none;box-shadow:none;padding:.2rem .75rem;border-radius:6px;font-size:13px;color:var(--muted);cursor:pointer}.sv-tabs button:hover{color:var(--text)}
-.sv-week,.sv-month,#content[data-sched-view=week] .sv-list,#content[data-sched-view=month] .sv-list{display:none}#content[data-sched-view=week] .sv-week,#content[data-sched-view=month] .sv-month{display:block}
-#content:not([data-sched-view=week]):not([data-sched-view=month]) .sv-tabs [data-view=list],#content[data-sched-view=week] .sv-tabs [data-view=week],#content[data-sched-view=month] .sv-tabs [data-view=month]{background:var(--bg);color:var(--text);box-shadow:0 1px 2px rgb(0 0 0/.15)}
+.sv-tabs button[aria-pressed=true]{background:var(--bg);color:var(--text);box-shadow:0 1px 2px rgb(0 0 0/.15)}
 .cal-range{font-size:13px;color:var(--muted);margin-bottom:.4rem}
 .cal-week,.cal-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:1px solid var(--border);border-radius:10px;overflow:hidden}.cal-week{grid-template-columns:3rem repeat(7,minmax(0,1fr))}
 .cal-week>div,.cal-month>div{min-width:0;padding:.3rem;border-left:1px solid var(--border);border-top:1px solid var(--border)}
@@ -1880,9 +1568,6 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/api/composer") {
         return void sendPolled(req, res, JSON.stringify(composerInfo(options.deps)));
       }
-      if (req.method === "GET" && url.pathname === "/api/page/amp") {
-        return void ampThreads().then((s) => send(res, 200, "application/json", JSON.stringify({ title: "Amp", html: renderAmp(s) })));
-      }
       if (req.method === "GET" && url.pathname === "/api/amp/threads") {
         return void ampThreads().then((s) => send(res, 200, "application/json", JSON.stringify({ threads: s.threads ?? [], ...(s.error ? { error: s.error } : {}) })));
       }
@@ -1908,12 +1593,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         // 500, not 502: a 502 through the Cloudflare tunnel reads as the tunnel failing and can come back as its error page.
         return void send(res, r.ok ? 200 : 500, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
       }
-      // Claude Code cloud sessions, drawn and sent to like Amp threads.
       // The Claude Code cloud sessions remote_task started, drawn and sent to like Amp threads.
       const remote = options.deps.remote;
-      if (req.method === "GET" && url.pathname === "/api/page/cc") {
-        return void send(res, 200, "application/json", JSON.stringify({ title: "Claude 세션", html: renderCc(remote?.sessions() ?? []) }));
-      }
       if (req.method === "GET" && url.pathname === "/api/cc/sessions") {
         return void send(res, 200, "application/json", JSON.stringify({ threads: ccRows(remote?.sessions() ?? []) }));
       }
@@ -1938,18 +1619,16 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         return void send(res, r.ok ? 200 : 500, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
       }
       if (req.method === "GET" && url.pathname === "/api/page/news") {
-        return void send(res, 200, "application/json", JSON.stringify({ title: "What's New", html: renderWhatsNew(options.deps.whatsNew?.() ?? []) }));
+        return void send(res, 200, "application/json", JSON.stringify({ issues: options.deps.whatsNew?.() ?? [] }));
       }
       if (req.method === "GET" && url.pathname === "/api/page/storybook") {
         return void send(res, 200, "application/json", JSON.stringify({ story: storybook(options.deps.tools?.() ?? [], (name, input) => handoffItem(name, [{ name, input }], false) ?? callsItem(name, [{ name, input }])) }));
       }
       const pagePath = /^\/api\/page\/(status|settings|journal)$/.exec(url.pathname);
       if (req.method === "GET" && pagePath) {
-        // Settings alone needs the connections; the rest draw at once instead of waiting on the keychain and Jira.
-        const infoPages: Record<string, [string, () => Promise<string> | string]> = { status: ["Status", () => renderStatus(baseSnapshot(options.deps))], settings: ["Settings", async () => renderSettings(await snapshot(options.deps))], journal: ["Journal", () => renderJournal(baseSnapshot(options.deps))] };
-        const page = infoPages[pagePath[1] as string];
-        if (!page) return void send(res, 404, "text/plain", "no such page");
-        return void send(res, 200, "application/json", JSON.stringify({ title: page[0], html: await page[1]() }));
+        // Settings alone needs the connections; the rest answer at once instead of waiting on the keychain and Jira.
+        const data = pagePath[1] === "settings" ? await connections(options.deps) : pagePath[1] === "status" ? statusPage(options.deps) : { records: options.deps.journal(100).map((r) => JSON.stringify(r)) };
+        return void sendPolled(req, res, JSON.stringify(data));
       }
       if (req.method === "GET" && url.pathname === "/api/browser/tabs") return void sendPolled(req, res, JSON.stringify(browserHub.list()));
       if (req.method === "GET" && url.pathname === "/api/browser/stream") {

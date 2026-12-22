@@ -1,6 +1,7 @@
 import type { RemoteSession } from "../relay/remote.ts";
 import { AMP_PAGE, AMP_RESULT_MAX, type AmpCall, type AmpItem, type CallsOf, chatLog } from "./amp.ts";
 import type { HeadPart, Log } from "./log-types.ts";
+import { ago } from "./time.ts";
 
 /**
  * The Claude Code cloud sessions rhobot started (remote_task, src/relay/remote.ts) inside the panel, like the Amp threads:
@@ -9,8 +10,6 @@ import type { HeadPart, Log } from "./log-types.ts";
  * reads claude.ai or touches a claude.ai credential (there is no documented API to read a cloud session from outside).
  */
 export { REMOTE_ID as CC_ID } from "../relay/remote.ts";
-
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
 const STATUS: Record<string, string> = { running: "진행 중", done: "끝남", failed: "실패" };
 const statusOf = (s: RemoteSession) => STATUS[s.status ?? "running"] ?? s.status ?? "";
@@ -65,20 +64,6 @@ export function ccItems(lines: unknown[]): AmpItem[] {
     }
   }
   return items;
-}
-
-function ago(at: string | undefined): string {
-  const t = at === undefined ? NaN : Date.parse(at);
-  if (Number.isNaN(t)) return "";
-  const m = Math.max(0, Math.floor((Date.now() - t) / 60_000));
-  return m < 1 ? "방금" : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.floor(m / 60)}시간 전` : `${Math.floor(m / 1440)}일 전`;
-}
-
-/** The list page: newest first, each a link that opens the conversation here. */
-export function renderCc(list: RemoteSession[]): string {
-  if (list.length === 0) return `<p class="meta">rhobot이 띄운 Claude 클라우드 세션이 아직 없어.</p>`;
-  const rows = list.map((t) => `<li><a href="/cc/${encodeURIComponent(t.id)}"><span class="tt">${esc(t.title)}</span></a> <span class="meta">${esc([statusOf(t), ago(updatedOf(t))].filter(Boolean).join(" · "))}</span></li>`).join("");
-  return `<ul class="tree amp-threads">${rows}</ul>`;
 }
 
 /** One session: its pushed conversation, then its report when it finished. */

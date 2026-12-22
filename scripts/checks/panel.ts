@@ -19,7 +19,7 @@ import { tmp, logs, until, finish } from "./fixture.ts";
 // Amp threads read in the panel: the list (`amp threads list --json`) leniently, newest first, each opening in-panel;
 // one thread (`amp threads markdown`) split at its role headings into user/assistant bubbles, raw HTML escaped.
 {
-  const { parseAmpList, renderAmp, parseAmpTurns, ampLog, ampHeader, AMP_ID } = await import("../../src/panel/amp.ts");
+  const { parseAmpList, parseAmpTurns, ampLog, ampHeader, AMP_ID } = await import("../../src/panel/amp.ts");
   const { callsItem } = await import("../../src/panel/panel.ts");
   const { formatText } = await import("../../src/panel/format.ts");
   const list = parseAmpList(JSON.stringify([{ id: "T-1", title: "old", updated: "2026-01-01T00:00:00Z" }, { id: "T-2", title: "<b>new</b>", updated: "2026-02-01T00:00:00Z" }, { title: "no id" }]));
@@ -51,10 +51,6 @@ import { tmp, logs, until, finish } from "./fixture.ts";
       assert.ok(ccPart !== undefined && new RegExp(`^${ccPart}$`).test(s.id), `${file}: /cc/ route does not take ${s.id} (${ccPart})`);
     }
   }
-  const html = renderAmp({ at: 1, threads: list });
-  assert.ok(html.indexOf("T-2") < html.indexOf("T-1"), html);
-  assert.ok(html.includes("&lt;b&gt;new") && html.includes('href="/amp/T-2"'), html);
-  assert.ok(renderAmp({ at: 1, error: "no amp" }).includes("no amp"));
   const md = "# Fix the bug\n\n## User\n\nwhy <script>x</script>?\n\n## Assistant\n\nBecause:\n\n```\n## User\n```\n\n- one\n\n## User\n\nok\n";
   const turns = parseAmpTurns(md);
   assert.deepEqual(turns.map((t) => t.role), ["user", "assistant", "user"], JSON.stringify(turns));

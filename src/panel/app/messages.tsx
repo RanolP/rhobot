@@ -102,7 +102,7 @@ function Fields(props: { list: Field[] }) {
 }
 
 /** A fold whose inside is made only once it is opened: a long thread holds hundreds of them. */
-function Fold(props: { class: string; head: unknown; title?: string; children: unknown }) {
+export function Fold(props: { class: string; head: unknown; title?: string; children: unknown }) {
   const [open, setOpen] = createSignal(false);
   return (
     <details class={props.class} onToggle={(e: Event & { currentTarget: HTMLDetailsElement }) => { if (e.target === e.currentTarget) setOpen(e.currentTarget.open); }}>

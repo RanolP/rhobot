@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { cliBin } from "../config/paths.ts";
 import type { HeadPart, Item, Log } from "./log-types.ts";
+import { ago } from "./time.ts";
 
 /**
  * The user's Amp threads (ampcode.com) inside the panel, read through the signed-in `amp` CLI so rhobot never holds Amp's
@@ -134,24 +135,6 @@ export function parseAmpTurns(md: string): AmpTurn[] {
     .map((t) => ({ ...t, text: t.text.trim() }))
     .filter((t) => t.text !== "")
     .map((t) => (t.role === "user" && /^\*\*Tool Result:?\*\*/.test(t.text) ? { ...t, role: "tool" as const } : t));
-}
-
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
-
-function ago(at: string | undefined): string {
-  const t = at === undefined ? NaN : Date.parse(at);
-  if (Number.isNaN(t)) return "";
-  const m = Math.max(0, Math.floor((Date.now() - t) / 60_000));
-  return m < 1 ? "방금" : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.floor(m / 60)}시간 전` : `${Math.floor(m / 1440)}일 전`;
-}
-
-/** The Amp page: newest first, each thread a link that opens its conversation here in the panel. */
-export function renderAmp(s: State): string {
-  const err = s.error ? `<p class="meta">⚠️ ${esc(s.error)}</p>` : "";
-  const list = s.threads ?? [];
-  if (list.length === 0) return err || `<p class="meta">Amp 스레드가 없어.</p>`;
-  const rows = list.map((t) => `<li><a href="/amp/${encodeURIComponent(t.id)}"><span class="tt">${esc(t.title)}</span></a> <span class="meta">${esc(ago(t.updated))}</span></li>`).join("");
-  return `${err}<ul class="tree amp-threads">${rows}</ul>`;
 }
 
 /** The panel's own tool-call item for a run of calls (panel.ts callsItem), passed in so this file needs no import of panel.ts. */
