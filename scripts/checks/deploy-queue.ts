@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runCommand } from "../../src/supervisor/releases.ts";
+import { runCommand, WHOLE_DIFF } from "../../src/supervisor/releases.ts";
+import { claudeDeployReviewer } from "../../src/supervisor/reviewer.ts";
 import { deliverOutcomes, pendingLayers, readDeployHistory, readDeployQueue, resolvePendingDeploy, stagePendingDeploy, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../../src/supervisor/state.ts";
 import { bounceConflicts, coalesceQueue } from "../../src/supervisor/batch.ts";
 import { DeployReviewLog, unreviewedDeploys } from "../../src/supervisor/review-log.ts";
@@ -10,6 +11,17 @@ import { tmp, finish } from "./fixture.ts";
 
 let passed = false;
 try {
+  // Regression caught: the deploy reviewer's diff went through the runner's 20,000-character tail, so a longer diff lost its
+  // first files with no mark and the review could only fail. The reviewer must ask for the whole diff.
+  {
+    const print = ["-e", "process.stdout.write('HEAD' + 'x'.repeat(30000))"];
+    const start = async (keep?: number) => (await runCommand(process.execPath, print, tmp, keep)).output.slice(0, 4);
+    assert.deepEqual([await start(), await start(WHOLE_DIFF)], ["xxxx", "HEAD"]);
+    const keeps: (number | undefined)[] = [];
+    await claudeDeployReviewer({ oauthToken: "" })(async (_command, args, _cwd, keep) => (args[0] === "diff" && keeps.push(keep), { code: 1, output: "" }), tmp, "a", "b");
+    assert.deepEqual(keeps, [WHOLE_DIFF]);
+  }
+
   // bq. Deploy queue as a merge queue: queued requests merge onto the queue tip (good + those ahead) at once; a conflict
   // with one ahead fails right away as stale-base, the rest go as one batch request whose outcome reaches each member.
   {
