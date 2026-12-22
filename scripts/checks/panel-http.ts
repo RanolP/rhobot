@@ -673,10 +673,11 @@ try {
       const outHtml = formatText(`<b>배포</b>됐어 <code>a&amp;b</code> &lt;b&gt; <script>x</script> <a href="https://x.io/?a=1&amp;b=2">l</a> <i>open`, "telegram");
       assert.ok(outHtml.includes("<b>배포</b>됐어 <code>a&amp;b</code> &lt;b&gt; &lt;script&gt;x&lt;/script&gt; <a href=\"https://x.io/?a=1&amp;b=2\" target=\"_blank\" rel=\"noreferrer\">l</a> <i>open</i>"), outHtml);
     }
-    // Card news: each recent news note becomes one card, a failed copy shows the note's own words and is tried again, a
-    // changed note is written again without losing its read mark, and an unchanged one costs no second request.
+    // Card news: only a picked note becomes a card (one left out, or not judged yet, is neither shown, counted nor written),
+    // a failed pick is asked again, a failed copy shows the note's own words and is tried again, a changed note is written
+    // again without losing its read mark, and an unchanged one costs no second request.
     {
-      const { NewsCards, parseCopy } = await import("../../src/news/cards.ts");
+      const { NewsCards, parseCopy, parsePick } = await import("../../src/news/cards.ts");
       const { mkdirSync: mk, writeFileSync: put } = await import("node:fs");
       const news = join(dir, "cards", "news");
       mk(join(news, "2026-01-02"), { recursive: true });
@@ -684,18 +685,29 @@ try {
       const note = (path: string, title: string, body: string, day: string, type = "news") => put(join(news, path), `---\ntype: "${type}"\ntitle: ${JSON.stringify(title)}\ndescription: "d"\nsource: "https://a.example/x (read)"\ntimestamp: ${day}T01:00:00.000Z\n---\n\n${body}\n`);
       note("2026-01-02/a.md", "A", "one", "2026-01-02");
       note("2026-01-02/b.md", "B", "two", "2026-01-02");
+      note("2026-01-02/minor.md", "Minor", "small", "2026-01-02");
       note("2026-01-02/old.md", "Old", "three", "2025-12-01");
       note("ai-desk/coverage.md", "Desk", "x", "2026-01-02");
       const asked: string[] = [];
       let fail = true;
       const file = join(dir, "cards", "news-cards.json");
-      const make = () => new NewsCards({ newsDir: news, file, now: () => Date.parse("2026-01-02T05:00:00Z"), write: async (n) => {
+      const judged: string[][] = [];
+      let pickFails = true;
+      const make = () => new NewsCards({ newsDir: news, file, now: () => Date.parse("2026-01-02T05:00:00Z"), pick: async (notes) => {
+        judged.push(notes.map((n) => n.title));
+        if (pickFails) throw new Error("busy");
+        return notes.filter((n) => n.title !== "Minor");
+      }, write: async (n) => {
         asked.push(n.path);
         if (n.title === "B" && fail) throw new Error("busy");
         return { head: `${n.title}:${n.body}`, points: ["p"] };
       } });
       const cards = make();
       await cards.run();
+      assert.deepEqual([cards.list(), cards.unread(), asked], [[], 0, []]);
+      pickFails = false;
+      await cards.run();
+      assert.deepEqual(judged, [["A", "B", "Minor"], ["A", "B", "Minor"]]);
       assert.deepEqual(cards.list().map((c) => [c.path, c.head, c.url, c.read]), [["news/2026-01-02/a.md", "A:one", "https://a.example/x", false], ["news/2026-01-02/b.md", "B", "https://a.example/x", false]]);
       fail = false;
       asked.length = 0;
@@ -712,6 +724,9 @@ try {
       const again = make();
       await again.run();
       assert.deepEqual(again.list().map((c) => [c.head, c.read]), [["A:fixed", true], ["B:two", false]]);
+      assert.equal(judged.length, 2);
+      const two = [{ path: "x" }, { path: "y" }] as Parameters<typeof parsePick>[1];
+      assert.deepEqual([parsePick('ok {"pick":[2]}', two), parsePick('{"pick":[]}', two), parsePick('{"pick":[3]}', two), parsePick("none", two)], [[two[1]], [], undefined, undefined]);
       assert.deepEqual(parseCopy('ok {"head":"h","points":["p",3],"why":null,"caveat":"c"}'), { head: "h", points: ["p"], caveat: "c" });
       assert.equal(parseCopy('{"head":"h","points":[]}'), undefined);
     }

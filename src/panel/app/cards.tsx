@@ -15,7 +15,7 @@ const host = (url: string) => {
 const typing = (e: KeyboardEvent) => (e.target as Element | null)?.closest?.("input, textarea, select, [contenteditable], .cm-editor") != null;
 
 /**
- * 카드 뉴스: the news notes as a deck, one item per card (src/news/cards.ts writes them). Moving past a card reads it;
+ * 카드 뉴스: the important news notes as a deck, one item per card (src/news/cards.ts writes them). Moving past a card reads it;
  * "안 읽음으로 두기" moves on and leaves it for later. The deck is fixed while it is flipped through, so a card does not
  * vanish the moment it is read; new ones join at its end. The card on screen is the context of the chat it is in.
  * inline: drawn as the last thing in a conversation's log instead of as a page. onFill: the first cards are about to be drawn.
@@ -120,7 +120,7 @@ export function CardsView(props: { inline?: boolean; onFill?: () => void }) {
           when={current()}
           fallback={
             <div class="cards-end">
-              <p>{(cards() ?? []).length === 0 ? "아직 카드가 없어." : left() === 0 ? "다 봤어." : `안 읽음으로 둔 카드가 ${left()}장 있어.`}</p>
+              <p>{(cards() ?? []).length === 0 ? "지금 꼭 볼 소식은 없어." : left() === 0 ? "다 봤어." : `안 읽음으로 둔 카드가 ${left()}장 있어.`}</p>
               <Show when={left() > 0}>
                 <button type="button" onClick={() => deal(cards() ?? [], "unread")}>남긴 카드 보기</button>
               </Show>

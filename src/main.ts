@@ -948,11 +948,11 @@ const activate = async () => {
     logFile: `${dataDir}/feedback-classified.jsonl`,
   });
   const classifyTimer = setInterval(() => void feedbackClassifier.run(), 60 * 60_000);
-  // Card news: new and changed news notes become cards every ten minutes, with no agent turn (src/news/cards.ts).
+  // Card news: the important ones among new and changed news notes become cards every ten minutes, with no agent turn (src/news/cards.ts).
   const newsCards = new NewsCards({
     newsDir: `${dataDir}/memory/news`,
     file: `${dataDir}/news-cards.json`,
-    write: claudeCards({ oauthToken, model: () => "claude-opus-5-6", onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "news.cards", ...stats }) }),
+    ...claudeCards({ oauthToken, model: () => "claude-opus-5-6", onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "news.cards", ...stats }) }),
     log: (message) => console.error(message),
   });
   if (settings.panel.enabled) void newsCards.run();
