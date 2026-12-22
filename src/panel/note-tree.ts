@@ -29,11 +29,14 @@ export function noteTree(memory: OkfMemory): NoteTree {
   const shown = (id: string) => noteVisible(id.includes("/") ? `${id}.md` : `${id}/x.md`);
   const isDir = (id: string) => existsSync(`${memory.root}/${id}`) && statSync(`${memory.root}/${id}`).isDirectory();
   const fileOf = (id: string) => [`${id}.md`, `${id}/index.md`].find((p) => noteVisible(p) && existsSync(`${memory.root}/${p}`));
-  /** Names under a folder: its folders, and its files other than its own text. */
+  /** Whether a folder has any document at any depth: a move leaves the old folders behind, empty. */
+  const holds = (id: string): boolean =>
+    readdirSync(`${memory.root}/${id}`, { withFileTypes: true }).some((e) => !e.name.startsWith(".") && (e.isDirectory() ? holds(`${id}/${e.name}`) : e.name.endsWith(".md")));
+  /** Names under a folder: its folders that hold a document, and its files other than its own text. */
   const names = (id: string): string[] => {
     if (id !== "" && !isDir(id)) return [];
     const found = readdirSync(id === "" ? memory.root : `${memory.root}/${id}`, { withFileTypes: true })
-      .filter((e) => e.isDirectory() || (id !== "" && e.name.endsWith(".md") && e.name !== "index.md"))
+      .filter((e) => (e.isDirectory() && !e.name.startsWith(".") && holds(id === "" ? e.name : `${id}/${e.name}`)) || (id !== "" && e.name.endsWith(".md") && e.name !== "index.md"))
       .map((e) => (e.isDirectory() ? e.name : e.name.slice(0, -3)));
     return [...new Set(found)].filter((n) => shown(id === "" ? n : `${id}/${n}`));
   };
@@ -63,8 +66,6 @@ export function noteTree(memory: OkfMemory): NoteTree {
   const children = (id: string): NoteNode[] =>
     names(id)
       .map((n) => node(id === "" ? n : `${id}/${n}`))
-      // An empty folder is no document.
-      .filter((n) => n.kids || fileOf(n.id) !== undefined)
       // Named by date: the latest first. The rest by title.
       .sort((a, b) => rank(a.id) - rank(b.id) || (dated(a.id) && dated(b.id) ? b.id.localeCompare(a.id) : a.title.localeCompare(b.title, "ko", { numeric: true })));
   const above = (id: string) => {

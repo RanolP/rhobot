@@ -47,6 +47,8 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   put("news/2026-12-02/b.md", "나");
   put("private/terms.md", "비밀");
   mkdirSync(join(memory.root, "wiki/empty"));
+  // What a moved folder leaves behind: folders with only folders in them.
+  mkdirSync(join(memory.root, "old/sub"), { recursive: true });
   const tree = noteTree(memory);
   assert.deepEqual(tree.children("").map((n) => [n.id, n.title]), [["wiki", "위키"], ["news", "소식"]]);
   assert.deepEqual(tree.children("wiki").map((n) => [n.id, n.title, n.kids]), [["wiki/art", "그림", true], ["wiki/pl", "언어", true]]);
