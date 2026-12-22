@@ -514,6 +514,15 @@ try {
         assert.deepEqual(rows?.deploy?.fields, [["기대", "카드가 보인다"], ["되돌릴 신호", "안 보인다"], ["리뷰 등급", "사람"]]);
         assert.ok(!rows?.deploy?.body.includes("기대:"));
         assert.equal(of("msg", [ev("d2", "배포 올렸어, rhobot self-deploy 승인해 줘")])[0]?.deploy, undefined);
+        // A stack's cards fold into the newest one: the lower layer's own card goes, its details stay under the top card.
+        const stacked = of("msg", [ev("s1", "rhobot self-deploy\n● aaa 아래\n기대: 하나"), ev("s0", "말"), ev("s2", "rhobot self-deploy 스택 2층 (x)\n● bbb 위\n○ aaa 아래\n기대: 둘")]);
+        assert.deepEqual(stacked.map((x) => x.id), ["s0", "s2"]);
+        assert.deepEqual([stacked[1]?.deploy?.body, stacked[1]?.deploy?.below], ["● bbb 위", [{ line: "aaa 아래", fields: [["기대", "하나"]] }]]);
+        // The questions: one entry per stack with every layer (one still in review too), other questions and lone layers untouched.
+        const { groupAsks } = await import("../../src/panel/deploy.ts");
+        const [a, b, c] = ["a", "b", "c"].map((id) => ({ id, sha: id, reason: id }));
+        const asks = groupAsks([{ id: "a", threadId: "t", layers: [a!] }, { id: "q", threadId: "t" }, { id: "c", threadId: "t", layers: [a!, { ...b!, held: "review" }, c!] }, { id: "z", threadId: "u", layers: [{ id: "z", sha: "z", reason: "z" }] }]);
+        assert.deepEqual(asks.map((g) => [g.key, g.reqs.map((r) => r.id).join(), g.stack?.map((l) => l.id).join()]), [["stack:t", "a,c", "a,b,c"], ["q", "q", undefined], ["z", "z", undefined]]);
         // The log carries a date rule above its first message and where it crosses into a new KST day, not between same-day messages.
         const days = logItems([ev("a", "a"), ev("b", "b", "2026-12-20T23:59:00+09:00"), ev("c", "c", "2026-12-21T00:01:00+09:00")]).log;
         assert.deepEqual(days.map((x) => x.id), ["day:2026-12-20", "a", "b", "day:2026-12-21", "c"]);

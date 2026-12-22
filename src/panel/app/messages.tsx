@@ -86,7 +86,7 @@ function Surface(props: { id: string; components: unknown[]; dataModel: unknown 
   return <div class="surface" data-surface={props.id} ref={el} />;
 }
 
-function Fields(props: { list: Field[] }) {
+export function Fields(props: { list: Field[] }) {
   return (
     <dl class="fields">
       <For each={props.list} keyed={false}>
@@ -241,6 +241,15 @@ function Message(props: { item: ItemOf<"msg"> }) {
             <div class="deploy-head">{d().head}</div>
             <div class="text">{d().body}</div>
             <Show when={d().fields.length > 0}><Fields list={d().fields.map(([k, v]) => ({ k, v }))} /></Show>
+            <Show when={d().below}>
+              {(below) => (
+                <Fold class="below" head={`아래 ${below().length}층`}>
+                  <For each={below()} keyed={false}>
+                    {(l) => <div class="layer"><code>{l().line}</code><Fields list={l().fields.map(([k, v]) => ({ k, v }))} /></div>}
+                  </For>
+                </Fold>
+              )}
+            </Show>
           </>
         )}
       </Show>

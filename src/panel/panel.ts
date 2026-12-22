@@ -17,6 +17,7 @@ import type { ScheduleRow } from "./schedules.ts";
 import type { WhatsNewIssue } from "./whats-new.ts";
 import type { ScrumStore } from "../scrum/store.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
+import { deployCard, foldDeploys, type Layer } from "./deploy.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
 import { appBuildId, appBundle } from "./bundle.ts";
 import { browserHub, type BrowserInput } from "../browser/hub.ts";
@@ -98,7 +99,8 @@ export type PanelDeps = {
   /** The full model id a configured name runs as ("opus" → "claude-opus-5-5"), for the composer's footer. */
   modelId?: (name: string) => string;
   schedules: () => ScheduleRow[];
-  requests: () => { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[] }[];
+  /** layers: on a self-deploy approval, its stack up to and including it, bottom first. */
+  requests: () => { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[]; layers?: Layer[] }[];
   /** The user's own to-dos (memory notes under todo/, one per item), listed under 할 일 beside what threads ask. */
   userTodos?: () => { path: string; title: string; description?: string; someday?: boolean }[];
   /** Marks one of the user's to-dos done (the note leaves memory; history keeps it); false when no such to-do. */
@@ -926,22 +928,6 @@ export function askedHere(log: readonly { direction: "in" | "out"; event: Event 
   return ids;
 }
 
-/** A self-deploy approval's text split into a card head ("배포 승인 요청", with its stack height) and the stack log below; undefined for any other message. */
-export function deployCard(text: string): { head: string; body: string; fields: [string, string][] } | undefined {
-  const m = /^rhobot self-deploy(?: 스택 (\d+)층[^\n]*)?\n/.exec(text);
-  if (m === null) return undefined;
-  // "기대: …", "되돌릴 신호: …", "리뷰 등급: …" lines become label/value rows; the layer list (● / ○ lines) stays as text.
-  const layers: string[] = [];
-  const fields: [string, string][] = [];
-  for (const line of text.slice(m[0].length).split("\n")) {
-    const f = /^([^\s●○:][^:]{0,15}): (.*)$/.exec(line);
-    if (f !== null) fields.push([f[1] as string, f[2] as string]);
-    else if (fields.length > 0 && line.trim() !== "") (fields[fields.length - 1] as [string, string])[1] += `\n${line}`;
-    else layers.push(line);
-  }
-  return { head: m[1] === undefined ? "🚀 배포 승인 요청" : `🚀 배포 승인 요청 · 스택 ${m[1]}층 (●를 승인하면 아래 층도 함께)`, body: layers.join("\n").trim(), fields };
-}
-
 const dayKey = (at: Date) => at.toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" });
 const SAFE_ID = /^[A-Za-z0-9_-]+$/;
 
@@ -1026,7 +1012,7 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
     }
   });
   for (const s of surfaces) if (s.anchor === undefined || !known.has(s.anchor)) push(surfaceItem(s));
-  return { log: items, more: from };
+  return { log: foldDeploys(items), more: from };
 }
 
 /**
@@ -1202,6 +1188,8 @@ form>div>button{position:relative;z-index:2;min-width:max-content}
 .msg.out{background:none;border:0;border-radius:0;padding:0;max-width:100%;margin:.25rem 0 1.25rem;line-height:1.65}
 .msg.in{background:var(--sunken);color:var(--text);border-radius:1.25rem;padding:.5rem 1rem;max-width:80%;margin-block:.5rem 1.25rem}.msg.in a{color:var(--accent)}.msg.in .meta{color:var(--muted)}
 .msg.out.deploy{background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius);padding:.6rem .9rem;font-size:13px;line-height:1.55}.msg.out.deploy .deploy-head{font-weight:600;color:var(--accent);margin-bottom:.3rem}.msg.out.deploy .text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;white-space:pre-wrap}.msg.out.deploy .fields{margin:.5rem 0 0;padding-top:.5rem;border-top:1px solid var(--border)}
+.msg.out.deploy .below{margin-top:.5rem;font-size:12.5px}.below>summary,.stack summary{cursor:pointer}.below>summary{color:var(--muted)}.below .layer{margin-top:.5rem}.below .layer>code{overflow-wrap:anywhere;background:none;padding:0}.msg.out.deploy .below .fields{margin-top:.2rem;padding-top:0;border-top:0}
+.stack ol{list-style:none;margin:.5rem 0;padding:0}.stack li{display:flex;align-items:flex-start;gap:.5rem;padding:.35rem .5rem;border-left:3px solid var(--border);font-size:13px}.stack li.in{border-left-color:var(--accent)}.stack li:not(.in) .what{opacity:.55}.stack .what{flex:1;min-width:0;overflow-wrap:anywhere}.stack li label{display:flex;gap:.5rem;cursor:pointer}.item.stack li label input{flex:none;width:auto;margin:.2rem 0 0}#reqs .item.stack li label input{flex:none}#reqs:has(.stack>details[open]){max-height:55%}.stack li .raw{margin-left:1.35rem}.stack li .raw{font-size:12px}.stack li .raw summary{color:var(--muted)}.stack li button{flex:none;padding:.1rem .5rem;font-size:12px;color:var(--muted)}
 .msg>.meta{opacity:0;transition:opacity .15s}.msg:hover>.meta{opacity:.7}.msg.out{position:relative}.msg.out>.meta{position:absolute;left:0;bottom:-1.15rem;margin:0}.msg.in{position:relative;width:fit-content;margin-left:auto}.msg.in>.meta{position:absolute;right:calc(100% + .5rem);bottom:.375rem;margin:0;white-space:nowrap}
 .msg.pending>.meta{opacity:.8}
 form#send{border-top:0;background:var(--bg);padding-block:.5rem 1rem}
@@ -1318,7 +1306,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     }
     const lastEvent = thread.log[thread.log.length - 1]?.event.id ?? "";
     const asked = askedHere(thread.log, id);
-    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => r.id), composerInfo(options.deps, thread)]);
+    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)]), composerInfo(options.deps, thread)]);
   };
   // Polled JSON: an unchanged body answers 304 with no body, and the browser hands fetch its cached copy.
   /** timing: phase → ms, sent as Server-Timing so the browser's network panel (or a fetch) shows where a slow view spends its time. */
