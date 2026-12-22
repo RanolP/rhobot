@@ -321,6 +321,25 @@ try {
       assert.deepEqual(parsePermalink("https://team.slack.com/archives/C0ABC/p1797394048410839"), { channel: "C0ABC", ts: "1797394048.410839" });
       assert.deepEqual(parsePermalink("https://team.slack.com/archives/C0ABC/p1797394048410839?thread_ts=1797390000.000100&cid=C0ABC"), { channel: "C0ABC", ts: "1797394048.410839", threadTs: "1797390000.000100" });
       assert.equal(parsePermalink("https://team.slack.com/messages/general"), undefined);
+      // A channel link reads the channel's latest talk, oldest first; before, only a message whose link was at hand could be read.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const slack = createSlack({ botToken: "t", appToken: "a", log: () => {} });
+        const realFetch = globalThis.fetch;
+        const asked: string[] = [];
+        globalThis.fetch = (async (url: unknown) => {
+          asked.push(String(url).split("/").pop() ?? "");
+          return new Response(JSON.stringify({ ok: true, messages: [{ ts: "2.0", username: "b", text: "둘" }, { ts: "1.0", username: "a", text: "하나", reply_count: 3 }] }));
+        }) as typeof fetch;
+        try {
+          const got = (await slack.read("https://team.slack.com/archives/C0ABC")) as { messages: { text: string; ts?: string; replies?: number }[] };
+          assert.deepEqual(got.messages.map((m) => [m.text, m.ts, m.replies]), [["하나", "1.0", 3], ["둘", "2.0", undefined]]);
+          await slack.read("https://team.slack.com/archives/C0ABC/p1797394048410839");
+          assert.deepEqual(asked, ["conversations.history", "conversations.replies"]);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+      }
       // A mention sent while the bot was restarting is caught up on connect: unanswered ones only, never twice.
       const { missedMentions } = await import("../../src/interfaces/slack.ts");
       const ms = [
