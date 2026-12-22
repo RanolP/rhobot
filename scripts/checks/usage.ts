@@ -168,6 +168,9 @@ try {
     const { attempt: outageAttempt } = resumeChain(`[실제 원인: 사용 한도가 아니라 모델 일시 오류 x] ${RESUME_LEAD}(재시도 2/2). 끊긴 요청: mail.received. recall로 그 요청과 직전 대화를 읽고, 이어서 처리해라.`);
     assert.equal(transientExhausted(outage, outageAttempt), true);
     assert.equal(transientExhausted(outage, 0), false);
+    // A downgrade rejection repeats on every retry: the first one already moves the thread.
+    assert.equal(transientExhausted(new Error("Gemini app 502: MODEL_DOWNGRADE_REJECTED Native response failed verification"), 0), true);
+    assert.equal(transientExhausted(new Error("Gemini app 502: upstream unavailable"), 0), false);
     assert.equal(transientExhausted(new Error("usage limit reached"), 5), false);
     assert.equal(limitResumeAt(new Error("The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account."), [], now), undefined);
     // A Gemini app limit carries the usage report's reset, and never borrows Claude's windows.
