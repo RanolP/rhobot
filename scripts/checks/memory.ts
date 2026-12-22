@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Event } from "../../src/orchestrator/event.ts";
-import { mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
 import { resolvePaths } from "../../src/config/paths.ts";
 import { askText, publicLeak, replyReference } from "../../src/interfaces/discord-dm.ts";
 import { fileURLToPath } from "node:url";
@@ -812,59 +812,98 @@ try {
     assert.deepEqual(bookmarkFlow(fNew, 2, Date.parse("2026-12-22T01:00:00Z")), { left: 5, waiting: 0, addedSince: "2026-12-22", days: [{ day: "2026-12-22", added: 4, removed: 1 }, { day: "2026-12-21", added: 0, removed: 0 }] });
     // Regression caught: triaged posts stayed in the inbox until X had dropped them. Queued ones leave it at once (also an id
     // the copy does not have yet); one the Bot fails on goes to the back, and what is queued during a run is kept.
-    const { queueRemoval, removalQueue, removeBatch, unqueueRemoval } = await import("../../src/relay/x-bookmarks-import.ts");
-    assert.deepEqual(queueRemoval(fNew, ["6", "5", "6", "2", "77"]), { queued: 3, waiting: 3 });
+    const { adoptQueueFile, queueRemoval, removalDue, removalQueue, settleRemoval, unqueueRemoval } = await import("../../src/relay/x-bookmarks-import.ts");
+    // The queue's earlier file moves into the database once, in its order.
+    writeFileSync(`${fNew}.queue.json`, JSON.stringify(["6", "5", "2"]));
+    adoptQueueFile(fNew);
+    adoptQueueFile(fNew);
+    assert.deepEqual([removalQueue(fNew), existsSync(`${fNew}.queue.json`)], [["6", "5"], false]);
+    assert.deepEqual(queueRemoval(fNew, ["6", "5", "6", "2", "77"]), { queued: 1, waiting: 3 });
     assert.deepEqual(inboxBookmarks(fNew, {}).rows.map((r) => r.id), ["4", "3", "1"]);
     assert.deepEqual([bookmarkFlow(fNew, 1).left, bookmarkFlow(fNew, 1).waiting], [3, 3]);
     assert.throws(() => queueRemoval(fNew, ["4", "x.com/a"]), /not a tweet id/);
-    const failedRun = await removeBatch(fNew, 1, async () => { queueRemoval(fNew, ["4"]); throw new Error("Grok Bot did not answer"); });
-    assert.deepEqual([failedRun, removalQueue(fNew)], [{ removed: [], error: "Grok Bot did not answer" }, ["5", "77", "4", "6"]]);
+    queueRemoval(fNew, ["4"]); // while the run that asked for 6 is out
+    assert.deepEqual([settleRemoval(fNew, ["6"], undefined), removalQueue(fNew)], [{ removed: [], error: "Grok Bot did not answer" }, ["5", "77", "4", "6"]]);
     const off = (id?: string) => ({ ...(id === undefined ? {} : { tweet_id: id }), data: { data: { bookmarked: false } } });
     // A Bot with the earlier skill takes off only the first id and does not name it: the rest stay queued.
-    assert.deepEqual([await removeBatch(fNew, 3, async () => ({ ok: true, steps: [off()] })), removalQueue(fNew)], [{ removed: ["5"] }, ["6", "77", "4"]]);
-    assert.match((await removeBatch(fNew, 1, async () => ({ steps: [{ data: { data: { bookmarked: true } } }] })))?.error ?? "", /true/);
+    assert.deepEqual([settleRemoval(fNew, ["5", "77", "4"], { ok: true, steps: [off()] }), removalQueue(fNew)], [{ removed: ["5"] }, ["6", "77", "4"]]);
+    assert.match(settleRemoval(fNew, ["6"], { steps: [{ data: { data: { bookmarked: true } } }] }).error ?? "", /true/);
     unqueueRemoval(fNew, ["6"]);
+    settleRemoval(fNew, ["6"], undefined); // withdrawn while its run was out: it does not come back
     assert.deepEqual([removalQueue(fNew), inboxBookmarks(fNew, {}).rows.map((r) => r.id), localBookmarks(fNew, { query: "5" }).rows[0]!.removed], [["77", "4"], ["6", "3", "1"], true]);
-    assert.equal(await removeBatch(join(dir, "none.jsonl"), 5, async () => ({})), undefined);
     // Regression caught: each bookmark cost a Bot run of its own, which helped drain the user's weekly allowance. One run takes many
     // off; ids whose step failed stay queued, unnamed steps among several are not guessed at.
     queueRemoval(fNew, ["6", "3"]);
-    const asked: string[][] = [];
-    assert.deepEqual(await removeBatch(fNew, 20, async (ids) => { asked.push(ids); return { ok: false, steps: [off("4"), off("3"), { tweet_id: "77", ok: false, error: "x" }, off()] }; }), { removed: ["4", "3"] });
-    assert.deepEqual([asked, removalQueue(fNew)], [[["77", "4", "6", "3"]], ["77", "6"]]);
-    // Regression caught: with the allowance spent, every call still went out and waited minutes for nothing. Two silent runs pause calls
-    // for an hour, a reset time the user reports pauses them until then, and both survive a restart; a short wait proves nothing.
+    assert.deepEqual(settleRemoval(fNew, ["77", "4", "6", "3"], { ok: false, steps: [off("4"), off("3"), { tweet_id: "77", ok: false, error: "x" }, off()] }), { removed: ["4", "3"] });
+    assert.deepEqual(removalQueue(fNew), ["77", "6"]);
+    // Regression caught: a Bot run was held as a call that returns, its state in memory, so a restart lost the answer and removals went
+    // out one by one. The queue goes out together once it is quiet, and another process books the answer.
     {
+      const { keepIn } = await import("../../src/durable/kept.ts");
       const { GrokBotUsage } = await import("../../src/relay/grokbot-usage.ts");
       const { XSearch } = await import("../../src/relay/x-search.ts");
-      const uFile = join(dir, "grokbot.jsonl");
-      let t = Date.parse("2026-01-10T14:00:00Z"); // 23:00 KST
-      const u = new GrokBotUsage(uFile, () => t);
-      u.record("read", 60_000, "silent");
-      u.record("read", 60_000, "silent");
-      assert.equal(u.blocked(), undefined, "a caller that left early");
-      u.record("remove", 270_000, "silent");
-      u.record("search", 270_000, "silent");
-      assert.match(u.blocked() ?? "", /unanswered/);
-      let posts = 0;
-      const x = new XSearch({ store: { async get() { return "k"; }, async set() {} }, relayUrl: () => "https://relay.example", usage: u, now: () => t, waitMs: 5, fetch: (async () => { posts++; return new Response("{}"); }) as unknown as typeof fetch });
-      await assert.rejects(x.search("q"), /unanswered/);
-      assert.equal(posts, 0, "a paused call reaches the Bot");
-      t += 61 * 60_000; // 00:01 KST the next day
-      assert.equal(u.blocked(), undefined, "one try an hour");
-      await assert.rejects(x.search("q"), /did not answer/);
-      assert.equal(posts, 1);
-      u.report(undefined, t + 3_600_000 * 20);
-      const again = new GrokBotUsage(uFile, () => t);
-      assert.match(again.blocked() ?? "", /spent until 2026-01-11 20:01 KST/);
-      assert.deepEqual(again.summary(2).days, [{ day: "2026-01-11", runs: 1, silent: 0, kinds: { search: 1 } }, { day: "2026-01-10", runs: 4, silent: 2, kinds: { read: 2, remove: 1, search: 1 } }]);
-      again.record("search", 270_000, "silent");
-      again.record("search", 270_000, "silent");
-      t += 3_600_000 * 20 + 1;
-      assert.equal(again.blocked(), undefined, "open again after the reset");
-      again.report(40, t + 3_600_000);
-      assert.equal(again.blocked(), undefined, "40% used is not spent");
-      assert.equal(again.lastAt("remove"), Date.parse("2026-01-10T14:00:00Z"));
+      const MIN = 60_000;
+      const fR = join(dir, "runs.jsonl");
+      let t = Date.parse("2026-01-10T12:00:00Z"); // 21:00 KST
+      const sent: { req_id: string; tweet_ids?: string[]; callback_url: string }[] = [];
+      let status = 200;
+      /** A host process: what it knows is only what the database holds. */
+      const boot = () => {
+        const usage = new GrokBotUsage({ keep: keepIn(dir), now: () => t });
+        const x = new XSearch({ store: { async get() { return "k"; }, async set() {} }, relayUrl: () => "https://relay.example", usage, now: () => t, waitMs: 5, onAnswer: (run, result) => { if (run.kind === "remove") settleRemoval(fR, run.ids ?? [], result); }, fetch: (async (_url: string, init: { body: string }) => { sent.push(JSON.parse(init.body)); return new Response("{}", { status }); }) as unknown as typeof fetch });
+        return { usage, x, due: () => removalDue(fR, usage, t) };
+      };
+      const answer = (host: ReturnType<typeof boot>, n: number, result: object) => host.x.receive(new URL(sent[n]!.callback_url).search.slice(1), { req_id: sent[n]!.req_id, ...result }).ok;
+      const first = boot();
+      queueRemoval(fR, ["11", "12"], t);
+      t += 8 * MIN;
+      queueRemoval(fR, ["13"], t);
+      t += 8 * MIN;
+      assert.deepEqual(first.due(), [], "still being added to");
+      t += 3 * MIN;
+      assert.deepEqual(first.due(), ["11", "12", "13"]);
+      await first.x.removeBookmarks(first.due());
+      assert.deepEqual([sent[0]!.tweet_ids, first.due()], [["11", "12", "13"], []]);
+      const second = boot();
+      assert.equal(second.x.receive(`req=${sent[0]!.req_id}&token=wrong`, { req_id: sent[0]!.req_id, ok: true }).ok, false);
+      assert.equal(answer(second, 0, { ok: false, steps: [off("11"), off("13")] }), true);
+      assert.deepEqual([removalQueue(fR), answer(second, 0, { ok: true })], [["12"], false]);
+      queueRemoval(fR, Array.from({ length: 30 }, (_, n) => String(100 + n)), t);
+      assert.deepEqual(second.due(), [], "one run in half an hour");
+      t += 30 * MIN;
+      queueRemoval(fR, ["200"], t);
+      assert.equal(second.due().length, 25, "a full batch does not wait for quiet");
+      // A refused webhook started no run: nothing to answer, nothing counted, the queue as it was, and no hammering.
+      status = 429;
+      await assert.rejects(second.x.removeBookmarks(second.due()), /429/);
+      assert.deepEqual([removalQueue(fR).length, second.usage.summary(1).days[0]!.runs, second.due()], [32, 1, []]);
+      status = 200;
+      // Regression caught: with the allowance spent, every request still went out. Two unanswered runs pause them for an hour, a caller
+      // that merely left early does not, and a reset time the user reports pauses them until then; all of it survives a restart.
+      t += 30 * MIN;
+      await second.x.removeBookmarks(second.due());
+      await assert.rejects(second.x.search("q"), /did not answer/);
+      second.x.expire();
+      assert.equal(second.usage.blocked(), undefined, "a caller that left early");
+      t += 7 * MIN;
+      second.x.expire();
+      assert.deepEqual([removalQueue(fR).length, removalQueue(fR)[0]], [32, "124"], "unanswered ids go to the back");
+      const third = boot();
+      assert.match(third.usage.blocked() ?? "", /unanswered/);
+      const before = sent.length;
+      await assert.rejects(third.x.search("q"), /unanswered/);
+      assert.equal(sent.length, before, "a paused request reaches the Bot");
+      assert.equal(answer(third, 2, { ok: true, steps: [off("12")] }), true, "a late answer still counts");
+      assert.equal(removalQueue(fR).includes("12"), false);
+      t = Date.parse("2026-01-10T15:01:00Z"); // 00:01 KST the next day
+      assert.equal(third.usage.blocked(), undefined);
+      third.usage.report(undefined, t + 20 * 60 * MIN);
+      assert.match(boot().usage.blocked() ?? "", /spent until 2026-01-11 20:01 KST/);
+      assert.deepEqual(third.usage.summary(2).days, [{ day: "2026-01-11", runs: 0, silent: 0, kinds: {} }, { day: "2026-01-10", runs: 3, silent: 1, kinds: { remove: 2, search: 1 } }]);
+      t += 20 * 60 * MIN + 1;
+      assert.equal(third.usage.blocked(), undefined, "open again after the reset");
+      third.usage.report(40, t + 60 * MIN);
+      assert.equal(third.usage.blocked(), undefined, "40% used is not spent");
     }
     // Korean drafts: Korean posts are skipped, a post the model leaves out is not asked again in the same run (no endless loop).
     const { translateBookmarks } = await import("../../src/relay/x-bookmarks-translate.ts");

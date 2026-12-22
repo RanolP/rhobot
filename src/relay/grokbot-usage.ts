@@ -1,15 +1,29 @@
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 
 /**
- * What rhobot spends of the user's Grok Bot plan. Every bridge call (src/relay/x-search.ts) starts one agent run there, and
- * runs draw on a weekly allowance the user's own Grok use shares. The Bot tells its usage percent only to its owner in a private
- * chat (docs.grok.com/grok-bot/settings-and-notifications), and a spent allowance shows here only as silence. So this keeps
- * a row per run, takes the percent and reset time the user reads off the app, and holds calls back while the Bot is out.
+ * Every request rhobot sends the user's Grok Bot (src/relay/x-search.ts), kept in the state database. A request is not a call that
+ * returns: the Bot answers through the relay when it is done, maybe to the process after this one, so the row holds what the
+ * answer needs. The same rows count what rhobot spends: each is one agent run on a weekly allowance the user's own Grok use
+ * shares. The Bot tells its usage percent only to its owner in a private chat (docs.grok.com/grok-bot/settings-and-notifications),
+ * and a spent allowance shows here only as silence. So this also takes the percent and reset time the user reads off the app,
+ * and holds requests back while the Bot is out.
  */
 export type RunKind = "search" | "read" | "remove" | "edit";
-type Run = { at: number; kind: RunKind; ms: number; outcome: "ok" | "silent" | "failed" };
+/** sent: no answer yet; silent: none came while the request was valid (a late one still counts); refused: the webhook did not take it, so no run started. */
+export type RunState = "sent" | "ok" | "failed" | "silent" | "refused";
+export type Run = {
+  at: number;
+  kind: RunKind;
+  state: RunState;
+  /** sha256 (hex) of the one-time token the answer must carry. */
+  tokenHash: string;
+  /** When it was answered or given up. */
+  doneAt?: number;
+  /** remove: the bookmarks asked to come off. */
+  ids?: string[];
+};
 /** What the user read in the Bot's app; without a percent, the allowance is spent until resetsAt. */
-type Report = { at: number; report: true; percent?: number; resetsAt?: number };
+type Report = { at: number; percent?: number; resetsAt?: number };
 
 export type GrokBotUsageSummary = {
   days: { day: string; runs: number; silent: number; kinds: Partial<Record<RunKind, number>> }[];
@@ -20,63 +34,72 @@ export type GrokBotUsageSummary = {
 const HOUR = 3_600_000;
 /** This many unanswered runs in a row mean the Bot is out (allowance spent, routine paused); then one try an hour finds out. */
 const SILENT_RUNS = 2;
-/** A caller that waited less than this may just have left before a slow run ended. */
-const FAIR_WAIT_MS = 120_000;
 const kst = (ms: number) => new Date(ms + 9 * HOUR).toISOString();
 
 export class GrokBotUsage {
-  readonly #file: string;
+  readonly #runs: KeptMap<Run>;
+  readonly #reports: KeptMap<Report>;
   readonly #now: () => number;
-  readonly #runs: Run[] = [];
-  #report: Report | undefined;
 
-  constructor(file: string, now: () => number = Date.now) {
-    this.#file = file;
-    this.#now = now;
-    if (!existsSync(file)) return;
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      if (!line) continue;
-      try {
-        const row = JSON.parse(line) as Run | Report;
-        if ("report" in row) this.#report = row;
-        else this.#runs.push(row);
-      } catch {
-        // A line cut off by a crash loses that one row, not the ledger.
-      }
-    }
+  constructor(options: { keep?: Keep; now?: () => number } = {}) {
+    const keep = options.keep ?? keepNothing;
+    this.#runs = keep<Run>("grokbot-runs", 5_000);
+    this.#reports = keep<Report>("grokbot-report", 1);
+    this.#now = options.now ?? Date.now;
   }
 
-  /** One finished run; ms is how long the caller waited. */
-  record(kind: RunKind, ms: number, outcome: Run["outcome"]): void {
-    const run: Run = { at: this.#now(), kind, ms, outcome: outcome === "silent" && ms < FAIR_WAIT_MS ? "failed" : outcome };
-    this.#runs.push(run);
-    appendFileSync(this.#file, `${JSON.stringify(run)}\n`);
+  get(id: string): Run | undefined {
+    return this.#runs.get(id);
+  }
+
+  start(id: string, run: Omit<Run, "at" | "state">): void {
+    this.#runs.set(id, { ...run, at: this.#now(), state: "sent" });
+  }
+
+  finish(id: string, state: Exclude<RunState, "sent">): void {
+    const run = this.#runs.get(id);
+    if (run !== undefined) this.#runs.set(id, { ...run, state, doneAt: this.#now() });
+  }
+
+  /** Requests of the last ms that started a run, for the Bot's hourly cap. */
+  startedWithin(ms: number): number {
+    const from = this.#now() - ms;
+    return this.#runs.values().filter((r) => r.at > from && r.state !== "refused").length;
+  }
+
+  /** Requests still unanswered ms after they were sent. */
+  unanswered(ms: number): [string, Run][] {
+    const before = this.#now() - ms;
+    return this.#runs.entries().filter(([, r]) => r.state === "sent" && r.at <= before);
+  }
+
+  inFlight(kind: RunKind): boolean {
+    return this.#runs.values().some((r) => r.kind === kind && r.state === "sent");
+  }
+
+  /** When a request of this kind was last sent, taken or not (0: never), so a paced job keeps its pace over a restart. */
+  lastAt(kind: RunKind): number {
+    return this.#runs.values().reduce((at, r) => (r.kind === kind ? Math.max(at, r.at) : at), 0);
   }
 
   /** The percent and reset time the user read in the app. */
   report(percent: number | undefined, resetsAt: number | undefined): void {
-    this.#report = { at: this.#now(), report: true, ...(percent === undefined ? {} : { percent }), ...(resetsAt === undefined ? {} : { resetsAt }) };
-    appendFileSync(this.#file, `${JSON.stringify(this.#report)}\n`);
+    this.#reports.set("last", { at: this.#now(), ...(percent === undefined ? {} : { percent }), ...(resetsAt === undefined ? {} : { resetsAt }) });
   }
 
-  /** Why a call should not start now; undefined when it may. */
+  /** Why a request should not go out now; undefined when it may. */
   blocked(): string | undefined {
     const now = this.#now();
-    const r = this.#report;
+    const r = this.#reports.get("last");
     if (r?.resetsAt !== undefined && r.resetsAt > now && (r.percent ?? 100) >= 100) {
       return `the user's weekly Grok Bot usage is spent until ${kst(r.resetsAt).slice(0, 16).replace("T", " ")} KST; try after that`;
     }
-    const last = this.#runs.slice(-SILENT_RUNS);
-    const at = last.at(-1)?.at ?? 0;
-    if (last.length === SILENT_RUNS && last.every((x) => x.outcome === "silent") && at > now - HOUR && (r?.resetsAt === undefined || r.resetsAt > now || at > r.resetsAt)) {
-      return `Grok Bot left the last ${SILENT_RUNS} runs unanswered, so its weekly usage is probably spent; calls pause until ${kst(at + HOUR).slice(11, 16)} KST. Ask the user for the percent and reset time in the Grok Bot app (Settings, Usage & billing) and record them with grokbot_usage`;
+    const last = this.#runs.values().filter((x) => x.state !== "sent" && x.state !== "refused").sort((a, b) => (a.doneAt ?? 0) - (b.doneAt ?? 0)).slice(-SILENT_RUNS);
+    const at = last.at(-1)?.doneAt ?? 0;
+    if (last.length === SILENT_RUNS && last.every((x) => x.state === "silent") && at > now - HOUR && (r?.resetsAt === undefined || r.resetsAt > now || at > r.resetsAt)) {
+      return `Grok Bot left the last ${SILENT_RUNS} requests unanswered, so its weekly usage is probably spent; requests pause until ${kst(at + HOUR).slice(11, 16)} KST. Ask the user for the percent and reset time in the Grok Bot app (Settings, Usage & billing) and record them with grokbot_usage`;
     }
     return undefined;
-  }
-
-  /** When a run of this kind last ended (0: never), so a paced job keeps its pace over a restart. */
-  lastAt(kind: RunKind): number {
-    return this.#runs.findLast((r) => r.kind === kind)?.at ?? 0;
   }
 
   /** Runs per KST day, newest first. */
@@ -84,15 +107,15 @@ export class GrokBotUsage {
     const now = this.#now();
     const rows = Array.from({ length: days }, (_, n) => ({ day: kst(now - n * 24 * HOUR).slice(0, 10), runs: 0, silent: 0, kinds: {} as Partial<Record<RunKind, number>> }));
     const byDay = new Map(rows.map((d) => [d.day, d]));
-    for (const r of this.#runs) {
+    for (const r of this.#runs.values()) {
       const d = byDay.get(kst(r.at).slice(0, 10));
-      if (d === undefined) continue;
+      if (d === undefined || r.state === "refused") continue;
       d.runs++;
-      if (r.outcome === "silent") d.silent++;
+      if (r.state === "silent") d.silent++;
       d.kinds[r.kind] = (d.kinds[r.kind] ?? 0) + 1;
     }
     const blocked = this.blocked();
-    const rep = this.#report;
+    const rep = this.#reports.get("last");
     return {
       days: rows,
       ...(blocked === undefined ? {} : { blocked }),

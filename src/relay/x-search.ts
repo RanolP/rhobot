@@ -1,16 +1,17 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { SecretStore } from "../config/secrets.ts";
 import type { RelayReply } from "./client.ts";
-import type { GrokBotUsage, RunKind } from "./grokbot-usage.ts";
+import type { GrokBotUsage, Run, RunKind } from "./grokbot-usage.ts";
 
 /**
  * X (Twitter) search through the user's own Grok Bot. Grok Bot has no API for its X connector: only the Bot's model can call it,
  * so a Grok Bot routine with a webhook trigger is the way in (the approach of github.com/marciob/grok-x-mcp, MIT):
- *   1. search() keeps a pending request with a one-time token and POSTs it to the routine's webhook (Bearer key).
- *   2. The routine runs the Bot's x_search skill (X connector search_posts_all) and POSTs the result to callback_url,
- *      which is the relay's /x/done with the request id and token in the query.
- *   3. receive() checks the token and wakes search(). One search takes 20-40 seconds and spends Grok Bot plan usage.
- * Pending searches live in memory; a restart loses only those in flight.
+ *   1. #send() records the request with a one-time token's hash (GrokBotUsage, in the state database) and POSTs it to the
+ *      routine's webhook (Bearer key), which only says the run started.
+ *   2. The routine runs the Bot's rhobot_bridge skill (X connector) and POSTs the result to callback_url, which is the relay's
+ *      /x/done with the request id and token in the query. A run takes 20-40 seconds or minutes, and spends Grok Bot plan usage.
+ *   3. receive() checks the token against the record and hands the result to a caller still waiting in this process, else to
+ *      onAnswer: an answer may come after a restart or after its caller left.
  * Docs: https://docs.x.ai/grok-bot/skills-routines-and-automations
  */
 
@@ -22,8 +23,9 @@ const EXPIRES_MS = 5 * 60_000;
 // the 5-minute MCP tool idle timeout: past it the tool call is aborted and the caller never sees why the Bot stayed silent.
 const WAIT_MS = EXPIRES_MS - 30_000;
 const MAX_PER_HOUR = 60;
+/** A run that started just before the request expired may still answer; after this a request counts as unanswered. */
+const GIVE_UP_MS = EXPIRES_MS + 60_000;
 
-type Pending = { tokenHash: Buffer; at: number; resolve: (result: unknown) => void };
 export type XPost = { url: string; author?: string; name?: string; date?: string; text?: string; likes?: number; reposts?: number; replies?: number; views?: number };
 
 const sha = (s: string) => createHash("sha256").update(s).digest();
@@ -35,16 +37,17 @@ export type XSearchOptions = {
   fetch?: typeof fetch;
   now?: () => number;
   waitMs?: number;
-  /** Counts every run and refuses calls while the Bot's allowance is spent. */
-  usage?: GrokBotUsage;
+  /** Keeps every request until it is answered, counts them, and refuses new ones while the Bot's allowance is spent. */
+  usage: GrokBotUsage;
+  /** An answer nobody in this process waits for; result undefined: none came in time (a late one still arrives here). */
+  onAnswer?: (run: Run, result: unknown) => void;
 };
 
 const KINDS: Record<string, RunKind> = { x_search: "search", x_bookmarks: "read" };
 
 export class XSearch {
   readonly #o: XSearchOptions;
-  readonly #pending = new Map<string, Pending>();
-  readonly #sent: number[] = [];
+  readonly #waiting = new Map<string, (result: unknown) => void>();
   readonly #now: () => number;
 
   constructor(options: XSearchOptions) {
@@ -92,21 +95,25 @@ export class XSearch {
   }
 
   /**
-   * Change the user's bookmarks: add (tweet ids, optional folder), remove (tweet ids), create a folder, or move (remove, then
-   * add to the folder: X has no move). Returns the routine's per-step results as they are; a remove that did only some of its
-   * ids returns them too (removedIds reads which).
+   * Asks the Bot to take these bookmarks off X in one run and returns once the request is out: the answer goes to onAnswer
+   * (settleRemoval reads which came off).
    */
-  async editBookmarks(edit: { action: "add"; tweetIds: string[]; folderId?: string } | { action: "remove"; tweetIds: string[] } | { action: "create_folder"; name: string } | { action: "move"; tweetId: string; folderId: string }): Promise<unknown> {
+  async removeBookmarks(ids: string[]): Promise<void> {
+    if (ids.length === 0 || ids.length > 25) throw new Error("remove takes 1-25 tweet ids");
+    // tweet_id is all a Bot with the earlier skill reads: it takes off the first, and the rest stay queued.
+    await this.#send({ type: "x_bookmarks_edit", action: "remove", tweet_id: ids[0], tweet_ids: ids }, { kind: "remove", ids });
+  }
+
+  /**
+   * Change the user's bookmarks: add (tweet ids, optional folder), create a folder, or move (remove, then add to the folder:
+   * X has no move). Returns the routine's per-step results as they are.
+   */
+  async editBookmarks(edit: { action: "add"; tweetIds: string[]; folderId?: string } | { action: "create_folder"; name: string } | { action: "move"; tweetId: string; folderId: string }): Promise<unknown> {
     const body: Record<string, unknown> = { type: "x_bookmarks_edit", action: edit.action };
     if (edit.action === "add") {
       if (edit.tweetIds.length === 0 || edit.tweetIds.length > 25) throw new Error("add takes 1-25 tweet ids");
       body.tweet_ids = edit.tweetIds;
       if (edit.folderId) body.folder_id = edit.folderId;
-    } else if (edit.action === "remove") {
-      if (edit.tweetIds.length === 0 || edit.tweetIds.length > 25) throw new Error("remove takes 1-25 tweet ids");
-      // tweet_id is all a Bot with the earlier skill reads: it takes off the first, and the rest stay queued.
-      body.tweet_id = edit.tweetIds[0];
-      body.tweet_ids = edit.tweetIds;
     } else if (edit.action === "create_folder") {
       if (edit.name.length < 1 || edit.name.length > 25) throw new Error("a folder name is 1-25 characters");
       body.name = edit.name;
@@ -114,51 +121,66 @@ export class XSearch {
       body.tweet_id = edit.tweetId;
       body.folder_id = edit.folderId;
     }
-    const result = (await this.#call(body)) as { ok?: boolean; error?: string; detail?: string; steps?: unknown[] };
-    if (result?.ok !== true && !(edit.action === "remove" && Array.isArray(result?.steps) && result.steps.length > 0)) throw new Error(`X bookmark edit failed: ${[result?.error ?? "unknown error", result?.detail].filter(Boolean).join(": ")}`);
+    const result = (await this.#call(body)) as { ok?: boolean; error?: string; detail?: string };
+    if (result?.ok !== true) throw new Error(`X bookmark edit failed: ${[result?.error ?? "unknown error", result?.detail].filter(Boolean).join(": ")}`);
     return result;
   }
 
-  /** waitMs: a caller with its own deadline (a tool call inside the 5-minute MCP timeout) waits less than the request lives. */
-  async #call(request: Record<string, unknown>, waitMs?: number): Promise<unknown> {
-    const wait = Math.min(waitMs ?? this.#o.waitMs ?? WAIT_MS, this.#o.waitMs ?? WAIT_MS);
+  /** Sends a request to the routine; resolves once the webhook took it. The answer comes later, through receive(). onId: the request's id, before it goes out. */
+  async #send(request: Record<string, unknown>, run: { kind: RunKind; ids?: string[] }, onId?: (id: string) => void): Promise<void> {
     const base = this.#o.relayUrl();
     if (base === undefined) throw new Error("the relay is not set up: the user runs node scripts/relay-deploy.ts on the host");
     const [url, key] = await Promise.all([this.#o.store.get(X_SEARCH_SECRETS.url), this.#o.store.get(X_SEARCH_SECRETS.key)]);
     if (!url || !key) throw new Error(`Grok Bot is not connected: call grokbot_setup, have the user paste its prompt into a Grok Bot chat, then secret_request "${X_SEARCH_SECRETS.url}" (the routine's webhook POST-to URL) and "${X_SEARCH_SECRETS.key}" (its key)`);
-    const blocked = this.#o.usage?.blocked();
+    const usage = this.#o.usage;
+    const blocked = usage.blocked();
     if (blocked !== undefined) throw new Error(blocked);
-    const kind = KINDS[String(request.type)] ?? (request.action === "remove" ? "remove" : "edit");
     const now = this.#now();
-    while (this.#sent.length > 0 && now - this.#sent[0]! > 3_600_000) this.#sent.shift();
-    if (this.#sent.length >= MAX_PER_HOUR) throw new Error(`${MAX_PER_HOUR} X searches in the last hour, the cap; try later`);
+    if (usage.startedWithin(3_600_000) >= MAX_PER_HOUR) throw new Error(`${MAX_PER_HOUR} Grok Bot runs in the last hour, the cap; try later`);
     const id = `x-${now}-${randomBytes(4).toString("hex")}`;
     const token = randomBytes(24).toString("base64url");
     const body = { ...request, req_id: id, expires_at: iso(now + EXPIRES_MS), callback_url: `${base}/x/done?req=${encodeURIComponent(id)}&token=${token}` };
-    const arrived = new Promise<unknown>((resolve) => this.#pending.set(id, { tokenHash: sha(token), at: now, resolve }));
-    // Reserve the slot before the await: concurrent calls (a batch remove) would otherwise all pass the cap check.
-    this.#sent.push(now);
-    const release = () => { const i = this.#sent.lastIndexOf(now); if (i >= 0) this.#sent.splice(i, 1); };
+    // Recorded before the POST: the answer may come first, and concurrent requests must all see it under the cap.
+    usage.start(id, { ...run, tokenHash: sha(token).toString("hex") });
+    onId?.(id);
     let response: Response;
     try {
       response = await (this.#o.fetch ?? fetch)(url, { method: "POST", headers: { authorization: `Bearer ${key}`, "x-automation-key": key, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
     } catch (error) {
-      this.#pending.delete(id);
-      release();
+      usage.finish(id, "refused");
       throw new Error(`the Grok Bot webhook did not answer: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!response.ok) {
-      this.#pending.delete(id);
-      release();
+      usage.finish(id, "refused");
       const hint = response.status === 401 || response.status === 403 ? " (the routine key is wrong or replaced: ask the user for it again)" : response.status === 429 ? " (Grok Bot's routine run limit)" : " (is the routine paused?)";
       throw new Error(`the Grok Bot webhook answered ${response.status}${hint}`);
     }
+  }
+
+  /** Marks requests whose time is over as unanswered and tells onAnswer; the host calls it every minute. */
+  expire(): void {
+    for (const [id, run] of this.#o.usage.unanswered(GIVE_UP_MS)) {
+      this.#o.usage.finish(id, "silent");
+      if (!this.#waiting.has(id)) this.#o.onAnswer?.(run, undefined);
+    }
+  }
+
+  /** A request whose caller waits for the answer. waitMs: a caller with its own deadline (a tool call inside the 5-minute MCP timeout) waits less than the request lives. */
+  async #call(request: Record<string, unknown>, waitMs?: number): Promise<unknown> {
+    const wait = Math.min(waitMs ?? this.#o.waitMs ?? WAIT_MS, this.#o.waitMs ?? WAIT_MS);
+    let resolve!: (result: unknown) => void;
+    const promise = new Promise<unknown>((r) => { resolve = r; });
+    let id = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), wait)));
-    const result = await Promise.race([arrived, timeout]);
-    clearTimeout(timer);
-    this.#pending.delete(id);
-    this.#o.usage?.record(kind, result === undefined ? wait : this.#now() - now, result === undefined ? "silent" : (result as { ok?: boolean }).ok === true ? "ok" : "failed");
+    let result: unknown;
+    try {
+      await this.#send(request, { kind: KINDS[String(request.type)] ?? "edit" }, (sent) => { id = sent; this.#waiting.set(id, resolve); });
+      timer = setTimeout(() => resolve(undefined), wait);
+      result = await promise;
+    } finally {
+      clearTimeout(timer);
+      this.#waiting.delete(id);
+    }
     if (result === undefined) throw new Error(`Grok Bot did not answer within ${Math.round(wait / 1000)} seconds (check the routine's runs in the Grok Bot app${request.type !== "x_search" ? "; an older setup only knows x_search: call grokbot_setup and have the user paste the new prompt" : ""})`);
     return result;
   }
@@ -167,12 +189,14 @@ export class XSearch {
   receive(query: string, body: unknown): RelayReply {
     const params = new URLSearchParams(query);
     const id = params.get("req") ?? "";
-    const pending = this.#pending.get(id);
-    if (!pending || !timingSafeEqual(sha(params.get("token") ?? ""), pending.tokenHash)) return { ok: false, message: "unknown request or bad token" };
+    const run = this.#o.usage.get(id);
+    if (run === undefined || (run.state !== "sent" && run.state !== "silent") || !timingSafeEqual(sha(params.get("token") ?? ""), Buffer.from(run.tokenHash, "hex"))) return { ok: false, message: "unknown request or bad token" };
     const result = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
     if (result.req_id !== id) return { ok: false, message: "req_id does not match" };
-    this.#pending.delete(id);
-    pending.resolve(result);
+    this.#o.usage.finish(id, result.ok === true ? "ok" : "failed");
+    const waiting = this.#waiting.get(id);
+    if (waiting !== undefined) waiting(result);
+    else this.#o.onAnswer?.(run, result);
     return { ok: true, message: "ok" };
   }
 }

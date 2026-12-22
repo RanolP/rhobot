@@ -1,4 +1,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { KeptMap, STATE_DB } from "../durable/kept.ts";
+import type { GrokBotUsage } from "./grokbot-usage.ts";
 import type { XPost } from "./x-search.ts";
 
 /**
@@ -48,29 +51,56 @@ export function markRemoved(file: string, ids: string[], at: string = new Date()
 
 /**
  * The removal queue: bookmarks triaged but still on X. Every Bot run spends the user's weekly allowance, so an agent
- * only queues them; they leave the inbox at once and removeBatch takes them off X many to a run. Kept beside the copy, not in
- * its rows: an id can be queued before a pull has brought it into the copy.
+ * only queues them; they leave the inbox at once and the host takes them off X many to a run (removalDue). It lives in the
+ * state database next to the copy, not in the copy's rows: an id can be queued before a pull has brought it into the copy.
  */
-const queueFile = (file: string) => `${file}.queue.json`;
+const queueOf = (file: string) => new KeptMap<{ at: number }>(`bookmark-removals:${basename(file)}`, { file: join(dirname(file), STATE_DB), max: 100_000 });
 export function removalQueue(file: string): string[] {
-  return existsSync(queueFile(file)) ? (JSON.parse(readFileSync(queueFile(file), "utf8")) as string[]) : [];
+  return queueOf(file).entries().map(([id]) => id);
 }
 
 /** Queues ids in the order given, after those already waiting; ids already off X or already queued are not queued again. */
-export function queueRemoval(file: string, ids: string[]): { queued: number; waiting: number } {
+export function queueRemoval(file: string, ids: string[], now: number = Date.now()): { queued: number; waiting: number } {
   const bad = ids.find((id) => !/^\d+$/.test(id));
   if (bad !== undefined) throw new Error(`not a tweet id: ${bad}; nothing was queued`);
-  const queue = removalQueue(file);
-  const skip = new Set([...queue, ...readBookmarks(file).filter((b) => b.removedAt !== undefined).map((b) => b.id)]);
-  const fresh = [...new Set(ids)].filter((id) => !skip.has(id));
-  if (fresh.length > 0) writeAtomic(queueFile(file), JSON.stringify([...queue, ...fresh]));
-  return { queued: fresh.length, waiting: queue.length + fresh.length };
+  const queue = queueOf(file);
+  const before = queue.size;
+  const skip = new Set([...removalQueue(file), ...readBookmarks(file).filter((b) => b.removedAt !== undefined).map((b) => b.id)]);
+  for (const id of new Set(ids)) if (!skip.has(id)) queue.set(id, { at: now });
+  const waiting = queue.size;
+  return { queued: waiting - before, waiting };
 }
 
 export function unqueueRemoval(file: string, ids: string[]): void {
-  const queue = removalQueue(file);
-  const rest = queue.filter((id) => !ids.includes(id));
-  if (rest.length < queue.length) writeAtomic(queueFile(file), JSON.stringify(rest));
+  const queue = queueOf(file);
+  for (const id of ids) queue.delete(id);
+}
+
+/** Moves the queue's earlier file into the database once; the renamed file stays until the move is seen to hold. */
+export function adoptQueueFile(file: string): void {
+  const old = `${file}.queue.json`;
+  if (!existsSync(old)) return;
+  const ids = JSON.parse(readFileSync(old, "utf8")) as string[];
+  queueRemoval(file, ids);
+  const kept = new Set(removalQueue(file));
+  const removed = new Set(readBookmarks(file).filter((b) => b.removedAt !== undefined).map((b) => b.id));
+  if (ids.every((id) => kept.has(id) || removed.has(id))) renameSync(old, `${old}.moved`);
+}
+
+/** Ids to one Bot run. */
+const REMOVE_BATCH = 25;
+/** The queue goes out once nothing was added for this long, so a triage session's removals leave together; a full batch need not wait. */
+const REMOVE_QUIET_MS = 10 * 60_000;
+/** At most one removal run in this time: nobody waits for them, and each spends the user's allowance. */
+const REMOVE_GAP_MS = 30 * 60_000;
+
+/** The ids the next removal run should take, empty while none is due. All it looks at is in the database, so a restart changes nothing. */
+export function removalDue(file: string, usage: GrokBotUsage, now: number = Date.now()): string[] {
+  const rows = queueOf(file).entries();
+  if (rows.length === 0 || usage.inFlight("remove") || now - usage.lastAt("remove") < REMOVE_GAP_MS || usage.blocked() !== undefined) return [];
+  const newest = rows.reduce((at, [, row]) => Math.max(at, row.at), 0);
+  if (rows.length < REMOVE_BATCH && now - newest < REMOVE_QUIET_MS) return [];
+  return rows.slice(0, REMOVE_BATCH).map(([id]) => id);
 }
 
 /**
@@ -84,27 +114,20 @@ function removedIds(result: unknown, ids: string[]): string[] {
 }
 
 /**
- * Takes the first queued bookmarks off X in one Bot run. Those the Bot did not take off go to the back, so a dead id does
- * not hold up the rest; error: why none came off.
+ * Books the answer to a removal run that asked for ids (undefined: none came). Those the Bot did not take off go to the back,
+ * so a dead id does not hold up the rest; error: why none came off.
  */
-export async function removeBatch(file: string, size: number, remove: (ids: string[]) => Promise<unknown>): Promise<{ removed: string[]; error?: string } | undefined> {
-  const ids = removalQueue(file).slice(0, size);
-  if (ids.length === 0) return undefined;
-  let removed: string[] = [];
-  let error: string | undefined;
-  try {
-    const result = await remove(ids);
-    removed = removedIds(result, ids);
-    if (removed.length === 0) error = JSON.stringify(result).slice(0, 300);
-  } catch (e) {
-    error = e instanceof Error ? e.message : String(e);
-  }
+export function settleRemoval(file: string, ids: string[], result: unknown): { removed: string[]; error?: string } {
+  const removed = removedIds(result, ids);
   if (removed.length > 0) markRemoved(file, removed);
-  // Read again after the wait: ids queued or withdrawn meanwhile must not be written over.
-  const queue = removalQueue(file);
-  const left = ids.filter((id) => queue.includes(id) && !removed.includes(id));
-  writeAtomic(queueFile(file), JSON.stringify([...queue.filter((q) => !ids.includes(q)), ...left]));
-  return { removed, ...(error === undefined ? {} : { error }) };
+  const queue = queueOf(file);
+  for (const id of ids) {
+    const row = queue.get(id);
+    if (row === undefined) continue; // withdrawn meanwhile
+    queue.delete(id);
+    if (!removed.includes(id)) queue.set(id, row);
+  }
+  return { removed, ...(removed.length > 0 ? {} : { error: result === undefined ? "Grok Bot did not answer" : JSON.stringify(result).slice(0, 300) }) };
 }
 
 /**
