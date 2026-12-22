@@ -87,8 +87,6 @@ export async function saveBlob(dir: string, name: string, source: AsyncIterable<
 /** Everything the panel reads or does; main.ts fills it from the live modules, so the panel holds no state of its own. */
 export type PanelDeps = {
   inbox: () => Parked[];
-  sendParked: (id: string, to: { threadId: string } | { newThread: true }) => string | Promise<string>;
-  dropParked: (id: string) => void;
   /** parent: the thread whose work led to this one (the panel nests it there); causeType: the type of the event that opened it. */
   threads: () => { id: string; origin: { interface: string; address?: unknown }; agent?: string; auto?: boolean; createdAt?: string; parent?: string; causeType?: string; channel?: boolean; widget?: string; lastActivity?: string; usageRatio?: number; rollovers?: { count: number; last?: { at: string; reason: string } } }[];
   /** The user's main conversations (one per chat platform: Telegram main chat, Discord DM), pinned atop the sidebar; empty: none open yet. */
@@ -152,9 +150,9 @@ export type PanelDeps = {
   deployHistory?: () => { queue: DeployQueueItem[]; history: (DeployRecord & { routedTo?: string })[] };
   /** Deploys or discards a layer waiting for approval, from the Status page, also when its request was lost (closed thread, restart); false when it is not pending (answered 409). */
   deployDecide?: (id: string, approve: boolean) => boolean;
-  /** The Status page's Git card (src/panel/git.ts): local main against origin main after a fetch, a commit's diff, and a manual push; absent: no card. */
+  /** The Status page's git graph (src/panel/git.ts): local main against origin main after a fetch, a commit's diff, and a manual push; absent: no graph. marks: other commits it must reach. */
   git?: {
-    status: () => Promise<GitStatus>;
+    status: (marks: string[]) => Promise<GitStatus>;
     show: (sha: string) => Promise<{ ok: boolean; text: string; truncated: boolean }>;
     push: (request: { force?: boolean; lease?: string; main?: string }) => Promise<{ ok: boolean; output: string }>;
   };
@@ -248,8 +246,6 @@ async function connections(deps: PanelDeps) {
 /** What the Status page draws from. */
 export function statusPage(deps: PanelDeps) {
   return {
-    inbox: deps.inbox().map(({ receivedAt, event }) => ({ id: event.id, type: event.type, source: event.source, receivedAt, brief: (JSON.stringify(event.payload) ?? "").slice(0, 80), json: JSON.stringify(event, null, 2) })),
-    threads: deps.threads().map((t) => ({ id: t.id, title: deps.threadTitle?.(t.id), interface: t.origin.interface })),
     deploy: deps.deploy?.(),
     queue: deps.deployHistory?.().queue ?? [],
     git: deps.git !== undefined,
@@ -1135,6 +1131,10 @@ body,form{background:var(--bg);color:var(--text)}
 .cal-ev{display:block;font-size:12px;line-height:1.35;padding:1px 5px;border-radius:4px;background:hsl(var(--h) 70% 50%/.15);border-left:3px solid hsl(var(--h) 65% 50%);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cal-ev b{font-weight:600;font-variant-numeric:tabular-nums}.cal-ev.past{opacity:.45}.cal-more{font-size:11px;color:var(--muted);padding-left:5px}
 @media (max-width:600px){.cal-ev{font-size:10.5px;padding:1px 3px}.cal-month .cal-ev span{display:none}.cal-week{grid-template-columns:2.2rem repeat(7,minmax(0,1fr))}.cal-week>div,.cal-month>div{padding:.15rem}}
 .pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);border-color:transparent;color:var(--ok)}.pill.bad{background:color-mix(in srgb,var(--danger) 14%,transparent);border-color:transparent;color:var(--danger)}.pill.wait{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
+.gg{overflow-x:auto;margin:.25rem 0 .5rem;padding-bottom:.25rem}.gg-in{position:relative}.gg svg{position:absolute;inset:0;pointer-events:none;overflow:visible}
+main .gg-c{position:absolute;top:0;bottom:0;padding:0 0 .15rem;border:0;border-radius:6px;background:none;box-shadow:none;display:flex;align-items:flex-end;justify-content:center;font:11px ui-monospace,monospace;color:var(--muted)}main .gg-c:hover{background:var(--sunken);color:var(--text)}main .gg-c[aria-pressed=true]{background:var(--accent-soft);color:var(--text)}main .gg-c:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.gg-tag{position:absolute;transform:translateX(-50%);box-sizing:border-box;height:19px;line-height:17px;text-align:center;white-space:nowrap;font-size:11.5px;border-radius:4px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);pointer-events:none}.gg-tag.ok{border-color:var(--ok);color:var(--ok)}.gg-tag.bad{border-color:var(--danger);color:var(--danger)}.gg-tag.wait{border-color:var(--accent);color:var(--accent)}
+.gg-info{display:flex;flex-wrap:wrap;align-items:baseline;gap:.25rem .6rem;min-height:2rem}.gg-info b{font-weight:600;overflow-wrap:anywhere}
 main h2:first-child,.panel-card>h2{margin-top:0}
 #side .tt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}#side .tt.sub{font-size:.85em;color:var(--muted,inherit);opacity:.75}#side .tt .marks{float:right;margin-left:.4em;display:inline-flex;gap:.3em;align-items:center;height:1lh}#side .tt .marks .dot{display:block;width:.5em;height:.5em;border-radius:50%;background:var(--ok)}
 .watch-list{list-style:none;margin:0;padding:0;columns:16rem;column-gap:1.5rem;font-size:13px}.watch-list li{break-inside:avoid;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:.1rem 0}.watch-list li.err a{color:var(--err,#c33)}.watch-list li.err::before{content:"⚠ "}.watch-list .meta{font-size:11.5px;color:var(--muted)}.watch-group{font-size:12.5px;margin:.75rem 0 .25rem;color:var(--muted)}
@@ -1770,7 +1770,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       }
       if (req.method === "GET" && url.pathname === "/api/git") {
         if (!options.deps.git) return void send(res, 404, "text/plain", "no git card here");
-        return void send(res, 200, "application/json", JSON.stringify({ ...(await options.deps.git.status()), good: options.deps.deploy?.().good }));
+        const { deploy, queue } = statusPage(options.deps);
+        const marks = [deploy?.current, deploy?.good, deploy?.previousGood, deploy?.lastDeploy?.sha, ...queue.map((q) => q.sha)].filter((sha) => sha !== undefined);
+        return void send(res, 200, "application/json", JSON.stringify(await options.deps.git.status(marks)));
       }
       if (req.method === "GET" && url.pathname === "/api/git/show") {
         if (!options.deps.git) return void send(res, 404, "text/plain", "no git card here");
@@ -1787,7 +1789,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         uploads.set(token, line);
         return void send(res, 200, "application/json", JSON.stringify({ token }));
       }
-      if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
         const body = await readJson(req, url.pathname === "/api/chat/send" ? MAX_UPLOAD : MAX_BODY);
@@ -1888,19 +1890,11 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             if (!options.deps.close(id)) return void send(res, 409, "text/plain", `request ${id} is not open`);
             return void ok();
           }
-          if (url.pathname === "/api/requests/answer") {
-            const text = typeof body["text"] === "string" ? body["text"].trim() : "";
-            if (!text) return void send(res, 400, "text/plain", "text is required");
-            if (!options.deps.answer(id, text)) return void send(res, 409, "text/plain", `request ${id} is not open or does not take that answer`);
-            return void ok();
-          }
-          if (url.pathname.endsWith("/drop")) {
-            options.deps.dropParked(id);
-            return void ok();
-          }
-          const to = body["newThread"] === true ? { newThread: true as const } : typeof body["threadId"] === "string" ? { threadId: body["threadId"] } : undefined;
-          if (!to) return void send(res, 400, "text/plain", "threadId or newThread is required");
-          return void ok({ threadId: await options.deps.sendParked(id, to) });
+          // /api/requests/answer
+          const text = typeof body["text"] === "string" ? body["text"].trim() : "";
+          if (!text) return void send(res, 400, "text/plain", "text is required");
+          if (!options.deps.answer(id, text)) return void send(res, 409, "text/plain", `request ${id} is not open or does not take that answer`);
+          return void ok();
         } catch (error) {
           return void send(res, 409, "text/plain", error instanceof Error ? error.message : String(error));
         }

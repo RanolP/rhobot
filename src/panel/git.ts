@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { treeCheck, type Runner } from "../supervisor/releases.ts";
+import type { GraphCommit } from "./git-graph.ts";
 
 /**
- * The Status page's Git card (2026-12-09: the reset history had to be force-pushed from a terminal, since nothing in rhobot
+ * The git side of the Status page's Deploy card (2026-12-09: the reset history had to be force-pushed from a terminal, since nothing in rhobot
  * could). The supervisor audits every good version and moves local main to it but does not push (publishGood with push:
  * false); this card is how origin main moves: what each side has that the other lacks, each commit's diff to review, and
  * a push from the panel behind the same audit.
@@ -21,6 +22,8 @@ export type GitStatus = {
   mainOnly: GitCommit[];
   /** main..origin/main, newest first (capped); what a force push would drop from origin. */
   originOnly: GitCommit[];
+  /** The newest commits reachable from main, origin/main and the marks, children first: what the graph draws. */
+  graph: GraphCommit[];
   /** The output of the `git fetch origin` this status ran after, when it failed; the refs shown are then the last fetched. */
   fetchError?: string;
   error?: string;
@@ -33,6 +36,7 @@ export type GitStatus = {
 };
 
 const MAX_COMMITS = 100;
+const GRAPH_COMMITS = 40;
 /** A commit's diff past this many bytes is cut, and the reply says so. */
 export const MAX_DIFF_BYTES = 256 * 1024;
 /** No terminal under launchd: a credential prompt must fail at once instead of hanging (as publishGood does). */
@@ -52,9 +56,12 @@ async function commits(run: Runner, repo: string, range: string): Promise<GitCom
   });
 }
 
-/** Fetches origin (fetch: false skips it), then compares local main with origin/main; with node, also runs the tree guard a push would. */
-export async function gitStatus(run: Runner, repo: string, options: { fetch?: boolean; node?: string } = {}): Promise<GitStatus> {
-  const status: GitStatus = { ahead: 0, behind: 0, mainOnly: [], originOnly: [] };
+/**
+ * Fetches origin (fetch: false skips it), then compares local main with origin/main; with node, also runs the tree guard a
+ * push would. marks: commits the graph must reach besides the two mains (deploys waiting); one this repo lacks is left out.
+ */
+export async function gitStatus(run: Runner, repo: string, options: { fetch?: boolean; node?: string; marks?: readonly string[] } = {}): Promise<GitStatus> {
+  const status: GitStatus = { ahead: 0, behind: 0, mainOnly: [], originOnly: [], graph: [] };
   if (options.fetch !== false) {
     const fetched = await run("git", ["-C", repo, ...BATCH_SSH, "fetch", "--quiet", "origin"], repo);
     if (fetched.code !== 0) status.fetchError = fetched.output.trim().slice(-2000) || `git fetch exited ${fetched.code}`;
@@ -65,6 +72,17 @@ export async function gitStatus(run: Runner, repo: string, options: { fetch?: bo
   };
   status.main = await rev("refs/heads/main");
   status.origin = await rev("refs/remotes/origin/main");
+  const marks = await Promise.all((options.marks ?? []).filter((sha) => SHA.test(sha)).map(rev));
+  const tips = [...new Set([status.main, status.origin, ...marks].filter((sha) => sha !== undefined))];
+  if (tips.length > 0) {
+    const log = await run("git", ["-C", repo, "log", "--date-order", `--max-count=${GRAPH_COMMITS}`, "--format=%H%x1f%P%x1f%s%x1f%an%x1f%aI", ...tips, "--"], repo);
+    if (log.code === 0) {
+      status.graph = log.output.split("\n").filter((l) => l.includes("\x1f")).map((l) => {
+        const [sha = "", parents = "", subject = "", author = "", at = ""] = l.split("\x1f");
+        return { sha, parents: parents.split(" ").filter(Boolean), subject, author, at };
+      });
+    }
+  }
   if (status.main === undefined || status.origin === undefined) {
     status.error = status.main === undefined ? "no local main" : "no origin/main (fetch origin first)";
     return status;

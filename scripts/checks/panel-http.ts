@@ -35,8 +35,6 @@ try {
     const uiCalls: { threadId: string; action: unknown }[] = [];
     const depsOf = (o: Orchestrator) => ({
       inbox: () => o.inbox(),
-      sendParked: (id: string, to: { threadId: string } | { newThread: true }) => o.sendParked(id, to),
-      dropParked: (id: string) => o.dropParked(id),
       threads: () => o.threads.list().map((t) => ({ id: t.id, origin: t.origin })),
       schedules: () => schedP.listAll(),
       requests: () => [],
@@ -77,9 +75,9 @@ try {
     const panel1 = await startPanel({ port: 0, token: "tok", deps: depsOf(p1), log: (m) => logs.push(m) });
     assert.equal((await get(panel1, "/", false)).status, 401);
     assert.equal((await get(panel1, "/api/state", false)).status, 401);
-    assert.equal((await post(panel1, "/api/inbox/drop", { id: parked[3]?.id }, false)).status, 401);
-    assert.equal((await get(panel1, "/api/inbox/drop")).status, 404); // no GET mutation
-    assert.equal(p1.inbox().length, 4);
+    assert.equal((await post(panel1, "/api/threads/close", { id: target.id }, false)).status, 401);
+    assert.equal((await get(panel1, "/api/threads/close")).status, 404); // no GET mutation
+    assert.ok(p1.threads.has(target.id));
     assert.equal((await get(panel1, "/?token=wrong", false)).status, 401);
     const login = await get(panel1, "/?token=tok", false);
     assert.equal(login.status, 302);
@@ -104,8 +102,7 @@ try {
       await slow.close();
     }
     // send to the chosen thread; the handler hangs, which stands for a crash during the turn
-    const sent = await post(panel1, "/api/inbox/send", { id: parked[0]?.id, threadId: target.id });
-    assert.equal(sent.status, 200);
+    await p1.sendParked(parked[0]?.id ?? "", { threadId: target.id });
     await until(() => seenP.length === 1, "the sent event to reach the thread");
     assert.equal(seenP[0]?.id, parked[0]?.id);
     assert.equal(seenP[0]?.threadId, target.id);
@@ -375,7 +372,8 @@ try {
     {
       let polled = 0;
       let mcpError = "boom";
-      const live = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p1), mcp: () => [{ name: "demo", state: "failed" as const, lastError: mcpError }], sources: () => [{ source: "Watch", target: "x", lastPollAt: new Date(polled++).toISOString() }] }, log: (m) => logs.push(m) });
+      let good = "one";
+      const live = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p1), deploy: () => ({ good }), mcp: () => [{ name: "demo", state: "failed" as const, lastError: mcpError }], sources: () => [{ source: "Watch", target: "x", lastPollAt: new Date(polled++).toISOString() }] }, log: (m) => logs.push(m) });
       const follow = async (page: string) => {
         const r = ((await get(live, `/api/stream?page=${page}`)).body as ReadableStream<Uint8Array>).getReader();
         const stamps: string[] = [];
@@ -395,7 +393,7 @@ try {
       await new Promise((r) => setTimeout(r, 200));
       assert.deepEqual([status.stamps.length, settings.stamps.length], [1, 1], "an unchanged page was pushed");
       mcpError = "other";
-      p1.threads.open({ interface: "Console" });
+      good = "two";
       await until(() => status.stamps.length === 2 && settings.stamps.length === 2, "a changed page's stamp");
       await Promise.all([status.stop(), settings.stop()]);
       assert.equal((await get(live, "/api/stream?page=nope")).status, 400);
@@ -424,10 +422,10 @@ try {
     // send to a new thread, drop, and the status JSON
     schedP.add("thr", { in: "10m", text: "panel schedule" });
     const panel2 = await startPanel({ port: 0, token: "tok", deps: depsOf(p2), log: (m) => logs.push(m) });
-    const newSent = (await (await post(panel2, "/api/inbox/send", { id: parked[1]?.id, newThread: true })).json()) as { threadId: string };
+    const newSent = { threadId: await p2.sendParked(parked[1]?.id ?? "", { newThread: true }) };
     assert.ok(p2.threads.has(newSent.threadId) && newSent.threadId !== target.id);
-    assert.equal((await post(panel2, "/api/inbox/drop", { id: parked[2]?.id })).status, 200);
-    assert.equal((await post(panel2, "/api/inbox/drop", { id: parked[2]?.id })).status, 409); // already handled
+    p2.dropParked(parked[2]?.id ?? "");
+    assert.throws(() => p2.dropParked(parked[2]?.id ?? ""), /no parked event/); // already handled
     await p2.idle();
     assert.deepEqual(seenP.map((e) => e.id).slice(1), [parked[1]?.id]);
     const state = (await (await get(panel2, "/api/state")).json()) as { inbox: { event: Event }[]; schedules: { text: string }[]; journal: { kind: string; id?: string }[]; connections: { mcp: { state: string }[]; jira: { state: string; login: { state: string } } } };
@@ -438,8 +436,7 @@ try {
     // The info pages are data too; the page draws them.
     const pageOf = async <T>(name: string) => (await (await get(panel2, `/api/page/${name}`)).json()) as T;
     const status = await pageOf<StatusPage>("status");
-    assert.deepEqual([status.inbox.map((x) => x.id), status.schedules.map((x) => x.text)], [[parked[3]?.id], ["panel schedule"]]);
-    assert.ok(status.threads.some((t) => t.id === newSent.threadId));
+    assert.deepEqual(status.schedules.map((x) => x.text), ["panel schedule"]);
     // A layer waiting for approval reaches the Status page even when its thread (and request) is gone.
     const layer = { box: "pending" as const, id: "L1", sha: "ccc", reason: "lost layer", threadId: "T9", since: new Date(0).toISOString() };
     assert.deepEqual(statusPage({ ...depsOf(p2), deployHistory: () => ({ queue: [layer], history: [] }) }).queue, [layer]);

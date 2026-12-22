@@ -238,6 +238,16 @@ try {
       assert.equal(after[0]?.ok, true, "the resumed run finishes and reports");
       assert.equal(restarted.get(started.id)?.state, "done");
       assert.equal(restarted.get(started.id)?.queued, undefined);
+      // Steering a stopped run never read is dropped when the task is resumed: a later restart must not deliver it.
+      const stopped = JSON.parse(await readFile(file, "utf8")) as { state: string; queued?: string[] }[];
+      stopped[0]!.state = "interrupted";
+      stopped[0]!.queued = ["an order from before the stop"];
+      await writeFile(file, JSON.stringify(stopped));
+      const afterStop: CodeDone[] = [];
+      const resumed = new CodeTasks({ dir: join(cdir, "code"), run: runCommand, coder, onDone: (_t, d) => afterStop.push(d) });
+      resumed.send(started.id, "go on");
+      assert.equal(resumed.get(started.id)?.queued, undefined, "stale steering stays queued");
+      for (let i = 0; i < 100 && afterStop.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
       // Resumed too many times in a row (a crash loop): reported interrupted once instead of resuming again.
       const looped = JSON.parse(await readFile(file, "utf8")) as { state: string; restarts?: number }[];
       looped[0]!.state = "running";

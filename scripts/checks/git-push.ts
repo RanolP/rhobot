@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gitPush, gitShow, gitStatus } from "../../src/panel/git.ts";
+import { layoutGraph, stackTags } from "../../src/panel/git-graph.ts";
 import { runCommand } from "../../src/supervisor/releases.ts";
 import { tmp, finish } from "./fixture.ts";
 
@@ -48,6 +49,11 @@ try {
     const diverged = await gitStatus(runCommand, repo);
     assert.deepEqual([diverged.relation, diverged.ahead, diverged.behind, diverged.originOnly.map((c) => c.subject), diverged.origin], ["diverged", 1, 1, ["elsewhere"], elsewhere], JSON.stringify(diverged));
     assert.equal(diverged.safety?.dropped, 1, JSON.stringify(diverged.safety));
+    // The graph reaches a waiting deploy on neither main; a sha this repo lacks costs nothing.
+    const waiting = (await git(repo, "commit-tree", `${three}^{tree}`, "-p", three, "-m", "waiting")).output.trim();
+    const marked = await gitStatus(runCommand, repo, { fetch: false, marks: [waiting, "0".repeat(40)] });
+    assert.deepEqual(marked.graph.map((c) => c.subject).sort(), ["elsewhere", "one", "three", "two", "waiting"]);
+    assert.deepEqual(marked.graph.find((c) => c.sha === waiting)?.parents, [three]);
     const plain = await gitPush(runCommand, process.execPath, repo, { main: three });
     assert.equal(plain.ok, false, plain.output);
     assert.match(plain.output, /rejected|non-fast-forward/);
@@ -64,6 +70,18 @@ try {
     assert.equal(forced.ok, true, forced.output);
     assert.equal(await rev("refs/heads/main", origin), three);
     assert.equal((await gitStatus(runCommand, repo)).relation, "same");
+  }
+
+  // The graph's layout: main stays on the top lane though a waiting commit is newer, a merged side branch gets its own lane
+  // and joins again, a parent older than the window is an open end, and tags that would cover each other stack.
+  {
+    const c = (sha: string, ...parents: string[]) => ({ sha, parents, subject: sha, author: "u", at: "" });
+    const g = layoutGraph([c("wait", "merge"), c("merge", "a", "side"), c("side", "base"), c("a", "base"), c("base", "old")], "merge");
+    assert.deepEqual(g.nodes.map((n) => [n.commit.sha, n.col, n.lane]), [["wait", 4, 1], ["merge", 3, 0], ["side", 2, 1], ["a", 1, 0], ["base", 0, 0]]);
+    assert.deepEqual(g.edges.find((e) => e.from === 3 && e.to === 2), { from: 3, to: 2, fromLane: 0, toLane: 1, via: 1 });
+    assert.deepEqual(g.edges.filter((e) => e.to === undefined).map((e) => e.from), [0]);
+    assert.equal(g.lanes, 2);
+    assert.deepEqual(stackTags([{ x: 0, width: 50 }, { x: 0, width: 50 }, { x: 52, width: 50 }, { x: 200, width: 50 }]).map((t) => t.level), [0, 1, 2, 0]);
   }
 
   passed = true;

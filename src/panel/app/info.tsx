@@ -3,7 +3,7 @@ import type { SettingsPage, StatusPage } from "../panel.ts";
 import { ago, kst } from "../time.ts";
 import { issueParts, markdown, type WhatsNewIssue } from "../whats-new.ts";
 import { getJson, live, onPage, post, refresh } from "./api.ts";
-import { GitCard } from "./git.tsx";
+import { BOX, GitCard } from "./git.tsx";
 import { Fold } from "./messages.tsx";
 import { Schedules } from "./schedules.tsx";
 
@@ -73,10 +73,8 @@ function Table<T>(props: { head: string[]; rows: readonly T[]; empty: string; ch
 
 const Sha = (props: { sha?: string }) => <Show when={props.sha}>{(s) => <code title={s()}>{s().slice(0, 8)}</code>}</Show>;
 
-const BOX = { inflight: "배포 중", requests: "대기열", pending: "승인 대기" };
-
-/** The running versions and what waits to deploy. A layer waiting for approval gets its buttons here too: its request may be gone with its thread. */
-function Deploy(props: { deploy: StatusPage["deploy"]; queue: StatusPage["queue"] }) {
+/** The git graph with what runs tagged on it, and what waits to deploy. A layer waiting for approval gets its buttons here too: its request may be gone with its thread. */
+function Deploy(props: { deploy: StatusPage["deploy"]; queue: StatusPage["queue"]; git: boolean }) {
   // The answer shows at once and stays until the queue drops the layer; a refused one gives the buttons back.
   let answers: Record<string, string> = {};
   const [answered, setAnswered] = createSignal(answers);
@@ -95,23 +93,15 @@ function Deploy(props: { deploy: StatusPage["deploy"]; queue: StatusPage["queue"
       <Show when={props.deploy} fallback={<p>Not running under the supervisor.</p>}>
         {(d) => (
           <>
-            <div class="tiles">
-              <div class="tile"><div class="tile-label">Current</div><Sha sha={d().current} /></div>
-              <div class="tile"><div class="tile-label">Good</div><Sha sha={d().good} /></div>
-              <div class="tile"><div class="tile-label">Previous good</div><Sha sha={d().previousGood} /></div>
-              <div class="tile">
-                <div class="tile-label">Last deploy</div>
-                <Show when={last()} fallback={<span class="meta">—</span>}>
-                  {(l) => (
-                    <>
-                      <span class={`pill ${l().result === "ok" ? "ok" : "bad"}`}>{l().result}</span> <Sha sha={l().sha} />
-                      <Show when={l().stage}><span class="meta"> ({l().stage})</span></Show>
-                      <div class="meta">{kst(l().at)}</div>
-                    </>
-                  )}
-                </Show>
-              </div>
-            </div>
+            <Show when={last()}>
+              {(l) => (
+                <p>
+                  Last deploy <span class={`pill ${l().result === "ok" ? "ok" : "bad"}`}>{l().result}</span> <Sha sha={l().sha} />
+                  <span class="meta"><Show when={l().stage}> ({l().stage})</Show> {kst(l().at)}</span>
+                </p>
+              )}
+            </Show>
+            <Show when={props.git} fallback={<p>supervisor good <Sha sha={d().good} /></p>}><GitCard deploy={props.deploy} queue={props.queue} /></Show>
             <h3>Queue</h3>
             <Table head={["State", "Thread", "SHA", "Reason", "Since (KST)", ""]} rows={props.queue} empty="Nothing is waiting to deploy.">
               {(q) => (
@@ -138,54 +128,9 @@ function Deploy(props: { deploy: StatusPage["deploy"]; queue: StatusPage["queue"
   );
 }
 
-type Parked = StatusPage["inbox"][number];
-
-function ParkedItem(props: { item: Parked; threads: StatusPage["threads"]; settle: (url: string, body: Record<string, unknown>) => void }) {
-  let to!: HTMLSelectElement;
-  return (
-    <div class="item">
-      <div><b>{props.item.type}</b> from {props.item.source} at {kst(props.item.receivedAt)} <code>{props.item.brief}</code></div>
-      <Fold class="raw" head="JSON"><pre>{props.item.json}</pre></Fold>
-      <label>
-        Open thread{" "}
-        <select ref={to}>
-          <For each={props.threads} keyed={(t: { id: string }) => t.id}>{(t) => <option value={t().id}>{t().title ?? t().id} ({t().interface})</option>}</For>
-        </select>
-      </label>{" "}
-      <button type="button" disabled={props.threads.length === 0} onClick={() => props.settle("/api/inbox/send", { threadId: to.value })}>Send to thread</button>{" "}
-      <button type="button" onClick={() => props.settle("/api/inbox/send", { newThread: true })}>Send to new thread</button>{" "}
-      <button type="button" onClick={() => props.settle("/api/inbox/drop", {})}>Drop</button>
-    </div>
-  );
-}
-
-function Inbox(props: { inbox: Parked[]; threads: StatusPage["threads"] }) {
-  // An item leaves on the click; a refused one comes back.
-  let left: ReadonlySet<string> = new Set();
-  const [hidden, setHidden] = createSignal(left);
-  const settle = async (id: string, url: string, body: Record<string, unknown>) => {
-    setHidden((left = new Set([...left, id])));
-    if (!(await act(post(url, { id, ...body })))) setHidden((left = new Set([...left].filter((x) => x !== id))));
-  };
-  const items = createMemo(() => props.inbox.filter((p) => !hidden().has(p.id)));
-  return (
-    <section class="panel-card">
-      <h2>Unspecified inbox</h2>
-      <Show when={items().length > 0} fallback={<p class="empty">Nothing is waiting.</p>}>
-        <p><button type="button" onClick={() => { for (const p of items()) void settle(p.id, "/api/inbox/drop", {}); }}>모두 버리기</button></p>
-        <For each={items()} keyed={(p: Parked) => p.id}>
-          {(p) => <ParkedItem item={p()} threads={props.threads} settle={(url, body) => void settle(p().id, url, body)} />}
-        </For>
-      </Show>
-    </section>
-  );
-}
-
 const Status = (props: { data: StatusPage; now: number }) => (
   <>
-    <Inbox inbox={props.data.inbox} threads={props.data.threads} />
-    <Deploy deploy={props.data.deploy} queue={props.data.queue} />
-    <Show when={props.data.git}><section class="panel-card"><h2>Git</h2><GitCard /></section></Show>
+    <Deploy deploy={props.data.deploy} queue={props.data.queue} git={props.data.git} />
     <Schedules list={props.data.schedules} now={props.now} />
   </>
 );
