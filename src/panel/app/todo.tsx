@@ -108,7 +108,7 @@ function MineItem(props: { todo: Mine; chat: string }) {
   };
   return (
     <div class="todo" hidden={busy()}>
-      <div class="item">
+      <div class="item mine">
         <a class="talk" href={href(props.chat)} title="이 할 일로 대화하기" onClick={() => setTodoTopic({ path: props.todo.path, title: props.todo.title })}>
           <span class="q">{props.todo.title}</span>
           <Show when={props.todo.description}>{(d) => <span class="meta">{d()}</span>}</Show>
