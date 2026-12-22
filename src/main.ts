@@ -106,7 +106,7 @@ import { Transcript } from "./memory/transcript.ts";
 import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
 import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
 import { geminiAppBackend } from "./threads/gemini-app-backend.ts";
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import { keepIn } from "./durable/kept.ts";
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
@@ -929,8 +929,6 @@ const activate = async () => {
   }
   draftKorean();
   // Queued bookmarks come off X in batches (removalDue). The request only goes out here; its answer is booked in xSearch's onAnswer.
-  // The files its state lived in before the database; this line goes once they are gone.
-  for (const old of ["queue.json.moved", "state.json", "new.json"]) rmSync(`${dataDir}/x-bookmarks.jsonl.${old}`, { force: true });
   const removalTimer = setInterval(() => {
     xSearch.expire();
     const ids = removalDue(`${dataDir}/x-bookmarks.jsonl`, grokBotUsage);
