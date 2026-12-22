@@ -3,14 +3,12 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { defaultPaths } from "../config/paths.ts";
 import { createHash } from "node:crypto";
-import { HUB_SERVER } from "../mcp/hub-server.ts";
-import { hubIntentRefusal } from "../guard/intent.ts";
 import { serveRunRoutes, type RunRoutes } from "../mcp/run-routes.ts";
 import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, tool, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tools.ts";
 import { validateA2ui } from "./a2ui.ts";
-import { GUEST_PROMPT, WORK_PERSONA, isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK, workHubTool } from "./guest.ts";
+import { GUEST_PROMPT, WORK_PERSONA, isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK } from "./guest.ts";
 import type { CodeChannelRequest } from "../interfaces/slack.ts";
 import { TELEGRAM_PERSONA } from "./persona.ts";
 
@@ -227,12 +225,8 @@ export type ClaudeAgentSdkOptions = {
   systemPromptFile: string;
   /** Working directory of the agent; the SDK keys stored sessions by it, so it must stay fixed to resume them. */
   cwd: string;
-  /** The host's MCP hub (serveHub().config); attached to every session as "rhobot-hub". */
-  hub?: { type: "http"; url: string; headers: Record<string, string> };
-  /** The same hub through a credential that sees only the work tools (serveHub().scoped(workHubTool)); a work-only chat gets this or no hub. */
-  workHub?: { type: "http"; url: string; headers: Record<string, string> };
-  /** Host-side calls into the same hub (ToolDeps["hub"]): drive_unzip is offered only when present. */
-  hubCall?: ToolDeps["hub"];
+  /** The host's MCP hub: the mcp tool and drive_unzip are offered only when present. */
+  hub?: ToolDeps["hub"];
   /** The Gemini app's fetch (ToolDeps["geminiFetch"]): youtube_read is offered only when present. */
   geminiFetch?: ToolDeps["geminiFetch"];
   /** The shared memory (src/memory/okf.ts): the memory_* tools, offered to every session when present. */
@@ -473,6 +467,8 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   "memory_write", "memory_delete", "memory_block_append", "memory_block_replace", "recall",
   "agenda_add", "agenda_assess", "agenda_close", "agenda_list",
   "skill_read", "self_check", "self_deploy", "self_deploy_withdraw", "git",
+  // One definition stands for every connected MCP server's tools, so its text must be in sight for them to be found.
+  "mcp",
 ]);
 /** The built-in that loads a deferred tool's schema: offered and allowed explicitly, since `tools` narrows the built-ins and dontAsk denies the rest. */
 const SEARCH_TOOL = "ToolSearch";
@@ -558,9 +554,6 @@ export function threadEnv(oauthToken: string, dataDir?: string, now: number = Da
   };
 }
 
-/** The environment of a Codex child process: the hub's Authorization header travels here, named by the codex config, never in the TOML. */
-export const codexEnv = (hubAuthorization: string | undefined) => ({ ...process.env, ...(hubAuthorization === undefined ? {} : { RHOBOT_CODEX_HUB_AUTH: hubAuthorization }) });
-
 /**
  * Asks the SDK one trivial question with this token. false only when the server rejected the token
  * (authentication_failed); any other failure (network, rate limit) throws so it never triggers re-entry.
@@ -602,8 +595,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       mkdirSync(options.cwd, { recursive: true });
       // The agent definition can only narrow what this host offers.
       // A guest (someone other than the user) gets reads only: no self-editing, no hub (the user's mail, drive, calendar).
-      // A work-only chat (the company Slack DM) gets the hub's executor server only (its own policy decides what each call may do);
-      // the hub's other servers are the user's personal mail, drive and calendar, refused in the PreToolUse hook below.
+      // A work-only chat (the company Slack DM) gets the hub's executor server only; the catalog's mcp tool holds it to that.
       const guest = tools.guest === true;
       const workOnly = !guest && tools.work === true;
       const allow = (group: ToolGroup) => (guest ? group !== "self" && group !== "hub" : true) && (agent?.tools === undefined || agent.tools.includes(group));
@@ -612,8 +604,6 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const deploy = tools.selfDeploy;
       const check = self?.check;
       const web = options.webSearch !== false && allow("web");
-      // A work-only chat attaches the scoped hub, which lists the executor tools only: the personal servers' names never reach it.
-      const hub = !allow("hub") ? undefined : workOnly ? options.workHub : options.hub;
       // The shared tool set (tools.ts): the groups the agent names, with this host's deps; self-deploy needs the worktree.
       const catalog = toolCatalog({
         tools,
@@ -633,7 +623,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           ...(options.routing ? { routing: options.routing } : {}),
           ...(options.intent ? { intent: options.intent } : {}),
           ...(options.code ? { code: options.code } : {}),
-          ...(options.hubCall ? { hub: options.hubCall } : {}),
+          ...(options.hub ? { hub: options.hub } : {}),
           ...(options.geminiFetch ? { geminiFetch: options.geminiFetch } : {}),
           ...(self && worktree && deploy ? { deploy: { worktree, run: deploy, ensure: () => self.ensure(threadId), ...(tools.selfWithdraw ? { withdraw: tools.selfWithdraw } : {}),...(check ? { check: () => check(threadId) } : {}) } } : {}),
         },
@@ -673,17 +663,6 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         // Activity: the tool in flight, for the main session's status answers while this turn runs.
         PreToolUse: [
           { hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") { toolsInFlight += 1; tools.activity?.({ tool: input.tool_name }); } return {}; }] },
-          // Hub tools are served over HTTP without the thread, so the intent guard for their destructive calls runs here, where the thread is known.
-          { hooks: [async (input) => {
-            const prefix = `mcp__${HUB_SERVER}__`;
-            if (input.hook_event_name !== "PreToolUse" || !input.tool_name.startsWith(prefix)) return {};
-            if (workOnly && !workHubTool(input.tool_name.slice(prefix.length))) {
-              return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: "업무 채팅에선 개인 메일·드라이브·캘린더를 쓰지 않는다. executor 도구만 된다." } };
-            }
-            if (options.intent === undefined) return {};
-            const refusal = await hubIntentRefusal(options.intent, threadId, input.tool_name.slice(prefix.length), input.tool_input);
-            return refusal === undefined ? {} : { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: refusal } };
-          }] },
         ],
         PostToolUseFailure: [{ hooks: [async () => { toolsInFlight = Math.max(0, toolsInFlight - 1); tools.activity?.({ tool: null }); return {}; }] }],
         PostToolUse: [
@@ -744,7 +723,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           ...(agent === undefined ? {} : { model: isNexusModel(agent.model) ? nexusModelId(agent.model) : agent.model }),
           ...(effort === undefined ? {} : { effort }),
           ...(sessionId === undefined ? {} : { resume: sessionId, ...(fork === true ? { forkSession: true } : {}) }),
-          mcpServers: { [SERVER]: server, ...Object.fromEntries(domainRoutes.map(({ name, route }) => [name, route.config])), ...(hub ? { [HUB_SERVER]: hub } : {}) },
+          mcpServers: { [SERVER]: server, ...Object.fromEntries(domainRoutes.map(({ name, route }) => [name, route.config])) },
           // Built-in tools only for self-editing, and only on paths inside the self worktree (canUseTool below); otherwise the harness is MCP only.
           tools: [SEARCH_TOOL, ...(self ? FILE_TOOLS : []), ...(web ? WEB_TOOLS : [])],
           hooks: turnHooks,
@@ -794,8 +773,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
                 }),
               }
             : {}),
-          // The hub's tools are the user's own configuration (settings.json mcpServers), allowed as a whole; the SDK keeps them deferred behind ToolSearch.
-          allowedTools: [SEARCH_TOOL, ...catalog.map((t) => qualified(t.name)), ...(web ? WEB_TOOLS : []), ...(hub ? [`mcp__${HUB_SERVER}`] : [])],
+          allowedTools: [SEARCH_TOOL, ...catalog.map((t) => qualified(t.name)), ...(web ? WEB_TOOLS : [])],
           // dontAsk denies whatever allowedTools misses without asking canUseTool, so self-editing needs default mode for its path check.
           permissionMode: self ? "default" : "dontAsk",
           settingSources: [],

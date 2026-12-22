@@ -14,12 +14,10 @@ import type { AddressInfo } from "node:net";
 import { FileWatcher, fileDebounce } from "../../src/sources/files.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "../../src/supervisor/deploy-route.ts";
 import { createWebChat } from "../../src/interfaces/web-chat.ts";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpHub, IDLE_MS } from "../../src/mcp/hub.ts";
-import { serveHub } from "../../src/mcp/hub-server.ts";
 import { parseMcpServers, parseSources } from "../../src/config/settings.ts";
-import { createAgentThread, type AgentBackend } from "../../src/threads/agent-thread.ts";
+import { createAgentThread, type AgentBackend, type AgentTools } from "../../src/threads/agent-thread.ts";
+import { toolCatalog } from "../../src/threads/tools.ts";
 import { tmp, unspecifiedFile, logs, until, routed, router, plugins, finish } from "./fixture.ts";
 
 let passed = false;
@@ -207,50 +205,17 @@ try {
   const hubSecrets: { [name: string]: string } = { "fx-token": "s3cret" };
   const hub = new McpHub({ secret: async (name) => hubSecrets[name], now: () => hubNow, log: (m) => logs.push(m) });
   await hub.configure({ fx: { command: process.execPath, args: [fileURLToPath(new URL("../fixtures/pid-mcp.ts", import.meta.url))], env: { TOKEN: { secret: "fx-token" } } } });
-  const hubServer = await serveHub(hub);
-  const connectThread = async () => {
-    const client = new Client({ name: "thread", version: "1" });
-    await client.connect(new StreamableHTTPClientTransport(new URL(hubServer.config.url), { requestInit: { headers: hubServer.config.headers } }));
-    return client;
-  };
-  const pidOf = async (client: Client) => Number(((await client.callTool({ name: "fx__pid", arguments: {} })) as { content: { text: string }[] }).content[0]?.text);
-  const threadA = await connectThread();
-  const threadB = await connectThread();
-  assert.deepEqual((await threadA.listTools()).tools.map((t) => t.name).sort(), ["fx__echo", "fx__pid"]);
+  // What sessions do with the hub (the guard, the work-only chat, the command line) is checked with the mcp tool in deploy.ts.
+  const threadTool = (threadId: string) => toolCatalog({ tools: {} as AgentTools, deps: { hub }, threadId }).find((t) => t.name === "mcp")!;
+  const threadA = threadTool("a"), threadB = threadTool("b");
+  const pidOf = async (thread: typeof threadA) => Number(await thread.run({ line: "fx pid" }));
+  assert.deepEqual((await hub.listTools()).map((t) => t.name).sort(), ["fx__echo", "fx__pid"]);
   assert.deepEqual(hub.running(), ["fx"]); // listing started it once
   const [pidA, pidB] = await Promise.all([pidOf(threadA), pidOf(threadB)]);
   assert.equal(pidA, pidB);
   assert.notEqual(pidA, process.pid);
-  const echoed = (await threadB.callTool({ name: "fx__echo", arguments: { text: "hi" } })) as { content: { text: string }[] };
-  assert.equal(echoed.content[0]?.text, "hi");
-  const unknown = (await threadA.callTool({ name: "nope__x", arguments: {} })) as { isError?: boolean };
-  assert.equal(unknown.isError, true);
-  assert.equal((await fetch(hubServer.config.url, { method: "POST" })).status, 401); // no token, no access
-  // Regression caught: a session with no hook of its own (Codex) reached the hub with the shared token, so destructive calls skipped the intent guard.
-  {
-    const seen: string[] = [];
-    const binding = hubServer.bind(async (name) => { seen.push(name); return name === "fx__echo" ? "refused by guard" : undefined; });
-    const bound = new Client({ name: "codex", version: "1" });
-    await bound.connect(new StreamableHTTPClientTransport(new URL(hubServer.config.url), { requestInit: { headers: { Authorization: binding.authorization } } }));
-    const held = (await bound.callTool({ name: "fx__echo", arguments: { text: "x" } })) as { isError?: boolean; content: { text: string }[] };
-    assert.equal(held.isError, true);
-    assert.equal(held.content[0]?.text, "refused by guard");
-    assert.ok(Number.isFinite(await pidOf(bound)));
-    assert.deepEqual(seen, ["fx__echo", "fx__pid"]);
-    await bound.close();
-    binding.release();
-    assert.equal((await fetch(hubServer.config.url, { method: "POST", headers: { Authorization: binding.authorization } })).status, 401); // released, no access
-  }
-  // Regression caught: a work-only chat (company Slack) saw the personal servers' tool names in its list, refused only at call time.
-  {
-    const scoped = hubServer.scoped((name) => name === "fx__pid");
-    const work = new Client({ name: "work", version: "1" });
-    await work.connect(new StreamableHTTPClientTransport(new URL(scoped.url), { requestInit: { headers: scoped.headers } }));
-    assert.deepEqual((await work.listTools()).tools.map((t) => t.name), ["fx__pid"]);
-    assert.equal(((await work.callTool({ name: "fx__echo", arguments: { text: "x" } })) as { isError?: boolean }).isError, true);
-    assert.ok(Number.isFinite(await pidOf(work)));
-    await work.close();
-  }
+  assert.equal(await threadB.run({ line: "fx echo --text hi" }), "hi");
+  await assert.rejects(hub.callTool("nope__x", {}), /unknown tool/);
   hubNow += IDLE_MS - 1;
   await hub.sweep();
   assert.deepEqual(hub.running(), ["fx"]);
@@ -258,7 +223,7 @@ try {
   await hub.sweep();
   assert.deepEqual(hub.running(), []);
   await until(() => { try { process.kill(pidA, 0); return false; } catch { return true; } }, "idle server process to exit");
-  assert.equal((await threadA.listTools()).tools.length, 2);
+  assert.equal((await hub.listTools()).length, 2);
   assert.deepEqual(hub.running(), []); // the cached tool list does not wake it
   const pidAfter = await pidOf(threadB);
   assert.notEqual(pidAfter, pidA);
@@ -266,11 +231,8 @@ try {
   // Hot reload: a changed entry stops its process, a removed one drops its tools.
   await hub.configure({});
   assert.deepEqual(hub.running(), []);
-  assert.equal((await threadA.listTools()).tools.length, 0);
-  await threadA.close();
-  await threadB.close();
+  assert.equal((await hub.listTools()).length, 0);
   await hub.stop();
-  await hubServer.close();
   assert.equal(logs.filter((m) => m.startsWith("mcp server fx:")).length, 4); // started, stopped (idle), started, stopped (config change); expected lines
   for (let i = logs.length - 1; i >= 0; i--) if (logs[i]?.startsWith("mcp server fx:")) logs.splice(i, 1);
   // Settings: the .mcp.json entry format, secrets by reference only.

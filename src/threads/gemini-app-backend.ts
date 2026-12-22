@@ -5,8 +5,6 @@ import { GEMINI_APP_BACKEND, withBlocks, type AgentBackend, type AgentRun, type 
 import { toolCatalog, toolResult, type ToolDeps } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
 import type { OkfMemory } from "../memory/okf.ts";
-import { SEPARATOR, type McpHub } from "../mcp/hub.ts";
-import { hubIntentRefusal } from "../guard/intent.ts";
 import { usageResetAt, type GeminiAppUsageRow } from "./gemini-app-usage.ts";
 import type { GeminiAppAuth, GeminiAppDelta, GeminiAppTurnResult } from "./gemini-app-auth.ts";
 /** OpenAI chat-completions messages, the shape opencode-gemini-app's fetch takes and returns. */
@@ -28,8 +26,6 @@ export type GeminiAppBackendOptions = {
   systemPromptFile: string;
   /** The shared tools' backends (the same as Claude's). */
   deps: ToolDeps;
-  /** The host's MCP hub (parallel search and the rest), offered as server__tool like Claude sees them. */
-  hub?: Pick<McpHub, "listTools" | "callTool">;
   memory?: Pick<OkfMemory, "renderBlocks">;
   /** Most model calls in one turn before it stops. Default 40. */
   maxSteps?: number;
@@ -210,14 +206,7 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
         exit: markDone(given.exit), handoff: markDone(given.handoff),
       };
       const catalog = toolCatalog({ tools, deps: options.deps, threadId, ...(agent?.tools === undefined ? {} : { groups: agent.tools }) });
-      const hubbed = options.hub === undefined ? [] : await options.hub.listTools().catch((error: unknown) => {
-        console.error(`gemini-app: hub tools unavailable: ${error instanceof Error ? error.message : String(error)}`);
-        return [];
-      });
-      const declared = [
-        ...catalog.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description, parameters: z.toJSONSchema(z.object(t.shape)) } })),
-        ...hubbed.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description ?? "", parameters: t.inputSchema } })),
-      ].slice(0, 256);
+      const declared = catalog.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description, parameters: z.toJSONSchema(z.object(t.shape)) } })).slice(0, 256);
       // The system prompt is built every turn, so the memory blocks are fresh (the transcript keeps no system message).
       const system = withBlocks(agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8"), options.memory);
 
@@ -295,14 +284,6 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
             const tool = catalog.find((t) => t.name === name);
             let out: Awaited<ReturnType<typeof toolResult>>;
             if (tool !== undefined) out = await toolResult(() => tool.run(args));
-            else if (options.hub !== undefined && name.includes(SEPARATOR)) out = await toolResult(async () => {
-              const refusal = options.deps.intent === undefined ? undefined : await hubIntentRefusal(options.deps.intent, threadId, name, args);
-              if (refusal !== undefined) throw new Error(refusal);
-              const r = (await options.hub!.callTool(name, args)) as { content?: { type: string; text?: string }[]; isError?: boolean };
-              const joined = (r.content ?? []).map((c) => c.text ?? `[${c.type}]`).join("\n");
-              if (r.isError === true) throw new Error(joined);
-              return joined;
-            });
             else out = { isError: true, content: [{ type: "text", text: `unknown tool ${name}` }] };
             const full = out.content.map((c) => (c.type === "text" ? c.text : `[image ${c.mimeType}]`)).join("\n");
             const content = full.length > TOOL_RESULT_CHARS

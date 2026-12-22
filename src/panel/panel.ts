@@ -455,6 +455,7 @@ export function describeCall(name: string, input: unknown): CallView {
     case "Bash": return { icon: "⌨️", title: s("description") ?? "셸 명령", target: undefined, preview: s("command") && lines(s("command")!, 3) };
     case "WebSearch": case "web_search_preview": case "parallel-search__web_search_preview": return { icon: "🌐", title: "웹 검색", target: s("query") ?? s("objective"), preview: Array.isArray(o["search_queries"]) ? (o["search_queries"] as unknown[]).join(" · ") : undefined };
     case "WebFetch": case "web_fetch": case "parallel-search__web_fetch": return { icon: "🌐", title: "웹 페이지 읽기", target: s("url") ?? (Array.isArray(o["urls"]) ? (o["urls"] as unknown[]).join(" ") : undefined), preview: s("prompt") ?? s("objective") };
+    case "mcp": return { icon: "🔌", title: "연결된 서비스 쓰기", target: s("line"), preview: o["input"] === undefined ? undefined : lines(JSON.stringify(o["input"]), 1) };
     case "send_file": return { icon: "📎", title: "파일 보내기", target: p("path") ?? s("file_name"), preview: s("caption") };
     case "react": return { icon: s("emoji") ?? "👍", title: "메시지에 반응" };
     case "progress": return { icon: "⏳", title: "진행 상황 표시", preview: s("text") && lines(s("text")!, 4) };

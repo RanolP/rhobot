@@ -7,18 +7,12 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Codex } from "@openai/codex-sdk";
 import { z } from "zod";
-import { BACKEND, CODEX_BACKEND, GEMINI_APP_BACKEND, codexEnv, withBlocks, type AgentBackend, type AgentRun, type AgentTools } from "./agent-thread.ts";
+import { BACKEND, CODEX_BACKEND, GEMINI_APP_BACKEND, withBlocks, type AgentBackend, type AgentRun, type AgentTools } from "./agent-thread.ts";
 import { toolCatalog, toolResult, type ToolDeps, type ToolRun } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
-import { HUB_SERVER, type HubBinding, type HubCheck } from "../mcp/hub-server.ts";
-import { hubIntentRefusal } from "../guard/intent.ts";
-import { workHubTool } from "./guest.ts";
 
 /** An agent runs on Codex when its model is an OpenAI one (gpt-*, o-series, codex-*); every other model runs on Claude. */
 export const isCodexModel = (model: string): boolean => /^(gpt|codex|o\d)/i.test(model);
-
-/** The environment variable that carries the hub's Authorization header, so the token never sits in the config TOML. */
-const HUB_AUTH_ENV = "RHOBOT_CODEX_HUB_AUTH";
 
 export type CodexBackendOptions = {
   /** Working directory of Codex sessions; Codex keys its stored sessions by it, so keep it fixed to resume them. */
@@ -27,10 +21,6 @@ export type CodexBackendOptions = {
   systemPromptFile: string;
   /** The model when a run's agent names none; absent: Codex's own default. */
   model?: string;
-  /** The host's MCP hub (serveHub().config), attached to every Codex thread as "rhobot-hub". */
-  hub?: { type: "http"; url: string; headers: Record<string, string> };
-  /** Mints a run-bound hub credential whose destructive calls pass the intent guard (serveHub().bind). Codex has no hook to guard them, so without it the hub is not attached. */
-  hubBind?: (check: HubCheck, visible?: (name: string) => boolean) => HubBinding;
   /** The Jira and GitHub backends the shared tools (tools.ts) reach, the same ones the Claude backend gets. */
   deps?: ToolDeps;
 };
@@ -38,7 +28,7 @@ export type CodexBackendOptions = {
 /**
  * Real backend over the official Codex SDK (@openai/codex-sdk), using the Codex login of the machine.
  * Each run gets a short-lived route on a local MCP server carrying the run's shared tool set (tools.ts), so the rhobot tools
- * reach Codex the same way they reach Claude. The hub is attached through config overrides.
+ * reach Codex the same way they reach Claude, the connected MCP servers among them (the mcp tool).
  * Isolation: Codex writes only inside options.cwd (workspace-write sandbox, network off by default), never asks for approval,
  * and each thread's sessions share that one directory, which nothing else of the host is mounted into.
  */
@@ -68,13 +58,6 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
   const { port } = http.address() as AddressInfo;
   const localUrl = (token: string) => `http://127.0.0.1:${port}/run/${token}/mcp`;
 
-  const overridesFor = (url: string, withHub: boolean): string[] => {
-    const overrides = [`mcp_servers.rhobot.url = "${url}"`];
-    // The header value goes through the child's environment (codexEnv); the TOML names only the variable.
-    if (options.hub && withHub) overrides.push(`mcp_servers.${HUB_SERVER}.url = "${options.hub.url}"`, `mcp_servers.${HUB_SERVER}.env_http_headers = { Authorization = "${HUB_AUTH_ENV}" }`);
-    return overrides;
-  };
-
   return {
     async run({ prompt, sessionId, tools, agent, threadId, fork }: { threadId: string; prompt: string; sessionId?: string; tools: AgentTools; agent?: ResolvedAgent; fork?: boolean }): Promise<AgentRun> {
       // Resuming would write into the live session; a fork is Claude-only for now.
@@ -86,14 +69,9 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
       }
       const token = randomBytes(24).toString("hex");
       routes.set(token, { tools, deps: options.deps ?? {}, groups: agent?.tools, threadId });
-      // Fail closed: the hub goes on only with a run-bound credential the guard sits behind.
-      const intent = options.deps?.intent;
-      const binding = options.hub && options.hubBind && intent ? options.hubBind(async (name, args) =>
-        // A work-only chat reaches the executor server only; a guest none of the hub.
-        tools.guest === true || (tools.work === true && !workHubTool(name)) ? "업무 채팅에선 개인 메일·드라이브·캘린더를 쓰지 않는다. executor 도구만 된다." : hubIntentRefusal(intent, threadId, name, args), tools.work === true ? workHubTool : undefined) : undefined;
       try {
         mkdirSync(options.cwd, { recursive: true });
-        const codex = new Codex({ configOverrides: overridesFor(localUrl(token), binding !== undefined), env: codexEnv(binding?.authorization) } as ConstructorParameters<typeof Codex>[0]);
+        const codex = new Codex({ configOverrides: [`mcp_servers.rhobot.url = "${localUrl(token)}"`] } as ConstructorParameters<typeof Codex>[0]);
         const model = agent?.model ?? options.model;
         const threadOptions = {
           workingDirectory: options.cwd,
@@ -111,7 +89,6 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
         return { sessionId: thread.id, text: turn.finalResponse, usage: turn.usage, backend: CODEX_BACKEND };
       } finally {
         routes.delete(token);
-        binding?.release();
       }
     },
     close: () => new Promise<void>((resolve) => { http.close(() => resolve()); http.closeAllConnections(); }),

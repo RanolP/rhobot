@@ -1,7 +1,7 @@
 import { z, type ZodRawShape } from "zod";
 import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
 import type { AgentTools } from "./agent-thread.ts";
-import { GUEST_TOOLS, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED } from "./guest.ts";
+import { GUEST_TOOLS, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED, workHubTool } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
 import { nextCron } from "../scheduler/scheduler.ts";
 import type { ToolGroup } from "../agents/agents.ts";
@@ -20,7 +20,9 @@ import type { Transcript } from "../memory/transcript.ts";
 import { fetchImage, listFigures, readPaper, renderPdfPage } from "../papers/papers.ts";
 import { DRIVES, MODES, OUTCOMES, VERDICTS, type Drive } from "../drive/drive.ts";
 import { summarize, type ReplayResult, type RouteRecord } from "../router/recording.ts";
-import { GUARDED_TOOLS, intentRefusal, type IntentGuard } from "../guard/intent.ts";
+import { GUARDED_TOOLS, destructiveHubCall, hubIntentRefusal, intentRefusal, type IntentGuard } from "../guard/intent.ts";
+import type { McpHub } from "../mcp/hub.ts";
+import { createMcpCli } from "../sandbox/mcpcli.ts";
 import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
 import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
@@ -165,8 +167,8 @@ export type ToolDeps = {
     /** Per-repo extra sandbox domains; widening is staged under the user's approval. */
     network?: RepoNetwork;
   };
-  /** The MCP hub (src/mcp/hub.ts): host-side tools that move bytes between hub servers without passing them through the model. */
-  hub?: { callTool(name: string, args: Record<string, unknown>): Promise<unknown> };
+  /** The MCP hub (src/mcp/hub.ts): every connected server behind the one mcp tool, and drive_unzip, which moves bytes between servers without passing them through the model. */
+  hub?: Pick<McpHub, "callTool" | "listTools" | "serverNames">;
   /** The Gemini app's chat-completions fetch (src/threads/gemini-app-auth.ts), for youtube_read; resolves undefined while logged out. */
   geminiFetch?: () => Promise<typeof fetch | undefined>;
   /** Web page and feed subscriptions (src/sources/watch.ts): changes come back as watch.changed / rss.item events. */
@@ -403,7 +405,6 @@ function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
   const names = allowed.map((t) => `${t.name}(${Object.keys(t.shape).join(", ")})`).join("; ");
   return def("code_run", `Run JavaScript in a sandbox (QuickJS: no shell, files or network; 5s, 64MB, 50 tool calls). The code is an async function body: use \`await tools.<name>({...})\`, \`console.log\`, and \`return\` a JSON value. A tool result is text; JSON text is returned as a string, so JSON.parse it when needed. Use it to chain several reads and filter them before they reach your context. The same tools also work as a command line, \`await mcp("ls")\`, \`mcp("jira search --help")\`, \`mcp("jira search --jql 'project = X' --max 20 | grep -i bug | head 5")\` (filters: grep [-i] [-v], head, tail, wc -l, jq .path); a filtered pipe returns only what survives it. Read-only tools: ${names || "(none)"}.`, { code: STR }, async ({ code }) => {
     const { runSandbox } = await import("../sandbox/sandbox.ts");
-    const { createMcpCli } = await import("../sandbox/mcpcli.ts");
     const host: Record<string, (args: unknown) => Promise<unknown>> = {};
     const text = async (t: NeutralTool, args: unknown): Promise<string | null> => {
       const value = await t.run(args ?? {});
@@ -412,7 +413,7 @@ function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
       return typeof value === "string" ? value : (JSON.stringify(value) ?? null);
     };
     for (const t of allowed) host[t.name] = (args) => text(t, args);
-    const cli = createMcpCli(allowed.map((t) => ({ name: t.name, description: t.description, shape: t.shape, call: async (args) => (await text(t, args)) ?? "" })));
+    const cli = createMcpCli(allowed.map((t) => ({ name: t.name, description: t.description, schema: z.toJSONSchema(z.object(t.shape), { unrepresentable: "any" }), call: async (args) => (await text(t, args)) ?? "" })));
     host["mcp"] = (line) => cli(typeof line === "string" ? line : "ls");
     const result = await runSandbox(code, { tools: host });
     return result.ok ? { value: result.value, logs: result.logs, usage: result.usage } : { error: result.error, kind: result.kind, logs: result.logs, usage: result.usage };
@@ -515,6 +516,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
         ]
       : []),
     ...(deps.hub ? [driveUnzipTool(deps.hub)] : []),
+    ...(allow("hub") && deps.hub ? mcpTool(deps.hub, tools.work === true, deps.intent, threadId) : []),
     def("paper_figure","Look at a figure of an arXiv paper as an image. Without figure: lists the figures {index, caption} from the arXiv HTML version. With figure (index from the list): returns that figure's image. With page (and no figure): renders that PDF page as an image (needs poppler), for papers without HTML or for figures embedded in PDF pages.", { id_or_url: STR, figure: z.number().int().optional(), page: z.number().int().optional() }, async ({ id_or_url, figure, page }) => {
       if (figure === undefined && page !== undefined) {
         const image = await renderPdfPage(id_or_url, page);
@@ -540,6 +542,37 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
  * Ends another thread on the agent's judgement, after it read the thread's conversation (recall thread) and found it over.
  * The mechanical holds (a running turn, schedules, unanswered requests, running code tasks) still refuse.
  */
+/**
+ * Every connected MCP server as one command line (after openai/mcpfs): the session carries this one definition instead of
+ * a name per remote tool, and learns a tool through ls, search and --help when it needs it. The intent guard sits here, on
+ * the one way in, so every backend passes it; without a guard a destructive call is refused. A work-only chat sees the
+ * executor server alone: the personal servers' names never reach it.
+ */
+function mcpTool(hub: NonNullable<ToolDeps["hub"]>, work: boolean, guard: IntentGuard | undefined, threadId: string | undefined): NeutralTool[] {
+  const visible = (name: string) => !work || workHubTool(name);
+  const servers = hub.serverNames().filter((s) => visible(`${s}__`));
+  if (servers.length === 0) return [];
+  return [def("mcp", `The connected MCP servers as one command line: servers are directories, their tools are commands. Servers: ${servers.join(", ")}. line: \`ls\` (servers), \`ls <server>\` (its tools), \`search <words>\` (tools by name and description), \`<server> <tool> --help\` (its options), \`<server> <tool> --option value | grep -i x | head 5\` (run it; filters: grep [-i] [-v], head, tail, wc -l, jq .path cut the result before you read it). input: the arguments as a JSON object instead of --options, for nested or long values. Skills and notes write a tool as <server>__<tool>; that form works as it is. Read --help before the first use of a tool.`, { line: STR, input: z.record(z.string(), z.unknown()).optional() }, async ({ line, input }) => {
+    const images: { type: "image"; data: string; mimeType: string }[] = [];
+    const call = async (name: string, args: Record<string, unknown>): Promise<string> => {
+      const refusal = !destructiveHubCall(name, args) ? undefined : guard === undefined || threadId === undefined ? intentRefusal(name, "error") : await hubIntentRefusal(guard, threadId, name, args);
+      if (refusal !== undefined) throw new Error(refusal);
+      const result = (await hub.callTool(name, args)) as { content?: { type: string; text?: string; data?: string; mimeType?: string }[]; structuredContent?: unknown; isError?: boolean };
+      const text = (result.content ?? []).flatMap((c) => {
+        if (c.type === "text") return [c.text ?? ""];
+        if (c.type !== "image" || c.data === undefined) return [JSON.stringify(c)];
+        images.push({ type: "image", data: c.data, mimeType: c.mimeType ?? "image/png" });
+        return [];
+      }).join("\n");
+      if (result.isError === true) throw new Error(text || `${name} failed`);
+      return text === "" && images.length === 0 && result.structuredContent !== undefined ? JSON.stringify(result.structuredContent) : text;
+    };
+    const tools = (await hub.listTools()).filter((t) => visible(t.name));
+    const text = await createMcpCli(tools.map((t) => ({ name: t.name, description: t.description ?? "", schema: t.inputSchema, call: (args) => call(t.name, args) })), servers)(line, input);
+    return images.length === 0 ? text : new ToolParts([...(text === "" ? [] : [{ type: "text" as const, text }]), ...images]);
+  })];
+}
+
 function driveUnzipTool(hub: NonNullable<ToolDeps["hub"]>): NeutralTool {
   return def("drive_unzip", "Unzip a .zip file in Google Drive into a new Drive folder, without the bytes passing through your context (a base64 download of a large zip would fill it). file_id: the zip; parent_id: where the new folder goes; folder_title: its name (default: the zip's name without Drive's \"-20261212T084849Z-1-001\" download suffix). A single top folder inside the zip is flattened. Files keep their names inside the zip; rename them afterwards with update_file if needed. The zip is left in place. Returns the folder id, counts, and any files that failed to upload.", { file_id: STR, parent_id: STR, folder_title: STR.optional() }, async ({ file_id, parent_id, folder_title }) => {
     const { driveUnzip } = await import("../mcp/drive-unzip.ts");

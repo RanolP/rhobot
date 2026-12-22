@@ -156,6 +156,11 @@ export class McpHub {
     );
   }
 
+  /** Names of every configured server. */
+  serverNames(): string[] {
+    return Object.keys(this.#servers);
+  }
+
   /** Names of servers with an open connection. */
   running(): string[] {
     return [...this.#live.keys()];
