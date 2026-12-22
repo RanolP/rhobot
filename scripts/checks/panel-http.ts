@@ -724,7 +724,7 @@ try {
       assert.deepEqual(said[0]?.cards.map((c) => [c.path, c.head, c.url]), [["news/2026-01-02/a.md", "A:one<", "https://a.example/x"], ["news/2026-01-02/b.md", "B", "https://a.example/x"]]);
       // The message in the log: cards instead of its text, and it can be unread like anything rhobot said.
       const [drawn] = logItems([{ direction: "out", event: { id: "w", type: "message", source: "rhobot", createdAt: now, payload: said[0] } as unknown as Event }], new Map(), [], { id: "chan", title: (t) => t, marks: true }).log.filter((x) => x.kind === "msg");
-      assert.deepEqual([drawn?.cards?.length, drawn?.text, drawn?.said], [2, undefined, true]);
+      assert.deepEqual([drawn?.cards?.list.length, drawn?.text, drawn?.said], [2, undefined, true]);
       // Restarted, and off over the drop time.
       mk(join(news, "2026-01-04"), { recursive: true });
       note("2026-01-04/c.md", "Minor", "later", "2026-01-04");
@@ -752,7 +752,7 @@ try {
         { direction: "out" as const, event: ev("n1", 5) },
         { direction: "in" as const, event: ev("me", 6, "webchat.message") },
         { direction: "out" as const, event: ev("p", 7, "message", { text: "p", progress: {} }) },
-        { direction: "out" as const, event: ev("n2", 8) },
+        { direction: "out" as const, event: ev("n2", 8, "message", { text: "n2", cards: [{ path: "a", at: at(1), head: "A", points: ["p"] }, { path: "b", at: at(1), head: "B", points: ["p"] }] }) },
       ];
       const file = join(dir, "panel-read.json");
       const pr = await startPanel({ port: 0, token: "tok", readMarks: new ReadMarks(file, () => {}, new Date(at(3))), deps: { ...depsOf(p2), threads: () => [{ id: "w1", origin: { interface: "WebChat" } }, { id: "t1", origin: { interface: "TelegramDM" } }], conversation: () => ({ open: true, log, ui: [] }) }, log: (m) => logs.push(m) });
@@ -770,7 +770,17 @@ try {
       assert.deepEqual(await unread(), { w1: 1 });
       assert.equal((await post(pr, "/api/threads/read", { id: "w1" })).status, 400);
       assert.equal((await post(pr, "/api/threads/read", { id: "nope", upTo: at(8) })).status, 409);
-      assert.ok(new ReadMarks(file).at("w1") < at(8) && new ReadMarks(file).at("other") === at(3)); // kept across a restart
+      // Cards seen in a card news message: the view says how many, its stamp moves with it, and it only moves forward.
+      const deck = async () => {
+        const w = (await read()) as { stamp?: string; log: Item[] };
+        return { stamp: w.stamp, seen: w.log.flatMap((x) => (x.kind === "msg" && x.cards ? [x.cards.seen] : [])) };
+      };
+      const saw = async (message: string, seen: number) => (await post(pr, "/api/cards/seen", { id: "w1", message, seen })).status;
+      const before = await deck();
+      assert.deepEqual([before.seen, await saw("n2", 2), await saw("n2", 1), await saw("n2", 3), await saw("n1", 1)], [[0], 200, 200, 400, 409]);
+      const after = await deck();
+      assert.deepEqual([after.seen, after.stamp !== before.stamp, new ReadMarks(file).cards("w1")], [[2], true, { n2: 2 }]);
+      assert.ok(new ReadMarks(file).at("w1") < at(8) &&new ReadMarks(file).at("other") === at(3)); // kept across a restart
       await pr.close();
     }
     // A thread's view carries its own requests, not other threads'; the sidebar counts them.

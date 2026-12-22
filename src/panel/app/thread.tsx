@@ -199,8 +199,12 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     if (gone || hold || first || readAt === undefined || !looking() || !atEnd()) return;
     const last = said().reduce((m, x) => (x.at > m ? x.at : m), readAt);
     if (last === readAt) return;
+    const was = readAt;
     readAt = last;
-    void post("/api/threads/read", { id: id(), upTo: last }).catch(() => {});
+    // A mark that was not saved (the server restarting) is sent again on the next look, scroll or view.
+    void post("/api/threads/read", { id: id(), upTo: last }).then((r) => r.ok, () => false).then((ok) => {
+      if (!ok && readAt === last) readAt = was;
+    });
   };
   const markUnread = async (item: ItemOf<"msg">) => {
     if (item.at === undefined) return;

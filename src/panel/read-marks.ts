@@ -29,15 +29,18 @@ export class ReadMarks {
   #file: string | undefined;
   #since: string;
   #read: Record<string, string> = {};
+  /** By thread, then by card news message: how many of its cards have been seen, from the first. */
+  #cards: Record<string, Record<string, number>> = {};
 
   constructor(file?: string, log: (message: string) => void = () => {}, now = new Date()) {
     this.#file = file;
     this.#since = now.toISOString();
     if (file === undefined) return;
     try {
-      const saved = JSON.parse(readFileSync(file, "utf8")) as { since?: unknown; read?: unknown };
+      const saved = JSON.parse(readFileSync(file, "utf8")) as { since?: unknown; read?: unknown; cards?: unknown };
       if (typeof saved.since === "string") this.#since = saved.since;
       if (typeof saved.read === "object" && saved.read !== null) this.#read = saved.read as Record<string, string>;
+      if (typeof saved.cards === "object" && saved.cards !== null) this.#cards = saved.cards as Record<string, Record<string, number>>;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") log(`read marks ${file} unreadable, starting over: ${(error as Error).message}`);
       this.#save();
@@ -61,10 +64,22 @@ export class ReadMarks {
     this.#save();
   }
 
+  /** Cards seen by message id, for one thread. */
+  cards(threadId: string): Readonly<Record<string, number>> {
+    return this.#cards[threadId] ?? {};
+  }
+
+  /** The first `seen` cards of this message have been seen; like reading, it only moves forward. */
+  sawCards(threadId: string, messageId: string, seen: number): void {
+    if (seen <= (this.cards(threadId)[messageId] ?? 0)) return;
+    this.#cards[threadId] = { ...this.cards(threadId), [messageId]: seen };
+    this.#save();
+  }
+
   #save(): void {
     if (this.#file === undefined) return;
     mkdirSync(dirname(this.#file), { recursive: true });
-    writeFileSync(`${this.#file}.tmp`, JSON.stringify({ since: this.#since, read: this.#read }));
+    writeFileSync(`${this.#file}.tmp`, JSON.stringify({ since: this.#since, read: this.#read, cards: this.#cards }));
     renameSync(`${this.#file}.tmp`, this.#file);
   }
 }

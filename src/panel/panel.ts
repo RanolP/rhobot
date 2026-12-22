@@ -942,12 +942,18 @@ export function askedHere(log: readonly { direction: "in" | "out"; event: Event 
 const dayKey = (at: Date) => at.toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" });
 const SAFE_ID = /^[A-Za-z0-9_-]+$/;
 
+/** The cards a card news message carries; none for any other message. */
+const cardsOf = (e: Event): NewsCard[] => {
+  const cards = (e.payload as { cards?: unknown } | null)?.cards;
+  return Array.isArray(cards) ? (cards as NewsCard[]) : [];
+};
+
 /**
  * A thread's log as the items its page draws: what came in, what the thread said, and under each entry that started a turn
  * that turn's tool calls and surfaces. Data only; tail cuts it to the latest entries and more says how many were left out.
  * view.marks: this thread keeps a read mark, so rhobot's own messages say they can be unread.
  */
-export function logItems(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[], tools: Map<string, ToolCall[]> = new Map(), ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string; marks?: boolean }, tail?: number): { log: Item[]; more: number } {
+export function logItems(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[], tools: Map<string, ToolCall[]> = new Map(), ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string; marks?: boolean; cardsSeen?: Readonly<Record<string, number>> }, tail?: number): { log: Item[]; more: number } {
   const surfaces = foldSurfaces(ui);
   const known = new Set(log.map(({ event }) => event.id));
   const reactions = reactionsOf(log);
@@ -1017,7 +1023,8 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
       // A self-deploy approval is not something rhobot says: it is a review card, set apart from the conversation.
       const deploy = dir === "out" && words !== undefined ? deployCard(words) : undefined;
       // The week's card news is one message: here its cards are drawn, elsewhere its text lists them.
-      const cards = dir === "out" && Array.isArray(payload["cards"]) && payload["cards"].length > 0 ? (payload["cards"] as NewsCard[]) : undefined;
+      const list = dir === "out" ? cardsOf(e) : [];
+      const cards = list.length > 0 ? { list, seen: view?.cardsSeen?.[e.id] ?? 0 } : undefined;
       return {
         id: e.id, kind: "msg", side: dir, ...(view?.marks === true && readable({ direction: dir, event: e, ...(importedFrom === undefined ? {} : { importedFrom }) }) ? { said: true as const } : {}), at: when, type: e.type, format: dir === "out" ? "telegram" : "user", images, files, reacts: reactions.on.get(e.id) ?? [],
         ...(deploy !== undefined ? { deploy } : cards !== undefined ? { cards } : words !== undefined ? { text: words } : count > 0 ? {} : { event: eventCard(e) }),
@@ -1354,7 +1361,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     }
     const lastEvent = thread.log[thread.log.length - 1]?.event.id ?? "";
     const asked = askedHere(thread.log, id);
-    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)]), composerInfo(options.deps, thread)]);
+    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)]), composerInfo(options.deps, thread), marks.cards(id)]);
   };
   /** What a page is drawn from, as a stamp that moves when the page would look different. */
   const pageStamp = async (name: string): Promise<string> => {
@@ -1560,7 +1567,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
         const marked = thread.open && options.deps.threads().some((t) => t.id === id && t.origin.interface === "WebChat");
         const readAt = marks.at(id);
-        const shown = logItems(thread.log, tools, thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t, marks: marked }, tail);
+        const shown = logItems(thread.log, tools, thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t, marks: marked, cardsSeen: marks.cards(id) }, tail);
         if (!thread.open) shown.log.push({ id: "ended", kind: "note", text: "끝난 스레드야. 여기에 보내면 이어서 다시 열리고, 아래에서 다른 모델을 고르면 지금까지를 압축해 이어 가." });
         const busy = options.deps.busy().has(id);
         const composing = thread.open && options.deps.composing(id);
@@ -1766,7 +1773,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         uploads.set(token, line);
         return void send(res, 200, "application/json", JSON.stringify({ token }));
       }
-      if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/threads/close", "/api/threads/read","/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/inbox/send", "/api/inbox/drop", "/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
         const body = await readJson(req, url.pathname === "/api/chat/send" ? MAX_UPLOAD : MAX_BODY);
@@ -1844,6 +1851,15 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             if (upTo !== undefined) marks.read(id, upTo);
             else marks.unread(id, from as string);
             return void ok({ at: marks.at(id) });
+          }
+          if (url.pathname === "/api/cards/seen") {
+            // id: the thread; message: the card news message in it; seen: how many of its cards, from the first.
+            const seen = body["seen"];
+            const cards = options.deps.conversation(id)?.log.filter((x) => x.direction === "out" && x.event.id === body["message"]).flatMap((x) => cardsOf(x.event)) ?? [];
+            if (cards.length === 0) return void send(res, 409, "text/plain", "no such card news message");
+            if (typeof seen !== "number" || !Number.isInteger(seen) || seen < 1 || seen > cards.length) return void send(res, 400, "text/plain", "seen must be a number of its cards");
+            marks.sawCards(id, body["message"] as string, seen);
+            return void ok();
           }
           if (url.pathname === "/api/threads/close") {
             const result = options.deps.closeThread(id);

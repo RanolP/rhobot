@@ -1,6 +1,6 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { NewsCard } from "../../news/cards.ts";
-import { bookmarkTopic, setBookmarkTopic } from "./api.ts";
+import { bookmarkTopic, post, setBookmarkTopic } from "./api.ts";
 
 const when = (iso: string) => new Date(iso).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "short" });
 const host = (url: string) => {
@@ -14,11 +14,31 @@ const host = (url: string) => {
 /**
  * A week's card news inside the message that brought it (src/news/cards.ts), one news item per card. All cards share one grid
  * cell, so the message is as tall as its tallest card and flipping never moves the conversation around it.
+ * seen: how many cards, from the first, the server knows were seen. Moving past a card sees it, the last one by "다 봤어"; the
+ * deck opens at the first card not seen yet, or at the first of all once every card was.
  */
-export function CardDeck(props: { cards: NewsCard[] }) {
-  const [at, setAt] = createSignal(0);
+export function CardDeck(props: { message: string; cards: NewsCard[]; seen: number }) {
+  // Where the reader flipped to in this visit; until then the place follows what the server says was seen.
+  const [picked, setPicked] = createSignal<number | undefined>(undefined);
+  // Seen in this visit, shown before the server's answer is in the view.
+  const [mine, setMine] = createSignal(0);
+  const seen = () => Math.max(props.seen, mine());
   const last = () => props.cards.length - 1;
-  const go = (step: number) => setAt((n) => Math.max(0, Math.min(last(), n + step)));
+  const at = () => picked() ?? (seen() > last() ? 0 : seen());
+  const done = () => at() === last() && seen() > last();
+  const see = async (n: number) => {
+    if (n <= seen()) return;
+    setMine(n);
+    const res = await post("/api/cards/seen", { id: document.body.dataset.thread, message: props.message, seen: n }).catch(() => undefined);
+    if (res?.ok) return;
+    setMine(0);
+    toast("봤다는 표시를 저장하지 못했어. 다시 넘기면 다시 저장해.");
+  };
+  const go = (step: number) => {
+    const from = at();
+    setPicked(Math.max(0, Math.min(last(), from + step)));
+    if (step > 0) void see(from + 1);
+  };
   const ask = () => {
     const c = props.cards[at()];
     if (!c) return;
@@ -41,7 +61,7 @@ export function CardDeck(props: { cards: NewsCard[] }) {
     >
       <header>
         <h2>주간 카드 뉴스</h2>
-        <span class="meta" aria-live="polite">{at() + 1} / {props.cards.length}</span>
+        <span class="meta" aria-live="polite">{at() + 1} / {props.cards.length}{seen() > at() ? " · 봤음" : ""}</span>
       </header>
       <div
         class="deck"
@@ -74,7 +94,7 @@ export function CardDeck(props: { cards: NewsCard[] }) {
       <div class="cards-nav">
         <button type="button" disabled={at() === 0} onClick={() => go(-1)}>이전</button>
         <button type="button" onClick={ask}>이 카드로 묻기</button>
-        <button type="button" disabled={at() >= last()} onClick={() => go(1)}>다음</button>
+        <button type="button" disabled={done()} onClick={() => go(1)}>{at() === last() ? "다 봤어" : "다음"}</button>
       </div>
     </section>
   );

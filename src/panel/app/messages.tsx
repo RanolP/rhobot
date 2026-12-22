@@ -236,7 +236,7 @@ function Message(props: { item: ItemOf<"msg"> } & RowActs) {
         fallback={
           <>
             <Show when={props.item.text}>{(t) => <Words text={t()} format={props.item.format} />}</Show>
-            <Show when={props.item.cards}>{(c) => <CardDeck cards={c()} />}</Show>
+            <Show when={props.item.cards}>{(c) => <CardDeck message={props.item.id} cards={c().list} seen={c().seen} />}</Show>
             <Show when={props.item.event}>{(e) => <Event event={e()} />}</Show>
           </>
         }
