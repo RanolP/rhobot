@@ -425,6 +425,12 @@ try {
       // Only a split marked as a standing channel carries channel; a carved-out job under the same parent does not.
       const split = threadForest([{ id: "P", origin: { interface: "WebChat" } }, { id: "C", origin: { interface: "WebChat" }, parent: "P", causeType: "thread.split", channel: true }, { id: "J", origin: { interface: "WebChat" }, parent: "P", causeType: "thread.split" }], [], new Map(), [], now);
       assert.deepEqual(split.live.filter((r) => r.node.channel === true).map((r) => r.node.id), ["C"]);
+      // A split that is no standing channel is a temporary topic until it has been quiet for 72 hours; the thread itself stays open.
+      const web = { interface: "WebChat" };
+      const topicAt = (id: string, lastActivity: string, extra: { channel?: boolean; widget?: string; causeType?: string } = {}) => ({ id, origin: web, parent: "P", causeType: "thread.split", lastActivity, ...extra });
+      const temp = threadForest([{ id: "P", origin: web }, topicAt("in", "2026-12-11T12:00:01Z"), topicAt("out", "2026-12-11T12:00:00Z"), topicAt("chan", "2026-12-14T11:00:00Z", { channel: true }), topicAt("wid", "2026-12-14T11:00:00Z", { widget: "todo" }), topicAt("rss", "2026-12-14T11:00:00Z", { causeType: "rss.item" })], [], new Map(), [], now);
+      assert.deepEqual(temp.live.filter((r) => r.node.temp === true).map((r) => r.node.id), ["in"]);
+      assert.equal(temp.live.some((r) => r.node.id === "out"), true);
     }
     const schedNow = Date.parse("2026-12-10T12:00:00+09:00");
     const sched = byFrequency([

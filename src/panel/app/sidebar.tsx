@@ -4,7 +4,7 @@ import { type Mine, todoCount } from "./todo.tsx";
 import type { Req } from "./thread.tsx";
 import { tooltip } from "./tooltip.ts";
 
-type Node = { id: string; title?: string; topic?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; widget?: string; kind?: "dispatch"; at?: string };
+type Node = { id: string; title?: string; topic?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; temp?: true; widget?: string; kind?: "dispatch"; at?: string };
 type Row = { node: Node; depth: number };
 type Item = { row: Row };
 type AmpRow = { id: string; title: string; updated?: string };
@@ -210,6 +210,25 @@ export function Sidebar() {
       .live.filter((r) => r.node.channel === true && !archived().has(r.node.id))
       .sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? "")),
   );
+  // Temporary topics: split-off threads that are not standing channels, under the chat they came from. The server drops the mark after 72 quiet hours.
+  const tempRows = (iface: string) => (
+    <For each={data().live.filter((r) => r.node.temp === true && r.node.origin.interface === iface && !archived().has(r.node.id)).sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? ""))} keyed={(r: Row) => r.node.id}>
+      {(r) => (
+        <li style={{ "padding-left": "0.9rem" }}>
+          <span class="twig">└</span>
+          <a href={href(`/threads/${encodeURIComponent(r().node.id)}`)} class={{ current: current() === r().node.id, "has-unread": unread(r().node.id) !== undefined }} aria-current={current() === r().node.id ? "page" : undefined} title={`${channelName(r().node)} · 임시 토픽(72시간 조용하면 목록에서 감춰진다)`}>
+            <span class="tt">
+              <Marks busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} unread={unread(r().node.id)} />
+              {channelName(r().node)}
+            </span>
+          </a>
+          <button type="button" title="이 토픽을 닫는다(기록은 남고 다시 쓰면 열림)" aria-label={`Archive topic ${channelName(r().node)}`} onClick={() => archive(r().node.id, channelName(r().node))}>
+            ×
+          </button>
+        </li>
+      )}
+    </For>
+  );
   return (
     <nav id="side">
       {/* The pages are sidebar rows like the conversations below (one column, one hit area, the badge at the row's right end), not a wrapping row of tabs. */}
@@ -252,13 +271,17 @@ export function Sidebar() {
               <ChannelName iface="WebChat" unread={unread(webMain())} busy={webMain() !== undefined && data().busy.includes(webMain()!)} waiting={webMain() === undefined ? undefined : data().waiting[webMain()!]} />
             </a>
           </li>
+          {tempRows("WebChat")}
           <For each={channels()} keyed={(r: Row) => r.node.id}>
             {(r) => (
-              <li>
-                <a href={href(`/threads/${encodeURIComponent(r().node.id)}`)} class={{ current: current() === r().node.id }} title={r().node.title ?? r().node.id}>
-                  <ChannelName iface={r().node.origin.interface} busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} />
-                </a>
-              </li>
+              <>
+                <li>
+                  <a href={href(`/threads/${encodeURIComponent(r().node.id)}`)} class={{ current: current() === r().node.id }} title={r().node.title ?? r().node.id}>
+                    <ChannelName iface={r().node.origin.interface} busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} />
+                  </a>
+                </li>
+                {tempRows(r().node.origin.interface)}
+              </>
             )}
           </For>
         </ul>
