@@ -26,7 +26,7 @@ export const isWorkOrigin = (origin: InterfaceRef | undefined): boolean =>
  * research, news, skills, work domain notes and how the user likes to work stay shared.
  */
 export const PERSONAL_PREFIXES: readonly string[] = [
-  "finance/", "mail/", "taste/", "tumblbug/", "kickstarter/", "hobby/", "games/", "gear/", "bookmarks/", "drive/",
+  "personal/", "finance/", "mail/", "taste/", "tumblbug/", "kickstarter/", "hobby/", "games/", "gear/", "bookmarks/", "drive/",
   "private/", "calendar/", "stats/", "stickers/", "notes/human-details", "notes/shopping", "notes/x-bookmarks", "notes/google-drive",
   // Where bookmarks x_bookmarks_classify flags as adult are kept apart from the shared wiki.
   "wiki/.haccess/",

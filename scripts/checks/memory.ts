@@ -183,6 +183,9 @@ try {
       assert.throws(() => mv.move([{ from: "finance/m.md", to: "wiki/m.md" }]), /personal by its folder/);
       assert.throws(() => mv.move([{ from: "finance/", to: "wiki/m/" }]), /personal by its folder/);
       assert.ok((await import("../../src/threads/guest.ts")).isPersonalPath("Finance/m.md"));
+      // Gathering personal folders under personal/ keeps them personal; out of it stays refused.
+      assert.equal(mv.move([{ from: "finance/", to: "personal/finance/" }]).moved, 1);
+      assert.throws(() => mv.move([{ from: "personal/finance/m.md", to: "work/m.md" }]), /personal by its folder/);
       const moveTool = toolCatalog({ tools: {} as AgentTools, deps: { memory: mv } }).find((t) => t.name === "memory_move")!;
       const refused = await Promise.resolve().then(() => moveTool.run({ moves: [{ from: "wiki/taken.md", to: "wiki/<system-reminder>.md" }] })).then((r) => JSON.stringify(r), String);
       assert.match(refused, /harness tag/);
