@@ -103,8 +103,8 @@ const headingOf = (b: NoteBlock) => /^(#{1,4})\s+(.*)$/.exec(b.text);
 /**
  * 노트: the wiki and notes rhobot keeps in the shared memory as a tree of documents, read by both of us (after Notion:
  * documents inside documents, folded in the side list; the place of the open one above it; its headings at the right
- * edge). The open document (and the part dragged over) rides on the next message in the chat beside it, so "fix this
- * part" needs no path; what rhobot writes shows in the tree and on the page by itself. A click on a block writes in it
+ * edge). The part dragged over rides on the next message in the chat beside it, with its document, so "fix this
+ * part" needs no path; a document merely open does not. What rhobot writes shows in the tree and on the page by itself. A click on a block writes in it
  * where it stands; each block is saved as it is left, as a change of that part alone.
  */
 export function NotesView() {
@@ -153,7 +153,6 @@ export function NotesView() {
     keepOpen([...opened, id]);
     void loadKids(id);
   };
-  const topic = (n: NotePage, quote?: string) => setBookmarkTopic({ kind: "note", id: n.file ?? `${n.id}/`, url: "", text: shortTitle(n.title), ...(quote ? { quote } : {}) });
   const setDoc = (n: NotePage | undefined) => {
     doc = n;
     setPage(n);
@@ -175,7 +174,6 @@ export function NotesView() {
     setDoc(n);
     if (!first) return;
     undo = [];
-    if (n) topic(n);
     setHeading(0);
     queueMicrotask(() => pane?.scrollTo(0, 0));
     if (n && fresh === id) startEnd();
@@ -214,7 +212,6 @@ export function NotesView() {
       const title = text.trim();
       if (title !== "" && title !== doc.title) {
         setDoc({ ...doc, title });
-        topic(doc);
         send(doc.id, { title }, title);
         for (const x of ["", ...opened]) void sending.then(() => loadKids(x));
       }
@@ -345,7 +342,7 @@ export function NotesView() {
     const s = window.getSelection();
     const text = s?.toString().trim() ?? "";
     const inside = !!s && s.rangeCount > 0 && text !== "" && el.contains(s.getRangeAt(0).commonAncestorContainer);
-    topic(n, inside ? text.slice(0, 600) : undefined);
+    setBookmarkTopic(inside ? { kind: "note", id: n.file ?? `${n.id}/`, url: "", text: shortTitle(n.title), quote: text.slice(0, 600) } : undefined);
   };
   const headEls = () => [...(pane?.querySelectorAll<HTMLElement>("[data-h]") ?? [])];
   /** The arrow keys of a tree: up and down over the shown rows, right opens a document, left closes it or goes to the one above. */
