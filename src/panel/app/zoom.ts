@@ -11,7 +11,8 @@ const MAX = 8;
 export function installZoom() {
   document.addEventListener("click", (e) => {
     const img = (e.target as Element | null)?.closest?.(ZOOMABLE);
-    if (!(img instanceof HTMLImageElement) || e.button !== 0 || e.metaKey || e.ctrlKey) return;
+    // An image inside a surface's Button belongs to the button.
+    if (!(img instanceof HTMLImageElement) || img.closest(".ui-button") || e.button !== 0 || e.metaKey || e.ctrlKey) return;
     e.preventDefault();
     open(img.src, img.alt);
   });
