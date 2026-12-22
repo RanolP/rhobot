@@ -266,6 +266,7 @@ function build(surface, id, scope, depth) {
       if (c.align) node.style.alignItems = ALIGN[c.align] || "";
       // minItemWidth (rhobot extension): a Row becomes a grid of equal columns at least this many px wide, wrapping to the panel's width.
       if (c.component === "Row" && Number(c.minItemWidth) > 0) {
+        node.classList.add("ui-grid");
         node.style.display = "grid";
         node.style.gridTemplateColumns = "repeat(auto-fill, minmax(min(100%, " + Number(c.minItemWidth) + "px), 1fr))";
       }
