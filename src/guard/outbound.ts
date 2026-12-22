@@ -58,12 +58,19 @@ export function outsideWorkRefusal(tool: string, offenders: readonly string[]): 
 /** Credential-shaped strings in args that tool would send or keep, each as `what (masked)`; empty when it may go. */
 export function outboundOffenders(tool: string, args: unknown): string[] {
   if (!OUTBOUND_GATED.has(tool)) return [];
-  let text: string;
+  // The strings themselves, not their JSON: there a line break is `\n`, whose n joins a token at the start of a line and
+  // hides it from the patterns' word boundary.
+  const strings: string[] = [];
   try {
-    text = typeof args === "string" ? args : JSON.stringify(args) ?? "";
+    JSON.stringify(args, (key, value: unknown) => {
+      strings.push(key);
+      if (typeof value === "string") strings.push(value);
+      return value;
+    });
   } catch {
     return [];
   }
+  const text = strings.join("\n");
   const out = new Set<string>();
   for (const [pattern, what] of SECRETS) {
     const m = pattern.exec(text);

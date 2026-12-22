@@ -273,10 +273,15 @@ export class OkfMemory {
     return out;
   }
 
-  /** Writes (or replaces) one concept: the frontmatter carries the type and the optional fields, a timestamp, and the body follows. Returns where it is and its uuid. */
-  write(ref: string, concept: MemoryConcept, body: string, now: Date = new Date()): { path: string; uuid: string } {
+  /** Throws when ref is a block or a skill, which only their own tools write. */
+  assertNote(ref: string): void {
     if (isBlockPath(ref)) throw new Error(`${ref} is a memory block: change it with memory_block_append / memory_block_replace / memory_block_rethink`);
     if (isSkillPath(ref)) throw new Error(`${ref} is a skill: change it with skill_write / skill_patch`);
+  }
+
+  /** Writes (or replaces) one concept: the frontmatter carries the type and the optional fields, a timestamp, and the body follows. Returns where it is and its uuid. */
+  write(ref: string, concept: MemoryConcept, body: string, now: Date = new Date()): { path: string; uuid: string } {
+    this.assertNote(ref);
     const path = this.current(ref);
     this.#put(path, concept, body, {}, now);
     return { path, uuid: String(fields(readFileSync(join(this.#root, path), "utf8"))["uuid"]) };

@@ -145,6 +145,16 @@ export class GithubReads {
     return clip(bytes.toString("utf8"));
   }
 
+  /** A text file whole and as stored; anything read() would describe or cut instead (directory, symlink, submodule, binary) is an error. */
+  async file(repoInput: string, path: string): Promise<string> {
+    const repo = this.#repo(repoInput);
+    const file = (await this.#get(`repos/${repo}/contents/${pathOf(path)}`)) as { type?: unknown; encoding?: unknown; content?: unknown };
+    if (file.type !== "file" || file.encoding !== "base64" || typeof file.content !== "string") throw new Error(`${repo}/${path} is not a file the contents API gives whole (${Array.isArray(file) ? "directory" : String(file.type)})`);
+    const bytes = Buffer.from(file.content, "base64");
+    if (bytes.includes(0)) throw new Error(`${repo}/${path} is binary`);
+    return bytes.toString("utf8");
+  }
+
   /** owner/name of the repositories the gh login works on (owned, collaborated, organization), most recently pushed first; at most 100. Not gated by allowed: names only, for mention autocomplete. */
   async repos(): Promise<string[]> {
     const body = await this.#get("user/repos", { per_page: "100", sort: "pushed", affiliation: "owner,collaborator,organization_member" });

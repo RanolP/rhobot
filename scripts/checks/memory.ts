@@ -76,7 +76,7 @@ try {
       "memory/wiki/기술/b.md": "---\ntitle: B\ntags: [x, y]\n---\n본문 --- 그대로\n",
       "memory/wiki/기술/key.md": `---\ntitle: K\n---\nghp_${"a".repeat(36)}\n`,
     };
-    const tool = memoryImportTool(mem, { read: async (_repo, path) => files[path] ?? Promise.reject(new Error(`404 ${path}`)) });
+    const tool = memoryImportTool(mem, { file: async (_repo, path) => files[path] ?? Promise.reject(new Error(`404 ${path}`)) });
     const run = (names: string[]) => tool.run({ repo: "me/kb", root: "memory/wiki", files: names.map((n) => ({ from: `memory/wiki/기술/${n}.md`, to: `wiki/pl/${n}.md` })) }) as Promise<string>;
     await assert.rejects(run(["a", "gone"]), /404/);
     assert.equal(mem.concept("wiki/pl/a.md"), undefined);
@@ -88,7 +88,23 @@ try {
     await assert.rejects(run(["b"]), /taken/);
     files["memory/wiki/기술/c.md"] = "C\n";
     await assert.rejects(run(["c", "key"]), /credential/);
+    // Shapes only the outbound credential gate knows (built here so the file itself carries none).
+    for (const secret of [`-----BEGIN ${"RSA PRIVATE"} KEY-----`, `123456789:${"AA"}${"b".repeat(33)}`]) {
+      files["memory/wiki/기술/key.md"] = `K\n\n${secret}\n`;
+      await assert.rejects(run(["c", "key"]), /credential/);
+    }
     assert.deepEqual(["c", "key"].map((n) => mem.concept(`wiki/pl/${n}.md`)), [undefined, undefined]);
+    // A target only another tool may write is refused before the notes ahead of it are written.
+    for (const to of ["blocks/x.md", "skills/x.md"]) {
+      await assert.rejects(tool.run({ repo: "me/kb", root: "memory/wiki", files: [{ from: "memory/wiki/기술/c.md", to: "wiki/pl/c.md" }, { from: "memory/wiki/기술/b.md", to }] }) as Promise<string>, /is a (memory block|skill)/);
+      assert.equal(mem.concept("wiki/pl/c.md"), undefined);
+    }
+    // read() describes a symlink or a binary in words; file() must not hand those words over as the note.
+    const { GithubReads } = await import("../../src/github/reads.ts");
+    const reads = (body: unknown) => new GithubReads({ gh: async () => ({ code: 0, stdout: JSON.stringify(body), stderr: "" }) as never });
+    const b64 = (s: string) => ({ type: "file", encoding: "base64", content: Buffer.from(s).toString("base64") });
+    assert.equal(await reads(b64("가\n")).file("me/kb", "a.md"), "가\n");
+    for (const body of [{ type: "symlink", target: "b.md" }, { type: "submodule" }, [], b64("a\0b")]) await assert.rejects(reads(body).file("me/kb", "a.md"), /is not a file|is binary/);
   }
 
   // md. A superseded note could not be deleted (only overwritten), so stale instructions stayed searchable and a "do not"

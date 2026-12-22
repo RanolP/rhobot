@@ -1031,16 +1031,22 @@ export function memoryRepoTool(repos: MemoryRepos, memory: OkfMemory): NeutralTo
 }
 
 /** Notes of a GitHub repository copied into the memory word for word (src/memory/import.ts). */
-export function memoryImportTool(memory: OkfMemory, github: Pick<GithubReads, "read">): NeutralTool {
+export function memoryImportTool(memory: OkfMemory, github: Pick<GithubReads, "file">): NeutralTool {
   return def(
     "memory_import",
     "Copy markdown notes of a GitHub repository the user owns (their other knowledge base) into the shared memory word for word, without you retyping them: use it to move notes in bulk. files: {from: path in the repository, to: memory path}; root: the folder its [[wikilinks]] are relative to (e.g. memory/wiki). Title and tags come from each note's frontmatter, source names the repository file, and wikilinks to notes imported now or before become memory paths. All or nothing when a target exists or a file cannot be read. Returns imported and unresolved (links left as written). The repository must have been read before (github_read).",
     { repo: STR, root: z.string().optional(), type: STR.optional(), files: z.array(z.object({ from: STR, to: STR })).min(1).max(200) },
     async ({ repo, root, type, files }) => {
-      // The text comes from outside like any other write, so it passes the same gate; all of it before the first is written.
+      // The call names only paths, so both gates memory_write passes (forged tags, credentials) are run here on the text
+      // that was read; all of it before the first is written.
       const passed: { path: string; concept: MemoryConcept; body: string }[] = [];
       const [gate] = gateMemoryWrites([{ name: "memory_write", description: "", shape: {}, run: (raw: unknown) => passed.push(raw as (typeof passed)[number]) }]);
-      const done = await importNotes(memory, (path) => github.read(repo, path), (path, concept, body) => gate!.run({ path, concept, body }), { repo: repoOf(repo), root: root ?? "", type: type ?? "wiki", files });
+      const check = (path: string, concept: MemoryConcept, body: string) => {
+        const offenders = outboundOffenders("memory_write", { path, concept, body });
+        if (offenders.length > 0) throw new Error(`${path}: ${outboundRefusal("memory_import", offenders)}`);
+        gate!.run({ path, concept, body });
+      };
+      const done = await importNotes(memory, (path) => github.file(repo, path), check, { repo: repoOf(repo), root: root ?? "", type: type ?? "wiki", files });
       for (const { path, concept, body } of passed) memory.write(path, concept, body);
       return JSON.stringify(done);
     },

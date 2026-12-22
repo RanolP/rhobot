@@ -50,15 +50,15 @@ export async function importNotes(
   }
   for (const { from, to } of input.files) {
     if (!from.endsWith(".md") || !to.endsWith(".md")) throw new Error(`only .md notes are imported: ${from} -> ${to}`);
-    if (targets.has(to) || memory.concept(to) !== undefined) throw new Error(`${to} is taken; nothing was imported`);
-    targets.add(to);
+    const place = memory.current(to);
+    memory.assertNote(place);
+    if (targets.has(place) || memory.concept(place) !== undefined) throw new Error(`${to} is taken; nothing was imported`);
+    targets.add(place);
     links.set(keyOf(from), to);
   }
   const notes: { from: string; to: string; note: SourceNote }[] = [];
   for (const { from, to } of input.files) {
-    const text = await read(from);
-    if (/\n… \(truncated at \d+ of \d+ characters\)$/.test(text)) throw new Error(`${from} is too long to read whole; nothing was imported`);
-    notes.push({ from, to, note: parseNote(text) });
+    notes.push({ from, to, note: parseNote(await read(from)) });
   }
   const unresolved = new Set<string>();
   const imported = notes.map(({ from, to, note }) => {
