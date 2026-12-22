@@ -165,7 +165,7 @@ export function live(load: () => unknown, subscribe: (run: () => void) => () => 
 
 const strip =(p: string) => (p === BASE ? "/" : BASE !== "" && p.startsWith(`${BASE}/`) ? p.slice(BASE.length) : p);
 /** View paths the app draws itself; any other link is left to the browser. */
-export const VIEW = /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks)?$/;
+export const VIEW = /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks|cards)?$/;
 const pathOf = (view: string) => (view === "/" ? BASE || "/" : BASE + view);
 /**
  * Debug mode: the panel shows every thread (event threads, dispatches, ended ones) and "+ New chat" opens a fresh thread.
@@ -195,12 +195,12 @@ export const [todoTopic, setTodoTopic] = createSignal<{ path: string; title: str
  * The X bookmark open in the bookmarks view (and the part of it dragged over, if any): the chat beside it shows it on the
  * composer and each message opens with its link, id and quote, so the thread can read, archive or file it without asking which.
  */
-export type BookmarkTopic = { id: string; url: string; author?: string; text: string; quote?: string; kind?: "mail" };
+export type BookmarkTopic = { id: string; url: string; author?: string; text: string; quote?: string; kind?: "mail" | "card" };
 export const [bookmarkTopic, setBookmarkTopic] = createSignal<BookmarkTopic | undefined>(undefined);
 
 /** The first lines of a message sent with a bookmark attached. */
 export const bookmarkLines = (b: BookmarkTopic): string =>
-  [b.kind === "mail" ? `↳ 메일: ${b.author ?? "?"} — ${b.text} (id ${b.id})` : `↳ X 북마크: @${b.author ?? "?"} ${b.url} (id ${b.id})`,...(b.quote ? b.quote.split("\n").map((l) => `> ${l}`) : [])].join("\n");
+  [b.kind === "card" ? `↳ 카드: ${b.text} (memory ${b.id})` : b.kind === "mail" ? `↳ 메일: ${b.author ?? "?"} — ${b.text} (id ${b.id})` : `↳ X 북마크: @${b.author ?? "?"} ${b.url} (id ${b.id})`,...(b.quote ? b.quote.split("\n").map((l) => `> ${l}`) : [])].join("\n");
 
 export function navigate(view: string) {
   if (view === strip(location.pathname)) return;
