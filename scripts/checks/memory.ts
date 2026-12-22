@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Event } from "../../src/orchestrator/event.ts";
-import { mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
 import { resolvePaths } from "../../src/config/paths.ts";
 import { askText, publicLeak, replyReference } from "../../src/interfaces/discord-dm.ts";
 import { fileURLToPath } from "node:url";
