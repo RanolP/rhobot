@@ -11,7 +11,8 @@ const MAX = 8;
 export function installZoom() {
   document.addEventListener("click", (e) => {
     const img = (e.target as Element | null)?.closest?.(ZOOMABLE);
-    if (!(img instanceof HTMLImageElement) || e.button !== 0 || e.metaKey || e.ctrlKey) return;
+    // In a minItemWidth grid a Button is a compact card, and its thumbnail belongs to the button.
+    if (!(img instanceof HTMLImageElement) || img.closest(".ui-grid .ui-button") || e.button !== 0 || e.metaKey || e.ctrlKey) return;
     e.preventDefault();
     open(img.src, img.alt);
   });
