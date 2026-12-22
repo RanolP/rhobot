@@ -112,7 +112,7 @@ import { Requests } from "./requests/requests.ts";
 import { STAGE_MARK } from "./requests/stage.ts";
 import { SECRET_NAMES, cachedKeyringGet, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
 import { randomBytes } from "node:crypto";
-import { coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
+import { bounceConflicts, coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
 import { appendOnlyFiles, areaOf, areaStreaks, changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, untrustedInputs, type ReviewRound } from "./supervisor/tier.ts";
 import { claudeDeployReviewer } from "./supervisor/reviewer.ts";
 import { DeployReviewLog } from "./supervisor/review-log.ts";
@@ -942,7 +942,21 @@ const activate = async () => {
     .then((ids) => { if (ids.length > 0) console.error(`deploy history: settled ${ids.join(", ")}`); })
     .catch((error: unknown) => console.error(`deploy history settle failed: ${error instanceof Error ? error.message : String(error)}`));
   // Deploy results the supervisor left in its outbox become deploy.succeeded / deploy.failed events.
-  const outbox = setInterval(() => deliverOutcomes(dataDir, (input) => { if (input.type === "deploy.succeeded") drive.deployDone(); return orchestrator.submit(SUPERVISOR_SOURCE, input); }, (id) => orchestrator.threads.has(id), (message) => console.error(message)), 3_000);
+  // The good version moving is also when a waiting approval can start to conflict: those go back to their thread, reopened if it ended.
+  let stacksCheckedOn: string | undefined;
+  const checkStacks = (): void => {
+    const good = readState(dataDir).good;
+    if (!self || good === undefined || good === stacksCheckedOn) return;
+    stacksCheckedOn = good;
+    void bounceConflicts(runCommand, process.cwd(), dataDir, (id, note) => {
+      const threadId = readDeployQueue(dataDir).find((item) => item.box === "pending" && item.id === id)?.threadId;
+      if (threadId !== undefined) orchestrator.reviveThread(threadId);
+      closeDeployApproval(id, "superseded", note);
+    })
+      .then((ids) => { if (ids.length > 0) console.error(`deploy approvals conflict with ${good.slice(0, 8)}, back to their threads: ${ids.join(", ")}`); })
+      .catch((error: unknown) => console.error(`deploy conflict check failed: ${error instanceof Error ? error.message : String(error)}`));
+  };
+  const outbox = setInterval(() => { checkStacks(); deliverOutcomes(dataDir, (input) => { if (input.type === "deploy.succeeded") drive.deployDone(); return orchestrator.submit(SUPERVISOR_SOURCE, input); }, (id) => orchestrator.threads.has(id), (message) => console.error(message)); }, 3_000);
   // The plan's 5h / 7d windows (self_review_data limits, the budget line, drive's quota check): read off the API's own
   // rate-limit headers every 20 minutes, since the SDK reports them only near a limit. Logged on the first result and on a change of outcome.
   let quotaOk: boolean | undefined;

@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runCommand } from "../../src/supervisor/releases.ts";
-import { deliverOutcomes, readDeployHistory, readDeployQueue, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../../src/supervisor/state.ts";
-import { coalesceQueue } from "../../src/supervisor/batch.ts";
+import { deliverOutcomes, pendingLayers, readDeployHistory, readDeployQueue, resolvePendingDeploy, stagePendingDeploy, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../../src/supervisor/state.ts";
+import { bounceConflicts, coalesceQueue } from "../../src/supervisor/batch.ts";
 import { tmp, finish } from "./fixture.ts";
 
 let passed = false;
@@ -73,6 +73,47 @@ try {
     writeDeployRequest(dir, { sha: x, reason: "X2", id: "rx2" });
     await coalesceQueue(runCommand, repo, dir, (m) => assert.fail(m));
     assert.deepEqual(readDeployQueue(dir).filter((q) => q.box === "requests" && q.solo !== true).map((q) => q.id), [again[0]!.id, "rb", "rx2"]);
+  }
+
+  // Waiting approvals against a good version that moved: a conflicting layer goes back to its thread before anyone approves
+  // it, with the layers above; what still merges keeps waiting, and a conflict a higher layer resolved closes into that one.
+  {
+    const dir = await mkdtemp(join(tmp, "bc-"));
+    const repo = join(dir, "repo");
+    await mkdir(repo);
+    const git = async (...args: string[]) => (await runCommand("git", ["-c", "commit.gpgsign=false", "-c", "user.name=u", "-c", "user.email=u@l", ...args], repo)).output.trim();
+    const commit = async (file: string, text: string) => {
+      await writeFile(join(repo, file), text);
+      await git("add", "-A");
+      await git("commit", "-q", "-m", `${file} ${text}`);
+      return git("rev-parse", "HEAD");
+    };
+    await git("init", "-q", "-b", "main");
+    const base = await commit("a.txt", "one\n");
+    await git("checkout", "-q", "-b", "stack");
+    const l1 = await commit("x.txt", "x\n");
+    const l2 = await commit("a.txt", "agent\n");
+    const l3 = await commit("y.txt", "y\n");
+    await git("checkout", "-q", "main");
+    const good = await commit("a.txt", "user\n");
+    await git("checkout", "-q", "stack");
+    await git("merge", "-q", "-X", "ours", "--no-edit", good);
+    const l4 = await git("rev-parse", "HEAD");
+    const layers = (threadId: string, shas: string[]) => shas.forEach((sha, i) => stagePendingDeploy(dir, `${threadId}-${i + 1}`, { sha, reason: `L${i + 1}`, threadId, ...(i === 0 ? {} : { base: shas[i - 1]! }) }));
+    layers("T1", [l1, l2, l3]);
+    layers("T2", [l1, l2, l3, l4]);
+    const bounce = () => bounceConflicts(runCommand, repo, dir, (id) => void resolvePendingDeploy(dir, id, false, "superseded"));
+    writeState(dir, { good: base });
+    assert.deepEqual(await bounce(), []);
+    writeState(dir, { good });
+    assert.deepEqual(await bounce(), ["T1-2", "T1-3"]);
+    assert.deepEqual(pendingLayers(dir, "T1").map((l) => l.id), ["T1-1"]);
+    assert.deepEqual(pendingLayers(dir, "T2").map((l) => [l.id, l.base]), [["T2-1", undefined], ["T2-4", l1]]);
+    const events: { type: string; payload: DeployOutcome; threadId?: string }[] = [];
+    deliverOutcomes(dir, (e) => ({ id: `ev${events.push(e)}` }), () => true, () => {});
+    assert.deepEqual(events.map((e) => [e.type, e.threadId, e.payload.id, e.payload.stage]), [["deploy.failed", "T1", "T1-2", "stale-base"]]);
+    assert.match(events[0]!.payload.reason ?? "", /"L2", "L3".*conflicts in a\.txt\)/);
+    assert.deepEqual(await bounce(), [], "told once");
   }
 
   passed = true;

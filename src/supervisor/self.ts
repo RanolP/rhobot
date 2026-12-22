@@ -67,8 +67,9 @@ export async function ensureThreadWorktree(run: Runner, repo: string, dataDir: s
     const branch = await run("git", ["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`], repo);
     await must(run, ["-C", repo, "worktree", "add", ...(branch.code === 0 ? [dir, branchName] : ["-b", branchName, dir, base])], repo);
   }
-  // A merge, not a fast-forward: the branch may hold agent commits good lacks. A conflict throws and the file tools stay off.
-  if ((await must(run, ["status", "--porcelain"], dir)) === "") await must(run, [...BOT, "merge", "-q", "--no-edit", base], dir);
+  // A merge, not a fast-forward: the branch may hold agent commits good lacks. On a conflict the worktree stays as it was, so
+  // the file tools work; selfCommit makes the same merge and hands the agent its conflict markers.
+  if ((await must(run, ["status", "--porcelain"], dir)) === "" && (await run("git", [...BOT, "merge", "-q", "--no-edit", base], dir)).code !== 0) await must(run, ["merge", "--abort"], dir);
   const modules = join(dir, "node_modules");
   if (good !== undefined) {
     // tsc's incremental state is shadow-shared like node_modules: a private copy of the good release's, never committed.
@@ -168,6 +169,9 @@ export async function selfCommit(run: Runner, worktree: string, dataDir: string,
   // Ignore rules do not apply to tracked files: once node_modules got into a commit (72ffd2f, 2026-12-07) every later
   // add -A kept committing it and GitHub refused the 366 MB SDK binary. Untrack it on every commit, whatever the history says.
   // .tsbuildinfo likewise: every typecheck rewrites it, so a tracked copy made each thread's deploy conflict with the others'.
+  // add -A would mark a conflicted file resolved with its markers still in it.
+  const unmerged = (await must(run, ["diff", "--name-only", "--diff-filter=U"], worktree)).split("\n").filter((file) => file !== "" && existsSync(join(worktree, file)) && /^(<<<<<<<|>>>>>>>) /m.test(readFileSync(join(worktree, file), "utf8")));
+  if (unmerged.length > 0) throw new Error(`conflict markers are still in ${unmerged.join(", ")}; nothing was deployed. Resolve each with Edit, keeping both sides' intent, then call self_deploy again.`);
   await must(run, ["add", "-A"], worktree);
   await must(run, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "node_modules", TS_BUILD_INFO], worktree);
   const staged = await run("git", ["diff", "--cached", "--quiet"], worktree);
