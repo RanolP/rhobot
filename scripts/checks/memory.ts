@@ -122,6 +122,13 @@ try {
     assert.equal(near?.matched, "1/2", "a near match says it is one");
     assert.deepEqual(near?.lines.map((l) => l.text), ["mentions zebra once"]);
     assert.ok((near?.lines[0]?.line ?? 0) > 1, "line numbers count the frontmatter");
+    // A hit and a folder row say how old the note is, in Seoul calendar days.
+    const { editedAge } = await import("../../src/memory/okf.ts");
+    mem.write("rank/old.md", { type: "note" }, "yak", new Date(Date.now() - 7 * 86_400_000));
+    assert.match(mem.search("yak")[0]?.edited ?? "", /^\d{4}-\d\d-\d\d \(7d ago\)$/);
+    assert.match(mem.list("rank/").find((h) => h.path === "rank/a.md")?.edited ?? "", /\(today\)$/);
+    assert.deepEqual(editedAge("---\ntimestamp: 2026-01-01T15:30:00.000Z\n---\nx", new Date("2026-01-02T15:30:00Z")), { edited: "2026-01-02 (1d ago)" });
+    assert.deepEqual(editedAge("no frontmatter", new Date()), {});
     const prompt = withBlocks("BASE", mem);
     assert.ok(prompt.startsWith("BASE\n\n# Memory blocks"));
     assert.ok(prompt.includes("<human>") && prompt.includes("반말, 아주 짧게") && prompt.includes("<projects>"));

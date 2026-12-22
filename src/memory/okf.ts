@@ -17,8 +17,18 @@ export type MemoryBasis = (typeof MEMORY_BASES)[number];
  * matched: query words the concept holds, of all ("2/3" is a near match, not an answer). lines: the one or two lines holding
  * the most query words, with their line numbers, so a hit can be judged without opening the whole concept (ReMe's
  * path:line results, deja-vu's stated match quality): most searches ended with no concept opened.
+ * edited: when it was last written and how long ago, so an old claim is checked before it is acted on (Letta Code #6391).
  */
-export type MemoryHit = MemoryConcept & { path: string; tokens: number; matched: string; lines: { line: number; text: string }[] };
+export type MemoryHit = MemoryConcept & { path: string; edited?: string; tokens: number; matched: string; lines: { line: number; text: string }[] };
+
+/** A concept's last write as "2026-12-15 (7d ago)" (Asia/Seoul calendar days); nothing when its timestamp is missing or broken. */
+export function editedAge(text: string, now: Date): { edited?: string } {
+  const at = Date.parse(String(fields(text)["timestamp"]));
+  if (Number.isNaN(at)) return {};
+  const day = (ms: number) => Math.floor((ms + 9 * 3_600_000) / 86_400_000);
+  const days = day(now.getTime()) - day(at);
+  return { edited: `${new Date(day(at) * 86_400_000).toISOString().slice(0, 10)} (${days <= 0 ? "today" : `${days}d ago`})` };
+}
 
 /** The lines of text holding the most query words (ties: earlier first), cut to about 200 chars around the first match. */
 export function matchLines(text: string, words: string[], max = 2): { line: number; text: string }[] {
@@ -110,7 +120,8 @@ export class OkfMemory {
     // The ranking experiment's data (src/memory/rank-eval.ts): each agent search with every hit's coverage, score and
     // write time, so other rankers can re-order the same candidates offline.
     if (track) this.#access({ kind: "search", query, ...track, hits: top.map(({ doc, covered, score }) => ({ path: doc.path, covered, score: Math.round(score * 1000) / 1000, ...(typeof fields(doc.text)["timestamp"] === "string" ? { ts: fields(doc.text)["timestamp"] } : {}) })) });
-    return top.map(({ doc, covered }) => ({ path: doc.path, ...frontmatter(doc.text), tokens: Math.ceil(Buffer.byteLength(doc.text, "utf8") / 4), matched: `${covered}/${words.length}`, lines: matchLines(doc.text, words) }));
+    const now = new Date();
+    return top.map(({ doc, covered }) => ({ path: doc.path, ...frontmatter(doc.text), ...editedAge(doc.text, now), tokens: Math.ceil(Buffer.byteLength(doc.text, "utf8") / 4), matched: `${covered}/${words.length}`, lines: matchLines(doc.text, words) }));
   }
 
   /**
@@ -118,7 +129,7 @@ export class OkfMemory {
    * cost: a sweep over a folder (re-check every note of a day) cannot rely on word search, which misses notes worded
    * differently.
    */
-  list(prefix: string): (MemoryConcept & { path: string; tokens: number })[] {
+  list(prefix: string): (MemoryConcept & { path: string; edited?: string; tokens: number })[] {
     const dir = prefix.replace(/^\/+/, "");
     if (!dir.endsWith("/")) throw new Error(`memory list needs a folder ending in "/": ${prefix}`);
     const full = resolve(this.#root, dir);
@@ -126,7 +137,7 @@ export class OkfMemory {
     if (!existsSync(full) || !statSync(full).isDirectory()) return [];
     return this.#all(full).map((path) => {
       const text = readFileSync(join(this.#root, path), "utf8");
-      return { path, ...frontmatter(text), tokens: Math.ceil(Buffer.byteLength(text, "utf8") / 4) };
+      return { path, ...frontmatter(text), ...editedAge(text, new Date()), tokens: Math.ceil(Buffer.byteLength(text, "utf8") / 4) };
     });
   }
 
