@@ -1025,7 +1025,8 @@ function contentBlocks(message: unknown): { type?: unknown; text?: unknown }[] {
 
 function render(payload: unknown): string {
   if (typeof payload === "string") return payload;
-  return JSON.stringify(payload, null, 2) ?? "";
+  // Compact: indentation was 14% of the bytes of a week of drive events, all of it uncached input.
+  return JSON.stringify(payload) ?? "";
 }
 
 /** The event that asks a sleeping thread to compact its session (payload.mode "compact") or hand it off ("handoff"); main.ts submits it when IdleCompaction.wake fires. */

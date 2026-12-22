@@ -413,7 +413,10 @@ try {
   await awOrch.idle();
   assert.equal(awRouter.requests.filter((r) => r.state.type === "user.decision").length, 0);
   assert.deepEqual(awPrompts.at(-1), { prompt: awPrompts.at(-1)?.prompt ?? "", sessionId: "aw-s" });
-  assert.match(awPrompts.at(-1)?.prompt ?? "", /^\[event [^\]]+\] user\.decision\n[\s\S]*"choice": "no"/);
+  // Regression caught: an event's payload reaches the model pretty-printed (indentation is paid as uncached input) or loses a field.
+  const awPayload = (awPrompts.at(-1)?.prompt ?? "").split("\n")[1] ?? "";
+  assert.match(awPrompts.at(-1)?.prompt ?? "", /^\[event [^\]]+\] user\.decision\n/);
+  assert.equal(awPayload, JSON.stringify({ requestId: awReq, choice: "no" }));
   schedClock = awClockStart + 5 * 60_000;
   awSched.tick();
   await awOrch.idle();
