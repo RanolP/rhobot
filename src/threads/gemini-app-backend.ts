@@ -210,7 +210,10 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
       // The system prompt is built every turn, so the memory blocks are fresh (the transcript keeps no system message).
       const system = withBlocks(agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8"), options.memory);
 
-      const messages: Message[] = [...history, { role: "user", content: prompt }];
+      // Claude's SDK tells the model today's date; nothing told Gemini, which then dates its searches by its training data. It goes on
+      // the turn's message, not the system prompt, whose change would end the app-side conversation (continuationDelta's key).
+      const now = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Seoul", dateStyle: "short", timeStyle: "short" });
+      const messages: Message[] = [...history, { role: "user", content: `[현재 시각 ${now} KST]\n${prompt}` }];
       const abort = new AbortController();
       tools.interruptible?.(() => abort.abort());
       const model = geminiAppModel(agent?.model);

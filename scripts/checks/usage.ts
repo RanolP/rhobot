@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { loadSettings } from "../../src/config/settings.ts";
@@ -12,14 +13,14 @@ import { summarizeToolCalls } from "../../src/observers/tool-calls.ts";
 import { parseAt } from "../../src/scheduler/scheduler.ts";
 import { limitResumeAt, modelUnsupported, RESUME_LEAD, resumeChain, transientExhausted } from "../../src/observers/limit-resume.ts";
 import { usageResetAt } from "../../src/threads/gemini-app-usage.ts";
-import { continuationDelta, shrinkOld, trim as trimTranscript, type Message } from "../../src/threads/gemini-app-backend.ts";
+import { continuationDelta, geminiAppBackend, shrinkOld,trim as trimTranscript, type Message } from "../../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../../src/scheduler/scheduler.ts";
 import { Requests } from "../../src/requests/requests.ts";
 import { STAGE_MARK, withStage } from "../../src/requests/stage.ts";
 import { parseAnswer } from "../../src/interfaces/console.ts";
 import { createTelegramDm, telegramStickers } from "../../src/interfaces/telegram-dm.ts";
-import { ToolImage, toolResult } from "../../src/threads/tools.ts";
-import { CONTINUE_EVENT, CONTINUE_PROMPT, createAgentThread, type AgentBackend } from "../../src/threads/agent-thread.ts";
+import { ToolImage, toolResult, type ToolDeps } from "../../src/threads/tools.ts";
+import { CONTINUE_EVENT, CONTINUE_PROMPT, createAgentThread, type AgentBackend, type AgentTools } from "../../src/threads/agent-thread.ts";
 import { parseReviewBlock } from "../../src/code/code-tasks.ts";
 import { tmp, unspecifiedFile, logs, cfgDir, defaultsDir, settingsFile, until, router, finish } from "./fixture.ts";
 
@@ -200,6 +201,19 @@ try {
     ]);
     assert.ok(sent[1]!.content!.length < 2000);
     assert.equal(sent[3]!.content, big);
+    // Regression caught: a Gemini turn is never told today's date, so it searches and answers as of its training data.
+    {
+      const bodies: { messages: Message[] }[] = [];
+      const gemini = geminiAppBackend({
+        sessionsDir: join(tmp, "gemini-now"), systemPromptFile: fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), deps: {} as ToolDeps,
+        fetch: async () => (async (_url: unknown, init?: RequestInit) => {
+          bodies.push(JSON.parse(String(init?.body)) as { messages: Message[] });
+          return new Response(JSON.stringify({ choices: [{ message: { content: "" } }] }));
+        }) as typeof fetch,
+      });
+      await gemini.run({ threadId: "t", prompt: "[event e1] x", tools: {} as AgentTools });
+      assert.match(String(bodies[0]?.messages.at(-1)?.content), /^\[현재 시각 \d{4}-\d\d-\d\d \d\d:\d\d KST\]\n\[event e1\] x$/);
+    }
     // A continued conversation gets only what followed its handle, and only while the prompt and tools are the same.
     const conv: Message[] = [{ role: "user", content: "a" }, { role: "assistant", content: null, tool_calls: [] }, { role: "tool", tool_call_id: "1", content: "r" }];
     assert.deepEqual(continuationDelta(conv, { upto: 2, key: "k" }, "k"), [conv[2]]);
