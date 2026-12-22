@@ -182,5 +182,3 @@ export function createBudget(options: { timeZone?: string; now?: () => number; s
     },
   };
 }
-
-export type Budget = ReturnType<typeof createBudget>;

@@ -1,10 +1,7 @@
 import type { SecretStore } from "../config/secrets.ts";
 import { SECRET_NAMES } from "../config/secrets.ts";
-import type { Endpoints, McpCredentials } from "../mcp/oauth.ts";
-import { CALLBACK_PORT, McpOAuth, McpOAuthError } from "../mcp/oauth.ts";
-
-export { CALLBACK_PORT };
-export type { Endpoints };
+import type { McpCredentials } from "../mcp/oauth.ts";
+import { McpOAuth, McpOAuthError } from "../mcp/oauth.ts";
 
 /** Atlassian's MCP endpoint. The CLI this was ported from used /v1/mcp, which is deprecated. */
 export const MCP_URL = "https://mcp.atlassian.com/v2/mcp";

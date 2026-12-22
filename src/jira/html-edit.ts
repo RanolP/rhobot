@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { selectAll } from "css-select";
-import { Element, Text, isTag, type AnyNode, type ChildNode, type Document, type ParentNode } from "domhandler";
+import { Element, Text, isTag, type AnyNode, type ChildNode, type Document } from "domhandler";
 import { append, appendChild, getOuterHTML, prepend, removeElement, textContent } from "domutils";
 import { parseDocument } from "htmlparser2";
 import { JiraError } from "./auth.ts";

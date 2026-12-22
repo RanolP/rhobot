@@ -5,7 +5,7 @@ import { ResourceBroker } from "./orchestrator/resources.ts";
 import { OWNER_CHAT } from "./orchestrator/chat.ts";
 import { PluginDirectory } from "./plugins/loader.ts";
 import { DispatchLog } from "./threads/dispatches.ts";
-import { BACKEND, CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, CONTINUE_EVENT, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, sessionToolCalls, transcriptStamp, type AgentTools, type IdleCompaction, type TaskControl, type ToolCallRecord } from "./threads/agent-thread.ts";
+import { CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, CONTINUE_EVENT, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, transcriptStamp, type AgentTools, type IdleCompaction, type TaskControl, type ToolCallRecord } from "./threads/agent-thread.ts";
 import { toolCatalog } from "./threads/tools.ts";
 import { toolEntry } from "./panel/storybook.ts";
 import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";

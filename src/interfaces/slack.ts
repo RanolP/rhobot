@@ -6,7 +6,6 @@ import { SLACK, slackLink } from "../threads/guest.ts";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { Addressed, ChatLine } from "./slack-addressed.ts";
 
-export { SLACK };
 const API = "https://slack.com/api";
 /** Slack cuts a message's text near 40k; parts stay well under it and on line breaks. */
 const MAX_LEN = 3500;
