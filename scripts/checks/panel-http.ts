@@ -9,7 +9,10 @@ import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { type Message } from "../../src/threads/gemini-app-backend.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
-import { cadence, frequency, occurrences, renderLog, renderMonth, renderSchedules, renderWeek, scheduleHeadline, startPanel, threadForest } from "../../src/panel/panel.ts";
+import { callGroups, describeCall, editKind, exploreSteps, FILE_MARK, groupCalls, IMAGE_MARK, logItems, resultView, saveBlob, saveUpload, type SettingsPage, startPanel, statusPage, type StatusPage, threadForest } from "../../src/panel/panel.ts";
+import { byFrequency, cadence, dayTime, frequency, monthOf, occurrences, scheduleHeadline, until as untilWords, weekOf } from "../../src/panel/schedules.ts";
+import type { Item, ItemOf } from "../../src/panel/log-types.ts";
+import { formatText } from "../../src/panel/format.ts";
 import { validateA2ui } from "../../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../../src/threads/message-lint.ts";
 import { answersNag, refusalLine, stopDecision, stopSpent } from "../../src/threads/agent-thread.ts";
@@ -356,9 +359,8 @@ try {
     validateA2ui({ version: "1.0", createSurface: { surfaceId: "s1", catalogId: "https://a2ui.org/specification/v1_0/basic_catalog.json" } });
     p1.threads.recordUi(target.id, { version: "1.0", createSurface: { surfaceId: "s1", catalogId: "https://a2ui.org/specification/v1_0/basic_catalog.json" } });
     p1.threads.recordUi(target.id, { version: "1.0", updateComponents: { surfaceId: "s1", components: [{ id: "root", component: "Text", text: "hello surface" }] } });
-    const threadPage = ((await (await get(panel1, `/api/threads/${target.id}/view`)).json()) as { log: string }).log;
-    assert.match(threadPage, /data-surface="s1"/);
-    assert.match(threadPage, /hello surface/);
+    const threadPage = ((await (await get(panel1, `/api/threads/${target.id}/view`)).json()) as { log: Item[] }).log;
+    assert.ok(threadPage.some((x) => x.kind === "surface" && x.surface === "s1" && JSON.stringify(x.components).includes("hello surface")));
     // The view carries the stream's stamp, so a thread switch (which reconnects the stream and gets the stamp pushed at
     // once) does not read the same view twice.
     const viewStamp = ((await (await get(panel1, `/api/threads/${target.id}/view`)).json()) as { stamp?: string }).stamp;
@@ -403,9 +405,14 @@ try {
     assert.deepEqual(state.schedules.map((s) => s.text), ["panel schedule"]);
     assert.ok(state.journal.some((r) => r.kind === "dropped" && r.id === parked[2]?.id));
     assert.deepEqual([state.connections.mcp[0]?.state, state.connections.jira.login.state], ["failed", "idle"]);
-    const pageHtml = async (name: string) => ((await (await get(panel2, `/api/page/${name}`)).json()) as { html: string }).html;
-    const statusHtml = await pageHtml("status");
-    assert.ok(statusHtml.includes("Unspecified inbox") && statusHtml.includes("Deploy") && statusHtml.includes("Schedules") && statusHtml.includes("panel schedule") && statusHtml.includes('data-act="drop-all"') || statusHtml.includes("Nothing is waiting"), statusHtml);
+    // The info pages are data too; the page draws them.
+    const pageOf = async <T>(name: string) => (await (await get(panel2, `/api/page/${name}`)).json()) as T;
+    const status = await pageOf<StatusPage>("status");
+    assert.deepEqual([status.inbox.map((x) => x.id), status.schedules.map((x) => x.text)], [[parked[3]?.id], ["panel schedule"]]);
+    assert.ok(status.threads.some((t) => t.id === newSent.threadId));
+    // A layer waiting for approval reaches the Status page even when its thread (and request) is gone.
+    const layer = { box: "pending" as const, id: "L1", sha: "ccc", reason: "lost layer", threadId: "T9", since: new Date(0).toISOString() };
+    assert.deepEqual(statusPage({ ...depsOf(p2), deployHistory: () => ({ queue: [layer], history: [] }) }).queue, [layer]);
     // Schedules read as words: cadence for common crons (others stay raw), a short headline, soonest first, runs as marks.
     assert.deepEqual([cadence("40 15 * * 1-5"), cadence("0 10 * * 1"), cadence("0 10,14 * * *"), cadence("*/5 * * * *"), cadence(undefined)], ["평일 15:40", "매주 월 10:00", "매일 10·14시", "*/5 * * * *", "한 번"]);
     assert.equal(scheduleHeadline("주간 셀프리뷰: (1) 길게 이어지는 절차"), "주간 셀프리뷰");
@@ -420,27 +427,28 @@ try {
       assert.deepEqual(split.live.filter((r) => r.node.channel === true).map((r) => r.node.id), ["C"]);
     }
     const schedNow = Date.parse("2026-12-10T12:00:00+09:00");
-    const schedHtml = renderSchedules([
+    const sched = byFrequency([
       { id: "s2", threadId: "T2", text: "later", next: "2026-12-14T10:00:00+09:00", cron: "0 10 * * 1" },
       { id: "s1", threadId: "T1", text: "sooner", next: "2026-12-10T13:00:00+09:00", cron: "0 13 * * *", runs: [{ at: "2026-12-09T13:00:00+09:00", by: "due", ok: false, note: "login expired" }] },
       { id: "s3", threadId: "T3", text: "held", next: null, cron: "0 9 * * *", paused: true },
-    ], (id) => (id === "T1" ? "a thread" : undefined), schedNow);
+    ]);
     // Grouped by frequency (매일 before 주간), soonest first and paused last inside a group.
     assert.deepEqual(["0 * * * *", "0 8-23 * * *", "30 6 * * *", "0 10,14 * * *", "30 9 * * 1-5", "0 9 * * 1", "0 20 1 * *", undefined].map(frequency), ["매시", "매시", "매일", "매일", "평일", "주간", "월간", "한 번"]);
-    assert.ok(schedHtml.indexOf(">매일<") < schedHtml.indexOf("sooner") && schedHtml.indexOf("sooner") < schedHtml.indexOf(">held<") && schedHtml.indexOf(">held<") < schedHtml.indexOf(">주간<") && schedHtml.indexOf(">주간<") < schedHtml.indexOf("later"), schedHtml);
-    assert.ok(schedHtml.includes("1시간 뒤") && schedHtml.includes("오늘 13:00") && schedHtml.includes("4일 뒤") && schedHtml.includes("일시정지") && schedHtml.includes('class="bad"') && schedHtml.includes("login expired") && schedHtml.includes("a thread"), schedHtml);
+    assert.deepEqual(sched.map((g) => [g.name, g.rows.map((x) => x.text)]), [["매일", ["sooner", "held"]], ["주간", ["later"]]]);
+    const near = "2026-12-10T13:00:00+09:00", far = "2026-12-14T10:00:00+09:00";
+    assert.deepEqual([untilWords(near, schedNow), dayTime(near, schedNow), untilWords(far, schedNow), dayTime(far, schedNow), dayTime("2026-12-11T00:10:00+09:00", schedNow)], ["1시간 뒤", "오늘 13:00", "4일 뒤", "12/14 (월) 10:00", "내일 00:10"]);
     // Calendars: a weekday cron lands on Mon–Fri of this week; a 4-times-a-day cron folds into one "×4" chip per month cell.
     const weekRows = [{ id: "w", threadId: "T", text: "환율 체크: 길게", next: null, cron: "40 15 * * 1-5" }, { id: "q", threadId: "T", text: "쿼터", next: null, cron: "0 10,14,18,22 * * *" }, { id: "p", threadId: "T", text: "멈춤", next: null, cron: "0 9 * * *", paused: true as const }];
     assert.equal(occurrences(weekRows.slice(0, 1), Date.parse("2026-12-07T00:00:00+09:00"), Date.parse("2026-12-14T00:00:00+09:00")).length, 5);
-    const weekHtml = renderWeek(weekRows, schedNow);
-    assert.ok(weekHtml.includes("12/7 – 12/13") && weekHtml.includes("15:00") && weekHtml.includes("환율 체크") && !weekHtml.includes("멈춤"), weekHtml);
-    const monthHtml = renderMonth(weekRows, schedNow);
-    assert.ok(monthHtml.includes("2026년 12월") && monthHtml.includes("10:00 ×4") && monthHtml.includes('class="cal-day today"'), monthHtml);
-    assert.ok(statusHtml.includes('data-act="sched-view"'), statusHtml);
-    const settingsHtml = await pageHtml("settings");
-    assert.ok(settingsHtml.includes("MCP servers") && settingsHtml.includes("Sources") && settingsHtml.includes("Jira login") && settingsHtml.includes("boom") && settingsHtml.includes('data-act="jira-login"'), settingsHtml);
-    const journalHtml = await pageHtml("journal");
-    assert.ok(journalHtml.includes("Journal, last 100") && journalHtml.includes("<table>"), journalHtml);
+    const week = weekOf(weekRows, schedNow);
+    assert.deepEqual([week.range, week.days.findIndex((d) => d.today), week.hours.map((h) => h.hour)], ["12/7 – 12/13", 3, ["10:00", "14:00", "15:00", "18:00", "22:00"]]);
+    assert.deepEqual(week.hours[2]?.cells.map((c) => c.chips.map((x) => x.row.id)), [["w"], ["w"], ["w"], ["w"], ["w"], [], []]);
+    const month = monthOf(weekRows, schedNow);
+    const cell = month.days.find((d) => d.today);
+    assert.deepEqual([month.title, month.days.length % 7, cell?.date, cell?.chips.map((c) => [c.row.id, c.times.length])], ["2026년 12월", 0, 10, [["q", 4], ["w", 1]]]);
+    const settings = await pageOf<SettingsPage>("settings");
+    assert.deepEqual([settings.mcp[0]?.lastError, settings.jira.login.state], ["boom", "idle"]);
+    assert.ok((await pageOf<{ records: string[] }>("journal")).records.some((r) => r.includes('"dropped"')));
     // Every view path serves the one app page; the app bundle builds (Regression caught: a .tsx that does not compile reached a deploy).
     for (const path of ["/", "/status", "/settings", "/journal", `/threads/${target.id}`]) {
       const html = await (await get(panel2, path)).text();
@@ -460,22 +468,21 @@ try {
     assert.equal((await post(panel2, "/api/chat/send", { threadId: target.id, text: "hello <from> web" })).status, 200);
     await p2.idle();
     assert.equal(seenP.at(-1)?.threadId, target.id);
-    const viewOf = async (p: typeof panel2, id: string) => (await (await get(p, `/api/threads/${id}/view`)).json()) as { log: string; requests: { id: string }[] };
+    const viewOf = async (p: typeof panel2, id: string) => (await (await get(p, `/api/threads/${id}/view`)).json()) as { log: Item[]; requests: { id: string }[] };
+    // The view is data the page draws: the words as typed, never markup made on the server.
     const chatLog = (await viewOf(panel2, target.id)).log;
-    assert.ok(chatLog.includes("hello &lt;from&gt; web") && chatLog.includes("jira_read"), chatLog);
-    assert.ok(chatLog.indexOf("jira_read") < chatLog.indexOf("hello &lt;from&gt; web")); // the tool calls sit under the turn that made them
-    // Regression caught: tool calls were folded inside the user's bubble; they are now their own surface on the agent's side.
-    assert.ok(chatLog.includes('class="surface call" data-surface="call:') && !chatLog.includes("<details><summary>Tool calls"), chatLog);
-    // Each tool call is its own message-like card that says what it is for; the message tools are not listed.
+    const typedAt = chatLog.findIndex((x) => x.kind === "msg" && x.side === "in" && x.text === "hello <from> web");
+    const callsAt = chatLog.findIndex((x) => x.kind === "calls" && x.groups.some((g) => g.title === "Jira 작업"));
+    assert.ok(callsAt !== -1 && callsAt < typedAt, JSON.stringify(chatLog)); // the tool calls sit under the turn that made them
+    // A turn's calls are one item that says what they are for; the message tools are not listed.
     {
       const e = { id: "ev1", type: "webchat.message", source: "WebChat", createdAt: new Date(0).toISOString(), payload: { text: "hi" } } as unknown as Event;
+      const of = <K extends Item["kind"]>(kind: K, ...args: Parameters<typeof logItems>) => logItems(...args).log.filter((x): x is ItemOf<K> => x.kind === kind);
       const calls = [{ name: "mcp__rhobot__start_message", input: {} }, { name: "Edit", input: { file_path: "/a/b.ts", old_string: "x", new_string: "y", n: 2 } }, { name: "Read", input: { file_path: "/a/c.ts" } }, { name: "mcp__rhobot__send_message", input: { text: "x" } }];
-      const html = renderLog([{ direction: "in", event: e }], new Map([["ev1", calls]]), false);
-      // Edit then Read are one code task: one card with two steps.
-      // A code card is a file tree: the edited file colored by what the edit did, the read file with an eye.
-      assert.ok(html.includes('class="surface call group code" data-surface="call:ev1:0"') && !html.includes("call:ev1:1") && !html.includes("send_message") && !html.includes("start_message"), html);
-      assert.ok(html.includes("코드 작업") && html.includes("&quot;name&quot;:&quot;b.ts&quot;") && html.includes("&quot;tone&quot;:&quot;change&quot;") && html.includes("&quot;eye&quot;:&quot;👁&quot;") && html.includes("📁 a/"), html);
-      const { describeCall, groupCalls, editKind } = await import("../../src/panel/panel.ts");
+      const [run] = of("calls", [{ direction: "in", event: e }], new Map([["ev1", calls]]));
+      // Edit then Read are one code task: its files by folder, the edited one marked by what the edit did.
+      assert.deepEqual([run?.count, run?.groups.map((g) => g.title)], [2, ["코드 작업"]]);
+      assert.deepEqual(run?.groups[0]?.dirs?.map((d) => [d.dir, d.files.map((f) => [f.name, f.tone, f.read])]), [["a/", [["b.ts", "change", false], ["c.ts", undefined, true]]]]);
       assert.deepEqual(editKind("Edit", { old_string: "", new_string: "a\nb" }), { tone: "add", plus: 2, minus: 0 });
       assert.deepEqual(editKind("Edit", { old_string: "a", new_string: "" }), { tone: "remove", plus: 0, minus: 1 });
       assert.deepEqual(describeCall("mcp__x__some_tool", { path: "p" }), { icon: "🔧", title: "some tool", target: "p" });
@@ -483,43 +490,41 @@ try {
       {
         const u = { id: "u1", type: "webchat.message", source: "w", createdAt: new Date(0).toISOString(), payload: { text: "hi" } } as unknown as Event;
         const rx = { id: "r1", type: "reaction", source: "a", createdAt: new Date(0).toISOString(), payload: { messageId: 0, emoji: "👌" } } as unknown as Event;
-        const out = renderLog([{ direction: "in", event: u }, { direction: "out", event: rx }], new Map([["u1", [{ name: "mcp__r__react", input: { emoji: "👌" } }]]]), false);
-        assert.ok(out.includes('<div class="reacts"><span>👌</span></div>') && !out.includes("messageId") && !out.includes("메시지에 반응"), out);
+        const out = logItems([{ direction: "in", event: u }, { direction: "out", event: rx }], new Map([["u1", [{ name: "mcp__r__react", input: { emoji: "👌" } }]]])).log;
+        assert.deepEqual(out.map((x) => (x.kind === "msg" ? x.reacts : x.kind)), ["day", ["👌"]]);
       }
-      // Looking around the code (no edits) is "파악하는 중": a line per search, reads in a row folded into one line.
+      // Looking around the code (no edits): a line per search, reads in a row folded into one line.
       {
-        const { exploreSteps } = await import("../../src/panel/panel.ts");
         const st = exploreSteps([
           { name: "Grep", input: { pattern: "purpose|browser_open|toolLabel" } },
           { name: "Read", input: { file_path: "/r/a.py" } },
           { name: "Read", input: { file_path: "/r/b.py" } },
           { name: "Grep", input: { pattern: "tool_result" } },
         ]);
-        assert.deepEqual(st.map((s) => `${s.title} ${s.target}${s.chips.map((c) => `[${c.name}]`).join("")}`), ["찾기 purpose, browser_open, toolLabel", "읽기 [a.py][b.py]", "찾기 tool_result"]);
-        const ex = renderLog([{ direction: "in", event: e }], new Map([["ev1", Array.from({ length: 7 }, (_, i) => ({ name: "Grep", input: { pattern: `w${i}` } }))]]), false);
-        assert.ok(ex.includes("파악하는 중") && ex.includes("앞 2줄 접음") && !ex.includes("&quot;w1&quot;") && ex.includes("&quot;w6&quot;"), ex);
+        assert.deepEqual(st.map((s) => `${s.title} ${s.target}${(s.chips ?? []).map((c) => `[${c}]`).join("")}`), ["찾기 purpose, browser_open, toolLabel", "읽기 [a.py][b.py]", "찾기 tool_result"]);
+        assert.deepEqual(callGroups([{ name: "Grep", input: { pattern: "w" } }]).map((g) => [g.title, g.steps.length]), [["코드 파악", 1]]);
       }
       {
         // A self-deploy approval renders as a review card, not as rhobot's own words; an ordinary message stays a message.
-        const ev = (id: string, text: string) => ({ direction: "out" as const, event: { id, type: "message", source: "rhobot", createdAt: Date.now(), payload: { text } } as unknown as Parameters<typeof renderLog>[0][number]["event"] });
-        const card = renderLog([ev("d1", "rhobot self-deploy 스택 2층 (●를 승인하면 아래 층도 함께 배포돼)\n● abc 고침\n○ def 아래")], new Map(), false);
-        assert.ok(card.includes("msg out deploy") && card.includes("스택 2층") && card.includes("● abc 고침"), card);
+        const ev = (id: string, text: string, iso = "2026-12-20T10:00:00+09:00") => ({ direction: "out" as const, event: { id, type: "message", source: "rhobot", createdAt: iso, payload: { text } } as unknown as Event });
+        const [card] = of("msg", [ev("d1", "rhobot self-deploy 스택 2층 (●를 승인하면 아래 층도 함께 배포돼)\n● abc 고침\n○ def 아래")]);
+        assert.ok(card?.deploy?.head.includes("스택 2층") && card.deploy.body.includes("● abc 고침") && card.text === undefined, JSON.stringify(card));
         // The expect / rollback / review lines are label-value rows, not part of the layer text.
-        const rows = renderLog([ev("d3", "rhobot self-deploy\n● abc 고침 (1 file +1 −1)\n기대: 카드가 보인다\n되돌릴 신호: 안 보인다\n리뷰 등급: 사람")], new Map(), false);
-        assert.ok(rows.includes("<dt>기대</dt><dd>카드가 보인다</dd>") && rows.includes("<dt>리뷰 등급</dt><dd>사람</dd>") && !/class="text">[^<]*기대:/.test(rows), rows);
-        const plain = renderLog([ev("d2", "배포 올렸어, rhobot self-deploy 승인해 줘")], new Map(), false);
-        assert.ok(!plain.includes("deploy-head"), plain);
+        const [rows] = of("msg", [ev("d3", "rhobot self-deploy\n● abc 고침 (1 file +1 −1)\n기대: 카드가 보인다\n되돌릴 신호: 안 보인다\n리뷰 등급: 사람")]);
+        assert.deepEqual(rows?.deploy?.fields, [["기대", "카드가 보인다"], ["되돌릴 신호", "안 보인다"], ["리뷰 등급", "사람"]]);
+        assert.ok(!rows?.deploy?.body.includes("기대:"));
+        assert.equal(of("msg", [ev("d2", "배포 올렸어, rhobot self-deploy 승인해 줘")])[0]?.deploy, undefined);
         // The log carries a date rule above its first message and where it crosses into a new KST day, not between same-day messages.
-        const at = (id: string, iso: string) => ({ direction: "out" as const, event: { id, type: "message", source: "rhobot", createdAt: Date.parse(iso), payload: { text: id } } as unknown as Parameters<typeof renderLog>[0][number]["event"] });
-        const days = renderLog([at("a", "2026-12-20T10:00:00+09:00"), at("b", "2026-12-20T23:59:00+09:00"), at("c", "2026-12-21T00:01:00+09:00")], new Map(), false);
-        assert.equal(days.match(/class="day-rule"/g)?.length, 2, days);
-        assert.ok(days.indexOf("day-rule") < days.indexOf(">a<") && /21일[^<]*<\/span><\/div><div class="msg out"><div class="text">c/.test(days), days);
+        const days = logItems([ev("a", "a"), ev("b", "b", "2026-12-20T23:59:00+09:00"), ev("c", "c", "2026-12-21T00:01:00+09:00")]).log;
+        assert.deepEqual(days.map((x) => x.id), ["day:2026-12-20", "a", "b", "day:2026-12-21", "c"]);
+        // Only the latest entries are sent, with how many were left out; what stays keeps its id.
+        const cut = logItems([ev("a", "a"), ev("b", "b"), ev("c", "c")], new Map(), [], undefined, 1);
+        assert.deepEqual([cut.log.map((x) => x.id), cut.more], [["day:2026-12-20", "c"], 2]);
       }
       // A page measurement is "verb object": the verb and its purpose, never the raw script.
       assert.deepEqual(describeCall("mcp__r__browser_eval", { expression: "(() => 1)()", purpose: "카드 너비 재기" }), { icon: "🧮", title: "검사하기", target: "카드 너비 재기" });
       // A browser step's result sits under it (a page title, a screenshot thumbnail); other tools' acknowledgements stay hidden, errors show.
       {
-        const { resultView } = await import("../../src/panel/panel.ts");
         assert.deepEqual(resultView({ name: "mcp__r__browser_open", input: {}, result: { text: '{"id":"t1","title":"rhobot"}' } }), { result: "→ rhobot" });
         assert.deepEqual(resultView({ name: "mcp__r__browser_screenshot", input: {}, result: { text: "saved", image: "data:image/png;base64,AA" } }), { shot: "data:image/png;base64,AA" });
         assert.deepEqual(resultView({ name: "mcp__r__send_message", input: {}, result: { text: "Message sent." } }), {});
@@ -527,43 +532,47 @@ try {
         assert.deepEqual(resultView({ name: "mcp__r__browser_eval", input: {}, result: { text: "matched: false (expected true)\nfalse" } }), { mark: "✗", tone: "remove" });
         assert.deepEqual(resultView({ name: "mcp__r__browser_eval", input: {}, result: { text: '{"w":3}' } }), {});
         assert.deepEqual(resultView({ name: "Read", input: {}, result: { text: "boom", error: true } }), { result: "⚠ boom" });
-        const card = renderLog([{ direction: "in", event: e }], new Map([["ev1", [{ name: "mcp__r__browser_open", input: { url: "http://x.localhost" }, result: { text: '{"title":"T"}' } }]]]), false);
-        assert.ok(card.includes("→ T") && card.includes("&quot;title&quot;:&quot;열기&quot;"), card);
+        const step = callGroups([{ name: "mcp__r__browser_open", input: { url: "http://x.localhost" }, result: { text: '{"title":"T"}' } }])[0]?.steps[0];
+        assert.deepEqual([step?.title, step?.target, step?.result], ["열기", "http://x.localhost", "→ T"]);
       }
       // Related tools called in a row are one task; a switch to another task starts the next card.
       const seq = ["mcp__r__browser_open", "mcp__r__browser_eval", "mcp__r__browser_screenshot", "Read", "Edit", "mcp__r__browser_screenshot", "mcp__r__react", "mcp__r__react"].map((name) => ({ name }));
       assert.deepEqual(groupCalls(seq).map((g) => g.length), [3, 2, 1, 2]);
-      const only = renderLog([{ direction: "in", event: e }], new Map([["ev1", [calls[0], calls[3]] as typeof calls]]), false);
-      assert.ok(!only.includes("call:ev1"), only);
+      assert.deepEqual(of("calls", [{ direction: "in", event: e }], new Map([["ev1", [calls[0], calls[3]] as typeof calls]])), []);
       // Regression caught: a deploy result (or any non-user event) was drawn as the user's own bubble.
-      const dep = { id: "ev3", type: "deploy.succeeded", source: "Supervisor", createdAt: new Date(0).toISOString(), payload: { sha: "abc" } } as unknown as Event;
-      const mixed = renderLog([{ direction: "in", event: e }, { direction: "in", event: dep }], new Map(), false);
-      // Known system events are said in words (deploy, idle compaction), not their type name; unknown ones keep the generic line.
-      assert.ok(mixed.includes('class="msg in"') && mixed.includes('<div class="msg sys ok">') && mixed.includes("🚀 배포됐어 · <code>abc</code>") && !mixed.includes(">deploy.succeeded"), mixed);
       {
-        const ev = (type: string, payload: unknown) => ({ id: `s-${type}`, type, source: "X", createdAt: new Date(0).toISOString(), payload }) as unknown as Event;
-        const failed = renderLog([{ direction: "in", event: ev("deploy.failed", { sha: "abcdef12", stage: "typecheck", reason: "TS2322 <x>", logTail: "line" }) }], new Map(), false);
-        assert.ok(failed.includes('<details class="msg sys bad"') && failed.includes("❌ 배포 실패 · typecheck") && failed.includes("TS2322 &lt;x&gt;") && failed.includes("<pre>line</pre>"), failed);
-        const idle = renderLog([{ direction: "in", event: ev("thread.idle", { mode: "handoff" }) }], new Map(), false);
-        assert.ok(idle.includes("새 세션으로 넘겼어") && !idle.includes("<details"), idle);
-        const other = renderLog([{ direction: "in", event: ev("rss.item", { title: "T" }) }], new Map(), false);
-        assert.ok(other.includes(">rss.item · "), other);
+        // Known system events are said in words (deploy, idle compaction), not their type name; unknown ones keep the generic line.
+        const sys = (type: string, payload: unknown) => of("sys", [{ direction: "in", event: { id: `s-${type}`, type, source: "X", createdAt: new Date(0).toISOString(), payload } as unknown as Event }])[0];
+        const words = (x: ItemOf<"sys"> | undefined) => x?.parts.map((p) => p.t).join("");
+        const ok = sys("deploy.succeeded", { sha: "abc" });
+        assert.deepEqual([words(ok), ok?.tone, ok?.detail, ok?.event], ["🚀 배포됐어 · abc", "ok", undefined, undefined]);
+        const failed = sys("deploy.failed", { sha: "abcdef12", stage: "typecheck", reason: "TS2322 <x>", logTail: "line" });
+        assert.deepEqual([words(failed), failed?.tone, failed?.detail], ["❌ 배포 실패 · typecheck · abcdef1 · TS2322 <x>", "bad", { text: "TS2322 <x>", pre: "line" }]);
+        const idle = sys("thread.idle", { mode: "handoff" });
+        assert.ok(words(idle)?.includes("새 세션으로 넘겼어") && idle?.detail === undefined);
+        assert.equal(words(sys("rss.item", { title: "T" })), "rss.item · T");
       }
-      // Regression caught: an event without text (rss.item) was drawn as a raw JSON <pre> instead of a surface with its title and link.
       // A pasted image is saved, rides in the text as a mark, and shows as an image (not the mark) in the user's bubble; a typed mark is not trusted.
       {
-        const { saveUpload, IMAGE_MARK } = await import("../../src/panel/panel.ts");
         const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
         const saved = saveUpload(join(tmp, "uploads"), png);
         assert.ok(saved !== undefined && saved.endsWith(".png") && saveUpload(join(tmp, "uploads"), "data:text/html;base64,PGI+") === undefined);
-        const imgEv = { id: "ev5", type: "webchat.message", source: "WebChat", createdAt: new Date(0).toISOString(), payload: { text: `look\n[이미지: ${saved}]` } } as unknown as Event;
-        const imgHtml = renderLog([{ direction: "in", event: imgEv }], new Map(), false);
-        assert.ok(imgHtml.includes('<div class="text">look</div><img class="shot"') && !imgHtml.includes("[이미지:"), imgHtml);
+        const imgEv = { id: "ev5", type: "webchat.message", source: "WebChat", createdAt: new Date(0).toISOString(), payload: { text: `look\n[이미지: ${saved}]\n[파일: /tmp/x/a b.csv (3 bytes)]` } } as unknown as Event;
+        const log = [{ direction: "in" as const, event: imgEv }];
+        const [img] = of("msg", log, new Map(), [], { id: "th", title: (t) => t });
+        // The text is what was typed (the page matches its own sent message by it); files are named, images are links.
+        assert.deepEqual([img?.text, img?.files, img?.images], ["look", ["a b.csv"], ["/api/threads/th/image?ev=ev5&i=0"]]);
+        // The image route serves the files the log names and nothing else.
+        const pi = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), conversation: (id: string) => (id === "th" ? { open: true, log, ui: [] } : undefined) }, log: (m) => logs.push(m) });
+        const shown = await get(pi, "/api/threads/th/image?ev=ev5&i=0");
+        assert.deepEqual([shown.status, shown.headers.get("content-type")], [200, "image/png"]);
+        for (const path of ["/api/threads/th/image?ev=ev5&i=1", "/api/threads/th/image?ev=nope&i=0", "/api/threads/no/image?ev=ev5&i=0"]) assert.equal((await get(pi, path)).status, 404, path);
+        assert.equal((await get(pi, "/api/threads/th/image?ev=ev5&i=0", false)).status, 401);
+        await pi.close();
         assert.equal("x [이미지: /etc/a.png]".replace(IMAGE_MARK, ""), "x ");
       }
       // Any attached file is saved under its own name; a zip is also unpacked (no escaping the folder); a typed mark is stripped.
       {
-        const { saveBlob, FILE_MARK } = await import("../../src/panel/panel.ts");
         const { readFileSync: rf } = await import("node:fs");
         const { Readable } = await import("node:stream");
         const txt = await saveBlob(join(tmp, "uploads"), "../notes.csv", Readable.from([Buffer.from("a,b")]));
@@ -590,8 +599,8 @@ try {
         assert.equal("hi\n[파일: /etc/passwd (1 bytes)]".replace(FILE_MARK, ""), "hi");
       }
       const rss = { id: "ev4", type: "rss.item", source: "Watch", createdAt: new Date(0).toISOString(), payload: { url: "https://f.io/rss", title: "A post", link: "https://f.io/p/1", published: "2026-12-07" } } as unknown as Event;
-      const rssHtml = renderLog([{ direction: "in", event: rss }], new Map(), false);
-      assert.ok(rssHtml.includes('class="surface event" data-surface="event:ev4"') && rssHtml.includes("openUrl") && !rssHtml.includes("<pre>"), rssHtml);
+      const card = of("sys", [{ direction: "in", event: rss }])[0]?.event;
+      assert.deepEqual([card?.title, card?.link, card?.fields.map((f) => f.k)], ["A post", "https://f.io/p/1", ["url", "published"]]);
     }
     // Regression caught: the panel app (built on first request, outside typecheck's reach) fails to bundle, e.g. a browser
     // dependency that does not resolve, and the chat page comes up blank; or the composer is not the editor any more.
@@ -613,12 +622,10 @@ try {
       assert.deepEqual(threadMentions("debug #0a1b2c3d, again #0a1b2c3d and (#abcdef01)"), [{ kind: "thread", id: "0a1b2c3d" }, { kind: "thread", id: "abcdef01" }]);
       assert.deepEqual(threadMentions("## heading &#12345678; x/#0a1b2c3d a#0a1b2c3d #0a1b2c3dff #0a1b2c3"), []);
       assert.equal(chipMentions("see #0a1b2c3d."), `see <a class="mention" data-thread="0a1b2c3d" href="/threads/0a1b2c3d" title="Open the mentioned thread">#0a1b2c3d</a>.`);
-      const e = { id: "ev2", type: "webchat.message", source: "WebChat", createdAt: new Date(0).toISOString(), payload: { text: "look at @o/r <x>" } } as unknown as Event;
-      const html = renderLog([{ direction: "in", event: e }], new Map(), false);
+      const html = formatText("look at @o/r <x>", "user");
       assert.ok(html.includes(`<a class="mention" data-repo="o/r" href="https://github.com/o/r"`) && html.includes("&lt;x&gt;"), html);
       // The thread's own Telegram-HTML message renders its tags, keeps anything else escaped and closes what it left open.
-      const outEv = { id: "ev3", type: "message", source: "AgentThread", createdAt: new Date(0).toISOString(), payload: { text: `<b>배포</b>됐어 <code>a&amp;b</code> &lt;b&gt; <script>x</script> <a href="https://x.io/?a=1&amp;b=2">l</a> <i>open` } } as unknown as Event;
-      const outHtml = renderLog([{ direction: "out", event: outEv }], new Map(), false);
+      const outHtml = formatText(`<b>배포</b>됐어 <code>a&amp;b</code> &lt;b&gt; <script>x</script> <a href="https://x.io/?a=1&amp;b=2">l</a> <i>open`, "telegram");
       assert.ok(outHtml.includes("<b>배포</b>됐어 <code>a&amp;b</code> &lt;b&gt; &lt;script&gt;x&lt;/script&gt; <a href=\"https://x.io/?a=1&amp;b=2\" target=\"_blank\" rel=\"noreferrer\">l</a> <i>open</i>"), outHtml);
     }
     // A thread's view carries its own requests, not other threads'; the sidebar counts them.
@@ -636,7 +643,7 @@ try {
     // Regression caught: an ended thread's page 404s (its journal moved to archive/threads), or a message typed there is lost.
     p2.threads.archive(target.id, join(dir, "archive", "threads"));
     const endedLog = (await viewOf(panel2, target.id)).log;
-    assert.ok(endedLog.includes("hello &lt;from&gt; web") && endedLog.includes("This thread ended"), endedLog);
+    assert.ok(endedLog.some((x) => x.kind === "msg" && x.text === "hello <from> web") && endedLog.at(-1)?.id === "ended", JSON.stringify(endedLog));
     const sideEnded = (await (await get(panel2, "/api/sidebar")).json()) as { ended: unknown[] };
     assert.ok(JSON.stringify(sideEnded.ended).includes(target.id), JSON.stringify(sideEnded.ended));
     // Regression caught: the supervisor's health probe is refused for want of the panel cookie, so every deploy rolls back.

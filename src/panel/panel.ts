@@ -7,17 +7,17 @@ import { dirname, join } from "node:path";
 import type { QuickReplies } from "./quick-replies.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Cron } from "croner";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
-import { renderStorybook, type ToolEntry } from "./storybook.ts";
-import { CC_ID, ccHeader, ccRows, renderCc, renderCcSession } from "./claude-cloud.ts";
+import { storybook, type ToolEntry } from "./storybook.ts";
+import { CC_ID, ccHeader, ccLog, ccRows } from "./claude-cloud.ts";
 import type { RemoteSession } from "../relay/remote.ts";
-import { AMP_ID, ampHeader, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle, renderAmp, renderAmpThread } from "./amp.ts";
-import { renderWhatsNew, type WhatsNewIssue } from "./whats-new.ts";
+import { AMP_ID, ampHeader, ampLog, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle } from "./amp.ts";
+import type { ScheduleRow } from "./schedules.ts";
+import type { WhatsNewIssue } from "./whats-new.ts";
 import type { ScrumStore } from "../scrum/store.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
-import { chipMentions } from "./mentions.ts";
+import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
 import { appBuildId, appBundle } from "./bundle.ts";
 import { browserHub, type BrowserInput } from "../browser/hub.ts";
 import type { LoginState } from "../jira/login.ts";
@@ -79,9 +79,6 @@ export async function saveBlob(dir: string, name: string, source: AsyncIterable<
     return `[파일: ${path} (${bytes.length} bytes), 압축 풀기 실패: ${error instanceof Error ? error.message : String(error)}]`;
   }
 }
-
-/** A schedule as the Status page lists it: next due (null when paused or spent) and its latest runs, oldest first. */
-export type ScheduleRow = { id: string; threadId: string; text: string; next: string | null; cron?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] };
 
 /** Everything the panel reads or does; main.ts fills it from the live modules, so the panel holds no state of its own. */
 export type PanelDeps = {
@@ -213,23 +210,14 @@ export function titleOf(log: { direction: "in" | "out"; event: Event; importedFr
 export type Panel = { url: string; port: number; token: string; loginCode: () => string; close: () => Promise<void> };
 export const LOGIN_CODE_TTL_MS = 10 * 60_000;
 
-const esc = (value: unknown): string =>
-  String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
-
-const brief = (event: Event): string => {
-  const text = JSON.stringify(event.payload) ?? "";
-  return text.length > 300 ? `${text.slice(0, 300)}...` : text;
-};
-
 const withTitle = <T extends { id: string }>(deps: PanelDeps, t: T): T & { title?: string; topic?: string } => {
   const title = deps.threadTitle?.(t.id);
   const topic = deps.threadTopic?.(t.id);
   return { ...t, ...(title === undefined ? {} : { title }), ...(topic === undefined ? {} : { topic }) };
 };
 
-/** The JSON the page polls: one object, read-only. */
-/** The state the info pages draw from, without the connections (keychain reads, a Jira account lookup up to 3s). */
-function baseSnapshot(deps: PanelDeps) {
+/** Everything the panel shows as one read-only object (/api/state). */
+export async function snapshot(deps: PanelDeps) {
   return {
     inbox: deps.inbox().map((p) => ({ receivedAt: p.receivedAt, event: p.event })),
     threads: deps.threads().map((t) => withTitle(deps, t)),
@@ -242,6 +230,7 @@ function baseSnapshot(deps: PanelDeps) {
     schedules: deps.schedules(),
     requests: deps.requests(),
     journal: deps.journal(100),
+    connections: await connections(deps),
   };
 }
 
@@ -251,29 +240,21 @@ async function connections(deps: PanelDeps) {
   return { mcp, mcpLogin: deps.mcpLogin.state(), sources: deps.sources(), jira: { ...jira, login: deps.jiraLogin.state() }, geminiApp: deps.geminiApp?.loginState() };
 }
 
-export async function snapshot(deps: PanelDeps) {
-  return { ...baseSnapshot(deps), connections: await connections(deps) };
+/** What the Status page draws from. */
+export function statusPage(deps: PanelDeps) {
+  return {
+    inbox: deps.inbox().map(({ receivedAt, event }) => ({ id: event.id, type: event.type, source: event.source, receivedAt, brief: (JSON.stringify(event.payload) ?? "").slice(0, 80), json: JSON.stringify(event, null, 2) })),
+    threads: deps.threads().map((t) => ({ id: t.id, title: deps.threadTitle?.(t.id), interface: t.origin.interface })),
+    deploy: deps.deploy?.(),
+    queue: deps.deployHistory?.().queue ?? [],
+    git: deps.git !== undefined,
+    schedules: deps.schedules().map((x) => ({ ...x, title: deps.threadTitle?.(x.threadId) })),
+  };
 }
+export type StatusPage = ReturnType<typeof statusPage>;
+export type SettingsPage = Awaited<ReturnType<typeof connections>>;
 
-type Base = ReturnType<typeof baseSnapshot>;
-type State = Awaited<ReturnType<typeof snapshot>>;
-
-function renderJira(j: State["connections"]["jira"]): string {
-  const a = j.account;
-  const who = a === undefined ? "" : [a.name, a.email === undefined ? undefined : a.name === undefined ? a.email : `(${a.email})`].filter(Boolean).join(" ");
-  const credentials = j.state === "ok" ? (who === "" ? "Credentials present." : `Logged in as ${who}${a?.site ? ` on ${a.site}` : ""}.`) :j.state === "not-logged-in" ? "No credentials." : `Refresh failing: ${j.error}`;
-  const login = j.login;
-  const label = j.state === "not-logged-in" ? "Log in" : "Log in again";
-  const busy = login.state === "waiting-for-browser" || login.state === "choose-site";
-  let progress = "";
-  if (login.state === "waiting-for-browser") progress = `<p>Waiting for the browser.${login.url ? ` If it did not open, <a href="${esc(login.url)}" target="_blank" rel="noreferrer">open the authorize page</a>.` : ""}</p>`;
-  else if (login.state === "choose-site") progress = `<p><label>Site <select data-jira-site>${login.sites.map((x) => `<option value="${esc(x.id)}">${esc(x.url)}</option>`).join("")}</select></label> <button data-act="jira-site">Choose</button></p>`;
-  else if (login.state === "ok") progress = `<p>Logged in to ${esc(login.site)}.</p>`;
-  else if (login.state === "failed") progress = `<p>Login failed: ${esc(login.error)}</p>`;
-  return `<p>${esc(credentials)}</p>${progress}<p><button data-act="jira-login" data-force="${j.state === "not-logged-in" ? "false" : "true"}"${busy ? " disabled" : ""}>${label}</button></p>`;
-}
-
-type AgentRow = State["agents"][number];
+type AgentRow = NonNullable<ReturnType<NonNullable<PanelDeps["agents"]>>>[number];
 
 /**
  * The composer footer's data: the model the thread's next turn runs on (the running session's when it has one, else its
@@ -295,14 +276,17 @@ export function composerInfo(deps: Pick<PanelDeps, "agents" | "defaultAgent" | "
  * A thread page's agent line, read-only: the thread's agent and model, whether the router picked it, and the session's own
  * settings when they differ (the change waits for a handoff at the next turn).
  */
-export function renderAgentHeader(thread: { open: boolean; agent?: string; auto?: boolean; session?: { sessionId?: string; agent?: { id: string; model: string } } }, agents: readonly AgentRow[]): string {
-  if (thread.agent === undefined) return "";
+export function agentHeader(thread: { open: boolean; agent?: string; auto?: boolean; session?: { sessionId?: string; agent?: { id: string; model: string } } }, agents: readonly AgentRow[]): HeadPart[] {
+  if (thread.agent === undefined) return [];
   const def = agents.find((a) => a.id === thread.agent);
-  const model = def && def.model !== thread.agent ? ` · ${esc(def.model)}` : "";
-  const tools = def?.tools ? ` · tools ${esc(def.tools.join(", "))}` : "";
   const started = thread.session?.sessionId !== undefined ? thread.session.agent : undefined;
-  const pending = started && (started.id !== thread.agent || (def !== undefined && started.model !== def.model)) ? ` <span class="meta">(지금 세션은 ${esc(started.id)} · ${esc(started.model)}, 다음 턴에 handoff 후 전환)</span>` : "";
-  return `<span class="agent" title="${esc(def?.description ?? "")}">agent <b>${esc(thread.agent)}</b>${model}${tools}</span>${pending}`;
+  const pending = started && (started.id !== thread.agent || (def !== undefined && started.model !== def.model));
+  return [
+    { t: thread.agent, strong: true, ...(def?.description ? { title: def.description } : {}) },
+    ...(def && def.model !== thread.agent ? [{ t: def.model }] : []),
+    ...(def?.tools ? [{ t: `tools ${def.tools.join(", ")}` }] : []),
+    ...(pending ? [{ t: `지금 세션은 ${started.id} (${started.model}), 다음 턴에 handoff 후 전환` }] : []),
+  ];
 }
 
 /** How long a finished dispatch stays in the thread list after it ends. */
@@ -357,301 +341,9 @@ export function threadForest(open: readonly { id: string; title?: string; topic?
   return { live, ended: rest };
 }
 
-const row = (cells: unknown[]) => `<tr>${cells.map((c) => `<td>${esc(c ?? "")}</td>`).join("")}</tr>`;
-const table = (head: string[], rows: string[]) => (rows.length === 0 ? '<p class="empty">None.</p>' : `<table><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${rows.join("")}</table>`);
-
-const kst = (iso: string | undefined) => (iso === undefined ? "" : new Date(iso).toLocaleString("sv-SE", { timeZone: "Asia/Seoul" }));
-const threadLink = (id: string | undefined) => (id === undefined ? '<span class="meta">manual</span>' : `<a href="/threads/${encodeURIComponent(id)}">${esc(id)}</a>`);
-const shortSha = (sha: string | undefined) => (sha === undefined ? "" : `<code title="${esc(sha)}">${esc(sha.slice(0, 8))}</code>`);
-const rawTable = (head: string[], rows: string[][], empty: string) =>
-  rows.length === 0 ? `<p class="empty">${esc(empty)}</p>` : `<table><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${rows.map((cells) => `<tr>${cells.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</table>`;
-
-const QUEUE_LABEL: Record<DeployQueueItem["box"], string> = { inflight: "배포 중", requests: "대기열", pending: "승인 대기" };
-const STATUS_LABEL: Record<DeployRecord["status"], string> = {
-  "awaiting-approval": "승인 대기",
-  queued: "대기열",
-  deploying: "배포 중",
-  succeeded: "성공",
-  failed: "실패",
-  discarded: "폐기",
-  superseded: "대체됨",
-  closed: "닫힘",
-};
-
-/** Where a deploy's result went: the thread link when it named or was routed to one, else the router's other pick. */
-function deliveredCell(r: DeployRecord & { routedTo?: string }): string {
-  if (r.deliveredTo === undefined) return r.status === "succeeded" || r.status === "failed" ? '<span class="meta">전달 대기</span>' : "";
-  const target = r.deliveredTo.startsWith("thread:") ? r.deliveredTo : r.routedTo;
-  if (target?.startsWith("thread:")) {
-    const via = r.deliveredTo.startsWith("thread:") ? "" : ` <span class="meta">(${esc(r.deliveredTo)})</span>`;
-    return `${threadLink(target.slice("thread:".length))}${via}`;
-  }
-  return `${esc(target ?? r.deliveredTo)}${target !== undefined ? ` <span class="meta">(${esc(r.deliveredTo)})</span>` : ""}`;
-}
-
-/** The Deploy section: running versions, what waits now, and the recent deploys with their thread, result and where the result went. */
-export function renderDeploy(deploy: DeployState | undefined, d: { queue: DeployQueueItem[]; history: (DeployRecord & { routedTo?: string })[] }): string {
-  if (deploy === undefined) return "<p>Not running under the supervisor.</p>";
-  const tile = (label: string, value: string) => `<div class="tile"><div class="tile-label">${esc(label)}</div><div class="tile-value">${value}</div></div>`;
-  const last = deploy.lastDeploy;
-  const versions = `<div class="tiles">${tile("Current", shortSha(deploy.current))}${tile("Good", shortSha(deploy.good))}${tile("Previous good", shortSha(deploy.previousGood))}${tile("Last deploy", last ? `<span class="pill ${last.result === "ok" ? "ok" : last.result === "failed" ? "bad" : ""}">${esc(last.result)}</span> ${shortSha(last.sha)}${last.stage ? ` <span class="meta">(${esc(last.stage)})</span>` : ""}<div class="meta">${esc(kst(last.at))}</div>` : '<span class="meta">—</span>')}</div>`;
-  const queue = rawTable(
-    ["State", "Thread", "SHA", "Reason", "Since (KST)", ""],
-    // A layer waiting for approval gets its buttons here too: its request may be gone with its thread, and this is then the only place to answer.
-    d.queue.map((q) => [esc(QUEUE_LABEL[q.box]), threadLink(q.threadId), shortSha(q.sha), esc(q.reason), esc(kst(q.since)), q.box === "pending" ? `<span class="item" data-id="${esc(q.id)}" data-sha="${esc(q.sha.slice(0, 7))}" data-reason="${esc(q.reason)}"><button data-act="deploy-approve">deploy</button> <button data-act="deploy-discard">discard</button></span>` : ""]),
-    "Nothing is waiting to deploy.",
-  );
-  return `${versions}<h3>Queue</h3>${queue}`;
-}
-
-const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
-
-/** A cron's cadence in words for the common "m h * * dow" shapes ("평일 15:40", "매주 월 10:00", "매일 10·14시"); any other shape stays the raw expression. */
-export function cadence(cron: string | undefined): string {
-  if (cron === undefined) return "한 번";
-  const [m, h, dom, mon, dow, extra] = cron.trim().split(/\s+/);
-  if (extra !== undefined || dom !== "*" || mon !== "*" || !/^\d+$/.test(m ?? "") || !/^\d+(,\d+)*$/.test(h ?? "") || !/^(\*|1-5|\d(,\d)*)$/.test(dow ?? "")) return cron;
-  const hours = (h as string).split(",");
-  const time = hours.length > 1 ? `${hours.join("·")}시${m === "0" ? "" : ` ${m}분`}` : `${(h as string).padStart(2, "0")}:${(m as string).padStart(2, "0")}`;
-  const days = dow === "*" ? "매일" : dow === "1-5" ? "평일" : `매주 ${(dow as string).split(",").map((d) => WEEKDAYS[Number(d) % 7]).join("·")}`;
-  return `${days} ${time}`;
-}
-
-/** A schedule's text cut to a headline: the part before its first ":" or "(" when that is short, else the first 60 characters. */
-export function scheduleHeadline(text: string): string {
-  const line = text.trim().replace(/\s+/g, " ");
-  const cut = line.search(/[:：(]/);
-  const head = cut > 0 && cut <= 40 ? line.slice(0, cut).trim() : line;
-  return head.length > 60 ? `${head.slice(0, 60)}…` : head;
-}
-
-/** How far off a time is, in the coarsest unit that fits ("3분 뒤", "2시간 뒤", "4일 뒤"). */
-function until(iso: string, now: number): string {
-  const minutes = Math.round((new Date(iso).getTime() - now) / 60_000);
-  if (minutes < 1) return "곧";
-  if (minutes < 60) return `${minutes}분 뒤`;
-  if (minutes < 24 * 60) return `${Math.round(minutes / 60)}시간 뒤`;
-  return `${Math.round(minutes / (24 * 60))}일 뒤`;
-}
-
-/** A time as a short KST label: "오늘 15:40", "내일 11:00", else "12/14 (월) 10:00". */
-function dayTime(iso: string, now: number): string {
-  const shift = (ms: number) => new Date(ms + 9 * 3_600_000);
-  const at = shift(new Date(iso).getTime());
-  const today = shift(now);
-  const days = Math.round((Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()) - Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())) / 86_400_000);
-  const time = at.toISOString().slice(11, 16);
-  return days === 0 ? `오늘 ${time}` : days === 1 ? `내일 ${time}` : `${at.getUTCMonth() + 1}/${at.getUTCDate()} (${WEEKDAYS[at.getUTCDay()]}) ${time}`;
-}
-
 /** The scrum session is the thread that holds the running daily scrum schedule, so the page chats with whichever thread owns it. */
 export function scrumThread(schedules: readonly ScheduleRow[]): string | null {
   return schedules.find((s) => s.skill === "scrum" && s.paused !== true)?.threadId ?? null;
-}
-
-/** How often a schedule runs, as the list's group heading; the order here is the order the groups are shown in. */
-export const FREQUENCIES = ["매시", "매일", "평일", "주간", "월간", "기타", "한 번"] as const;
-
-/** The frequency group of a cron: more than once a day (a wildcard, step or range in the minute or hour) is 매시, whatever the days. */
-export function frequency(cron: string | undefined): (typeof FREQUENCIES)[number] {
-  if (cron === undefined) return "한 번";
-  const [m, h, dom, mon, dow, extra] = cron.trim().split(/\s+/);
-  if (extra !== undefined || dow === undefined) return "기타";
-  if (/[*\/-]/.test(m as string) || /[*\/-]/.test(h as string)) return "매시";
-  if (mon !== "*") return "기타";
-  if (dom !== "*") return dow === "*" ? "월간" : "기타";
-  if (dow === "*") return "매일";
-  return dow === "1-5" ? "평일" : "주간";
-}
-
-/**
- * The Schedules section as a list grouped by frequency (매시, 매일, 평일, 주간, 월간, 한 번), soonest first inside a group:
- * each row a headline, its cadence in words and its thread, the latest runs as marks (green ok, red failed, grey unreported),
- * and the next run as a relative time over its date. The id, cron and full text sit in the tooltip.
- */
-export function renderSchedules(schedules: readonly ScheduleRow[], titleOf: (threadId: string) => string | undefined, now = Date.now()): string {
-  if (schedules.length === 0) return '<p class="empty">None.</p>';
-  // Paused or spent ones (next null) go last; the rest by when they next run.
-  const when = (x: ScheduleRow) => (x.next === null ? Infinity : new Date(x.next).getTime());
-  const sorted = [...schedules].sort((a, b) => when(a) - when(b));
-  const row = (x: ScheduleRow) => {
-    const thread = titleOf(x.threadId);
-    const threadLabel = thread === undefined ? x.threadId : thread.length > 28 ? `${thread.slice(0, 28)}…` : thread;
-    const runs = (x.runs ?? []).map((r) => `<i class="${r.ok === true ? "ok" : r.ok === false ? "bad" : ""}${r.by === "manual" ? " manual" : ""}" title="${esc(`${kst(r.at)}${r.by === "manual" ? " (수동)" : ""} · ${r.ok === true ? "성공" : r.ok === false ? "실패" : "결과 미보고"}${r.note ? ` · ${r.note}` : ""}`)}"></i>`).join("");
-    const next = x.paused ? '<b>일시정지</b>' : x.next === null ? '<b class="meta">—</b>' : `<b>${esc(until(x.next, now))}</b><span>${esc(dayTime(x.next, now))}</span>`;
-    const soon = !x.paused && x.next !== null && new Date(x.next).getTime() - now < 3 * 3_600_000;
-    const tip = `${x.id}${x.cron ? ` · ${x.cron}` : ""}${x.skill ? ` · skill ${x.skill}` : ""}\n\n${x.text}`;
-    return `<div class="sched-row${soon ? " soon" : ""}${x.paused ? " paused" : ""}" title="${esc(tip)}"><div class="sched-main"><div class="sched-title">${esc(scheduleHeadline(x.text))}</div><div class="sched-sub">${esc(cadence(x.cron))} · <a href="/threads/${encodeURIComponent(x.threadId)}">${esc(threadLabel)}</a></div></div>${runs === "" ? "" : `<span class="sched-runs">${runs}</span>`}<div class="sched-next">${next}</div></div>`;
-  };
-  const groups = FREQUENCIES.map((f) => ({ f, rows: sorted.filter((x) => frequency(x.cron) === f) })).filter((g) => g.rows.length > 0);
-  return `<div class="sched">${groups.map((g) => `<div class="sched-group"><h3 class="sched-group-h">${esc(g.f)}</h3>${g.rows.map(row).join("")}</div>`).join("")}</div>`;
-}
-
-const KST_MS = 9 * 3_600_000;
-const DAY_MS = 86_400_000;
-/** KST midnight (epoch ms) of the day holding ms. */
-const kstDay = (ms: number) => Math.floor((ms + KST_MS) / DAY_MS) * DAY_MS - KST_MS;
-/** A KST wall-clock view of ms, read with the getUTC* methods. */
-const kstDate = (ms: number) => new Date(ms + KST_MS);
-const hhmm = (ms: number) => kstDate(ms).toISOString().slice(11, 16);
-/** A stable hue per schedule, so the same schedule keeps its color across the week and month views. */
-const hue = (id: string) => [...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
-
-/** Every run of the (unpaused) schedules in [from, to): a cron's runs in Asia/Seoul, a one-shot's due time; soonest first. */
-export function occurrences(schedules: readonly ScheduleRow[], from: number, to: number): { at: number; row: ScheduleRow }[] {
-  const out: { at: number; row: ScheduleRow }[] = [];
-  for (const row of schedules) {
-    if (row.paused) continue;
-    if (row.cron === undefined) {
-      const at = row.next === null ? NaN : Date.parse(row.next);
-      if (at >= from && at < to) out.push({ at, row });
-      continue;
-    }
-    let cron: Cron;
-    try {
-      cron = new Cron(row.cron, { timezone: "Asia/Seoul", paused: true });
-    } catch {
-      continue;
-    }
-    let after = new Date(from - 1);
-    for (let i = 0; i < 500; i++) {
-      const next = cron.nextRun(after);
-      if (next === null || next.getTime() >= to) break;
-      out.push({ at: next.getTime(), row });
-      after = next;
-    }
-  }
-  return out.sort((a, b) => a.at - b.at);
-}
-
-/** One schedule's run(s) on a calendar: its color, the time (×n when it runs several times in the cell) and its headline; runs already past are faded. */
-function calChip(row: ScheduleRow, times: number[], now: number): string {
-  const first = times[0] as number;
-  const label = times.length > 1 ? `${hhmm(first)} ×${times.length}` : hhmm(first);
-  const past = times.every((t) => t < now);
-  return `<span class="cal-ev${past ? " past" : ""}" style="--h:${hue(row.id)}" title="${esc(`${times.map(hhmm).join(", ")} · ${cadence(row.cron)}\n\n${row.text}`)}"><b>${esc(label)}</b> <span>${esc(scheduleHeadline(row.text))}</span></span>`;
-}
-
-/** Groups occurrences by schedule, keeping first-run order, for one calendar cell. */
-function cellChips(occ: readonly { at: number; row: ScheduleRow }[], now: number, max = Infinity): string {
-  const groups = new Map<string, { row: ScheduleRow; times: number[] }>();
-  for (const o of occ) {
-    const g = groups.get(o.row.id) ?? { row: o.row, times: [] };
-    g.times.push(o.at);
-    groups.set(o.row.id, g);
-  }
-  const all = [...groups.values()];
-  const shown = all.slice(0, max).map((g) => calChip(g.row, g.times, now)).join("");
-  return all.length > max ? `${shown}<span class="cal-more">+${all.length - max}</span>` : shown;
-}
-
-/** This week (Mon–Sun, KST) as a calendar: a column per day, a row per hour that has a run, each run a colored chip. */
-export function renderWeek(schedules: readonly ScheduleRow[], now = Date.now()): string {
-  const today = kstDay(now);
-  const start = today - ((kstDate(now).getUTCDay() + 6) % 7) * DAY_MS;
-  const occ = occurrences(schedules, start, start + 7 * DAY_MS);
-  const days = Array.from({ length: 7 }, (_, i) => start + i * DAY_MS);
-  const range = `${kstDate(start).getUTCMonth() + 1}/${kstDate(start).getUTCDate()} – ${kstDate(start + 6 * DAY_MS).getUTCMonth() + 1}/${kstDate(start + 6 * DAY_MS).getUTCDate()}`;
-  const head = `<div class="cal-corner"></div>${days.map((d) => `<div class="cal-dh${d === today ? " today" : ""}">${WEEKDAYS[kstDate(d).getUTCDay()]}<b>${kstDate(d).getUTCDate()}</b></div>`).join("")}`;
-  const hours = [...new Set(occ.map((o) => kstDate(o.at).getUTCHours()))].sort((a, b) => a - b);
-  if (hours.length === 0) return `<div class="cal-range">${range}</div><p class="empty">이번 주에 도는 예약이 없어.</p>`;
-  const rows = hours.map((h) => `<div class="cal-hr">${String(h).padStart(2, "0")}:00</div>${days.map((d) => `<div class="cal-cell${d === today ? " today" : ""}">${cellChips(occ.filter((o) => kstDay(o.at) === d && kstDate(o.at).getUTCHours() === h), now)}</div>`).join("")}`).join("");
-  return `<div class="cal-range">${range}</div><div class="cal-week">${head}${rows}</div>`;
-}
-
-/** This month (KST) as a calendar: whole weeks Mon–Sun, a cell per day with up to three chips (a schedule running several times a day folds into one). */
-export function renderMonth(schedules: readonly ScheduleRow[], now = Date.now()): string {
-  const today = kstDay(now);
-  const n = kstDate(now);
-  const first = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1) - KST_MS;
-  const nextMonth = Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1) - KST_MS;
-  const start = first - ((kstDate(first).getUTCDay() + 6) % 7) * DAY_MS;
-  const weeks = Math.ceil((nextMonth - start) / DAY_MS / 7);
-  const occ = occurrences(schedules, start, start + weeks * 7 * DAY_MS);
-  const head = ["월", "화", "수", "목", "금", "토", "일"].map((d) => `<div class="cal-wd">${d}</div>`).join("");
-  const cells = Array.from({ length: weeks * 7 }, (_, i) => {
-    const d = start + i * DAY_MS;
-    const out = d < first || d >= nextMonth;
-    return `<div class="cal-day${out ? " out" : ""}${d === today ? " today" : ""}"><span class="cal-dn">${kstDate(d).getUTCDate()}</span>${cellChips(occ.filter((o) => kstDay(o.at) === d), now, 3)}</div>`;
-  }).join("");
-  return `<div class="cal-range">${n.getUTCFullYear()}년 ${n.getUTCMonth() + 1}월</div><div class="cal-month">${head}${cells}</div>`;
-}
-
-/** The Schedules card: the list by default, a week or month calendar by the toggle (the choice lives on #content, so it survives repaints). */
-function renderScheduleViews(schedules: readonly ScheduleRow[], titleOf: (threadId: string) => string | undefined, now = Date.now()): string {
-  const tabs = [["list", "목록"], ["week", "주"], ["month", "월"]].map(([v, label]) => `<button data-act="sched-view" data-view="${v}">${label}</button>`).join("");
-  return `<div class="sv-head"><h2>Schedules</h2><div class="sv-tabs">${tabs}</div></div><div class="sv-list">${renderSchedules(schedules, titleOf, now)}</div><div class="sv-week">${renderWeek(schedules, now)}</div><div class="sv-month">${renderMonth(schedules, now)}</div>`;
-}
-
-function renderStatus(s: Base): string {
-  const threadOptions = s.threads.map((t) => `<option value="${esc(t.id)}">${esc(t.title ?? t.id)} (${esc(t.origin.interface)})</option>`).join("");
-  const inbox = s.inbox.length === 0 ? '<p class="empty">Nothing is waiting.</p>' : `<p><button data-act="drop-all">모두 버리기</button></p>` + s.inbox
-    .map((p) => `<div class="item" data-id="${esc(p.event.id)}"><div><b>${esc(p.event.type)}</b> from ${esc(p.event.source)} at ${esc(p.receivedAt)} <code>${esc(brief(p.event).slice(0, 80))}</code></div><details><summary>JSON</summary><pre>${esc(JSON.stringify(p.event, null, 2))}</pre></details>
-<label>Open thread <select>${threadOptions}</select></label> <button data-act="send-thread"${s.threads.length === 0 ? " disabled" : ""}>Send to thread</button> <button data-act="send-new">Send to new thread</button> <button data-act="drop">Drop</button></div>`)
-    .join("");
-  return `<section class="panel-card"><h2>Unspecified inbox</h2><div id="inbox">${inbox}</div></section>
-<section class="panel-card"><h2>Deploy</h2>${renderDeploy(s.deploy, s.deployHistory)}</section>
-${s.git ? '<section class="panel-card"><h2>Git</h2><div id="git-slot"></div></section>\n' : ""}<section class="panel-card">${renderScheduleViews(s.schedules, (id) => [...s.threads, ...s.ended].find((t) => t.id === id)?.title)}</section>`;
-}
-
-function renderSettings(s: State): string {
-  const login = s.connections.mcpLogin;
-  const mcpRows = s.connections.mcp.map((m) => {
-    const waiting = login.state === "waiting-for-browser";
-    const progress = login.state !== "idle" && login.server === m.name ? (login.state === "failed" ? `login failed: ${login.error}` : login.state === "ok" ? "logged in" : "waiting for the browser login") : "";
-    const button = m.auth === undefined ? "" : `<button data-act="mcp-login" data-server="${esc(m.name)}"${waiting ? " disabled" : ""}>${m.auth === "ok" ? "Log in again" : "Log in"}</button> ${esc(progress)}`;
-    return `<tr>${[m.name, m.state, m.lastError ?? ""].map((c) => `<td>${esc(c)}</td>`).join("")}<td>${m.auth === undefined ? "" : `${esc(m.auth)} `}${button}</td></tr>`;
-  });
-  return `<section class="panel-card"><h2>MCP servers</h2>${table(["Server", "State", "Last error", "Login"], mcpRows)}</section>
-<section class="panel-card"><h2>Sources</h2>${table(["Source", "Target", "Last poll (KST)", "Last error"], s.connections.sources.filter((x) => x.source !== "Watch").map((x) => row([x.source, x.target, kst(x.lastPollAt ?? undefined), x.lastError])))}</section>
-<section class="panel-card"><h2>Watch (${s.connections.sources.filter((x) => x.source === "Watch").length})</h2>${renderWatchList(s.connections.sources.filter((x) => x.source === "Watch"))}</section>
-<section class="panel-card"><h2>Jira login</h2>${renderJira(s.connections.jira)}</section>${s.connections.geminiApp === undefined ? "" : `
-<section class="panel-card"><h2>Gemini App login</h2>${renderGeminiApp(s.connections.geminiApp)}</section>`}`;
-}
-
-/** A watched URL as a short label: host without www, then the path (a feed's tail like /rss.xml is kept, it tells feed from page). */
-export function watchLabel(url: string): string {
-  try {
-    const u = new URL(url);
-    const path = (u.pathname + u.search).replace(/\/$/, "");
-    return u.hostname.replace(/^www\./, "") + (path.length > 40 ? `${path.slice(0, 39)}…` : path);
-  } catch { return url; }
-}
-
-/**
- * Watched feeds and pages, compactly: one group heading per category (unlabelled last), one line per source with its
- * title and short address, failing ones first and marked, the full url and poll time on hover.
- */
-function renderWatchList(rows: SourceStatus[]): string {
-  if (rows.length === 0) return '<p class="empty">No watched sources.</p>';
-  const groups = new Map<string, SourceStatus[]>();
-  for (const x of rows) groups.set(x.group ?? "", [...(groups.get(x.group ?? "") ?? []), x]);
-  const order = [...groups.keys()].sort((a, b) => Number(a === "") - Number(b === "") || a.localeCompare(b));
-  const item = (x: SourceStatus) => `<li${x.lastError === undefined ? "" : ' class="err"'}><a href="${esc(x.target)}" target="_blank" rel="noreferrer" title="${esc(`${x.target}\nlast poll ${kst(x.lastPollAt ?? undefined)}${x.lastError === undefined ? "" : `\n${x.lastError}`}`)}">${x.title === undefined ? esc(watchLabel(x.target)) : `${esc(x.title)} <span class="meta">${esc(watchLabel(x.target))}</span>`}</a></li>`;
-  return order.map((g) => {
-    const list = (groups.get(g) ?? []).sort((a, b) => Number(b.lastError !== undefined) - Number(a.lastError !== undefined) || (a.title ?? watchLabel(a.target)).localeCompare(b.title ?? watchLabel(b.target)));
-    return `<h3 class="watch-group">${esc(g === "" ? "기타" : g)} <span class="meta">${list.length}</span></h3><ul class="watch-list">${list.map(item).join("")}</ul>`;
-  }).join("");
-}
-
-function renderGeminiApp(g: { state: string; at?: string; account?: string; url?: string; error?: string }): string {
-  const text: Record<string, string> = {
-    "logged-out": "Not signed in.",
-    waiting: "Waiting for the Google sign-in.",
-    "logged-in": g.account === undefined ? "Signed in." : `Signed in as ${g.account}.`,
-    failed: `Sign-in failed: ${g.error ?? "unknown error"}`,
-  };
-  const at = g.at === undefined ? "" : ` <span class="meta">(${esc(kst(g.at))})</span>`;
-  const waiting = g.state === "waiting" && g.url !== undefined
-    ? `<p><a href="${esc(g.url)}" target="_blank" rel="noopener">Open the Google sign-in</a></p>
-<p class="meta">Signing in on another device? Its browser ends on a page that does not load: paste that address here.</p>
-<p><input data-gemini-app-redirect placeholder="http://localhost:…/?state=…&amp;code=…" size="48"> <button data-act="gemini-app-complete">Finish</button></p>`
-    : "";
-  return `<p>${esc(text[g.state] ?? g.state)}${at}</p>${waiting}<p><label><input type="checkbox" data-gemini-app-terms> also accept the native Gemini terms</label> <button data-act="gemini-app-login">${g.state === "logged-in" ? "Sign in again" : "Sign in"}</button></p>`;
-}
-
-function renderJournal(s: Base): string {
-  return `<section class="panel-card"><h2>Journal, last 100</h2><div class="scroll-x">${table(["Record"], s.journal.map((r) => row([JSON.stringify(r)])))}</div></section>`;
 }
 
 const textOf = (payload: unknown): string | undefined =>
@@ -714,7 +406,7 @@ export function foldSurfaces(ui: UiEntry[]): Surface[] {
   return [...surfaces.values()];
 }
 
-const surfaceHtml = (s: Surface, extraClass = ""): string => `<div class="surface${extraClass}" data-surface="${esc(s.id)}" data-json="${esc(JSON.stringify({ components: [...s.components.values()], dataModel: s.dataModel }))}"></div>`;
+const surfaceItem = (s: Surface): Item => ({ id: `ui:${s.id}`, kind: "surface", surface: s.id, components: [...s.components.values()], dataModel: s.dataModel });
 
 /** A long absolute path keeps its last three segments, so a call's card stays one line. */
 const shortPath = (s: string): string => (s.startsWith("/") && s.length > 48 && !s.includes("\n") ? `…/${s.split("/").slice(-3).join("/")}` : s);
@@ -870,50 +562,36 @@ export function resultView(call: ToolCall): { result?: string; shot?: string; ma
   return { ...(text === undefined || text === "" || shot !== undefined ? {} : { result: `→ ${line(text)}` }), ...(shot === undefined ? {} : { shot }) };
 }
 
+const stepOf = (c: ToolCall): Step => ({ ...describeCall(c.name, c.input), ...resultView(c), fields: callFields(c.input) });
+
 /**
- * A turn's tool calls as message-like A2UI cards on the agent's side, one card per task: related tools called in a row
- * (open a page, measure it, screenshot it) are one card that names the task and lists its steps, each step saying what
- * it is for (icon, sentence, target, short preview, full input behind a small modal). When the turn switches between
- * tasks, the cards stack side by side.
+ * A turn's tool calls grouped by task: related tools called in a row (open a page, measure it, screenshot it) are one
+ * group that names the task and lists its steps, each step saying what it is for.
  */
-export function toolCallsSurface(eventId: string, calls: ToolCall[]): string {
-  const cards = groupCalls(calls).map((group, g) => {
-    if (familyOf(group[0]!.name) === CODE_FAMILY) return codeSurface(`call:${eventId}:${g}`, group);
-    const family = FAMILIES[familyOf(group[0]!.name)];
-    const steps = group.map((c) => ({ ...describeCall(c.name, c.input), ...resultView(c), tool: shortTool(c.name), fields: callFields(c.input) }));
-    const single = steps.length === 1;
-    // A step is "verb object": the verb opens the full input, what came back sits small underneath (text, a thumbnail).
-    const components = [
-      { id: "root", component: "Column", children: single ? ["steps"] : ["head", "steps"] },
-      { id: "head", component: "Row", align: "center", children: ["hicon", "htitle", "hcount"] },
-      { id: "hicon", component: "Icon", name: family?.icon ?? steps[0]!.icon },
-      { id: "htitle", component: "Text", text: { "@path": "/title" } },
-      { id: "hcount", component: "Text", variant: "caption", text: { "@path": "/count" } },
-      { id: "steps", component: "List", children: { path: "/steps", componentId: "step" } },
-      { id: "step", component: "Column", children: ["shead", "preview", "result", "shot"] },
-      { id: "shead", component: "Row", align: "center", children: ["icon", "raw", "target", "mark"] },
-      { id: "icon", component: "Icon", name: { "@path": "icon" } },
-      { id: "title", component: "Text", text: { "@path": "title" } },
-      { id: "target", component: "Text", variant: "caption", text: { "@path": "target" } },
-      { id: "mark", component: "Text", text: { "@path": "mark" }, tone: { "@path": "tone" } },
-      { id: "preview", component: "Text", variant: "caption", text: { "@path": "preview" } },
-      { id: "result", component: "Text", variant: "caption", text: { "@path": "result" } },
-      { id: "shot", component: "Image", url: { "@path": "shot" } },
-      { id: "raw", component: "Modal", trigger: "rawButton", content: "fields" },
-      { id: "rawButton", component: "Button", variant: "borderless", child: "title" },
-      { id: "fields", component: "List", children: { path: "fields", componentId: "field" } },
-      { id: "field", component: "Row", align: "start", children: ["fk", "fv"] },
-      { id: "fk", component: "Text", variant: "caption", text: { "@path": "k" } },
-      { id: "fv", component: "Text", text: { "@path": "v" } },
-    ];
-    const dataModel = { title: family?.title ?? steps[0]!.title, count: `${steps.length}단계`, steps };
-    return surfaceHtml({ id: `call:${eventId}:${g}`, components: new Map<string, unknown>(components.map((x): [string, unknown] => [x.id, x])), dataModel }, single ? " call" : " call group");
+export function callGroups(calls: ToolCall[]): CallGroup[] {
+  return groupCalls(calls).map((group) => {
+    const at = familyOf(group[0]!.name);
+    if (at === CODE_FAMILY) return codeGroup(group);
+    const steps = group.map(stepOf);
+    return { icon: FAMILIES[at]?.icon ?? steps[0]!.icon, title: FAMILIES[at]?.title ?? steps[0]!.title, count: steps.length, steps };
   });
-  return `<div class="calls">${cards.join("")}</div>`;
+}
+
+/** The calls worth showing as one item; undefined when the turn only carried the conversation (send_message, react...). */
+export function callsItem(key: string, all: ToolCall[]): Item | undefined {
+  const calls = all.filter((c) => !HIDDEN_TOOLS.has(shortTool(c.name)));
+  return calls.length === 0 ? undefined : { id: `calls:${key}`, kind: "calls", count: calls.length, failed: calls.filter((c) => c.result?.error).length, groups: callGroups(calls) };
+}
+
+/** What a running turn is on right now, in words: its last call while that has not come back. */
+export function nowDoing(calls: ToolCall[]): string | undefined {
+  const last = calls[calls.length - 1];
+  if (last === undefined || last.result !== undefined || HIDDEN_TOOLS.has(shortTool(last.name))) return undefined;
+  const v = describeCall(last.name, last.input);
+  return `${v.title}${v.target === undefined ? "" : ` · ${lines(v.target, 1, 80)}`}`;
 }
 
 const CODE_FAMILY = 1;
-type Tone = "add" | "change" | "remove";
 /** What an Edit or Write does to a file: lines added and removed, and whether it adds, removes or changes. */
 export function editKind(tool: string, input: Record<string, unknown>): { tone: Tone; plus: number; minus: number } {
   const count = (v: unknown) => (typeof v === "string" && v !== "" ? v.split("\n").length : 0);
@@ -930,14 +608,14 @@ const searchIntent = (tool: string, o: Record<string, unknown>): string => {
   return words.length === 0 ? pattern : words.join(", ");
 };
 
-const EXPLORE_SHOWN = 5;
+const obj = (v: unknown) => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
 /**
- * A run of code tools that only looks (searches, reads, navigation) as "파악하는 중": one line per search ("찾기 a, b"),
- * reads in a row folded into one line ("읽기 a.ts, b.ts"), only the latest lines shown; each verb opens the raw input.
+ * A run of code tools that only looks (searches, reads, navigation) as "코드 파악": one line per search ("찾기 a, b"),
+ * reads in a row folded into one line ("읽기 a.ts, b.ts"); each line opens to the raw input.
  */
-export function exploreSteps(group: { name: string; input: unknown }[]): { icon: string; title: string; target: string; chips: { name: string }[]; fields: { k: string; v: string }[] }[] {
-  const obj = (v: unknown) => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
-  const steps: { icon: string; title: string; target: string; fields: { k: string; v: string }[]; reads?: string[] }[] = [];
+export function exploreSteps(group: ToolCall[]): Step[] {
+  const steps: (Step & { reads?: string[] })[] = [];
   for (const c of group) {
     const tool = shortTool(c.name);
     const o = obj(c.input);
@@ -949,59 +627,30 @@ export function exploreSteps(group: { name: string; input: unknown }[]): { icon:
     } else if ((tool === "Grep" || tool === "Glob") && typeof o["pattern"] === "string") {
       steps.push({ icon: "🔎", title: "찾기", target: searchIntent(tool, o), fields: callFields(c.input) });
     } else {
-      const v = describeCall(c.name, c.input);
-      steps.push({ icon: v.icon, title: v.title, target: v.target ?? "", fields: callFields(c.input) });
+      steps.push(stepOf(c));
     }
   }
-  // Reads in a row are file chips, one per file (the full paths behind the verb).
-  return steps.map(({ reads, ...s }) => reads === undefined ? { ...s, chips: [] } : { ...s, chips: reads.map((p) => ({ name: p.slice(p.lastIndexOf("/") + 1) })), fields: reads.map((p) => ({ k: "파일", v: shortPath(p) })) });
-}
-
-function exploreSurface(id: string, group: { name: string; input: unknown }[]): string {
-  const all = exploreSteps(group);
-  const hidden = Math.max(0, all.length - EXPLORE_SHOWN);
-  const components = [
-    { id: "root", component: "Column", children: ["head", "steps"] },
-    { id: "head", component: "Row", align: "center", children: ["hicon", "htitle", "hcount"] },
-    { id: "hicon", component: "Icon", name: "🧑‍💻" },
-    { id: "htitle", component: "Text", text: "파악하는 중" },
-    { id: "hcount", component: "Text", variant: "caption", text: hidden > 0 ? `${group.length}단계 · 앞 ${hidden}줄 접음` : `${group.length}단계` },
-    { id: "steps", component: "List", children: { path: "/steps", componentId: "step" } },
-    { id: "step", component: "Row", align: "center", children: ["icon", "raw", "target", "chips"] },
-    { id: "chips", component: "List", direction: "horizontal", children: { path: "chips", componentId: "chip" } },
-    { id: "chip", component: "Text", variant: "caption", text: { "@path": "name" } },
-    { id: "icon", component: "Icon", name: { "@path": "icon" } },
-    { id: "title", component: "Text", text: { "@path": "title" } },
-    { id: "target", component: "Text", variant: "caption", text: { "@path": "target" } },
-    { id: "raw", component: "Modal", trigger: "rawButton", content: "fields" },
-    { id: "rawButton", component: "Button", variant: "borderless", child: "title" },
-    { id: "fields", component: "List", children: { path: "fields", componentId: "field" } },
-    { id: "field", component: "Row", align: "start", children: ["fk", "fv"] },
-    { id: "fk", component: "Text", variant: "caption", text: { "@path": "k" } },
-    { id: "fv", component: "Text", text: { "@path": "v" } },
-  ];
-  return surfaceHtml({ id, components: new Map<string, unknown>(components.map((x): [string, unknown] => [x.id, x])), dataModel: { steps: all.slice(hidden) } }, " call group explore");
+  // Reads in a row are file chips, one per file (the full paths inside).
+  return steps.map(({ reads, ...s }) => reads === undefined ? s : { ...s, chips: reads.map((p) => p.slice(p.lastIndexOf("/") + 1)), fields: reads.map((p) => ({ k: "파일", v: shortPath(p) })) });
 }
 
 /**
- * A run of code tools as one card shaped like the work: the searches say what they look for, the files touched form a
- * tree by directory (a read file wears an eye, an edited one is colored by what the edit did: green added, amber changed,
- * red removed, with its +/- lines), and the other commands (git, shell, checks) follow as steps. Each file opens its
- * edits in a modal.
+ * A run of code tools shaped like the work: the searches say what they look for, the files touched are listed by
+ * directory (read, or colored by what the edits did, with their +/- lines), and the other commands (git, shell, checks)
+ * follow as steps. Each file opens its edits.
  */
-function codeSurface(id: string, group: { name: string; input: unknown }[]): string {
-  if (!group.some((c) => ["Edit", "Write", "NotebookEdit"].includes(shortTool(c.name)))) return exploreSurface(id, group);
-  const obj =(v: unknown) => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
-  const searches: { icon: string; title: string; target: string; tool: string; fields: { k: string; v: string }[] }[] = [];
-  const files = new Map<string, { read: boolean; plus: number; minus: number; tones: Set<Tone>; edits: { k: string; v: string }[] }>();
-  const others: { icon: string; title: string; target: string; preview: string; tool: string; fields: { k: string; v: string }[] }[] = [];
+function codeGroup(group: ToolCall[]): CallGroup {
+  if (!group.some((c) => ["Edit", "Write", "NotebookEdit"].includes(shortTool(c.name)))) return { icon: "🔎", title: "코드 파악", count: group.length, steps: exploreSteps(group) };
+  const searches: Step[] = [];
+  const files = new Map<string, { read: boolean; plus: number; minus: number; tones: Set<Tone>; edits: Field[] }>();
+  const others: Step[] = [];
   for (const c of group) {
     const tool = shortTool(c.name);
     const o = obj(c.input);
     const path = typeof o["file_path"] === "string" ? (o["file_path"] as string) : undefined;
     if ((tool === "Grep" || tool === "Glob") && typeof o["pattern"] === "string") {
       const scope = [typeof o["path"] === "string" ? shortPath(o["path"] as string) : undefined, typeof o["glob"] === "string" ? o["glob"] : undefined].filter(Boolean).join(" · ");
-      searches.push({ icon: "🔎", title: "찾기", target: searchIntent(tool, o), tool, fields: [...callFields(c.input), ...(scope === "" ? [] : [{ k: "범위", v: scope }])] });
+      searches.push({ icon: "🔎", title: "찾기", target: searchIntent(tool, o), fields: [...callFields(c.input), ...(scope === "" ? [] : [{ k: "범위", v: scope }])] });
     } else if (path !== undefined && (tool === "Read" || tool === "Edit" || tool === "Write")) {
       const f = files.get(path) ?? { read: false, plus: 0, minus: 0, tones: new Set<Tone>(), edits: [] };
       files.set(path, f);
@@ -1010,8 +659,7 @@ function codeSurface(id: string, group: { name: string; input: unknown }[]): str
       f.plus += k.plus; f.minus += k.minus; f.tones.add(k.tone);
       f.edits.push({ k: tool === "Write" ? "쓰기" : k.tone === "add" ? "추가" : k.tone === "remove" ? "삭제" : "수정", v: describeCall(c.name, c.input).preview ?? "" });
     } else {
-      const v = describeCall(c.name, c.input);
-      others.push({ icon: v.icon, title: v.title, target: v.target ?? "", preview: v.preview ?? "", tool, fields: callFields(c.input) });
+      others.push(stepOf(c));
     }
   }
   // The tree: files grouped by directory, the directories shown relative to the deepest folder they all share.
@@ -1032,64 +680,20 @@ function codeSurface(id: string, group: { name: string; input: unknown }[]): str
     dirs.set(rel, [...(dirs.get(rel) ?? []), p]);
   }
   const tree = [...dirs].map(([rel, ps]) => ({
-    dir: `📁 ${rel === "" ? `${rootName}/` : rel}`,
-    files: ps.map((p) => {
+    dir: rel === "" ? `${rootName}/` : rel,
+    files: ps.map((p): FileRow => {
       const f = files.get(p)!;
-      const tone = f.tones.size === 0 ? "" : f.tones.size === 1 ? [...f.tones][0]! : "change";
-      const stat = f.tones.size === 0 ? "" : `+${f.plus} −${f.minus}`;
-      return { name: p.slice(p.lastIndexOf("/") + 1), eye: f.read ? "👁" : "", stat, tone, path: p, edits: f.edits.length > 0 ? f.edits : [{ k: "읽기", v: shortPath(p) }] };
+      const tone = f.tones.size === 0 ? undefined : f.tones.size === 1 ? [...f.tones][0]! : "change";
+      return { name: p.slice(p.lastIndexOf("/") + 1), path: p, read: f.read, plus: f.plus, minus: f.minus, ...(tone === undefined ? {} : { tone }), edits: f.edits.length > 0 ? f.edits : [{ k: "읽기", v: shortPath(p) }] };
     }),
   }));
-  const count = group.length;
-  const children = ["head", ...(searches.length > 0 ? ["searches"] : []), ...(tree.length > 0 ? ["tree"] : []), ...(others.length > 0 ? ["others"] : [])];
-  const components = [
-    { id: "root", component: "Column", children },
-    { id: "head", component: "Row", align: "center", children: ["hicon", "htitle", "hcount"] },
-    { id: "hicon", component: "Icon", name: "🧑‍💻" },
-    { id: "htitle", component: "Text", text: "코드 작업" },
-    { id: "hcount", component: "Text", variant: "caption", text: `${count}단계` },
-    { id: "searches", component: "List", children: { path: "/searches", componentId: "step" } },
-    { id: "others", component: "List", children: { path: "/others", componentId: "step" } },
-    { id: "step", component: "Column", children: ["shead", "preview"] },
-    // "verb object" like the other cards: the verb opens the raw input, no tool name on the right.
-    { id: "shead", component: "Row", align: "center", children: ["icon", "raw", "target"] },
-    { id: "icon", component: "Icon", name: { "@path": "icon" } },
-    { id: "title", component: "Text", text: { "@path": "title" } },
-    { id: "target", component: "Text", variant: "caption", text: { "@path": "target" } },
-    { id: "preview", component: "Text", variant: "caption", text: { "@path": "preview" } },
-    { id: "raw", component: "Modal", trigger: "rawButton", content: "fields" },
-    { id: "rawButton", component: "Button", variant: "borderless", child: "title" },
-    { id: "fields", component: "List", children: { path: "fields", componentId: "field" } },
-    { id: "field", component: "Row", align: "start", children: ["fk", "fv"] },
-    { id: "fk", component: "Text", variant: "caption", text: { "@path": "k" } },
-    { id: "fv", component: "Text", text: { "@path": "v" } },
-    { id: "tree", component: "List", children: { path: "/tree", componentId: "dir" } },
-    { id: "dir", component: "Column", children: ["dname", "dfiles"] },
-    { id: "dname", component: "Text", variant: "caption", text: { "@path": "dir" } },
-    { id: "dfiles", component: "List", children: { path: "files", componentId: "file" } },
-    { id: "file", component: "Row", align: "center", children: ["fname", "feye", "fstat", "fraw"] },
-    { id: "fname", component: "Text", text: { "@path": "name" }, tone: { "@path": "tone" } },
-    { id: "feye", component: "Text", variant: "caption", text: { "@path": "eye" } },
-    { id: "fstat", component: "Text", variant: "caption", text: { "@path": "stat" }, tone: { "@path": "tone" } },
-    { id: "fraw", component: "Modal", trigger: "fbutton", content: "fedits" },
-    { id: "fbutton", component: "Button", variant: "borderless", child: "flabel" },
-    { id: "flabel", component: "Text", variant: "caption", text: "⋯" },
-    { id: "fedits", component: "Column", children: ["fpath", "fedlist"] },
-    { id: "fpath", component: "Text", variant: "caption", text: { "@path": "path" } },
-    { id: "fedlist", component: "List", children: { path: "edits", componentId: "field" } },
-  ];
-  // Searches in a row: only the latest few, like the explore card; the head says how many were folded.
-  const folded = Math.max(0, searches.length - EXPLORE_SHOWN);
-  if (folded > 0) (components.find((x) => x.id === "hcount") as { text: string }).text = `${count}단계 · 찾기 ${folded}줄 접음`;
-  const dataModel = { searches: searches.slice(folded).map((s) => ({ ...s, preview: "" })), tree, others };
-  return surfaceHtml({ id, components: new Map<string, unknown>(components.map((x): [string, unknown] => [x.id, x])), dataModel }, " call group code");
+  return { icon: "🧑‍💻", title: "코드 작업", count: group.length, steps: searches, dirs: tree, after: others };
 }
-
 
 const TITLE_KEYS = ["title", "summary", "what", "name", "message", "reason"];
 const LINK_KEYS = ["link", "html_url", "url"];
-/** An event without text (rss.item, deploy result, schedule, code.done...) as an A2UI surface: its title as a heading, the other fields as key/value lines, a button opening its link, the raw JSON in a modal. */
-export function eventSurface(event: Event): string {
+/** An event without text (rss.item, deploy result, schedule, code.done...) as a card: its title, the other fields as key/value lines, its link, and the raw JSON. */
+export function eventCard(event: Event): EventCard {
   const payload = (typeof event.payload === "object" && event.payload !== null && !Array.isArray(event.payload) ? event.payload : { value: event.payload }) as Record<string, unknown>;
   const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
   const titleKey = TITLE_KEYS.find((k) => typeof payload[k] === "string" && (payload[k] as string).trim() !== "");
@@ -1097,63 +701,50 @@ export function eventSurface(event: Event): string {
   const entries = Object.entries(payload).filter(([k, v]) => k !== titleKey && k !== linkKey && v !== undefined && v !== null && v !== "");
   const fields = entries.slice(0, 8).map(([k, v]) => ({ k, v: clip(typeof v === "string" ? v : JSON.stringify(v) ?? "", 240) }));
   if (entries.length > 8) fields.push({ k: "…", v: `${entries.length - 8} more` });
-  const actions = [...(linkKey ? ["open"] : []), "raw"];
-  const components = [
-    { id: "root", component: "Column", children: [...(titleKey ? ["head"] : []), ...(fields.length > 0 ? ["fields"] : []), "actions"] },
-    { id: "head", component: "Text", variant: "h5", text: { "@path": "/title" } },
-    { id: "fields", component: "List", children: { path: "/fields", componentId: "field" } },
-    { id: "field", component: "Row", align: "start", children: ["fk", "fv"] },
-    { id: "fk", component: "Text", variant: "caption", text: { "@path": "k" } },
-    { id: "fv", component: "Text", text: { "@path": "v" } },
-    { id: "actions", component: "Row", align: "center", children: actions },
-    { id: "open", component: "Button", child: "openLabel", action: { functionCall: { call: "openUrl", args: { url: { "@path": "/link" } } } } },
-    { id: "openLabel", component: "Text", text: "열기 ↗" },
-    { id: "raw", component: "Modal", trigger: "rawButton", content: "rawText" },
-    { id: "rawButton", component: "Button", variant: "borderless", child: "rawLabel" },
-    { id: "rawLabel", component: "Text", variant: "caption", text: "JSON" },
-    { id: "rawText", component: "Text", variant: "caption", text: { "@path": "/raw" } },
-  ];
-  const dataModel = { title: titleKey ? payload[titleKey] : undefined, link: linkKey ? payload[linkKey] : undefined, fields, raw: clip(JSON.stringify(event.payload, null, 2) ?? "", 20_000) };
-  return surfaceHtml({ id: `event:${event.id}`, components: new Map<string, unknown>(components.map((c): [string, unknown] => [c.id, c])), dataModel }, " event");
+  return {
+    ...(titleKey ? { title: payload[titleKey] as string } : {}),
+    ...(linkKey ? { link: payload[linkKey] as string } : {}),
+    fields,
+    raw: clip(JSON.stringify(event.payload, null, 2) ?? "", 20_000),
+  };
 }
 
 /**
  * Known system events said in words instead of their type name: an icon and a sentence for the quiet line, a tone that
- * colours it, and the detail it opens to (escaped HTML; none for an event with nothing more to show). Undefined keeps
- * the generic line with the payload surface.
+ * colours it, and the detail it opens to (none for an event with nothing more to show). Undefined keeps the generic
+ * line with the payload card.
  */
-export function sysLine(event: Event): { line: string; tone?: "ok" | "bad" | "warn"; detail?: string } | undefined {
+export function sysLine(event: Event): { parts: Part[]; tone?: "ok" | "bad" | "warn"; detail?: SysDetail } | undefined {
   const p = (typeof event.payload === "object" && event.payload !== null ? event.payload : {}) as Record<string, unknown>;
   const str = (k: string) => (typeof p[k] === "string" && (p[k] as string).trim() !== "" ? (p[k] as string) : undefined);
   const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
-  const sha = str("sha") === undefined ? "" : ` · <code>${esc((str("sha") as string).slice(0, 7))}</code>`;
+  const sha: Part[] = str("sha") === undefined ? [] : [{ t: " · " }, { t: (str("sha") as string).slice(0, 7), as: "code" }];
+  const hint = (s: string | undefined): Part[] => (s === undefined ? [] : [{ t: " · " }, { t: clip(s, 80), as: "hint" }]);
   switch (event.type) {
     case "thread.idle":
-      return { line: p.mode === "handoff" ? "💤 쉬는 동안 새 세션으로 넘겼어" : "💤 쉬는 동안 대화를 압축했어" };
+      return { parts: [{ t: p.mode === "handoff" ? "💤 쉬는 동안 새 세션으로 넘겼어" : "💤 쉬는 동안 대화를 압축했어" }] };
     case "deploy.succeeded":
-      return { line: `🚀 배포됐어${sha}`, tone: "ok" };
+      return { parts: [{ t: "🚀 배포됐어" }, ...sha], tone: "ok" };
     case "deploy.failed": {
       const stage = str("stage");
-      const reason = str("reason");
-      const detail = [reason ? `<div class="text">${esc(reason)}</div>` : "", str("logTail") ? `<pre>${esc(str("logTail") as string)}</pre>` : ""].join("");
-      return { line: `❌ 배포 실패${stage ? ` · ${esc(stage)}` : ""}${sha}${reason ? ` · <span class="hint">${esc(clip(reason, 80))}</span>` : ""}`, tone: "bad", ...(detail === "" ? {} : { detail }) };
+      const text = str("reason");
+      const pre = str("logTail");
+      return { parts: [{ t: `❌ 배포 실패${stage ? ` · ${stage}` : ""}` }, ...sha, ...hint(text)], tone: "bad", ...(text ?? pre ? { detail: { ...(text ? { text } : {}), ...(pre ? { pre } : {}) } } : {}) };
     }
     case "deploy.reviewed": {
-      const findings = Array.isArray(p.findings) ? p.findings.map((f) => (typeof f === "string" ? f : JSON.stringify(f))) : [];
+      const list = Array.isArray(p.findings) ? p.findings.map((f) => (typeof f === "string" ? f : JSON.stringify(f))) : [];
       const round = typeof p.round === "number" ? ` · ${p.round}${typeof p.maxRounds === "number" ? `/${p.maxRounds}` : ""}차` : "";
       const verdict = p.escalated === true ? "사용자에게 넘김" : p.safe === true ? "안전" : "지적 있음";
-      const summary = str("summary");
-      const detail = [summary ? `<div class="text">${esc(summary)}</div>` : "", findings.length > 0 ? `<ul>${findings.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""].join("");
-      return { line: `🔍 AI 리뷰 · ${verdict}${round}${sha}${findings.length > 0 ? ` · 지적 ${findings.length}개` : ""}`, tone: p.safe === true && p.escalated !== true ? "ok" : "warn", ...(detail === "" ? {} : { detail }) };
+      const text = str("summary");
+      return { parts: [{ t: `🔍 AI 리뷰 · ${verdict}${round}` }, ...sha, ...(list.length > 0 ? [{ t: ` · 지적 ${list.length}개` }] : [])], tone: p.safe === true && p.escalated !== true ? "ok" : "warn", ...(text !== undefined || list.length > 0 ? { detail: { ...(text ? { text } : {}), ...(list.length > 0 ? { list } : {}) } } : {}) };
     }
     case "schedule.fired": {
       const text = str("text");
-      return { line: `⏰ 예약${text ? ` · <span class="hint">${esc(clip(text.split("\n")[0] as string, 80))}</span>` : ""}`, ...(text && (text.length > 80 || text.includes("\n")) ? { detail: `<div class="text">${esc(text)}</div>` } : {}) };
+      return { parts: [{ t: "⏰ 예약" }, ...hint(text?.split("\n")[0])], ...(text && (text.length > 80 || text.includes("\n")) ? { detail: { text } } : {}) };
     }
     case "agenda.due": {
-      const what = str("what");
       const why = str("why");
-      return { line: `📌 할 때가 됐어${what ? ` · <span class="hint">${esc(clip(what, 80))}</span>` : ""}`, ...(why ? { detail: `<div class="text">${esc(why)}</div>` } : {}) };
+      return { parts: [{ t: "📌 할 때가 됐어" }, ...hint(str("what"))], ...(why ? { detail: { text: why } } : {}) };
     }
     default:
       return undefined;
@@ -1166,14 +757,12 @@ const USER_TYPES = new Set(["webchat.message", "telegram.message", "user.input",
 const HIDDEN_TOOLS = new Set(["start_message", "send_message", "react", "handoff"]);
 
 /**
- * Passing the thread to a new session is a state, not a step to inspect: one status line instead of a tool card,
- * a spinner while it runs and a check once it came back or the thread moved on (the next session's events follow).
+ * Passing the thread to a new session is a state, not a step to inspect: one status line instead of a step,
+ * running until it came back or the thread moved on (the next session's events follow).
  */
-export function handoffMark(calls: ToolCall[], movedOn: boolean): string {
+export function handoffItem(key: string, calls: ToolCall[], movedOn: boolean): Item | undefined {
   const h = calls.find((c) => shortTool(c.name) === "handoff");
-  if (h === undefined) return "";
-  const body = h.result?.error ? "⚠ Handoff 실패" : h.result !== undefined || movedOn ? "✓ Handoff Completed" : `<span class="spin"></span>Handoff...`;
-  return `<div class="msg sys"><span class="meta pill handoff-mark">${body}</span></div>`;
+  return h === undefined ? undefined : { id: `handoff:${key}`, kind: "handoff", state: h.result?.error ? "failed" : h.result !== undefined || movedOn ? "done" : "running" };
 }
 
 /**
@@ -1201,65 +790,20 @@ export function reactionsOf(log: { direction: "in" | "out"; event: Event }[]): {
 export const shortTool = (name: string): string => /^mcp__.+?__(.+)$/.exec(name)?.[1] ?? name;
 
 const IMAGE_MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
-/** A sent image file (send_file with a local path) inlined as a data URI so the web chat shows it; "" for anything else, unreadable, or over 3 MB. */
-export function fileImageHtml(payload: unknown): string {
-  const o = payload as { path?: unknown; fileName?: unknown } | null;
-  if (typeof o !== "object" || o === null || typeof o.path !== "string") return "";
-  const mime = IMAGE_MIME[(o.path.split(".").pop() ?? "").toLowerCase()];
-  if (mime === undefined) return "";
-  try {
-    if (statSync(o.path).size > 3_000_000) return "";
-    return `<img class="shot" alt="${esc(o.path.split("/").pop() ?? "")}" src="data:${mime};base64,${readFileSync(o.path).toString("base64")}">`;
-  } catch {
-    return "";
-  }
-}
-
-const TG_TAGS = ["b", "strong", "i", "em", "u", "s", "code", "pre", "blockquote", "tg-spoiler"];
-/**
- * The thread's own messages are written as Telegram HTML (<b>, <i>, <code>, <a href>...): on already escaped text, turn
- * exactly those tags back into markup, close any left open (so bold never leaks into the next message), and undo the
- * double escape of the entities the agent wrote (&amp;lt; shows as <).
- */
-export function telegramHtml(escaped: string): string {
-  const open: string[] = [];
-  let out = escaped.replace(/&lt;(\/?)([a-z-]+)((?:\s+href=&quot;https?:\/\/[^&\s]*(?:&amp;[^&\s]*)*&quot;)?)&gt;/g, (whole, close: string, tag: string, attr: string) => {
-    if (tag === "a" ? close === "" && attr === "" : !TG_TAGS.includes(tag) || attr !== "") return whole;
-    if (close === "") { open.push(tag); return tag === "a" ? `<a${attr.replace(/&quot;/g, '"')} target="_blank" rel="noreferrer">` : tag === "tg-spoiler" ? '<span class="spoiler">' : `<${tag}>`; }
-    const at = open.lastIndexOf(tag);
-    if (at === -1) return "";
-    const closing = open.splice(at).reverse().map((t) => (t === "tg-spoiler" ? "</span>" : `</${t}>`));
-    return closing.join("");
-  });
-  out += open.reverse().map((t) => (t === "tg-spoiler" ? "</span>" : `</${t}>`)).join("");
-  return autolink(out.replace(/&amp;(lt|gt|amp|quot|#39);/g, "&$1;"));
-}
-
-/**
- * Bare http(s) URLs in rendered HTML (footnotes like "[1]: https://...") become links. Only text between tags is
- * touched, never inside an existing <a>, and trailing punctuation that ends a sentence stays outside the link.
- */
-export function autolink(html: string): string {
-  let inLink = 0;
-  return html.split(/(<[^>]*>)/).map((part) => {
-    if (part.startsWith("<")) {
-      if (/^<a[\s>]/i.test(part)) inLink++;
-      else if (/^<\/a>/i.test(part)) inLink = Math.max(0, inLink - 1);
-      return part;
+/** The local image files an event of the log shows: a sent image (send_file with a path) or the ones pasted into a message. */
+export function eventImages(direction: "in" | "out", event: Event): { path: string; mime: string }[] {
+  const p = event.payload as { path?: unknown; text?: unknown } | null;
+  const paths = direction === "out"
+    ? event.type === "file" && typeof p?.path === "string" ? [p.path] : []
+    : event.type === "webchat.message" && typeof p?.text === "string" ? [...p.text.matchAll(IMAGE_MARK)].map((m) => m[1] as string) : [];
+  return paths.flatMap((path) => {
+    const mime = IMAGE_MIME[(path.split(".").pop() ?? "").toLowerCase()];
+    try {
+      return mime !== undefined && statSync(path).size <= 20_000_000 ? [{ path, mime }] : [];
+    } catch {
+      return [];
     }
-    if (inLink > 0) return part;
-    return part.replace(/https?:\/\/(?:[^\s<>"'&]|&amp;)+/g, (url) => {
-      const tail = /[.,;:!?)\]]+$/.exec(url)?.[0] ?? "";
-      const href = url.slice(0, url.length - tail.length);
-      return `<a href="${href}" data-autolink target="_blank" rel="noreferrer" title="${href}">${shortUrl(href)}</a>${tail}`;
-    });
-  }).join("");
-}
-
-/** A raw URL shown short until its page title arrives: host and path without the query, cut to a readable length. */
-export function shortUrl(escapedHref: string): string {
-  const bare = escapedHref.replace(/^https?:\/\/(www\.)?/, "").replace(/[?#].*$/, "").replace(/\/$/, "");
-  return bare.length > 48 ? `${bare.slice(0, 47)}…` : bare;
+  });
 }
 
 const linkTitles = new Map<string, Promise<LinkPreview | undefined>>();
@@ -1399,117 +943,103 @@ export function deployCard(text: string): { head: string; body: string; fields: 
 }
 
 const dayKey = (at: Date) => at.toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" });
-/** The date line between days in a chat log: "2026년 12월 21일 (월)". */
-export const dayRule = (at: Date) => `<div class="day-rule" role="separator"><span>${esc(at.toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "short" }))}</span></div>`;
+const SAFE_ID = /^[A-Za-z0-9_-]+$/;
 
-export function renderLog(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[], tools: Map<string, ToolCall[]>, composing: boolean | string, busy = false, ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }, tail?: number): string {
+/**
+ * A thread's log as the items its page draws: what came in, what the thread said, and under each entry that started a turn
+ * that turn's tool calls and surfaces. Data only; tail cuts it to the latest entries and more says how many were left out.
+ */
+export function logItems(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[], tools: Map<string, ToolCall[]> = new Map(), ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string }, tail?: number): { log: Item[]; more: number } {
   const surfaces = foldSurfaces(ui);
   const known = new Set(log.map(({ event }) => event.id));
-  const after = (id: string) => surfaces.filter((s) => s.anchor === id).map((s) => surfaceHtml(s)).join("");
   const reactions = reactionsOf(log);
-  // A long thread sends only its latest entries (every tool call's full input rides along, so the whole log runs to
-  // megabytes); the cut-off part opens from a button at the top, a page more per press.
+  // A long thread sends only its latest entries; the page asks for a longer tail to see the rest.
   const from = tail === undefined ? 0 : Math.max(0, log.length - tail);
-  // Where the next session starts and which entry has the last tool calls, found once instead of per entry.
-  const nextContinue: number[] = new Array<number>(log.length + 1).fill(Infinity);
-  for (let i = log.length - 1; i >= 0; i--) nextContinue[i] = log[i]!.event.type === "thread.continue" ? i : nextContinue[i + 1]!;
-  let lastCalls = -1;
-  for (let i = log.length - 1; i >= 0; i--) if ((tools.get(log[i]!.event.id) ?? []).length > 0) { lastCalls = i; break; }
-  const items = log.slice(from).map(({ direction, event, importedFrom }, k) => {
-    const i = from + k;
-    if (reactions.consumed.has(event.id)) return after(event.id);
-    const badges = reactions.on.get(event.id);
-    const react = badges === undefined ? "" : `<div class="reacts">${badges.map((e) => `<span>${esc(e)}</span>`).join("")}</div>`;
-    const text = textOf(event.payload);
-    const at = new Date(event.createdAt);
-    const full = esc(at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }));
-    // An entry copied in from another thread's history (thread_import) says where it was moved from: a system line in its head, a message beside its time.
-    const moved = importedFrom !== undefined && /^[A-Za-z0-9_-]+$/.test(importedFrom) ? importedFrom : undefined;
-    const clock = esc(at.toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" }));
-    const sysSide = direction === "in" && !USER_TYPES.has(event.type);
-    const time = moved !== undefined && sysSide ? `↳ 이전됨 · ${esc(view?.title(moved) ?? moved)} · ${clock}` : clock;
-    // Images pasted into the web chat ride in the text as [이미지: path] lines; the bubble shows them below the words.
-    const pasted = direction === "in" && event.type === "webchat.message" && text !== undefined ? [...text.matchAll(IMAGE_MARK)].map((m) => fileImageHtml({ path: m[1] })).join("") : "";
-    const words = pasted === "" || text === undefined ? text : text.replace(IMAGE_MARK, "");
-    const shot = (event.type === "file" && direction === "out" ? fileImageHtml(event.payload) : "") + pasted;
-    const body = (words === undefined ? eventSurface(event) : `<div class="text">${direction === "out" ? telegramHtml(esc(words)) : autolink(chipMentions(esc(words)))}</div>`) + shot;
-    const calls = (tools.get(event.id) ?? []).filter((c) => !HIDDEN_TOOLS.has(shortTool(c.name)));
-    // A turn's tool calls fold into one quiet line ("🔎📖✏️ 12단계 ›"), like assistant-ui's "1 tool call": the answer is what is read.
-    // The running turn's calls stay open so its progress shows; they fold once it ends unless the user opened them.
-    const live = busy && calls.length > 0 && i === lastCalls;
-    const icons = [...new Set(calls.map((c) => describeCall(c.name, c.input).icon))].slice(0, 4).join("");
-    // The handoff is complete when the next session's start (thread.continue) is in the log.
-    const movedOn = nextContinue[i + 1] !== Infinity;
-    const folded = (calls.length === 0 ? "" : `<details class="calls-fold" data-ev="calls:${esc(event.id)}"${live ? " open data-auto" : ""}><summary>${esc(icons)} ${calls.length}단계</summary>${toolCallsSurface(event.id, calls)}</details>`) + handoffMark(tools.get(event.id) ?? [], movedOn);
-    const side = sysSide ? "sys" : direction;
-    // A system event (deploy result, idle compaction, watched source) is one quiet line that opens to its details; a message shows only its time.
-    if (side === "sys") {
-      // The new session's start is what the handoff mark above already says ("✓ Handoff Completed"): only its turn's steps show.
-      if (event.type === "thread.continue") return `${folded}${after(event.id)}`;
-      // A context-fill mark is a place in the conversation, not news: a dashed rule with the share at its left.
-      const ratio = (event.payload as { ratio?: unknown } | null)?.ratio;
-      if (event.type === "usage.threshold" && typeof ratio === "number") {
-        return `<div class="usage-rule" title="${full} · 컨텍스트 사용률"><hr><span class="meta">${Math.round(ratio * 100)}%</span></div>${folded}${after(event.id)}`;
-      }
-      const t =(event.payload as { title?: unknown } | null)?.title;
-      // A dispatch's report links back to its child page (its steps and instructions).
-      const child = event.type === "task.done" ? (event.payload as { id?: unknown } | null)?.id : undefined;
-      if (typeof child === "string" && /^[A-Za-z0-9_-]+$/.test(child)) {
-        return `<details class="msg sys" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.source)}">↳ 파견 결과 · <a href="/threads/${child}">${esc(typeof t === "string" ? t : child)}</a> · ${time}</summary>${body}</details>${folded}${after(event.id)}`;
-      }
-      const said = sysLine(event);
-      if (said !== undefined) {
-        const cls = `msg sys${said.tone === undefined ? "" : ` ${said.tone}`}`;
-        const head = `${said.line} · ${time}`;
-        if (said.detail === undefined) return `<div class="${cls}"><span class="meta pill" title="${full} · ${esc(event.type)}">${head}</span></div>${folded}${after(event.id)}`;
-        return `<details class="${cls}" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.type)}">${head}</summary><div class="sysbody">${said.detail}</div></details>${folded}${after(event.id)}`;
-      }
-      const hint = typeof t === "string" && t !== "" ? ` · <span class="hint">${esc(t)}</span>` : "";
-      return `<details class="msg sys" data-ev="${esc(event.id)}"><summary class="meta" title="${full} · ${esc(event.source)}">${esc(event.type)}${hint} · ${time}</summary>${body}</details>${folded}${after(event.id)}`;
-    }
-    // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
-    const other = moved ?? (view !== undefined && direction === "out" && event.threadId !== undefined && event.threadId !== view.id && /^[A-Za-z0-9_-]+$/.test(event.threadId) ? event.threadId : undefined);
-    const origin = other === undefined ? "" : `<a href="/threads/${other}">↳ ${moved === undefined ? "" : "이전됨 · "}${esc(view?.title(other) ?? other)}</a> · `;
-    // A self-deploy approval is not something rhobot says: it is a review card (the stack log), set apart from the conversation.
-    const deploy = direction === "out" && words !== undefined ? deployCard(words) : undefined;
-    if (deploy !== undefined) return `<div class="msg out deploy"><div class="deploy-head">${esc(deploy.head)}</div><div class="text">${esc(deploy.body)}</div>${deploy.fields.length === 0 ? "" : `<dl class="deploy-fields">${deploy.fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`}<div class="meta" title="${full} · ${esc(event.type)}">${origin}${time}</div></div>${folded}${after(event.id)}`;
-    return `<div class="msg ${side}${react === "" ? "" : " reacted"}">${body}<div class="meta" title="${full} · ${esc(event.type)}">${origin}${time}</div>${react}</div>${folded}${after(event.id)}`;
-  });
-  // A rule with the date where the shown log crosses into a new day (KST), and above its first entry, since message meta shows only the time.
+  // Whether the next session has started after an entry: that is when its handoff is complete.
+  let lastContinue = -1;
+  log.forEach((x, i) => { if (x.event.type === "thread.continue") lastContinue = i; });
+  const items: Item[] = [];
+  const ids = new Set<string>();
+  // The page keeps a row per id, so an id never repeats (the same event can sit in a log twice, sent and received).
+  const push = (item: Item | undefined) => {
+    if (item === undefined) return;
+    let id = item.id;
+    for (let n = 2; ids.has(id); n++) id = `${item.id}#${n}`;
+    ids.add(id);
+    items.push(id === item.id ? item : { ...item, id });
+  };
+  const ref = (id: string) => ({ id, title: view?.title(id) ?? id });
   let lastDay = "";
-  for (let k = 0; k < items.length; k++) {
-    if (items[k] === "") continue;
-    const at = new Date(log[from + k]!.event.createdAt);
-    const day = dayKey(at);
-    if (day === lastDay) continue;
-    lastDay = day;
-    items[k] = `${dayRule(at)}${items[k]}`;
-  }
-  for (const surface of surfaces) if (surface.anchor === undefined || !known.has(surface.anchor)) items.push(surfaceHtml(surface));
-  // A string is the thread's progress draft, shown where its message will land.
-  if (typeof composing === "string") items.push(`<div class="msg out draft"><div class="meta">writing...</div><div class="text">${telegramHtml(esc(composing))}</div></div>`);
-  else if (composing) items.push(`<div class="msg out"><div class="meta">writing...</div></div>`);
-  if (busy) items.push(`<p class="meta thinking">thinking...</p>`);
-  if (from > 0) items.unshift(`<button type="button" class="more-log" data-more-log>이전 대화 ${from}개 더 보기</button>`);
-  return items.length === 0 ? "<p>No messages yet.</p>" : items.join("");
+  log.slice(from).forEach(({ direction, event, importedFrom }, k) => {
+    const at = new Date(event.createdAt).toISOString();
+    // A date rule where the log crosses into a new day (KST) and above its first entry, before whatever that entry shows.
+    const show = (item: Item | undefined) => {
+      if (item === undefined) return;
+      const day = dayKey(new Date(at));
+      if (day !== lastDay) push({ id: `day:${day}`, kind: "day", at });
+      lastDay = day;
+      push(item);
+    };
+    if (!reactions.consumed.has(event.id)) {
+      show(entryItem(direction, event, at));
+      const calls = tools.get(event.id) ?? [];
+      show(callsItem(event.id, calls));
+      show(handoffItem(event.id, calls, lastContinue > from + k));
+    }
+    for (const s of surfaces) if (s.anchor === event.id) show(surfaceItem(s));
+
+    function entryItem(dir: "in" | "out", e: Event, when: string): Item | undefined {
+      const payload = (typeof e.payload === "object" && e.payload !== null ? e.payload : {}) as Record<string, unknown>;
+      const text = textOf(e.payload);
+      // An entry copied in from another thread's history (thread_import) says where it was moved from.
+      const moved = importedFrom !== undefined && SAFE_ID.test(importedFrom) ? importedFrom : undefined;
+      if (dir === "in" && !USER_TYPES.has(e.type)) {
+        // The new session's start is what the handoff line above already says: only its turn's steps show.
+        if (e.type === "thread.continue") return undefined;
+        // A context-fill mark is a place in the conversation, not news.
+        if (e.type === "usage.threshold" && typeof payload["ratio"] === "number") return { id: e.id, kind: "usage", at: when, ratio: payload["ratio"] };
+        const base = { id: e.id, kind: "sys" as const, at: when, type: e.type, ...(moved === undefined ? {} : { moved: ref(moved) }) };
+        const title = typeof payload["title"] === "string" && payload["title"] !== "" ? payload["title"] : undefined;
+        const body = text === undefined ? { event: eventCard(e) } : { text };
+        // A dispatch's report links back to its child page (its steps and instructions).
+        const child = e.type === "task.done" ? payload["id"] : undefined;
+        if (typeof child === "string" && SAFE_ID.test(child)) return { ...base, from: { id: child, title: title ?? child }, parts: [], ...body };
+        const said = sysLine(e);
+        if (said !== undefined) return { ...base, ...said };
+        return { ...base, parts: [{ t: e.type }, ...(title === undefined ? [] : [{ t: " · " }, { t: title, as: "hint" as const }])], ...body };
+      }
+      const count = eventImages(dir, e).length;
+      const images = Array.from({ length: count }, (_, i) => `/api/threads/${encodeURIComponent(view?.id ?? "")}/image?ev=${encodeURIComponent(e.id)}&i=${i}`);
+      // Attachments ride in the text as [이미지: path] and [파일: path (n bytes)] lines; the bubble shows them below the words.
+      const files = dir === "in" && text !== undefined ? [...text.matchAll(FILE_MARK)].map((m) => /\[파일: (.+?) \(\d+ bytes\)/.exec(m[0])?.[1]?.split("/").pop() ?? "파일") : [];
+      let words = text ?? (count > 0 && typeof payload["caption"] === "string" ? payload["caption"] : undefined);
+      if (dir === "in" && words !== undefined) words = (count > 0 ? words.replace(IMAGE_MARK, "") : words).replace(FILE_MARK, "");
+      // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
+      const other = moved ?? (view !== undefined && dir === "out" && e.threadId !== undefined && e.threadId !== view.id && SAFE_ID.test(e.threadId) ? e.threadId : undefined);
+      // A self-deploy approval is not something rhobot says: it is a review card, set apart from the conversation.
+      const deploy = dir === "out" && words !== undefined ? deployCard(words) : undefined;
+      return {
+        id: e.id, kind: "msg", side: dir, at: when, type: e.type, format: dir === "out" ? "telegram" : "user", images, files, reacts: reactions.on.get(e.id) ?? [],
+        ...(deploy !== undefined ? { deploy } : words !== undefined ? { text: words } : count > 0 ? {} : { event: eventCard(e) }),
+        ...(other === undefined ? {} : { origin: { ...ref(other), moved: moved !== undefined } }),
+      };
+    }
+  });
+  for (const s of surfaces) if (s.anchor === undefined || !known.has(s.anchor)) push(surfaceItem(s));
+  return { log: items, more: from };
 }
 
 /**
  * A dispatch (파견) as a child thread's page: the sending thread's instructions on the right (it is this child's "user"),
  * the fork's steps, and its report on the left; while it runs, only that it is working (the fork's steps show once it ends).
  */
-export function renderDispatch(d: Dispatch, calls: ToolCall[]): string {
-  const time = (iso: string) => {
-    const at = new Date(iso);
-    return `<div class="meta" title="${esc(at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }))}">${esc(at.toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" }))}</div>`;
-  };
-  const ask = `<div class="msg in"><div class="text">${esc(d.instructions)}</div>${time(d.startedAt)}</div>`;
-  const shown = calls.filter((c) => !HIDDEN_TOOLS.has(shortTool(c.name)));
-  const icons = [...new Set(shown.map((c) => describeCall(c.name, c.input).icon))].slice(0, 4).join("");
-  const steps = shown.length === 0 ? "" : `<details class="calls-fold" data-ev="calls:${esc(d.id)}"><summary>${esc(icons)} ${shown.length}단계</summary>${toolCallsSurface(d.id, shown)}</details>`;
-  if (d.finishedAt === undefined) return `${ask}<p class="meta thinking">파견 중...</p>`;
-  const report = `<div class="msg out"><div class="text">${d.ok === false ? `⚠ ${esc(d.text ?? "실패")}` : telegramHtml(esc(d.text ?? ""))}</div>${time(d.finishedAt)}</div>`;
-  return `${ask}${steps}${report}<p class="meta">파견이 끝나 결과를 보낸 스레드로 돌려줬어.</p>`;
+export function dispatchLog(d: Dispatch, calls: ToolCall[]): Log {
+  const say = (id: string, side: "in" | "out", at: string, text: string): Item => ({ id, kind: "msg", side, at, text, format: side === "in" ? "user" : "telegram", images: [], files: [], reacts: [] });
+  const ask = say("ask", "in", d.startedAt, d.instructions);
+  if (d.finishedAt === undefined) return { log: [ask], more: 0, busy: true, now: "파견 중" };
+  const steps = callsItem(d.id, calls);
+  const report = say("report", "out", d.finishedAt, d.ok === false ? `⚠ ${d.text ?? "실패"}` : (d.text ?? ""));
+  return { log: [ask, ...(steps === undefined ? [] : [steps]), report, { id: "end", kind: "note", text: "파견이 끝나 결과를 보낸 스레드로 돌려줬어." }], more: 0, busy: false };
 }
 
 /** The floating browser window (PiP): follows the host browser's tabs, paints the screencast on a canvas and sends mouse, wheel and key input back. No backticks or backslashes: it lives in a template string. */
@@ -1564,7 +1094,7 @@ export const BROWSER_SCRIPT = [
   "})();",
 ].join("\n");
 
-const STYLE = `body{font:15px/1.5 system-ui,sans-serif;margin:0;height:100dvh;display:grid;grid-template-columns:16rem minmax(0,1fr);grid-template-rows:minmax(0,1fr);overflow:hidden}nav{overflow:auto;padding:.75rem;border-right:1px solid #ddd}nav ul{list-style:none;margin:0;padding:0}nav li{display:flex;align-items:center;gap:.25rem}nav li a{flex:1;min-width:0}nav li button{flex:none;border:0;background:none;color:inherit;opacity:.45;cursor:pointer;font-size:1rem;padding:.1rem .4rem;border-radius:.4rem}nav li button:hover{opacity:1;background:#fee2e2}nav li a,nav a.current{display:block;padding:.25rem .5rem;border-radius:.4rem;text-decoration:none;word-break:break-all}nav a.current{background:#dbeafe;font-weight:600}nav .twig{flex:none;color:#999;font-size:12px}nav a.ended{opacity:.55}nav details{margin-top:.75rem}nav summary{cursor:pointer;color:#666}.busy{color:#16a34a;font-size:10px}.thinking{margin:.75rem 0}.badge{display:inline-block;min-width:1.2em;padding:0 .35em;border-radius:1em;background:#dc2626;color:#fff;font-size:12px;text-align:center}.chat{display:flex;flex-direction:column;min-width:0;min-height:0}header{flex:none;display:flex;flex-wrap:wrap;gap:.25rem 1rem;align-items:baseline;padding:0 1rem;border-bottom:1px solid #ddd}header .agent{font-size:13px}.agent-pick{display:block;margin-bottom:.4rem;font-size:13px}h1{font-size:1.2rem;margin:.5rem 0}h2{font-size:1.05rem}main{flex:1;min-height:0;overflow:auto;padding:0 1rem 1rem}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:.25rem .5rem;text-align:left;vertical-align:top;word-break:break-all}#log{flex:1;min-height:0;overflow:auto;padding:0 1rem}#reqs{flex:none;max-height:30%;overflow:auto;padding:0 1rem}#reqs .item pre{font-size:12px;max-height:12rem;overflow:auto}#reqs .item .q{overflow-wrap:anywhere;margin:.25rem 0;font-size:14px}#reqs .item summary.q{cursor:pointer}#reqs .item p{display:flex;flex-wrap:wrap;gap:.35rem;margin:.35rem 0}#reqs .item input{flex:1 1 12rem;min-width:0}.item{border:1px solid #ccc;padding:.25rem .75rem;margin:.5rem 0;border-radius:.5rem}.msg{margin:.75rem 0;max-width:85%;padding:.5rem .75rem;border-radius:.75rem;background:#f1f1f1}.msg.in{margin-left:auto;background:#dbeafe}.msg.sys{margin-left:auto;margin-right:auto;background:transparent;border:1px dashed #9ca3af;font-size:.85em;opacity:.8}.meta{font-size:12px;color:#666}.msg.pending{opacity:.6}.msg.pending.failed{opacity:1;box-shadow:inset 0 0 0 1px #dc2626}.msg.failed .meta{color:#dc2626}::highlight(hl-code){background-color:rgba(127,127,127,.22)}::highlight(hl-heading){color:#7c3aed}::highlight(hl-strong){color:#c2410c}::highlight(hl-link){color:#2563eb;text-decoration:underline}::highlight(hl-repo){color:#15803d;background-color:rgba(22,163,74,.14)}.hl-wrap{flex:1;min-width:0;display:flex;position:relative}.hl-wrap>textarea.hl-front{flex:1;min-width:0;position:relative;z-index:1;background:transparent;color:transparent;caret-color:FieldText}.hl-front::placeholder{color:GrayText}.hl-back{position:absolute;top:0;left:0;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;pointer-events:none;border-style:solid;border-color:transparent;background:Field;color:FieldText}.hl-back .hl-code{background:rgba(127,127,127,.22)}.hl-back .hl-heading{color:#7c3aed}.hl-back .hl-strong{color:#c2410c}.hl-back .hl-link{color:#2563eb;text-decoration:underline}.hl-back .hl-repo{color:#15803d;background:rgba(22,163,74,.14)}@media (prefers-color-scheme:dark){.hl-back{background:#222;color:#eee}.hl-wrap>textarea.hl-front{background:transparent;caret-color:#eee}}.mention{color:#15803d;background:rgba(22,163,74,.14);border-radius:.3rem;padding:0 .15rem;font-weight:500;text-decoration:none}a.mention:hover{text-decoration:underline}#mention-pop{position:fixed;z-index:20;min-width:14rem;max-height:16rem;overflow:auto;padding:.25rem;background:#fff;border:1px solid #ccc;border-radius:.5rem;box-shadow:0 4px 12px rgba(0,0,0,.15);font-size:14px}#mention-pop[hidden]{display:none}#mention-pop div{padding:.2rem .5rem;border-radius:.3rem;cursor:pointer;white-space:nowrap}#mention-pop div.on,#mention-pop div:hover{background:#dbeafe}@media (prefers-color-scheme:dark){.mention{color:#4ade80;background:rgba(74,222,128,.15)}#mention-pop{background:#1e1e1e;border-color:#444}#mention-pop div.on,#mention-pop div:hover{background:#1e3a5f}}.text{white-space:pre-wrap;word-break:break-word}pre{white-space:pre-wrap;word-break:break-all;font-size:12px;margin:.25rem 0}details{font-size:13px;margin-top:.25rem}form{flex:none;border-top:1px solid #ddd;padding:.75rem}form>div{display:flex;gap:.5rem}textarea{flex:1;font:inherit;min-height:3rem;resize:vertical}.surface{margin:.75rem 0;max-width:85%;padding:.5rem .75rem;border:1px solid #ccc;border-radius:.75rem;background:#fafafa;overflow-wrap:anywhere}.surface.tools{margin:.25rem 0;padding:.15rem .6rem;border-style:dashed;width:fit-content}.surface.tools .ui-text{margin:0}.surface p,.surface h1,.surface h2,.surface h3,.surface h4,.surface h5{margin:.25rem 0}.surface h1{font-size:1.3rem}.surface h2{font-size:1.15rem}.surface h3,.surface h4,.surface h5{font-size:1rem}.ui-caption{font-size:12px;color:#777}.ui-row,.ui-column{display:flex;gap:.5rem}.ui-row{flex-direction:row;flex-wrap:wrap;align-items:center}.ui-column{flex-direction:column}.ui-list{overflow:auto}.ui-card{border:1px solid #ccc;border-radius:.5rem;padding:.5rem;background:#fff}.ui-field{display:flex;flex-direction:column;gap:.15rem}.ui-label{font-size:12px;color:#666}.ui-check{display:flex;gap:.4rem;align-items:center}.ui-choices{display:flex;flex-direction:column;gap:.15rem}.ui-sliderrow{display:flex;gap:.5rem;align-items:center}.ui-chart{position:relative;width:100%;min-width:16rem}.ui-chart svg{display:block;width:100%;height:auto;overflow:visible}.ui-chart-title{font-weight:600;margin:.25rem 0}.ui-chart-tick{font-size:11px;fill:currentColor;opacity:.6}.ui-chart-grid{stroke:currentColor;stroke-opacity:.12}.ui-chart-zero{stroke:currentColor;stroke-opacity:.4}.ui-chart-guide{stroke:currentColor;stroke-opacity:.35;stroke-dasharray:3 3}.ui-chart-cross{fill:none;stroke:currentColor;stroke-width:2}.ui-chart-crosslabel{font-size:11px;font-weight:600;fill:currentColor}.ui-chart-tip{position:absolute;top:1.5rem;transform:translateX(-50%);pointer-events:none;background:#fff;border:1px solid #bbb;border-radius:.4rem;padding:.25rem .5rem;font-size:12px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.15)}.ui-chart-tip[hidden]{display:none}.ui-chart-tiphead{font-weight:600}.ui-chart-legend{display:flex;flex-wrap:wrap;gap:.25rem .75rem;font-size:12px;opacity:.85}.ui-chart-sw{display:inline-block;width:.65rem;height:.65rem;border-radius:2px;margin-right:.3rem;vertical-align:middle}@media (prefers-color-scheme:dark){.ui-chart-tip{background:#1e1e1e;border-color:#555}}.ui-image{max-width:100%;border-radius:.4rem}.ui-icon{font-size:1.1em}.ui-vdivider{align-self:stretch;border-left:1px solid #ccc}.ui-button{font:inherit;padding:.25rem .75rem;border:1px solid #bbb;border-radius:.4rem;background:#f4f4f4;cursor:pointer}.ui-button.primary{background:#2563eb;color:#fff;border-color:#2563eb}.ui-button.borderless{border-color:transparent;background:none}.ui-button>.ui-text{margin:0}.ui-tabbar{display:flex;gap:.25rem;border-bottom:1px solid #ccc;margin-bottom:.4rem}.ui-tab{font:inherit;border:0;background:none;padding:.25rem .6rem;cursor:pointer;border-radius:.4rem .4rem 0 0}.ui-tab.on{background:#dbeafe;font-weight:600}.ui-overlay{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;z-index:10}.ui-dialog{background:#fff;color:inherit;border:1px solid #ccc;border-radius:.6rem;padding:.75rem;max-width:90vw;max-height:80vh;overflow:auto}.ui-unknown{font-size:12px;color:#888;font-style:italic}.surface input,.surface textarea{font:inherit;max-width:100%;box-sizing:border-box}.git-commits td{word-break:normal}.git-commits tr.on td{background:rgba(37,99,235,.12)}.git-commits button.sha{font:12px ui-monospace,monospace;border:0;background:none;color:#2563eb;cursor:pointer;padding:0;text-decoration:underline}.git-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.5rem 0}.git-safety ul{list-style:none;padding:0;margin:.25rem 0 .5rem}.git-safety li{margin:.2rem 0}.git-out{max-height:16rem;overflow:auto;border:1px solid #ccc;border-radius:.4rem;padding:.25rem .5rem}.git-out.bad{border-color:#dc2626}.diff{font:12px/1.4 ui-monospace,monospace;white-space:pre;word-break:normal;overflow:auto;max-height:36rem;border:1px solid #ccc;border-radius:.4rem;padding:.25rem .5rem;margin:.25rem 0}.diff .add{color:#15803d;background:rgba(22,163,74,.1)}.diff .del{color:#b91c1c;background:rgba(220,38,38,.1)}.diff .hunk{color:#7c3aed}.diff .file{font-weight:600}@media (prefers-color-scheme:dark){.diff .add{color:#4ade80}.diff .del{color:#f87171}.diff .hunk{color:#c4b5fd}.git-commits button.sha{color:#8ab4f8}.diff,.git-out{border-color:#444}}@media (max-width:640px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}nav{max-height:25dvh;border-right:0;border-bottom:1px solid #ddd}}@media (prefers-color-scheme:dark){body,form{background:#161616;color:#eee}.msg{background:#2a2a2a}.msg.in,nav a.current{background:#1e3a5f}.meta{color:#aaa}form,nav,header{border-color:#333}.item,td,th{border-color:#444}textarea{background:#222;color:#eee}a{color:#8ab4f8}.surface{background:#222;border-color:#444}.ui-card,.ui-dialog{background:#1e1e1e;border-color:#444}.surface input,.surface textarea{background:#222;color:#eee;border-color:#555}.ui-button{background:#2a2a2a;color:#eee;border-color:#555}.ui-button.primary{background:#2563eb;color:#fff;border-color:#2563eb}.ui-tab.on{background:#1e3a5f}}`;
+const STYLE = `body{font:15px/1.5 system-ui,sans-serif;margin:0;height:100dvh;display:grid;grid-template-columns:16rem minmax(0,1fr);grid-template-rows:minmax(0,1fr);overflow:hidden}nav{overflow:auto;padding:.75rem;border-right:1px solid #ddd}nav ul{list-style:none;margin:0;padding:0}nav li{display:flex;align-items:center;gap:.25rem}nav li a{flex:1;min-width:0}nav li button{flex:none;border:0;background:none;color:inherit;opacity:.45;cursor:pointer;font-size:1rem;padding:.1rem .4rem;border-radius:.4rem}nav li button:hover{opacity:1;background:#fee2e2}nav li a,nav a.current{display:block;padding:.25rem .5rem;border-radius:.4rem;text-decoration:none;word-break:break-all}nav a.current{background:#dbeafe;font-weight:600}nav .twig{flex:none;color:#999;font-size:12px}nav a.ended{opacity:.55}nav details{margin-top:.75rem}nav summary{cursor:pointer;color:#666}.busy{color:#16a34a;font-size:10px}.badge{display:inline-block;min-width:1.2em;padding:0 .35em;border-radius:1em;background:#dc2626;color:#fff;font-size:12px;text-align:center}.chat{display:flex;flex-direction:column;min-width:0;min-height:0}header{flex:none;display:flex;flex-wrap:wrap;gap:.25rem 1rem;align-items:baseline;padding:0 1rem;border-bottom:1px solid #ddd}header .agent{font-size:13px}.agent-pick{display:block;margin-bottom:.4rem;font-size:13px}h1{font-size:1.2rem;margin:.5rem 0}h2{font-size:1.05rem}main{flex:1;min-height:0;overflow:auto;padding:0 1rem 1rem}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:.25rem .5rem;text-align:left;vertical-align:top;word-break:break-all}#log{flex:1;min-height:0;overflow:auto;padding:0 1rem}#reqs{flex:none;max-height:30%;overflow:auto;padding:0 1rem}#reqs .item pre{font-size:12px;max-height:12rem;overflow:auto}#reqs .item .q{overflow-wrap:anywhere;margin:.25rem 0;font-size:14px}#reqs .item summary.q{cursor:pointer}#reqs .item p{display:flex;flex-wrap:wrap;gap:.35rem;margin:.35rem 0}#reqs .item input{flex:1 1 12rem;min-width:0}.item{border:1px solid #ccc;padding:.25rem .75rem;margin:.5rem 0;border-radius:.5rem}.msg{margin:.75rem 0;max-width:85%;padding:.5rem .75rem;border-radius:.75rem;background:#f1f1f1}.msg.in{margin-left:auto;background:#dbeafe}.meta{font-size:12px;color:#666}.msg.pending{opacity:.6}.msg.pending.failed{opacity:1;box-shadow:inset 0 0 0 1px #dc2626}.msg.failed .meta{color:#dc2626}::highlight(hl-code){background-color:rgba(127,127,127,.22)}::highlight(hl-heading){color:#7c3aed}::highlight(hl-strong){color:#c2410c}::highlight(hl-link){color:#2563eb;text-decoration:underline}::highlight(hl-repo){color:#15803d;background-color:rgba(22,163,74,.14)}.hl-wrap{flex:1;min-width:0;display:flex;position:relative}.hl-wrap>textarea.hl-front{flex:1;min-width:0;position:relative;z-index:1;background:transparent;color:transparent;caret-color:FieldText}.hl-front::placeholder{color:GrayText}.hl-back{position:absolute;top:0;left:0;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;pointer-events:none;border-style:solid;border-color:transparent;background:Field;color:FieldText}.hl-back .hl-code{background:rgba(127,127,127,.22)}.hl-back .hl-heading{color:#7c3aed}.hl-back .hl-strong{color:#c2410c}.hl-back .hl-link{color:#2563eb;text-decoration:underline}.hl-back .hl-repo{color:#15803d;background:rgba(22,163,74,.14)}@media (prefers-color-scheme:dark){.hl-back{background:#222;color:#eee}.hl-wrap>textarea.hl-front{background:transparent;caret-color:#eee}}.mention{color:#15803d;background:rgba(22,163,74,.14);border-radius:.3rem;padding:0 .15rem;font-weight:500;text-decoration:none}a.mention:hover{text-decoration:underline}#mention-pop{position:fixed;z-index:20;min-width:14rem;max-height:16rem;overflow:auto;padding:.25rem;background:#fff;border:1px solid #ccc;border-radius:.5rem;box-shadow:0 4px 12px rgba(0,0,0,.15);font-size:14px}#mention-pop[hidden]{display:none}#mention-pop div{padding:.2rem .5rem;border-radius:.3rem;cursor:pointer;white-space:nowrap}#mention-pop div.on,#mention-pop div:hover{background:#dbeafe}@media (prefers-color-scheme:dark){.mention{color:#4ade80;background:rgba(74,222,128,.15)}#mention-pop{background:#1e1e1e;border-color:#444}#mention-pop div.on,#mention-pop div:hover{background:#1e3a5f}}.text{white-space:pre-wrap;word-break:break-word}pre{white-space:pre-wrap;word-break:break-all;font-size:12px;margin:.25rem 0}details{font-size:13px;margin-top:.25rem}form{flex:none;border-top:1px solid #ddd;padding:.75rem}form>div{display:flex;gap:.5rem}textarea{flex:1;font:inherit;min-height:3rem;resize:vertical}.surface{margin:.75rem 0;max-width:85%;padding:.5rem .75rem;border:1px solid #ccc;border-radius:.75rem;background:#fafafa;overflow-wrap:anywhere}.surface p,.surface h1,.surface h2,.surface h3,.surface h4,.surface h5{margin:.25rem 0}.surface h1{font-size:1.3rem}.surface h2{font-size:1.15rem}.surface h3,.surface h4,.surface h5{font-size:1rem}.ui-caption{font-size:12px;color:#777}.ui-row,.ui-column{display:flex;gap:.5rem}.ui-row{flex-direction:row;flex-wrap:wrap;align-items:center}.ui-column{flex-direction:column}.ui-list{overflow:auto}.ui-card{border:1px solid #ccc;border-radius:.5rem;padding:.5rem;background:#fff}.ui-field{display:flex;flex-direction:column;gap:.15rem}.ui-label{font-size:12px;color:#666}.ui-check{display:flex;gap:.4rem;align-items:center}.ui-choices{display:flex;flex-direction:column;gap:.15rem}.ui-sliderrow{display:flex;gap:.5rem;align-items:center}.ui-chart{position:relative;width:100%;min-width:16rem}.ui-chart svg{display:block;width:100%;height:auto;overflow:visible}.ui-chart-title{font-weight:600;margin:.25rem 0}.ui-chart-tick{font-size:11px;fill:currentColor;opacity:.6}.ui-chart-grid{stroke:currentColor;stroke-opacity:.12}.ui-chart-zero{stroke:currentColor;stroke-opacity:.4}.ui-chart-guide{stroke:currentColor;stroke-opacity:.35;stroke-dasharray:3 3}.ui-chart-cross{fill:none;stroke:currentColor;stroke-width:2}.ui-chart-crosslabel{font-size:11px;font-weight:600;fill:currentColor}.ui-chart-tip{position:absolute;top:1.5rem;transform:translateX(-50%);pointer-events:none;background:#fff;border:1px solid #bbb;border-radius:.4rem;padding:.25rem .5rem;font-size:12px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.15)}.ui-chart-tip[hidden]{display:none}.ui-chart-tiphead{font-weight:600}.ui-chart-legend{display:flex;flex-wrap:wrap;gap:.25rem .75rem;font-size:12px;opacity:.85}.ui-chart-sw{display:inline-block;width:.65rem;height:.65rem;border-radius:2px;margin-right:.3rem;vertical-align:middle}@media (prefers-color-scheme:dark){.ui-chart-tip{background:#1e1e1e;border-color:#555}}.ui-image{max-width:100%;border-radius:.4rem}.ui-icon{font-size:1.1em}.ui-vdivider{align-self:stretch;border-left:1px solid #ccc}.ui-button{font:inherit;padding:.25rem .75rem;border:1px solid #bbb;border-radius:.4rem;background:#f4f4f4;cursor:pointer}.ui-button.primary{background:#2563eb;color:#fff;border-color:#2563eb}.ui-button.borderless{border-color:transparent;background:none}.ui-button>.ui-text{margin:0}.ui-tabbar{display:flex;gap:.25rem;border-bottom:1px solid #ccc;margin-bottom:.4rem}.ui-tab{font:inherit;border:0;background:none;padding:.25rem .6rem;cursor:pointer;border-radius:.4rem .4rem 0 0}.ui-tab.on{background:#dbeafe;font-weight:600}.ui-overlay{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;z-index:10}.ui-dialog{background:#fff;color:inherit;border:1px solid #ccc;border-radius:.6rem;padding:.75rem;max-width:90vw;max-height:80vh;overflow:auto}.ui-unknown{font-size:12px;color:#888;font-style:italic}.surface input,.surface textarea{font:inherit;max-width:100%;box-sizing:border-box}.git-commits td{word-break:normal}.git-commits tr.on td{background:rgba(37,99,235,.12)}.git-commits button.sha{font:12px ui-monospace,monospace;border:0;background:none;color:#2563eb;cursor:pointer;padding:0;text-decoration:underline}.git-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.5rem 0}.git-safety ul{list-style:none;padding:0;margin:.25rem 0 .5rem}.git-safety li{margin:.2rem 0}.git-out{max-height:16rem;overflow:auto;border:1px solid #ccc;border-radius:.4rem;padding:.25rem .5rem}.git-out.bad{border-color:#dc2626}.diff{font:12px/1.4 ui-monospace,monospace;white-space:pre;word-break:normal;overflow:auto;max-height:36rem;border:1px solid #ccc;border-radius:.4rem;padding:.25rem .5rem;margin:.25rem 0}.diff .add{color:#15803d;background:rgba(22,163,74,.1)}.diff .del{color:#b91c1c;background:rgba(220,38,38,.1)}.diff .hunk{color:#7c3aed}.diff .file{font-weight:600}@media (prefers-color-scheme:dark){.diff .add{color:#4ade80}.diff .del{color:#f87171}.diff .hunk{color:#c4b5fd}.git-commits button.sha{color:#8ab4f8}.diff,.git-out{border-color:#444}}@media (max-width:640px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}nav{max-height:25dvh;border-right:0;border-bottom:1px solid #ddd}}@media (prefers-color-scheme:dark){body,form{background:#161616;color:#eee}.msg{background:#2a2a2a}.msg.in,nav a.current{background:#1e3a5f}.meta{color:#aaa}form,nav,header{border-color:#333}.item,td,th{border-color:#444}textarea{background:#222;color:#eee}a{color:#8ab4f8}.surface{background:#222;border-color:#444}.ui-card,.ui-dialog{background:#1e1e1e;border-color:#444}.surface input,.surface textarea{background:#222;color:#eee;border-color:#555}.ui-button{background:#2a2a2a;color:#eee;border-color:#555}.ui-button.primary{background:#2563eb;color:#fff;border-color:#2563eb}.ui-tab.on{background:#1e3a5f}}`;
 /**
  * The design layer over the base rules above: one set of tokens (color, radius, shadow) for light and dark, and styled
  * controls (buttons, fields, tables, sidebar, bubbles) instead of the browser defaults. Later rules win, so it only restyles.
@@ -1584,8 +1114,7 @@ body,form{background:var(--bg);color:var(--text)}
 .sched-group-h{margin:0 0 .2rem;padding:0 .25rem;font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.02em}.sched-row{display:flex;align-items:center;gap:.75rem;padding:.6rem .25rem;border-top:1px solid var(--border)}.sched-row:first-child{border-top:0}.sched-main{flex:1;min-width:0}.sched-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-sub{color:var(--muted);font-size:13px;margin-top:.1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sched-runs{display:flex;gap:3px;flex:none}.sched-runs i{width:8px;height:16px;border-radius:2px;background:var(--border)}.sched-runs i.ok{background:var(--ok)}.sched-runs i.bad{background:var(--danger)}.sched-runs i.manual{opacity:.55}.sched-next{flex:none;min-width:6.5rem;text-align:right;font-variant-numeric:tabular-nums}.sched-next b{display:block;font-weight:600}.sched-next span{color:var(--muted);font-size:12px}.sched-row.soon .sched-next b{color:var(--accent)}.sched-row.paused{opacity:.6}@media (max-width:600px){.sched-runs{display:none}}
 .sv-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.6rem}.sv-head h2{margin:0}
 .sv-tabs{display:inline-flex;gap:2px;padding:2px;background:var(--sunken);border:1px solid var(--border);border-radius:8px}.sv-tabs button{border:0;background:none;box-shadow:none;padding:.2rem .75rem;border-radius:6px;font-size:13px;color:var(--muted);cursor:pointer}.sv-tabs button:hover{color:var(--text)}
-.sv-week,.sv-month,#content[data-sched-view=week] .sv-list,#content[data-sched-view=month] .sv-list{display:none}#content[data-sched-view=week] .sv-week,#content[data-sched-view=month] .sv-month{display:block}
-#content:not([data-sched-view=week]):not([data-sched-view=month]) .sv-tabs [data-view=list],#content[data-sched-view=week] .sv-tabs [data-view=week],#content[data-sched-view=month] .sv-tabs [data-view=month]{background:var(--bg);color:var(--text);box-shadow:0 1px 2px rgb(0 0 0/.15)}
+.sv-tabs button[aria-pressed=true]{background:var(--bg);color:var(--text);box-shadow:0 1px 2px rgb(0 0 0/.15)}
 .cal-range{font-size:13px;color:var(--muted);margin-bottom:.4rem}
 .cal-week,.cal-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:1px solid var(--border);border-radius:10px;overflow:hidden}.cal-week{grid-template-columns:3rem repeat(7,minmax(0,1fr))}
 .cal-week>div,.cal-month>div{min-width:0;padding:.3rem;border-left:1px solid var(--border);border-top:1px solid var(--border)}
@@ -1620,51 +1149,11 @@ h1{font-size:1.05rem;font-weight:600}
 .shot{display:block;max-width:100%;margin-top:.4rem;border-radius:var(--radius-sm);border:1px solid var(--border)}.msg img.shot,.surface img.ui-image{cursor:zoom-in}
 dialog.zoom{padding:0;border:0;background:none;max-width:100vw;max-height:100vh;width:100vw;height:100vh;overflow:hidden;place-items:center;cursor:zoom-out}dialog.zoom[open]{display:grid}dialog.zoom::backdrop{background:rgb(0 0 0/.8)}dialog.zoom img{max-width:96vw;max-height:96vh;border-radius:var(--radius-sm);cursor:zoom-in;touch-action:none;user-select:none;transform-origin:center;transition:transform .12s ease-out}dialog.zoom.zoomed img{cursor:grab}dialog.zoom.zoomed img:active{cursor:grabbing;transition:none}
 .msg{background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow);border-radius:1rem;border-bottom-left-radius:.3rem;padding:.55rem .85rem}
-.msg.in{background:var(--accent);color:var(--accent-text);border-color:transparent;border-radius:1rem;border-bottom-right-radius:.3rem}.msg.in .meta{color:rgba(255,255,255,.75)}.msg.sys{background:transparent;box-shadow:none;border:1px dashed var(--border-strong);border-radius:var(--radius);color:var(--muted)}.msg.in a{color:#fff;text-decoration:underline}
+.msg.in{background:var(--accent);color:var(--accent-text);border-color:transparent;border-radius:1rem;border-bottom-right-radius:.3rem}.msg.in .meta{color:rgba(255,255,255,.75)}.msg.in a{color:#fff;text-decoration:underline}
 .surface,.ui-card,.ui-dialog,.item{background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow);border-radius:var(--radius)}
-.msg .surface.event{border:0;box-shadow:none;background:transparent;padding:0;margin:0}.surface.event .ui-row{gap:.5rem}.surface.event .ui-list .ui-caption{min-width:5.5rem;flex:none}.surface.event .ui-text{margin:.1rem 0;overflow-wrap:anywhere}.surface.event .ui-dialog .ui-caption{white-space:pre-wrap;font-family:ui-monospace,monospace}.surface.event .ui-column{gap:.3rem}.surface.event .ui-list{gap:0}.surface.event .ui-list .ui-text{font-size:12.5px;margin:0}.surface.event .ui-button.borderless{padding:.1rem 0;font-size:12px;color:var(--accent);text-decoration:underline;text-underline-offset:2px}.surface.event .ui-button.borderless .ui-caption{color:inherit}
 .msg.reacted{position:relative;margin-bottom:.75rem}.reacts{position:absolute;bottom:-.8rem;left:.7rem;display:flex;gap:3px}.msg.in .reacts{left:auto;right:.7rem}.reacts span{background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:.05rem .4rem;font-size:13px;line-height:1.3;box-shadow:var(--shadow)}
-.calls{display:flex;flex-wrap:wrap;gap:.4rem;align-items:flex-start;margin:.3rem 0;max-width:min(92%,60rem)}
-.surface.call{box-shadow:none;background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent-soft);border-radius:var(--radius-sm);padding:.3rem .65rem;margin:0;flex:0 1 auto;min-width:min(14rem,100%);max-width:min(100%,30rem);font-size:13px}
-.surface.call .ui-column{gap:.15rem}.surface.call .ui-list{gap:0}.surface.call .ui-text,.surface.call .ui-caption{margin:0}.surface.call .ui-caption:empty{display:none}
-.surface.call>.ui-column>.ui-row{gap:.4rem;align-items:baseline;padding-bottom:.2rem;margin-bottom:.1rem;border-bottom:1px solid var(--border)}
-.surface.call>.ui-column>.ui-row>.ui-text:not(.ui-caption){font-weight:650;color:var(--text)}
-.surface.call>.ui-column>.ui-row>.ui-caption{margin-left:auto;font-size:11px;color:var(--muted)}
-.surface.call .ui-list>.ui-column{padding:.12rem 0}
-.surface.call.group .ui-list>.ui-column+.ui-column{border-top:1px dashed var(--border)}
-.surface.call .ui-list>.ui-column>.ui-row{flex-wrap:nowrap;gap:.4rem;align-items:baseline;min-width:0}
-.surface.call .ui-icon{flex:none;font-size:13px;width:1.2em;text-align:center}
-.surface.call .ui-list>.ui-column>.ui-row>.ui-text:not(.ui-caption){flex:none;font-weight:600;color:var(--text)}
-.surface.call.group .ui-list>.ui-column>.ui-row>.ui-text:not(.ui-caption){font-weight:500}
-.surface.call .ui-list>.ui-column>.ui-row>.ui-caption{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted)}
-.surface.call .ui-list>.ui-column>.ui-row>.ui-modal{margin-left:auto;flex:none}
-.surface.call .ui-button.borderless{padding:0 .3rem;opacity:.55;font-size:11px}.surface.call .ui-button.borderless:hover{opacity:1}
-.surface.call .ui-list>.ui-column>.ui-row>.ui-modal{margin-left:0}
-.surface.call .ui-row>.ui-text:empty{display:none}
-.surface.call.code .ui-list>.ui-column>.ui-row>.ui-modal>.ui-button.borderless{padding:0;opacity:1;font-size:13px;font-weight:500;color:var(--text);background:none}
-.surface.call.code .ui-list>.ui-column>.ui-row>.ui-modal>.ui-button.borderless:hover{text-decoration:underline}
-.surface.call:not(.code) .ui-row>.ui-modal>.ui-button.borderless{padding:0;opacity:1;font-size:13px;font-weight:600;color:var(--text);background:none}
-.surface.call.group:not(.code) .ui-row>.ui-modal>.ui-button.borderless{font-weight:500}
-.surface.call:not(.code) .ui-row>.ui-modal>.ui-button.borderless:hover{text-decoration:underline}
-.surface.call.explore .ui-list>.ui-row{flex-wrap:nowrap;gap:.4rem;align-items:baseline;min-width:0;padding:.08rem 0}
-.surface.call.explore .ui-list>.ui-row>.ui-modal{flex:none}
-.surface.call.explore .ui-list>.ui-row>.ui-caption{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted)}
-.surface.call.explore .ui-list>.ui-row>.ui-list{flex-wrap:wrap;gap:.25rem;min-width:0}
-.surface.call.explore .ui-list>.ui-row>.ui-list>.ui-caption{padding:0 .4rem;border:1px solid var(--border);border-radius:999px;background:var(--bg);font:11px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--text);white-space:nowrap}
-.surface.call .ui-image{display:block;max-width:min(220px,100%);max-height:140px;object-fit:contain;margin:.2rem 0 .1rem 1.6em;border:1px solid var(--border);border-radius:4px}
 .ui-tone-add{color:#1a7f37!important}.ui-tone-change{color:#9a6700!important}.ui-tone-remove{color:#cf222e!important}
 @media (prefers-color-scheme:dark){.ui-tone-add{color:#3fb950!important}.ui-tone-change{color:#d29922!important}.ui-tone-remove{color:#f85149!important}}
-.surface.call.code .ui-list>.ui-column>.ui-caption:first-child{margin-left:0;max-height:none;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);padding-top:.15rem}
-.surface.call.code .ui-list>.ui-column>.ui-list{padding-left:.55rem;margin-left:.35rem;border-left:1px solid var(--border)}
-.surface.call.code .ui-list>.ui-column>.ui-list>.ui-row{flex-wrap:nowrap;gap:.35rem;align-items:baseline;padding:.05rem 0;border:0}
-.surface.call.code .ui-list>.ui-column>.ui-list>.ui-row>.ui-text:not(.ui-caption){font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.surface.call.code .ui-list>.ui-column>.ui-list>.ui-row>.ui-caption{flex:none;font:11px ui-monospace,SFMono-Regular,Menlo,monospace}
-.surface.call.code .ui-list>.ui-column>.ui-list>.ui-row>.ui-modal{margin-left:auto;flex:none}
-.surface.call.code .ui-list>.ui-column+.ui-column{border-top:0}
-.surface.call.code .ui-list>.ui-column>.ui-row>.ui-text:not(.ui-caption){white-space:normal;flex:0 1 auto}
-.surface.call .ui-list>.ui-column>.ui-caption{margin-left:1.6em;font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere;max-height:6em;overflow:hidden}
-.surface.call .ui-dialog .ui-row{flex-wrap:nowrap;gap:.6rem;align-items:baseline}.surface.call .ui-dialog .ui-caption{flex:none;min-width:5rem}
-.surface.call .ui-dialog .ui-text:not(.ui-caption){min-width:0;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .ui-card{background:var(--sunken);box-shadow:none}
 button,.ui-button{font:inherit;font-size:13.5px;padding:.35rem .8rem;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--surface);color:var(--text);cursor:pointer;transition:background .12s,border-color .12s}
 button:hover,.ui-button:hover{background:var(--sunken)}button:disabled{opacity:.5;cursor:default}
@@ -1685,24 +1174,36 @@ nav details>summary{font-size:11.5px;letter-spacing:.03em;padding:.3rem .55rem;b
 .tooltip{position:fixed;top:0;left:0;z-index:1000;pointer-events:none;padding:.2rem .5rem;border-radius:var(--radius-sm);background:var(--text);color:var(--surface);font-size:12px;line-height:1.4;white-space:nowrap;box-shadow:0 2px 8px rgb(0 0 0/.15)}#side{display:flex;flex-direction:column}#side .side-foot{margin-top:auto;position:sticky;bottom:-.75rem;display:flex;gap:.25rem;padding:.5rem 0 .25rem;background:var(--surface);border-top:1px solid var(--border)}#side .side-foot a.icon{display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem;padding:0;border-radius:var(--radius-sm);color:var(--muted)}#side .side-foot a.icon:hover{background:var(--sunken);color:var(--text)}#side .side-foot a.icon.current{background:var(--accent-soft);color:var(--accent)}#side .pages{margin:0 0 .6rem;padding-bottom:.6rem;border-bottom:1px solid var(--border)}#side .pages .debug{color:var(--muted);font-size:12.5px}#side .pages span.debug{padding:.35rem .55rem;display:block}
 @media (max-width:640px){#side .pages{display:flex;flex-wrap:wrap;gap:.15rem}#side .pages li a{flex:none;padding:.2rem .5rem;font-size:13px}}
 .msg{box-shadow:none;max-width:min(85%,46rem)}.msg>.meta{font-size:11px;margin-top:.15rem;text-align:right;opacity:.75}
-details.msg.sys{max-width:100%;margin:.3rem auto;padding:0;border:0;text-align:center;font-size:12px;opacity:1}
-details.msg.sys>summary{display:inline-block;cursor:pointer;list-style:none;padding:.1rem .7rem;border-radius:999px;background:var(--sunken);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:top}details.msg.sys>summary::-webkit-details-marker{display:none}details.msg.sys>summary:hover{color:var(--text)}
-details.msg.sys .hint{color:var(--text)}details.msg.sys[open]{text-align:left;border:1px dashed var(--border-strong);border-radius:var(--radius);padding:.4rem .75rem}details.msg.sys[open]>summary{background:none;padding:0;white-space:normal}
-div.msg.sys{max-width:100%;margin:.3rem auto;padding:0;border:0;text-align:center;font-size:12px}div.msg.sys>.pill{display:inline-block;padding:.1rem .7rem;border-radius:999px;background:var(--sunken);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0;opacity:1;font-size:12px}
-.msg.sys .hint{color:var(--text)}.msg.sys code{font-size:11px}.msg.sys.ok>.meta{color:var(--ok,#3fb950)}.msg.sys.bad>.meta{color:var(--danger,#f85149)}.msg.sys.warn>.meta{color:var(--warn,#d29922)}.msg.sys .sysbody{margin-top:.35rem;color:var(--text)}.msg.sys .sysbody pre{max-height:16rem;overflow:auto;font-size:11px}.msg.sys .sysbody ul{margin:.3rem 0;padding-left:1.2rem}
+.sys{margin:.3rem 0;font-size:12px;color:var(--muted);text-align:center}.sys .pill{max-width:100%;box-sizing:border-box;padding:.1rem .7rem;border:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:top}.sys .hint{color:var(--text)}.sys code{font-size:11px}
+.sys.ok .pill{color:var(--ok)}.sys.bad .pill{color:var(--danger)}.sys.warn .pill{color:#b7791f}
+.sys details{margin:0;font-size:inherit}.sys summary{cursor:pointer;list-style:none}.sys summary::-webkit-details-marker{display:none}.sys summary:hover .pill{color:var(--text)}
+.sysbody{margin:.35rem 0 .75rem;padding:.6rem .85rem;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}.sysbody pre{max-height:16rem;overflow:auto;font-size:11px}.sysbody ul{margin:.3rem 0;padding-left:1.2rem}
+.spin{display:inline-block;width:.75em;height:.75em;margin-right:.4em;vertical-align:-.05em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}
+.log-wrap{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+.to-end{position:absolute;left:50%;bottom:.75rem;transform:translateX(-50%);width:2.25rem;height:2.25rem;padding:0;border-radius:50%;box-shadow:0 2px 8px rgb(0 0 0/.18)}
+.fields{display:grid;grid-template-columns:minmax(max-content,5rem) minmax(0,1fr);gap:.2rem .75rem;margin:.35rem 0;font-size:12px}.fields dt{color:var(--muted)}.fields dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.run{margin:.25rem 0 .5rem;font-size:13px}.run summary{list-style:none;cursor:pointer}.run summary::-webkit-details-marker{display:none}
+.run>summary{display:flex;width:fit-content;max-width:100%;align-items:center;gap:.5rem;color:var(--muted);padding:.125rem .5rem;margin-left:-.5rem;border-radius:var(--radius-sm)}.run>summary::before{content:"›";width:.6em;text-align:center;transition:transform .15s}.run[open]>summary::before{transform:rotate(90deg)}.run>summary:hover,.step>summary:hover{background:var(--sunken)}.run>summary>span{flex:none}.run>summary>.names{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);opacity:.8}
+.run-body{margin:.25rem 0 .75rem .1rem;padding-left:.85rem;border-left:1px solid var(--border-strong)}.run-body h4{margin:.6rem 0 .2rem;font-size:12.5px;font-weight:600}.run-body section:first-child h4{margin-top:0}.run-body .dir{margin:.3rem 0 .1rem;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted)}
+.steps{list-style:none;margin:0;padding:0}.step{margin:0;font-size:12.5px}.step>summary{display:flex;align-items:center;gap:.4rem;min-width:0;padding:.1rem .35rem;margin-left:-.35rem;border-radius:var(--radius-sm)}.step>summary>*{flex:none}.step>summary code{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px}.step .ic{width:1.3em;text-align:center}.step pre,.step .fields{margin:.25rem 0 .5rem 1.6rem}.step .fields dd{font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:16rem;overflow:auto}
+.step-result{margin:0 0 .15rem 1.6rem;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.steps .shot{max-width:min(320px,100%);max-height:200px;margin:.2rem 0 .4rem 1.6rem;cursor:zoom-in}
+.tone-add{color:#1a7f37}.tone-change{color:#9a6700}.tone-remove{color:#cf222e}@media (prefers-color-scheme:dark){.tone-add{color:#3fb950}.tone-change{color:#d29922}.tone-remove{color:#f85149}.sys.warn .pill{color:#d29922}}
+.working{display:flex;align-items:center;gap:.5rem;margin:.5rem 0 1rem;font-size:13px;color:var(--muted);overflow-wrap:anywhere}.pulse{flex:none;width:.5rem;height:.5rem;border-radius:50%;background:var(--accent);animation:pulse 1.2s ease-in-out infinite alternate}@keyframes pulse{to{opacity:.25}}
+.skeleton{display:grid;gap:.75rem;opacity:0;animation:appear .2s .15s forwards}.skeleton i{height:1rem;border-radius:var(--radius-sm);background:var(--sunken)}.skeleton i:nth-child(1){width:45%;justify-self:end;height:2.25rem}.skeleton i:nth-child(3){width:70%}@keyframes appear{to{opacity:1}}
+.event-title{margin:0 0 .25rem;font-weight:600}.event .raw{margin-top:.35rem;font-size:12px;color:var(--muted)}.event .raw summary{cursor:pointer}.event .raw pre{max-height:20rem;overflow:auto;color:var(--text)}
+.file-chip{display:inline-block;margin:.25rem .35rem 0 0;padding:.1rem .6rem;border:1px solid var(--border-strong);border-radius:999px;font-size:12.5px;overflow-wrap:anywhere}
+.text.md{white-space:normal}.text.md>:first-child{margin-top:0}.text.md>:last-child{margin-bottom:0}
+@media (prefers-reduced-motion:reduce){.pulse,.spin,.skeleton{animation-duration:0s}.run>summary::before{transition:none}}
 form>div{align-items:stretch}form button{border-radius:var(--radius);padding:0 1.1rem}form textarea:focus{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent)}
-#log>.meta.thinking{text-align:center}
 form .attach{display:flex;flex-wrap:wrap;gap:.4rem}form .attach:not(:empty){margin-bottom:.5rem}form .attach button{padding:0;border:1px solid var(--border);border-radius:var(--radius-sm);background:none;overflow:hidden;cursor:pointer}form .attach button:hover{border-color:var(--danger)}form .attach img{display:block;height:4rem;width:auto;max-width:8rem;object-fit:cover}
 form button{flex:none;white-space:nowrap}
 form>div>button{position:relative;z-index:2;min-width:max-content}
 #log,#reqs,form#send{padding-inline:max(1.25rem,calc((100% - 48rem)/2))}#log{padding-block:1.5rem}
 .msg.out{background:none;border:0;border-radius:0;padding:0;max-width:100%;margin:.25rem 0 1.25rem;line-height:1.65}
 .msg.in{background:var(--sunken);color:var(--text);border-radius:1.25rem;padding:.5rem 1rem;max-width:80%;margin-block:.5rem 1.25rem}.msg.in a{color:var(--accent)}.msg.in .meta{color:var(--muted)}
-.msg.out.deploy{background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius);padding:.6rem .9rem;font-size:13px;line-height:1.55}.msg.out.deploy .deploy-head{font-weight:600;color:var(--accent);margin-bottom:.3rem}.msg.out.deploy .text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;white-space:pre-wrap}.msg.out.deploy .deploy-fields{display:grid;grid-template-columns:max-content 1fr;gap:.2rem .75rem;margin:.5rem 0 0;padding-top:.5rem;border-top:1px solid var(--border)}.msg.out.deploy .deploy-fields dt{text-align:right;color:var(--muted);white-space:nowrap}.msg.out.deploy .deploy-fields dd{margin:0;white-space:pre-wrap;min-width:0;overflow-wrap:anywhere}
-.msg:not(.sys)>.meta{opacity:0;transition:opacity .15s}.msg:not(.sys):hover>.meta{opacity:.7}.msg.out{position:relative}.msg.out>.meta{position:absolute;left:0;bottom:-1.15rem;margin:0}.msg.in{position:relative;width:fit-content;margin-left:auto}.msg.in>.meta{position:absolute;right:calc(100% + .5rem);bottom:.375rem;margin:0;white-space:nowrap}
-.calls{max-width:100%}
-details.calls-fold{margin:.25rem 0 .5rem}details.calls-fold>summary{display:inline-flex;align-items:center;gap:.25rem;cursor:pointer;list-style:none;font-size:12.5px;color:var(--muted);padding:.125rem .5rem;margin-left:-.5rem;border-radius:var(--radius-sm);user-select:none}
-details.calls-fold>summary::-webkit-details-marker{display:none}details.calls-fold>summary::after{content:"›";transition:transform .15s}details.calls-fold[open]>summary::after{transform:rotate(90deg)}details.calls-fold>summary:hover{background:var(--sunken);color:var(--text)}
+.msg.out.deploy{background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius);padding:.6rem .9rem;font-size:13px;line-height:1.55}.msg.out.deploy .deploy-head{font-weight:600;color:var(--accent);margin-bottom:.3rem}.msg.out.deploy .text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;white-space:pre-wrap}.msg.out.deploy .fields{margin:.5rem 0 0;padding-top:.5rem;border-top:1px solid var(--border)}
+.msg>.meta{opacity:0;transition:opacity .15s}.msg:hover>.meta{opacity:.7}.msg.out{position:relative}.msg.out>.meta{position:absolute;left:0;bottom:-1.15rem;margin:0}.msg.in{position:relative;width:fit-content;margin-left:auto}.msg.in>.meta{position:absolute;right:calc(100% + .5rem);bottom:.375rem;margin:0;white-space:nowrap}
+.msg.pending>.meta{opacity:.8}
 form#send{border-top:0;background:var(--bg);padding-block:.5rem 1rem}
 form#send>div:not(.attach){gap:.25rem;align-items:flex-end;background:var(--surface);border:1px solid var(--border-strong);border-radius:1.5rem;padding:.375rem .375rem .375rem .5rem;box-shadow:var(--shadow);transition:border-color .12s,box-shadow .12s}
 form#send>div:not(.attach):focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
@@ -1721,9 +1222,6 @@ form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-
 .quote-bar button{padding:.15rem .6rem}
 .quote-wait{padding:0 .4rem;opacity:.5;animation:quote-wait 1s ease-in-out infinite alternate}
 @keyframes quote-wait{to{opacity:.15}}
-.handoff-mark{display:inline-flex;align-items:center;gap:.35rem}
-.handoff-mark .spin{width:.8em;height:.8em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:handoff-spin .8s linear infinite}
-@keyframes handoff-spin{to{transform:rotate(1turn)}}
 main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overflow:hidden;height:100%}
 .xb-side,.xb-read{overflow-y:auto;min-width:0;min-height:0}.xb-side{border-right:1px solid var(--border,#8884)}
 .xb-side header{position:sticky;top:0;z-index:1;background:var(--bg,#fff);padding:.75rem 1rem .6rem;border-bottom:1px solid var(--border,#8884)}
@@ -1943,6 +1441,15 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         if (!m) return void send(res, 404, "text/plain", "no screenshot");
         return void res.writeHead(200, { "Content-Type": m[1] as string, "Cache-Control": "private, max-age=86400" }).end(Buffer.from(m[2] as string, "base64"));
       }
+      // An image a message of this thread shows. Only files its own log names are served, never a path from the request.
+      const imagePath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/image$/.exec(url.pathname);
+      if (req.method === "GET" && imagePath) {
+        const ev = url.searchParams.get("ev");
+        const entry = options.deps.conversation(imagePath[1] as string)?.log.find((x) => x.event.id === ev && eventImages(x.direction, x.event).length > 0);
+        const image = entry && eventImages(entry.direction, entry.event)[Number(url.searchParams.get("i"))];
+        if (!image) return void send(res, 404, "text/plain", "no image");
+        return void res.writeHead(200, { "Content-Type": image.mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400" }).end(readFileSync(image.path));
+      }
       const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
       if (req.method === "GET" && viewPath) {
         const id = viewPath[1] as string;
@@ -1951,8 +1458,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         if (dispatch) {
           const calls = await (options.deps.dispatchCalls?.(id) ?? Promise.resolve([])).catch(() => []);
           const parentTitle = options.deps.threadTitle?.(dispatch.threadId) ?? dispatch.threadId;
-          const header = `<span class="agent">↳ <a href="/threads/${encodeURIComponent(dispatch.threadId)}">${esc(parentTitle)}</a>에서 파견</span>`;
-          return void sendPolled(req, res, JSON.stringify({ id, title: `파견 · ${dispatch.title}`, open: dispatch.finishedAt === undefined, kind: "dispatch", header, log: renderDispatch(dispatch, calls), requests: [] }));
+          const header: HeadPart[] = [{ t: `↳ ${parentTitle}`, href: `/threads/${encodeURIComponent(dispatch.threadId)}` }, { t: "여기서 파견" }];
+          return void sendPolled(req, res, JSON.stringify({ id, title: `파견 · ${dispatch.title}`, open: dispatch.finishedAt === undefined, kind: "dispatch", header, ...dispatchLog(dispatch, calls), requests: [] }));
         }
         if (!thread) return void send(res, 404, "text/plain", `no thread ${id}`);
         // The stream's stamp, read before the view: the page skips a stamp it already has (a reconnect on every thread
@@ -1967,9 +1474,15 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         // The page asks for the latest stretch (tail entries, default 150); "이전 대화 더 보기" asks again with a bigger tail.
         const tailParam = Number(url.searchParams.get("tail") ?? "150");
         const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
-        const html = renderLog(thread.log, tools, thread.open && options.deps.composing(id), options.deps.busy().has(id), thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t }, tail) +(thread.open ? "" : `<p class="meta">This thread ended. A message sent here reopens it where it left off; pick another model below to continue it from a compacted handoff instead.</p>`);
+        const shown = logItems(thread.log, tools, thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t }, tail);
+        if (!thread.open) shown.log.push({ id: "ended", kind: "note", text: "끝난 스레드야. 여기에 보내면 이어서 다시 열리고, 아래에서 다른 모델을 고르면 지금까지를 압축해 이어 가." });
+        const busy = options.deps.busy().has(id);
+        const composing = thread.open && options.deps.composing(id);
+        const lastTurn = thread.log.findLast((x) => (tools.get(x.event.id) ?? []).length > 0);
+        const now = busy && lastTurn ? nowDoing(tools.get(lastTurn.event.id) ?? []) : undefined;
+        const live: Log = { ...shown, busy, ...(now === undefined ? {} : { now }), ...(composing === false ? {} : { draft: composing }) };
         const t3 = Date.now();
-        const body = JSON.stringify({ id, stamp, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: renderAgentHeader(thread, options.deps.agents?.() ?? []), log: html, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) });
+        const body = JSON.stringify({ id, stamp, title: titleOf(thread.log) ?? `Thread ${id}`, open: thread.open, header: agentHeader(thread, options.deps.agents?.() ?? []), ...live, requests: options.deps.requests().filter((r) => r.threadId !== undefined && askedHere(thread.log, id).has(r.threadId)), composer: composerInfo(options.deps, thread) });
         return void sendPolled(req, res, body, { stamp: t1 - t0, tools: t2 - t1, render: t3 - t2, rest: Date.now() - t3 });
       }
       // The scrum page: today's board (rows with their letters) and the two submitted-copy panes; edits go straight to the
@@ -2055,9 +1568,6 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/api/composer") {
         return void sendPolled(req, res, JSON.stringify(composerInfo(options.deps)));
       }
-      if (req.method === "GET" && url.pathname === "/api/page/amp") {
-        return void ampThreads().then((s) => send(res, 200, "application/json", JSON.stringify({ title: "Amp", html: renderAmp(s) })));
-      }
       if (req.method === "GET" && url.pathname === "/api/amp/threads") {
         return void ampThreads().then((s) => send(res, 200, "application/json", JSON.stringify({ threads: s.threads ?? [], ...(s.error ? { error: s.error } : {}) })));
       }
@@ -2069,8 +1579,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           const meta = ampMeta(id, log);
           // The model also sits in the composer foot, named and with its provider's logo like a rhobot thread's.
           const composer = meta.model === undefined ? undefined : { model: ampModelId(meta.model), limits: [] };
-          const html = renderAmpThread(id, d, (key, calls) => toolCallsSurface(key, calls), Number(url.searchParams.get("n")) || undefined);
-          send(res, 200, "application/json", JSON.stringify({ title: ampTitle(id), header: ampHeader(id, meta), ...(composer ? { composer } : {}), html }));
+          send(res, 200, "application/json", JSON.stringify({ title: ampTitle(id), header: ampHeader(id, meta), ...(composer ? { composer } : {}), ...ampLog(d, callsItem, Number(url.searchParams.get("n")) || undefined) }));
         });
       }
       if (req.method === "POST" && url.pathname === "/api/amp/send") {
@@ -2084,12 +1593,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         // 500, not 502: a 502 through the Cloudflare tunnel reads as the tunnel failing and can come back as its error page.
         return void send(res, r.ok ? 200 : 500, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
       }
-      // Claude Code cloud sessions, drawn and sent to like Amp threads.
       // The Claude Code cloud sessions remote_task started, drawn and sent to like Amp threads.
       const remote = options.deps.remote;
-      if (req.method === "GET" && url.pathname === "/api/page/cc") {
-        return void send(res, 200, "application/json", JSON.stringify({ title: "Claude 세션", html: renderCc(remote?.sessions() ?? []) }));
-      }
       if (req.method === "GET" && url.pathname === "/api/cc/sessions") {
         return void send(res, 200, "application/json", JSON.stringify({ threads: ccRows(remote?.sessions() ?? []) }));
       }
@@ -2097,8 +1602,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const id = decodeURIComponent(url.pathname.slice("/api/page/cc/".length));
         const s = CC_ID.test(id) ? remote?.sessions().find((x) => x.id === id) : undefined;
         if (!remote || !s) return void send(res, 404, "text/plain", "no such Claude session");
-        const html = renderCcSession(s, remote.transcript(id), (key, calls) => toolCallsSurface(key, calls), Number(url.searchParams.get("n")) || undefined);
-        return void send(res, 200, "application/json", JSON.stringify({ title: s.title, header: ccHeader(s), composer: { model: "Claude", limits: [] }, html }));
+        return void send(res, 200, "application/json", JSON.stringify({ title: s.title, header: ccHeader(s), composer: { model: "Claude", limits: [] }, ...ccLog(s, remote.transcript(id), callsItem, Number(url.searchParams.get("n")) || undefined) }));
       }
       if (req.method === "POST" && url.pathname === "/api/cc/send") {
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
@@ -2115,15 +1619,16 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         return void send(res, r.ok ? 200 : 500, r.ok ? "application/json" : "text/plain", r.ok ? JSON.stringify({ ok: true }) : (r.error ?? "send failed"));
       }
       if (req.method === "GET" && url.pathname === "/api/page/news") {
-        return void send(res, 200, "application/json", JSON.stringify({ title: "What's New", html: renderWhatsNew(options.deps.whatsNew?.() ?? []) }));
+        return void send(res, 200, "application/json", JSON.stringify({ issues: options.deps.whatsNew?.() ?? [] }));
       }
-      const pagePath = /^\/api\/page\/(status|settings|journal|storybook)$/.exec(url.pathname);
+      if (req.method === "GET" && url.pathname === "/api/page/storybook") {
+        return void send(res, 200, "application/json", JSON.stringify({ story: storybook(options.deps.tools?.() ?? [], (name, input) => handoffItem(name, [{ name, input }], false) ?? callsItem(name, [{ name, input }])) }));
+      }
+      const pagePath = /^\/api\/page\/(status|settings|journal)$/.exec(url.pathname);
       if (req.method === "GET" && pagePath) {
-        // Settings alone needs the connections; the rest draw at once instead of waiting on the keychain and Jira.
-        const infoPages: Record<string, [string, () => Promise<string> | string]> = { status: ["Status", () => renderStatus(baseSnapshot(options.deps))], settings: ["Settings", async () => renderSettings(await snapshot(options.deps))], journal: ["Journal", () => renderJournal(baseSnapshot(options.deps))], storybook: ["Storybook", () => renderStorybook(options.deps.tools?.() ?? [], (name, input) => (shortTool(name) === "handoff" ? handoffMark([{ name, input }], false) : HIDDEN_TOOLS.has(shortTool(name)) ? undefined : toolCallsSurface(`story-${name}`, [{ name, input }])))] };
-        const page = infoPages[pagePath[1] as string];
-        if (!page) return void send(res, 404, "text/plain", "no such page");
-        return void send(res, 200, "application/json", JSON.stringify({ title: page[0], html: await page[1]() }));
+        // Settings alone needs the connections; the rest answer at once instead of waiting on the keychain and Jira.
+        const data = pagePath[1] === "settings" ? await connections(options.deps) : pagePath[1] === "status" ? statusPage(options.deps) : { records: options.deps.journal(100).map((r) => JSON.stringify(r)) };
+        return void sendPolled(req, res, JSON.stringify(data));
       }
       if (req.method === "GET" && url.pathname === "/api/browser/tabs") return void sendPolled(req, res, JSON.stringify(browserHub.list()));
       if (req.method === "GET" && url.pathname === "/api/browser/stream") {

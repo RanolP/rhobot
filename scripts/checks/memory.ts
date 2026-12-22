@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Event } from "../../src/orchestrator/event.ts";
 import { mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
 import { resolvePaths } from "../../src/config/paths.ts";
-import { askText, publicLeak } from "../../src/interfaces/discord-dm.ts";
+import { askText, publicLeak, replyReference } from "../../src/interfaces/discord-dm.ts";
 import { fileURLToPath } from "node:url";
 import { toolCatalog } from "../../src/threads/tools.ts";
 import { type AgentTools } from "../../src/threads/agent-thread.ts";
@@ -446,6 +446,24 @@ try {
     const big = fitPages("[PDF]", [{ page: 4, text: "y".repeat(5000) }, { page: 5, text: "z" }], 1000);
     assert.match(big, /page 4 cut/);
     assert.match(big, /omitted pages 5/);
+  }
+
+  // w2b. Regression caught: send_message refuses a Discord message id (a string past 2^53) as reply_to, rounds it, or Discord never gets the reference.
+  {
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const { z } = await import("zod");
+    const got: unknown[] = [];
+    const tools = { sendMessage: async (_text: string, replyTo?: number | string) => { got.push(replyTo); return undefined; } } as unknown as AgentTools;
+    const send = toolCatalog({ tools, deps: {} }).find((t) => t.name === "send_message")!;
+    const id = "1582231310515044426";
+    for (const reply_to of [id, 603, undefined]) {
+      const parsed = z.object(send.shape).safeParse({ text: "hi", ...(reply_to === undefined ? {} : { reply_to }) });
+      assert.ok(parsed.success, `reply_to ${String(reply_to)}`);
+      await send.run(parsed.data as Record<string, unknown>);
+    }
+    assert.deepEqual(got, [id, 603, undefined]);
+    assert.deepEqual(replyReference({ text: "hi", replyTo: id }), { message_reference: { message_id: id, fail_if_not_exists: false } });
+    assert.deepEqual(replyReference({ text: "hi", replyTo: 603 }), {});
   }
 
   // w3. Regression caught: a read-only turn (drive.prepare) can still send, write Jira or deploy, or its tool list changes (prompt cache).

@@ -6,7 +6,7 @@ import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import { placeImported } from "../../src/orchestrator/threads.ts";
 import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
-import { renderLog, titleOf } from "../../src/panel/panel.ts";
+import { logItems, titleOf } from "../../src/panel/panel.ts";
 import { tmp, finish } from "./fixture.ts";
 
 let passed = false;
@@ -65,11 +65,12 @@ try {
   assert.equal(o.threads.firstIn(channel), o.threadLog(channel)!.log[2]!.event.id);
   assert.equal(titleOf(o.threadLog(channel)!.log), "채널 시작 주제A");
   // The panel marks a copied entry with where it came from.
-  const html = renderLog(o.threadLog(channel)!.log, new Map(), false);
-  assert.ok(html.includes(`↳ 이전됨 · ${main} · `), "an imported system line is marked in the panel");
+  const moved = { id: main, title: main };
+  assert.ok(logItems(o.threadLog(channel)!.log).log.some((x) => x.kind === "sys" && x.moved?.id === main), "an imported system line is marked in the panel");
   const said = { id: "said", type: "telegram.message", source: "Telegram", payload: { text: "주제A" }, createdAt: "2026-12-12T00:00:00.000Z" };
-  assert.ok(renderLog([{ direction: "in", event: said, importedFrom: main }], new Map(), false).includes(`<a href="/threads/${main}">↳ 이전됨 · ${main}</a>`), "an imported message is marked in the panel");
-  assert.ok(!renderLog([{ direction: "in", event: said }], new Map(), false).includes("이전됨"), "an own message is not marked");
+  const origin = (importedFrom?: string) => logItems([{ direction: "in", event: said, ...(importedFrom === undefined ? {} : { importedFrom }) }]).log.flatMap((x) => (x.kind === "msg" ? [x.origin] : []));
+  assert.deepEqual(origin(main), [{ ...moved, moved: true }], "an imported message is marked in the panel");
+  assert.deepEqual(origin(), [undefined], "an own message is not marked");
   await o.stop();
   // A restart keeps the copies, their mark and their place.
   const o2 = mk();

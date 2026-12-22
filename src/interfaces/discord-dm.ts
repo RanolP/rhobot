@@ -128,6 +128,12 @@ function decisionRows(opts: string[]): Json[] {
   return rows;
 }
 
+/** payload.replyTo (a Discord message id, a string) as the send body's reference; a deleted message still lets the answer go out unattached. */
+export function replyReference(payload: unknown): Json {
+  const id = isRecord(payload) ? payload["replyTo"] : undefined;
+  return typeof id === "string" && /^\d+$/.test(id) ? { message_reference: { message_id: id, fail_if_not_exists: false } } : {};
+}
+
 function chunks(text: string): string[] {
   const out: string[] = [];
   let rest = text;
@@ -336,7 +342,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const ids: string[] = [];
       for (const [n, part] of parts.entries()) {
         const components = n === parts.length - 1 && rows.length > 0 ? { components: rows } : {};
-        const sent = (await rest("POST", `/channels/${channel}/messages`, { content: part, allowed_mentions: { parse: [] }, ...components })) as Json;
+        const sent = (await rest("POST", `/channels/${channel}/messages`, { content: part, allowed_mentions: { parse: [] }, ...components, ...(n === 0 ? replyReference(p) : {}) })) as Json;
         if (typeof sent["id"] === "string") ids.push(sent["id"]);
       }
       const last = ids.at(-1);

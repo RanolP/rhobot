@@ -7,6 +7,7 @@ import { ThreadView } from "./thread.tsx";
 import { TodoView } from "./todo.tsx";
 import { ScrumView } from "./scrum.tsx";
 import { BookmarksView } from "./bookmarks.tsx";
+import { StorybookView } from "./storybook.tsx";
 import { installZoom } from "./zoom.ts";
 
 installZoom();
@@ -66,6 +67,9 @@ function App() {
         <Match when={route() === "/bookmarks"}>
           <BookmarksView />
         </Match>
+        <Match when={route() === "/storybook"}>
+          <StorybookView />
+        </Match>
         <Match when={amp()} keyed>
           {(id: string) => <ThreadView amp={id} />}
         </Match>
@@ -101,7 +105,8 @@ function Channel(props: { id: string }) {
               <Switch>
                 <Match when={w === "todo"}><TodoView /></Match>
                 <Match when={w === "bookmarks"}><BookmarksView /></Match>
-                <Match when={w === "news" || w === "storybook" || w === "amp"}><InfoView page={w} /></Match>
+                <Match when={w === "storybook"}><StorybookView /></Match>
+                <Match when={w === "news" || w === "amp"}><InfoView page={w} /></Match>
               </Switch>
             </div>
             <ThreadView id={props.id} />

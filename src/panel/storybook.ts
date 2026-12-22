@@ -1,9 +1,8 @@
 import { z } from "zod";
+import type { Item } from "./log-types.ts";
 
 /** One tool as the storybook shows it: name, description and its arguments (from the zod shape). */
 export type ToolEntry = { name: string; description: string; group?: string; params: { name: string; type: string; optional: boolean; description?: string }[] };
-
-const esc = (v: unknown) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** Reads the argument list of a tool's zod shape; a schema that cannot be read shows as "unknown". */
 export function toolEntry(t: { name: string; description: string; shape: z.ZodRawShape }): ToolEntry {
@@ -106,34 +105,29 @@ export function sampleInput(t: ToolEntry): Record<string, unknown> {
   return Object.fromEntries(t.params.map((p) => [p.name, p.name in EXAMPLES ? EXAMPLES[p.name] : byType(p)]));
 }
 
+export type StoryTool = ToolEntry & { item?: Item; error?: string };
+export type Story = { samples: { title: string; note: string; item: Item }[]; count: number; groups: { name: string; tools: StoryTool[] }[] };
+
 /**
- * The storybook page body: the sample surfaces, then every tool with how its call draws in a chat (a sample input
- * through the chat's own renderer) and its arguments. renderCall is the chat's tool-call renderer; undefined: the tool
- * is not shown in chats.
+ * The storybook page's data: the sample surfaces, then every tool with the item its call is in a chat (a sample input
+ * through the chat's own path), one group per tool server (core first). No item: the tool is not shown in chats.
  */
-export function renderStorybook(tools: ToolEntry[], renderCall?: (name: string, input: unknown) => string | undefined): string {
-  const samples = SAMPLES.map(
-    (s, i) => `<section class="item"><h3>${esc(s.title)}</h3><p class="meta">${esc(s.note)}</p><div class="surface" data-surface="story${i}" data-json="${esc(JSON.stringify(s.surface))}"></div></section>`,
-  ).join("");
-  const row = (t: ToolEntry) => {
-      const params = t.params.length === 0 ? `<p class="meta">인자 없음</p>` : `<ul>${t.params.map((p) => `<li><code>${esc(p.name)}${p.optional ? "?" : ""}</code> <span class="meta">${esc(p.type)}${p.description ? " · " + esc(p.description) : ""}</span></li>`).join("")}</ul>`;
-      let preview = "";
-      // One tool whose renderer chokes on the sample input shows the error in its row, not a broken page.
-      try {
-        const drawn = renderCall?.(t.name, sampleInput(t));
-        preview = renderCall === undefined ? "" : drawn === undefined ? `<p class="meta">채팅에 안 보이는 툴</p>` : drawn;
-      } catch (e) {
-        preview = `<p class="meta">⚠ 렌더링 실패: ${esc(e instanceof Error ? e.message : e)}</p>`;
-      }
-      return `<section class="item" data-tool="${esc(t.name)}"><p><code>${esc(t.name)}</code> <span class="meta">${esc(t.description.split(/(?<=[.。])\s/)[0]?.slice(0, 140) ?? "")}</span></p>${preview}<details><summary class="meta">설명·인자 ${t.params.length}개</summary><p>${esc(t.description)}</p>${params}</details></section>`;
+export function storybook(tools: ToolEntry[], callOf: (name: string, input: unknown) => Item | undefined): Story {
+  const groups = new Map<string, StoryTool[]>();
+  for (const t of tools) {
+    let drawn: { item?: Item; error?: string };
+    // One tool that chokes on the sample input shows the error in its row, not a broken page.
+    try {
+      const item = callOf(t.name, sampleInput(t));
+      drawn = item === undefined ? {} : { item };
+    } catch (e) {
+      drawn = { error: e instanceof Error ? e.message : String(e) };
+    }
+    groups.set(t.group ?? "기타", [...(groups.get(t.group ?? "기타") ?? []), { ...t, ...drawn }]);
+  }
+  return {
+    samples: SAMPLES.map((s, i) => ({ title: s.title, note: s.note, item: { id: `story${i}`, kind: "surface", surface: `story${i}`, components: s.surface.components, dataModel: s.surface.dataModel ?? {} } })),
+    count: tools.length,
+    groups: [...groups].sort(([a], [b]) => (a === "core" ? -1 : b === "core" ? 1 : a.localeCompare(b))).map(([name, list]) => ({ name, tools: list.sort((a, b) => a.name.localeCompare(b.name)) })),
   };
-  // One section per tool server (core first, then the rest by name), with a jump line at the top.
-  const groups = new Map<string, ToolEntry[]>();
-  for (const t of tools) groups.set(t.group ?? "기타", [...(groups.get(t.group ?? "기타") ?? []), t]);
-  const order = [...groups.keys()].sort((a, b) => (a === "core" ? -1 : b === "core" ? 1 : a.localeCompare(b)));
-  const nav = `<p class="meta">${order.map((g) => `<a href="#tools-${esc(g)}">${esc(g)} ${groups.get(g)!.length}</a>`).join(" · ")}</p>`;
-  const sections = order
-    .map((g) => `<h3 id="tools-${esc(g)}">${esc(g)} <span class="meta">${groups.get(g)!.length}개</span></h3>${[...groups.get(g)!].sort((a, b) => a.name.localeCompare(b.name)).map(row).join("")}`)
-    .join("");
-  return `<h2>UI 샘플 (show_ui)</h2>${samples}<h2>툴 ${tools.length}개 (채팅 렌더링)</h2>${nav}${sections}`;
 }

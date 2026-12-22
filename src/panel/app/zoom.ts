@@ -1,11 +1,11 @@
 /**
  * Click an image in the conversation (a sent screenshot, a show_ui image) to see it over the whole window.
- * The log is repainted from HTML, so this listens on the document instead of on each image.
+ * Listens on the document, since surfaces and message rows come and go.
  * It opens fitted to the window. The wheel (or a trackpad pinch, which arrives as a ctrl-wheel) zooms toward the
  * pointer, a click zooms 2.5x into the clicked spot or back to fit, dragging pans; a click outside the image or
  * Escape closes.
  */
-const ZOOMABLE = ".msg img.shot, .surface img.ui-image";
+const ZOOMABLE = ".msg img.shot, .steps img.shot, .surface img.ui-image";
 const MAX = 8;
 
 export function installZoom() {

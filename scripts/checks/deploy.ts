@@ -7,7 +7,6 @@ import type { Event } from "../../src/orchestrator/event.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { existsSync, readdirSync as listDir } from "node:fs";
 import { request as httpRequest } from "node:http";
-import { renderDeploy } from "../../src/panel/panel.ts";
 import { Supervisor, type Child, type ChildMessage } from "../../src/supervisor/supervisor.ts";
 import { startProxy } from "../../src/supervisor/proxy.ts";
 import { gate as deployGate, seedBuildInfo, TS_BUILD_INFO, type Runner } from "../../src/supervisor/releases.ts";
@@ -131,11 +130,6 @@ try {
     // The history row of that request: its thread, the failing stage, and the thread its result went to.
     const badRow = readDeployHistory(sdir)[0];
     assert.deepEqual([badRow?.threadId, badRow?.sha, badRow?.status, badRow?.stage, badRow?.deliveredTo, badRow?.eventId], ["T1", "bad", "failed", "typecheck", "thread:T1", "ev1"]);
-    const deployHtml = renderDeploy(sup.state, { queue: [], history: [{ ...(badRow as NonNullable<typeof badRow>), deliveredTo: "router (thread T1 closed)", routedTo: "thread:T5" }] });
-    assert.ok(deployHtml.includes("typecheck") && !deployHtml.includes("History") && deployHtml.includes("Nothing is waiting to deploy."), deployHtml);
-    // A layer waiting for approval can be answered from the Status page even when its thread (and request) is gone.
-    const pendingHtml = renderDeploy(sup.state, { queue: [{ box: "pending", id: "L1", sha: "ccc", reason: "lost layer", threadId: "T9", since: new Date(0).toISOString() } as Parameters<typeof renderDeploy>[1]["queue"][number]], history: [] });
-    assert.ok(pendingHtml.includes('data-id="L1"') && pendingHtml.includes('data-act="deploy-approve"') && pendingHtml.includes('data-act="deploy-discard"'), pendingHtml);
 
     await sup.deploy({ sha: "bbb", reason: "good", threadId: "T2" });
     assert.deepEqual([children[0]?.signals, sup.state.current, sup.state.good, sup.state.previousGood], [[], "bbb", "bbb", "aaa"]);
