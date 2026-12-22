@@ -1,4 +1,5 @@
 import { JsonlFile } from "../durable/journal.ts";
+import type { DeployQueueItem } from "./state.ts";
 
 /**
  * Every round of the LLM deploy review (tier.ts), for the weekly harness-metrics safety axis: how many rounds a stack took,
@@ -19,6 +20,12 @@ export type ReviewLogRow = {
   rebuttal: boolean;
 };
 
+/** Approvals still held for the AI reviewer with no verdict on record and no review running: a restart cut theirs short. */
+export function unreviewedDeploys(queue: DeployQueueItem[], requests: { id: string; held?: true }[], reviewed: Set<string>, running: Set<string>): (DeployQueueItem & { threadId: string })[] {
+  const held = new Set(requests.filter((r) => r.held === true).map((r) => r.id));
+  return queue.flatMap((item) => (item.box === "pending" && item.threadId !== undefined && held.has(item.id) && !reviewed.has(item.id) && !running.has(item.id) ? [{ ...item, threadId: item.threadId }] : []));
+}
+
 export class DeployReviewLog {
   readonly #file: JsonlFile;
 
@@ -28,6 +35,11 @@ export class DeployReviewLog {
 
   record(row: Omit<ReviewLogRow, "at">): void {
     this.#file.append({ at: new Date().toISOString(), ...row });
+  }
+
+  /** The approvals some round reached a verdict on. */
+  reviewed(): Set<string> {
+    return new Set((this.#file.read(() => {}) as ReviewLogRow[]).map((r) => r.id));
   }
 
   summary(days: number): unknown {

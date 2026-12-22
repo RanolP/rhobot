@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { runCommand } from "../../src/supervisor/releases.ts";
 import { deliverOutcomes, pendingLayers, readDeployHistory, readDeployQueue, resolvePendingDeploy, stagePendingDeploy, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../../src/supervisor/state.ts";
 import { bounceConflicts, coalesceQueue } from "../../src/supervisor/batch.ts";
+import { DeployReviewLog, unreviewedDeploys } from "../../src/supervisor/review-log.ts";
 import { tmp, finish } from "./fixture.ts";
 
 let passed = false;
@@ -114,6 +115,16 @@ try {
     assert.deepEqual(events.map((e) => [e.type, e.threadId, e.payload.id, e.payload.stage]), [["deploy.failed", "T1", "T1-2", "stale-base"]]);
     assert.match(events[0]!.payload.reason ?? "", /"L2", "L3".*conflicts in a\.txt\)/);
     assert.deepEqual(await bounce(), [], "told once");
+  }
+
+  // An AI review a restart cut short is found again: held, no verdict on record, none running.
+  {
+    const dir = await mkdtemp(join(tmp, "rr-"));
+    for (const id of ["lost", "judged", "running", "users"]) stagePendingDeploy(dir, id, { sha: id, reason: id, threadId: "T1" });
+    const log = new DeployReviewLog(join(dir, "reviews.jsonl"));
+    log.record({ id: "judged", sha: "judged", threadId: "T1", round: 1, safe: false, confidence: 8, findings: 1, outcome: "to-agent", rebuttal: false });
+    const requests = [...["lost", "judged", "running"].map((id) => ({ id, held: true as const })), { id: "users" }];
+    assert.deepEqual(unreviewedDeploys(readDeployQueue(dir), requests, log.reviewed(), new Set(["running"])).map((item) => item.id), ["lost"]);
   }
 
   passed = true;
