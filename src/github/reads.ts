@@ -25,7 +25,7 @@ function clip(text: string): string {
 
 /** The part of a job log that explains its failure: the lines up to the last ##[error] (cleanup follows it), or the tail when none; timestamps and colors dropped. */
 export function errorLog(log: string): string {
-  const lines = log.split(/\r?\n/).map((l) => l.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\u001b\[[\d;]*m/g, ""));
+  const lines = log.split(/\r?\n/).map((l) => l.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\u001b\[[\d;?]*[A-Za-z]/g, ""));
   const last = lines.findLastIndex((l) => l.startsWith("##[error]"));
   const end = last === -1 ? lines.length : last + 1;
   return lines.slice(Math.max(0, end - 60), end).map((l) => `  | ${l.slice(0, 500)}`).join("\n");
@@ -60,8 +60,8 @@ export class GithubReads {
     return repo;
   }
 
-  async #text(endpoint: string, fields: Record<string, string> = {}): Promise<string> {
-    const args = ["api", "--method", "GET", endpoint, ...Object.entries(fields).flatMap(([k, v]) => ["-f", `${k}=${v}`])];
+  async #text(endpoint: string, fields: Record<string, string> = {}, flags: string[] = []): Promise<string> {
+    const args = ["api", "--method", "GET", endpoint, ...Object.entries(fields).flatMap(([k, v]) => ["-f", `${k}=${v}`]), ...flags];
     const result = await this.#gh(args);
     if (result.missing) throw new Error("gh is not installed; install it and run gh auth login");
     if (result.code !== 0) throw new Error(`gh api GET ${endpoint} exited ${result.code}: ${(result.stderr || result.stdout).slice(0, 500)}`);
@@ -96,7 +96,8 @@ export class GithubReads {
       const steps = (job.steps ?? []).filter((s) => s.conclusion === "failure" || s.conclusion === "cancelled" || s.conclusion === "timed_out").map((s) => String(s.name));
       if (steps.length > 0) out.push(`  stopped at: ${steps.join(", ")}`);
       // GitHub drops old logs, and a job that never started has none: say so and keep the rest of the answer.
-      out.push(await this.#text(`repos/${repo}/actions/jobs/${String(job.id)}/logs`).then(errorLog, (error: unknown) => `  no log: ${error instanceof Error ? error.message : String(error)}`));
+      // Job logs carry color codes, which gh refuses to print without the flag; errorLog drops them.
+      out.push(await this.#text(`repos/${repo}/actions/jobs/${String(job.id)}/logs`, {}, ["--allow-escape-sequences"]).then(errorLog, (error: unknown) => `  no log: ${error instanceof Error ? error.message : String(error)}`));
     }
     return clip(out.join("\n"));
   }

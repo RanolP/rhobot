@@ -266,6 +266,8 @@ try {
           : e === "repos/o/r/actions/runs/7/jobs" ? JSON.stringify({ jobs: [{ id: 1, name: "lint", conclusion: "success" }, { id: 2, name: "build", conclusion: "failure", steps: [{ name: "Install", conclusion: "success" }, { name: "Build", conclusion: "failure" }] }, { id: 3, name: "old", conclusion: "cancelled" }] })
           : e === "repos/o/r/actions/jobs/2/logs" ? "2026-01-01T00:00:00.123Z \u001b[31mTS2322 bad type\u001b[0m\n2026-01-01T00:00:01.123Z ##[error]Process completed with exit code 1.\n2026-01-01T00:00:02.123Z Cleaning up orphan processes"
           : undefined;
+        // As gh does: a body with escape sequences is refused unless the call allows them.
+        if (text?.includes("\u001b") && !args.includes("--allow-escape-sequences")) return { code: 1, stdout: "", stderr: "the response contains terminal escape sequences" };
         return text === undefined ? { code: 1, stdout: "", stderr: "HTTP 410: Gone" } : { code: 0, stdout: text, stderr: "" };
       },
     });
