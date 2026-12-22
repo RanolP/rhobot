@@ -83,6 +83,17 @@ try {
   w = newWatch();
   await w.poll(feed);
   assert.equal(watchEvents.length, 2);
+  // bk1. Regression caught: a feed item drops its subscription's note, so a feed watched for one awaited thing reads as plain news and is never told.
+  {
+    const subscriptionsFile = join(tmp, "durable-watch", "noted-subs.json");
+    await writeFile(subscriptionsFile, JSON.stringify([{ ...feed, note: "only the release", addedAt: "2026-12-01T00:00:00Z" }]));
+    const noted: EventInput[] = [];
+    const nw = new Watch({ stateFile: join(tmp, "durable-watch", "noted-state.json"), subscriptionsFile, emit: (i) => noted.push(i), log: () => undefined });
+    await nw.poll(feed);
+    site["/feed"] = { type: "application/rss+xml", body: rss(["5", "4", "3", "2", "1"]) };
+    await nw.poll(feed);
+    assert.deepEqual(noted.map((e) => e.payload), [{ url: feed.url, title: "post 5", link: "https://x/5", published: "day 5", note: "only the release" }]);
+  }
   assert.deepEqual(parseFeed('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>i1</id><title type="text">A</title><link rel="alternate" href="https://a/1"/><updated>u</updated></entry></feed>'), [{ id: "i1", title: "A", link: "https://a/1", published: "u" }]);
   assert.throws(() => parseFeed("<html></html>"), /not an RSS/);
   {

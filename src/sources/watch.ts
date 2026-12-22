@@ -170,7 +170,7 @@ export function discoverFeed(html: string, base: string): string | undefined {
 /**
  * Event source: polls each configured url every everyMin minutes (the first poll right at start).
  * page: strips the HTML to text and hashes it; a changed hash emits watch.changed { url, before?, after } (excerpts of the changed lines).
- * rss: emits rss.item { url, title, link, published? } per item not seen before. A url's first successful poll only records the baseline.
+ * rss: emits rss.item { url, title, link, published?, note? } per item not seen before. A url's first successful poll only records the baseline.
  * A failed fetch is logged and leaves the state as it was; the next interval tries again. State is saved after emitting, so a crash in between repeats an event rather than losing it.
  */
 export class Watch {
@@ -385,10 +385,12 @@ export class Watch {
     const seen = previous && "seen" in previous ? previous.seen : undefined;
     const known = new Set(seen);
     const fresh = seen ? items.filter((item) => !known.has(item.id)) : [];
+    const why = this.#subs.find((s) => s.url === url)?.note;
     // Feeds list the newest first; events go oldest first.
     for (const item of fresh.reverse()) {
       const payload = { url, title: item.title, link: item.link, ...(item.published === undefined ? {} : { published: item.published }) };
-      this.#emit({ type: "rss.item", payload });
+      // As in #page: a feed may be watched for one awaited thing (a release, open weights), which only the note tells.
+      this.#emit({ type: "rss.item", payload: { ...payload, ...(why === undefined ? {} : { note: why }) } });
       this.#logItem(payload);
     }
     if (!seen || fresh.length > 0) this.#save(url, { seen: nextSeen(seen ?? [], items) });
