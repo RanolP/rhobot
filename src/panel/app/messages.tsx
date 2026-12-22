@@ -224,7 +224,10 @@ function Event(props: { event: EventCard }) {
 
 const ThreadLink = (props: { to: ThreadRef }) => <a href={`/threads/${encodeURIComponent(props.to.id)}`}>{props.to.title}</a>;
 
-function Message(props: { item: ItemOf<"msg"> }) {
+/** What a row can do beyond showing itself. onUnread: the reader wants this message and all after it unread again. */
+type RowActs = { onUnread?: (item: ItemOf<"msg">) => void };
+
+function Message(props: { item: ItemOf<"msg"> } & RowActs) {
   return (
     <div class={`msg ${props.item.side}${props.item.reacts.length > 0 ? " reacted" : ""}${props.item.deploy ? " deploy" : ""}`}>
       <Show
@@ -260,6 +263,7 @@ function Message(props: { item: ItemOf<"msg"> }) {
           <div class="meta" title={`${full(at())} · ${props.item.type ?? ""}`}>
             <Show when={props.item.origin}>{(o) => <>↳ {o().moved ? "이전됨 · " : ""}<ThreadLink to={o()} /> · </>}</Show>
             {clock(at())}
+            <Show when={props.item.said && props.onUnread !== undefined}> · <button type="button" class="unread-from" onClick={() => props.onUnread?.(props.item)}>안 읽음으로</button></Show>
           </div>
         )}
       </Show>
@@ -301,11 +305,11 @@ function System(props: { item: ItemOf<"sys"> }) {
 const HANDOFF = { running: "새 세션으로 넘기는 중", done: "✓ 새 세션으로 넘겼어", failed: "⚠ 새 세션으로 넘기지 못했어" };
 
 /** One row. An id never changes kind, so the kind is read once. */
-export function Row(props: { item: Item }) {
+export function Row(props: { item: Item } & RowActs) {
   const as = <K extends Item["kind"]>() => props.item as ItemOf<K>;
   switch (props.item.kind) {
     case "day": return <div class="day-rule" role="separator"><span>{day(as<"day">().at)}</span></div>;
-    case "msg": return <Message item={as<"msg">()} />;
+    case "msg": return <Message item={as<"msg">()} onUnread={props.onUnread} />;
     case "sys": return <System item={as<"sys">()} />;
     case "usage": return <div class="usage-rule" title={`${full(as<"usage">().at)} · 컨텍스트 사용률`}><hr /><span class="meta">{Math.round(as<"usage">().ratio * 100)}%</span></div>;
     case "calls": return <Calls count={as<"calls">().count} failed={as<"calls">().failed} groups={as<"calls">().groups} />;
@@ -315,7 +319,17 @@ export function Row(props: { item: Item }) {
   }
 }
 
-export const Rows = (props: { items: Item[] }) => <For each={props.items} keyed={(x: Item) => x.id}>{(x) => <Row item={x()} />}</For>;
+/** newFrom: the id of the first message the reader has not seen; the "새 메시지" line sits above it. */
+export const Rows = (props: { items: Item[]; newFrom?: string } & RowActs) => (
+  <For each={props.items} keyed={(x: Item) => x.id}>
+    {(x) => (
+      <>
+        <Show when={props.newFrom !== undefined && props.newFrom === x().id}><div class="new-rule" role="separator">새 메시지</div></Show>
+        <Row item={x()} onUnread={props.onUnread} />
+      </>
+    )}
+  </For>
+);
 
 /** What the running turn is doing, where its answer will land: the progress it is writing, else the step it is on. */
 export function Working(props: { draft?: string | true; now?: string; busy: boolean }) {

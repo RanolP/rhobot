@@ -35,7 +35,7 @@ function ExtMark(props: { kind: "amp" | "cc" }) {
     </svg>
   );
 }
-type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; busy: string[]; main?: string[]; todos?: Req[]; mine?: Mine[] };
+type Side ={ live: Row[]; ended: Row[]; waiting: Record<string, number>; unread?: Record<string, number>; cards?: number; busy: string[]; main?: string[]; todos?: Req[]; mine?: Mine[] };
 
 /**
  * The chat platform a thread talks on, as its official logo before the title (title attribute names it).
@@ -89,6 +89,7 @@ export const PAGES = [
   { path: "/todo", label: "할 일", widget: "todo" },
   { path: "/scrum", label: "스크럼", widget: "scrum" },
   { path: "/bookmarks", label: "Inbox", widget: "bookmarks" },
+  { path: "/cards", label: "카드 뉴스", widget: "cards" },
   { path: "/news", label: "What's New", widget: "news" },
   { path: "/storybook", label: "Storybook", widget: "storybook" },
 ];
@@ -101,6 +102,8 @@ const channelName = (n: Node): string => n.topic ?? PAGES.find((p) => p.widget =
 
 export const channelOf =(widget: string): string | undefined =>
   data().live.filter((r) => r.node.open && r.node.widget === widget).sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? ""))[0]?.node.id;
+/** How many of rhobot's messages in this thread are unread; undefined when none. */
+const unread = (id: string | undefined): number | undefined => (id === undefined ? undefined : data().unread?.[id]);
 /** The widget a thread declared, undefined when it has none or the list has not arrived. */
 export const widgetOf = (id: string): string | undefined => data().live.find((r) => r.node.id === id)?.node.widget;
 
@@ -217,6 +220,11 @@ export function Sidebar() {
             <li>
               <a href={href(p.path)} class={{ current: route() === p.path }} aria-current={route() === p.path ? "page" : undefined}>
                 <span class="tt">
+                  <Show when={p.path === "/cards" && data().cards}>
+                    <span class="marks">
+                      <span class="unread" title={`안 읽은 카드 ${data().cards}장`}>{data().cards}</span>
+                    </span>
+                  </Show>
                   <Show when={p.path === "/todo" && todoCount(data()) > 0}>
                     <span class="marks">
                       <span class="badge">{todoCount(data())}</span>
@@ -240,8 +248,8 @@ export function Sidebar() {
       <Show when={!debug()}>
         <ul class="tree channels">
           <li>
-            <a href={href(webMain() === undefined ? "/" : `/threads/${encodeURIComponent(webMain()!)}`)} class={{ current: webMain() === undefined ? route() === "/" : current() === webMain() }}>
-              <ChannelName iface="WebChat" busy={webMain() !== undefined && data().busy.includes(webMain()!)} waiting={webMain() === undefined ? undefined : data().waiting[webMain()!]} />
+            <a href={href(webMain() === undefined ? "/" : `/threads/${encodeURIComponent(webMain()!)}`)} class={{ current: webMain() === undefined ? route() === "/" : current() === webMain(), "has-unread": unread(webMain()) !== undefined }}>
+              <ChannelName iface="WebChat" unread={unread(webMain())} busy={webMain() !== undefined && data().busy.includes(webMain()!)} waiting={webMain() === undefined ? undefined : data().waiting[webMain()!]} />
             </a>
           </li>
           <For each={channels()} keyed={(r: Row) => r.node.id}>
@@ -260,9 +268,9 @@ export function Sidebar() {
             <For each={topics()} keyed={(r: Row) => r.node.id}>
               {(r) => (
                 <li>
-                  <a href={href(`/threads/${encodeURIComponent(r().node.id)}`)} class={{ current: current() === r().node.id }} aria-current={current() === r().node.id ? "page" : undefined} title={`${r().node.title ?? r().node.id} · ${PLATFORM[r().node.origin.interface]?.name ?? r().node.origin.interface}에서 열림`}>
+                  <a href={href(`/threads/${encodeURIComponent(r().node.id)}`)} class={{ current: current() === r().node.id, "has-unread": unread(r().node.id) !== undefined }} aria-current={current() === r().node.id ? "page" : undefined} title={`${r().node.title ?? r().node.id} · ${PLATFORM[r().node.origin.interface]?.name ?? r().node.origin.interface}에서 열림`}>
                     <span class="tt">
-                      <Marks busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} />
+                      <Marks busy={data().busy.includes(r().node.id)} waiting={data().waiting[r().node.id]} unread={unread(r().node.id)} cards={r().node.widget === "cards" ? data().cards : undefined} />
                       <span class="hash" aria-hidden="true"># </span>
                       {channelName(r().node)}
                     </span>
@@ -359,11 +367,11 @@ function ago(at: string | undefined): string {
 
 /** A conversation in the channel list: the platform's mark and name, with what it asks of the user. */
 const CHANNEL_LABEL: Record<string, string> = { WebChat: "웹", TelegramDM: "텔레그램", DiscordDM: "디스코드", Slack: "슬랙" };
-function ChannelName(props: { iface: string; busy: boolean; waiting: number | undefined }) {
+function ChannelName(props: { iface: string; busy: boolean; waiting: number | undefined; unread?: number | undefined }) {
   const p = () => PLATFORM[props.iface];
   return (
     <span class="tt">
-      <Marks busy={props.busy} waiting={props.waiting} />
+      <Marks busy={props.busy} waiting={props.waiting} unread={props.unread} />
       <Show when={p()} fallback={<>💬 </>}>
         <svg class="platform" viewBox={p()?.viewBox ?? "0 0 24 24"} width="13" height="13" role="img" aria-label={p()?.name} style={{ "vertical-align": "-2px", "margin-right": "0.3em", "flex-shrink": "0" }}>
           <PlatformPaths p={p()} />
@@ -375,12 +383,18 @@ function ChannelName(props: { iface: string; busy: boolean; waiting: number | un
 }
 
 /** The working dot and the waiting count, floated to the row's right end (first in the DOM so the title ellipsizes before them). */
-function Marks(props: { busy: boolean; waiting: number | undefined }) {
+function Marks(props: { busy: boolean; waiting: number | undefined; unread?: number | undefined; cards?: number | undefined }) {
   return (
-    <Show when={props.busy || props.waiting}>
+    <Show when={props.busy || props.waiting || props.unread || props.cards}>
       <span class="marks">
         <Show when={props.busy}>
           <span class="busy dot" title="thinking..." />
+        </Show>
+        <Show when={props.cards}>
+          <span class="meta" title={`안 읽은 카드 ${props.cards}장`}>카드 {props.cards}</span>
+        </Show>
+        <Show when={props.unread}>
+          <span class="unread" title={`안 읽은 메시지 ${props.unread}개`}>{props.unread}</span>
         </Show>
         <Show when={props.waiting}>
           <span class="badge" title={`답 대기 ${props.waiting}건`}>{props.waiting}</span>

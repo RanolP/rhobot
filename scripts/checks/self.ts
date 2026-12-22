@@ -155,6 +155,13 @@ try {
     await writeFile(join(wt, "a.txt"), "agent side\n");
     await assert.rejects(selfCommit(runCommand, wt, dir, "conflicting"), /a\.txt/);
     assert.match(await readFile(join(wt, "a.txt"), "utf8"), /<<<<<<<.*>>>>>>>/s);
+    // Asked again with the markers still there, it refuses instead of committing them.
+    await assert.rejects(selfCommit(runCommand, wt, dir, "too early"), /markers are still in a\.txt/);
+    // A restart finds the same conflict on a clean worktree: the worktree stays usable, without a half-made merge.
+    await git(wt, "merge", "--abort");
+    await ensureThreadWorktree(runCommand, repo, dir, "t1");
+    assert.deepEqual([(await git(wt, "status", "--porcelain")).output.trim(), await readFile(join(wt, "a.txt"), "utf8")], ["", "agent side\n"]);
+    await assert.rejects(selfCommit(runCommand, wt, dir, "conflicting again"), /a\.txt/);
     await writeFile(join(wt, "a.txt"), "both sides\n");
     const resolved = await selfCommit(runCommand, wt, dir, "resolved");
     assert.equal((await runCommand("git", ["merge-base", "--is-ancestor", userA, resolved.sha], wt)).code, 0);

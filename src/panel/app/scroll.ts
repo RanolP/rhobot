@@ -8,6 +8,8 @@ export type Follow = {
   toEnd: () => void;
   /** Older rows are about to be put on top: keep what is being read where it is. */
   hold: () => void;
+  /** A "새 메시지" line is about to be drawn: when what follows it is taller than the box, stop at the line, not at the end. */
+  fromLine: () => void;
   stop: () => void;
 };
 
@@ -18,6 +20,7 @@ export function followEnd(box: HTMLElement, content: HTMLElement, onAway: (away:
   let last = 0;
   // Distance from the end to restore once the rows on top are in.
   let held: number | undefined;
+  let toLine = false;
   let away = false;
   const gap = () => box.scrollHeight - box.scrollTop - box.clientHeight;
   const tell = () => {
@@ -26,6 +29,15 @@ export function followEnd(box: HTMLElement, content: HTMLElement, onAway: (away:
   };
   const pin = () => {
     box.scrollTop = box.scrollHeight;
+    const line = toLine ? content.querySelector(".new-rule") : null;
+    if (line) {
+      toLine = false;
+      const over = line.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+      if (over < 0) {
+        box.scrollTop += over;
+        follow = gap() <= NEAR;
+      }
+    }
     last = box.scrollTop;
   };
   const onScroll = () => {
@@ -55,12 +67,17 @@ export function followEnd(box: HTMLElement, content: HTMLElement, onAway: (away:
     toEnd: () => {
       follow = true;
       held = undefined;
+      toLine = false;
       pin();
       tell();
     },
     hold: () => {
       follow = false;
       held = box.scrollHeight - box.scrollTop;
+    },
+    fromLine: () => {
+      // Someone reading further up stays where they are.
+      toLine = follow;
     },
     stop: () => {
       resized.disconnect();

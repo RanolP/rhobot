@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 import type { Runner } from "./releases.ts";
-import { BATCH_PREFIX, readBatch, readDeployHistory, readDeployQueue, readState, recordDeploy, requeue, takeQueued, writeBatch, writeOutcome, type BatchMember } from "./state.ts";
+import { BATCH_PREFIX, pendingStacks, readBatch, readDeployHistory, readDeployQueue, readState, recordDeploy, requeue, restagePendingDeploy, takeQueued, writeBatch, writeOutcome, type BatchMember } from "./state.ts";
 
 /**
  * A merge commit of b into a (parents a, b) when the two merge without conflict; undefined on a conflict. cwd is any
@@ -49,6 +49,51 @@ export async function settleStaleQueued(run: Runner, cwd: string, dataDir: strin
     settled.push(r.id);
   }
   return settled;
+}
+
+/** Files that conflict when b merges into a; undefined when they merge cleanly, or when git cannot tell (a missing commit). */
+async function conflictFiles(run: Runner, cwd: string, a: string, b: string): Promise<string[] | undefined> {
+  const r = await run("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", a, b], cwd);
+  return r.code === 1 ? r.output.trim().split("\n").slice(1) : undefined;
+}
+
+/**
+ * Approvals still waiting for the user, tried against the running good version each time it moves: a layer that no longer
+ * merges would only fail after the user approved it. Its approval and those above it close, and the thread hears once per
+ * stack as a stale-base failure, so it resolves the conflict and asks again. A conflicting layer below one that merges was
+ * already resolved by that one: it closes as carried there. close drops one approval. Returns the ids sent back.
+ */
+export async function bounceConflicts(run: Runner, cwd: string, dataDir: string, close: (id: string, note: string) => void): Promise<string[]> {
+  const good = readState(dataDir).good;
+  if (good === undefined) return [];
+  const bounced: string[] = [];
+  for (const stack of pendingStacks(dataDir)) {
+    const conflicts: (string[] | undefined)[] = [];
+    for (const layer of stack) conflicts.push(await conflictFiles(run, cwd, good, layer.sha));
+    // Answered or replaced while git ran: that answer stands.
+    const waiting = new Set(readDeployQueue(dataDir).filter((item) => item.box === "pending").map((item) => item.id));
+    if (stack.some((layer) => !waiting.has(layer.id)) || conflicts.every((files) => files === undefined)) continue;
+    const top = conflicts.findLastIndex((files) => files === undefined);
+    let base: string | undefined;
+    for (const [i, layer] of stack.slice(0, top + 1).entries()) {
+      if (conflicts[i] !== undefined) {
+        close(layer.id, "위 층이 충돌을 풀어서 거기에 합쳐짐");
+        continue;
+      }
+      if (layer.base !== base) restagePendingDeploy(dataDir, layer.id, { sha: layer.sha, ...(base === undefined ? {} : { base }) });
+      base = layer.sha;
+    }
+    const back = stack.slice(top + 1);
+    const first = back[0];
+    if (first === undefined) continue;
+    for (const layer of back) close(layer.id, "먼저 나간 배포와 충돌해서 rhobot이 고쳐 다시 요청함");
+    const files = [...new Set(conflicts.slice(top + 1).flatMap((f) => f ?? []))];
+    const reason = `before any approval, the waiting ${back.map((layer) => `"${layer.reason}"`).join(", ")} stopped merging with the running version ${good.slice(0, 8)} (conflicts in ${files.join(", ")}), so ${back.length === 1 ? "its approval was" : "their approvals were"} closed; the commits are still in your worktree. Unless you already asked again, do it now without asking the user: call self_deploy with a message that covers ${back.length === 1 ? "it" : "all of them"}, resolve the conflict markers it leaves keeping both sides' intent, self_check, then self_deploy again`;
+    recordDeploy(dataDir, first.id, { step: "failed", sha: first.sha, stage: "stale-base", reason });
+    writeOutcome(dataDir, { result: "failed", sha: first.sha, stage: "stale-base", reason, id: first.id, ...(first.threadId === undefined ? {} : { threadId: first.threadId }) });
+    bounced.push(...back.map((layer) => layer.id));
+  }
+  return bounced;
 }
 
 async function coalesce(run: Runner, cwd: string, dataDir: string): Promise<void> {

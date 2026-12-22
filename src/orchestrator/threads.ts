@@ -22,7 +22,7 @@ export type ThreadCause = { readonly eventId: string; readonly type: string; rea
 export const ORCHESTRATOR = "Orchestrator";
 
 /** The panel's custom views a topic channel can declare as its own (each was once a page of its own). */
-export const CHANNEL_WIDGETS = ["scrum", "todo", "bookmarks", "news", "storybook"] as const;
+export const CHANNEL_WIDGETS = ["scrum", "todo", "bookmarks", "news", "storybook", "cards"] as const;
 
 /** The agent of a thread opened without one, and of threads journaled before agents existed. */
 export const FALLBACK_AGENT = DEFAULT_AGENT;

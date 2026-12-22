@@ -66,6 +66,8 @@ import { claudeAutoMode } from "./mcp/auto-mode.ts";
 import { AgentCatalog, NEXUS_SECRET, PromptStore, accountSecret } from "./agents/agents.ts";
 import { JiraAuth } from "./jira/auth.ts";
 import { fileLinkPreviewStore, startPanel, titleOf, topicOf } from "./panel/panel.ts";
+import { ReadMarks } from "./panel/read-marks.ts";
+import { claudeCards, NewsCards } from "./news/cards.ts";
 
 /** Sidebar titles of threads, read once from each thread's journal (a thread's first message does not change). */
 const threadTitles = new Map<string, string>();
@@ -110,10 +112,10 @@ import { Requests } from "./requests/requests.ts";
 import { STAGE_MARK } from "./requests/stage.ts";
 import { SECRET_NAMES, cachedKeyringGet, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
 import { randomBytes } from "node:crypto";
-import { coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
+import { bounceConflicts, coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
 import { appendOnlyFiles, areaOf, areaStreaks, changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, untrustedInputs, type ReviewRound } from "./supervisor/tier.ts";
 import { claudeDeployReviewer } from "./supervisor/reviewer.ts";
-import { DeployReviewLog } from "./supervisor/review-log.ts";
+import { DeployReviewLog, unreviewedDeploys } from "./supervisor/review-log.ts";
 
 /** The middle review tier's verdict when it leaves the approval to the user (payload: id, sha, safe, confidence, summary, findings). */
 const DEPLOY_REVIEWED_EVENT = "deploy.reviewed";
@@ -459,6 +461,7 @@ const activate = async () => {
   // layer or the next answer of the same stack; cleared when the review approves or hands the stack to the user.
   const reviewRounds = new Map<string, ReviewRound[]>();
   const reviewLog = new DeployReviewLog(`${dataDir}/deploy-reviews.jsonl`);
+  const reviewing = new Set<string>(); // approvals this process has started a review of
   const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
   const ruleCritic = claudeRuleCritic({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "rule.critic", ...stats }) });
   const supersedeJudge = claudeSupersedeJudge({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "memory.supersede", ...stats }) });
@@ -802,51 +805,7 @@ const activate = async () => {
       // An unsafe one goes to the agent first, like review comments to a PR's author (deploy.reviewed with the round): it fixes
       // (a new layer) or answers (self_deploy with review_reply), and the reviewer judges again with the discussion so far.
       // Only after REVIEW_MAX_ROUNDS without agreement, or when no thread is there to answer, does the user get the buttons.
-      if (aiReview) {
-        const waiting = () => readDeployQueue(dataDir).some((item) => item.box === "pending" && item.id === approvalRequest);
-        void deployReviewer(runCommand, worktree, good, sha, carried).then((verdict) => {
-          const open = waiting();
-          console.error(`deploy review ${approvalRequest} ${sha.slice(0, 7)} round ${round}: safe=${verdict.safe} confidence=${verdict.confidence} findings=${verdict.findings.length}${open ? "" : " (already answered)"}`);
-          if (!open) return;
-          // A rebuttal: this round reviewed the same commit the last one did, so only the agent's written answer changed.
-          const rebuttal = carried.at(-1)?.sha === sha;
-          const logRound = (outcome: "approved" | "to-agent" | "to-user") => reviewLog.record({ id: approvalRequest, sha, threadId, round, safe: verdict.safe, confidence: verdict.confidence, findings: verdict.findings.length, outcome, rebuttal });
-          if (reviewApproves(verdict)) {
-            logRound("approved");
-            reviewRounds.delete(threadId);
-            void retireRequest(approvalRequest, `✅ AI 리뷰 통과, 자동 승인됐어(확신 ${verdict.confidence}/10${round > 1 ? `, ${round}라운드` : ""}): ${verdict.summary}`);
-            requests.close(approvalRequest);
-            holdDeployApproval(threadId, approvalRequest);
-            return;
-          }
-          const rounds = [...carried, { findings: verdict.findings, sha }];
-          // A safe verdict with no findings that only falls short on confidence gives the agent nothing to fix or rebut:
-          // sent to the agent it left the approval stuck at "AI 리뷰 중…", so it goes to the user at once.
-          const nothingToAnswer = verdict.safe && verdict.findings.length === 0;
-          if (nothingToAnswer || round >= REVIEW_MAX_ROUNDS || !orchestrator.threads.has(threadId)) {
-            logRound("to-user");
-            reviewRounds.delete(threadId);
-            const dispute = round > 1 ? `rhobot과 ${round}라운드 핑퐁했는데 합의 못 했어. ` : "";
-            requests.release(approvalRequest);
-            void releaseRequest(approvalRequest, nothingToAnswer
-              ? `⚠️ AI 리뷰는 지적 없이 safe인데 확신이 ${verdict.confidence}/10이라 직접 승인해 줘: ${verdict.summary}`
-              : `⚠️ ${dispute}AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}\n${verdict.findings.map((f) => `• ${f}`).join("\n")}`);
-            toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: true, ...verdict });
-            return;
-          }
-          logRound("to-agent");
-          reviewRounds.set(threadId, rounds);
-          void stageRequest(approvalRequest, `${STAGE_MARK}AI 리뷰 ${round}/${REVIEW_MAX_ROUNDS}라운드: 지적 ${verdict.findings.length}개${verdict.safe ? "" : "(unsafe)"} → rhobot이 고치거나 반박하는 중…\n${verdict.findings.map((f) => `• ${f.length > 140 ? `${f.slice(0, 140)}…` : f}`).join("\n")}`);
-          toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: false, ...verdict, next: "지적마다 코드로 확인해: 맞으면 고쳐 self_deploy, 틀리면 고치지 말고 같은 message와 review_reply(지적별 반박과 file:line 근거)로 self_deploy. 사용자에게 알리지 않는다." });
-        }, (error: unknown) => {
-          console.error(`deploy review ${approvalRequest} failed: ${error instanceof Error ? error.message : String(error)}`);
-          reviewRounds.delete(threadId);
-          if (waiting()) {
-            requests.release(approvalRequest);
-            void releaseRequest(approvalRequest, "⚠️ AI 리뷰가 실패해서 직접 승인이 필요해");
-          }
-        });
-      }
+      if (aiReview) startDeployReview({ approvalRequest, threadId, worktree, base: good, sha, carried });
       return { sha, committed, approvalRequest, ...(tier?.tier === "review" ? { llmReview: true, reviewRound: round } : {}), ...(layers.length === 0 ? {} : { stackedOn: layers.map((layer) => layer.reason) }) };
     } } : {}) }),
     unspecifiedFile: `${dataDir}/unspecified.jsonl`,
@@ -943,7 +902,24 @@ const activate = async () => {
     .then((ids) => { if (ids.length > 0) console.error(`deploy history: settled ${ids.join(", ")}`); })
     .catch((error: unknown) => console.error(`deploy history settle failed: ${error instanceof Error ? error.message : String(error)}`));
   // Deploy results the supervisor left in its outbox become deploy.succeeded / deploy.failed events.
-  const outbox = setInterval(() => deliverOutcomes(dataDir, (input) => { if (input.type === "deploy.succeeded") drive.deployDone(); return orchestrator.submit(SUPERVISOR_SOURCE, input); }, (id) => orchestrator.threads.has(id), (message) => console.error(message)), 3_000);
+  // The good version moving is also when a waiting approval can start to conflict: those go back to their thread, reopened if it ended.
+  let stacksCheckedOn: string | undefined;
+  const checkStacks = (): void => {
+    const good = readState(dataDir).good;
+    if (!self || good === undefined || good === stacksCheckedOn) return;
+    stacksCheckedOn = good;
+    void bounceConflicts(runCommand, process.cwd(), dataDir, (id, note) => {
+      const threadId = readDeployQueue(dataDir).find((item) => item.box === "pending" && item.id === id)?.threadId;
+      if (threadId !== undefined) orchestrator.reviveThread(threadId);
+      closeDeployApproval(id, "superseded", note);
+    })
+      .then((ids) => {
+        if (ids.length > 0) console.error(`deploy approvals conflict with ${good.slice(0, 8)}, back to their threads: ${ids.join(", ")}`);
+        return resumeDeployReviews(good);
+      })
+      .catch((error: unknown) => console.error(`deploy conflict check failed: ${error instanceof Error ? error.message : String(error)}`));
+  };
+  const outbox = setInterval(() => { checkStacks(); deliverOutcomes(dataDir, (input) => { if (input.type === "deploy.succeeded") drive.deployDone(); return orchestrator.submit(SUPERVISOR_SOURCE, input); }, (id) => orchestrator.threads.has(id), (message) => console.error(message)); }, 3_000);
   // The plan's 5h / 7d windows (self_review_data limits, the budget line, drive's quota check): read off the API's own
   // rate-limit headers every 20 minutes, since the SDK reports them only near a limit. Logged on the first result and on a change of outcome.
   let quotaOk: boolean | undefined;
@@ -972,6 +948,15 @@ const activate = async () => {
     logFile: `${dataDir}/feedback-classified.jsonl`,
   });
   const classifyTimer = setInterval(() => void feedbackClassifier.run(), 60 * 60_000);
+  // Card news: new and changed news notes become cards every ten minutes, with no agent turn (src/news/cards.ts).
+  const newsCards = new NewsCards({
+    newsDir: `${dataDir}/memory/news`,
+    file: `${dataDir}/news-cards.json`,
+    write: claudeCards({ oauthToken, model: () => "claude-opus-5-6", onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "news.cards", ...stats }) }),
+    log: (message) => console.error(message),
+  });
+  if (settings.panel.enabled) void newsCards.run();
+  const cardsTimer = setInterval(() => { if (settings.panel.enabled) void newsCards.run(); }, 10 * 60_000);
   // A daily snapshot of the data directory off this machine (the relay's R2 account, or RHOBOT_BACKUP_DIR), so a dead disk is recoverable.
   const relayDir = fileURLToPath(new URL("../relay", import.meta.url));
   const stopBackups = startBackups({
@@ -993,6 +978,65 @@ const activate = async () => {
     if (resolvePendingDeploy(dataDir, id, false, why) === undefined) return;
     void retireRequest(id, note);
     requests.close(id);
+  }
+  // One round of the AI review of a held approval, in the background: base..sha is the diff, carried the rounds before it.
+  function startDeployReview({ approvalRequest, threadId, worktree, base, sha, carried }: { approvalRequest: string; threadId: string; worktree: string; base: string | undefined; sha: string; carried: ReviewRound[] }): void {
+    const round = carried.length + 1;
+    const waiting = () => readDeployQueue(dataDir).some((item) => item.box === "pending" && item.id === approvalRequest);
+    reviewing.add(approvalRequest);
+    void deployReviewer(runCommand, worktree, base, sha, carried).then((verdict) => {
+      const open = waiting();
+      console.error(`deploy review ${approvalRequest} ${sha.slice(0, 7)} round ${round}: safe=${verdict.safe} confidence=${verdict.confidence} findings=${verdict.findings.length}${open ? "" : " (already answered)"}`);
+      if (!open) return;
+      // A rebuttal: this round reviewed the same commit the last one did, so only the agent's written answer changed.
+      const rebuttal = carried.at(-1)?.sha === sha;
+      const logRound = (outcome: "approved" | "to-agent" | "to-user") => reviewLog.record({ id: approvalRequest, sha, threadId, round, safe: verdict.safe, confidence: verdict.confidence, findings: verdict.findings.length, outcome, rebuttal });
+      if (reviewApproves(verdict)) {
+        logRound("approved");
+        reviewRounds.delete(threadId);
+        void retireRequest(approvalRequest, `✅ AI 리뷰 통과, 자동 승인됐어(확신 ${verdict.confidence}/10${round > 1 ? `, ${round}라운드` : ""}): ${verdict.summary}`);
+        requests.close(approvalRequest);
+        holdDeployApproval(threadId, approvalRequest);
+        return;
+      }
+      const rounds = [...carried, { findings: verdict.findings, sha }];
+      // A safe verdict with no findings that only falls short on confidence gives the agent nothing to fix or rebut:
+      // sent to the agent it left the approval stuck at "AI 리뷰 중…", so it goes to the user at once.
+      const nothingToAnswer = verdict.safe && verdict.findings.length === 0;
+      if (nothingToAnswer || round >= REVIEW_MAX_ROUNDS || !orchestrator.threads.has(threadId)) {
+        logRound("to-user");
+        reviewRounds.delete(threadId);
+        const dispute = round > 1 ? `rhobot과 ${round}라운드 핑퐁했는데 합의 못 했어. ` : "";
+        requests.release(approvalRequest);
+        void releaseRequest(approvalRequest, nothingToAnswer
+          ? `⚠️ AI 리뷰는 지적 없이 safe인데 확신이 ${verdict.confidence}/10이라 직접 승인해 줘: ${verdict.summary}`
+          : `⚠️ ${dispute}AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}\n${verdict.findings.map((f) => `• ${f}`).join("\n")}`);
+        toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: true, ...verdict });
+        return;
+      }
+      logRound("to-agent");
+      reviewRounds.set(threadId, rounds);
+      void stageRequest(approvalRequest, `${STAGE_MARK}AI 리뷰 ${round}/${REVIEW_MAX_ROUNDS}라운드: 지적 ${verdict.findings.length}개${verdict.safe ? "" : "(unsafe)"} → rhobot이 고치거나 반박하는 중…\n${verdict.findings.map((f) => `• ${f.length > 140 ? `${f.slice(0, 140)}…` : f}`).join("\n")}`);
+      toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: false, ...verdict, next: "지적마다 코드로 확인해: 맞으면 고쳐 self_deploy, 틀리면 고치지 말고 같은 message와 review_reply(지적별 반박과 file:line 근거)로 self_deploy. 사용자에게 알리지 않는다." });
+    }, (error: unknown) => {
+      console.error(`deploy review ${approvalRequest} failed: ${error instanceof Error ? error.message : String(error)}`);
+      reviewRounds.delete(threadId);
+      if (waiting()) {
+        requests.release(approvalRequest);
+        void releaseRequest(approvalRequest, "⚠️ AI 리뷰가 실패해서 직접 승인이 필요해");
+      }
+    });
+  }
+  // A review runs in this process, so a restart (every deploy) loses it and its approval would wait forever: an approval
+  // still held whose review left no verdict is reviewed again. The diff starts at the merge base: the good version may
+  // have moved past what the layer was built on.
+  async function resumeDeployReviews(good: string): Promise<void> {
+    for (const item of unreviewedDeploys(readDeployQueue(dataDir), requests.all(), reviewLog.reviewed(), reviewing)) {
+      const base = await runCommand("git", ["merge-base", good, item.sha], process.cwd());
+      if (base.code !== 0 || reviewing.has(item.id)) continue;
+      console.error(`deploy review ${item.id}: lost in a restart, started again`);
+      startDeployReview({ approvalRequest: item.id, threadId: item.threadId, worktree: threadWorktree(dataDir, item.threadId), base: base.output.trim(), sha: item.sha, carried: [] });
+    }
   }
   // Approved stack layers held per thread until DEPLOY_SETTLE_MS pass with no further approval there; then the highest one
   // still pending deploys and every layer below it closes as included (the same as approving the top layer alone).
@@ -1111,6 +1155,7 @@ const activate = async () => {
   const panel = settings.panel.enabled
     ? await startPanel({
         uploadDir: `${dataDir}/uploads`,
+        readMarks: new ReadMarks(`${dataDir}/panel-read.json`, (message) => console.error(message)),
         // Tweets linked in chat show in Korean; each translation is one small Haiku call, kept on disk by URL.
         linkPreviews: fileLinkPreviewStore(`${dataDir}/link-previews.json`, (() => {
           const translate = claudeTranslate({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "link.translate", ...stats }) });
@@ -1203,6 +1248,7 @@ const activate = async () => {
           remote: { sessions: () => remoteTasks.sessions(), transcript: (id) => remoteTasks.transcript(id), send: (id, text) => remoteTasks.send(id, text) },
           bookmarks: (page) => inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { offset: page.offset, query: page.query, sort: (["new", "old", "author"] as const).find((s) => s === page.sort) ?? "saved", limit: 50 }),
           mail: () => fastmailWatch.inbox(),
+          cards: newsCards,
           whatsNew: () => {
             const dir = `${dataDir}/memory/whats-new`;
             if (!existsSync(dir)) return [];
@@ -1353,6 +1399,7 @@ const activate = async () => {
     clearInterval(outbox);
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
+    clearInterval(cardsTimer);
     stopBackups();
     lines.close();
     telegram?.stop();
@@ -1383,6 +1430,7 @@ const activate = async () => {
     clearInterval(outbox);
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
+    clearInterval(cardsTimer);
     stopBackups();
     lines.close();
     telegram?.stop();
