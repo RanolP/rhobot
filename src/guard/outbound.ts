@@ -13,7 +13,7 @@ export const OUTBOUND_GATED: ReadonlySet<string> = new Set([
   // places other people or services read
   "jira_comment_add", "jira_edit_queue", "code_ship", "code_task", "code_send", "code_review", "remote_task", "remote_send", "watch_add", "delegate_task", "x_search",
   // memory, which every thread recalls and shows
-  "memory_write", "memory_patch", "memory_block_append", "memory_block_replace", "memory_block_rethink", "skill_write", "skill_patch", "agenda_add", "agenda_assess",
+  "memory_write", "memory_patch", "memory_move", "memory_block_append", "memory_block_replace", "memory_block_rethink", "skill_write", "skill_patch", "agenda_add", "agenda_assess",
 ]);
 
 const mask = (s: string) => `${s.slice(0, 4)}…`;

@@ -1066,7 +1066,7 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
 }
 
 /** Tools whose text lands in the shared memory and is read back by later sessions. */
-const MEMORY_WRITES: ReadonlySet<string> = new Set(["memory_write", "memory_patch", ...SHARED_PROMPT_WRITES]);
+const MEMORY_WRITES: ReadonlySet<string> = new Set(["memory_write", "memory_patch", "memory_move", ...SHARED_PROMPT_WRITES]);
 
 /**
  * Harness markup a later session trusts as rhobot's own frame, not memory content. Text copied from a web page or an MCP
@@ -1083,17 +1083,18 @@ const SECRET = /\b(sk-ant-[A-Za-z0-9_-]{20,}|sk-(proj-)?[A-Za-z0-9]{32,}|gh[pous
  */
 export function gateMemoryWrites(tools: NeutralTool[]): NeutralTool[] {
   const MATCH_ARGS = new Set(["old_text", "old_content"]);
-  return tools.map((t) => (MEMORY_WRITES.has(t.name) ? { ...t, run: (raw: unknown) => {
-    const args = { ...((raw ?? {}) as Record<string, unknown>) };
-    for (const [k, v] of Object.entries(args)) {
-      if (typeof v !== "string" || MATCH_ARGS.has(k)) continue;
-      const tag = FORGED_TAG.exec(v);
-      if (tag) throw new Error(`${t.name} refused: ${k} contains the harness tag ${tag[0]}>, which a later session would read as a system message. Quote it without the angle brackets if the note is about it.`);
-      if (SECRET.test(v)) throw new Error(`${t.name} refused: ${k} contains what looks like a credential. Keep secrets out of memory (secret_request stores them); write where it lives instead.`);
-      args[k] = stripInvisible(v);
-    }
-    return t.run(args);
-  } } : t));
+  // Lists and objects are walked too: memory_move's paths end up in the notes that link to them.
+  const clean = (tool: string, k: string, v: unknown): unknown => {
+    if (MATCH_ARGS.has(k)) return v;
+    if (Array.isArray(v)) return v.map((x) => clean(tool, k, x));
+    if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([key, x]) => [key, clean(tool, key, x)]));
+    if (typeof v !== "string") return v;
+    const tag = FORGED_TAG.exec(v);
+    if (tag) throw new Error(`${tool} refused: ${k} contains the harness tag ${tag[0]}>, which a later session would read as a system message. Quote it without the angle brackets if the note is about it.`);
+    if (SECRET.test(v)) throw new Error(`${tool} refused: ${k} contains what looks like a credential. Keep secrets out of memory (secret_request stores them); write where it lives instead.`);
+    return stripInvisible(v);
+  };
+  return tools.map((t) => (MEMORY_WRITES.has(t.name) ? { ...t, run: (raw: unknown) => t.run(clean(t.name, "args", raw ?? {})) } : t));
 }
 
 /** Every tool name offered to any run since start, so the tools review can list registered tools nobody called. */

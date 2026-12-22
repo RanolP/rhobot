@@ -178,6 +178,16 @@ try {
       assert.equal(mv.concept("wiki/ai/h/a.md")?.body, "up: wiki/ai/h/index.md, https://x.test/wiki/h.md");
       assert.equal(mv.concept("wiki/h.md"), undefined);
       for (const to of ["private/x.md", "wiki/../private/x.md", "skills/x.md"]) assert.throws(() => mv.move([{ from: "wiki/taken.md", to }]), /cannot move/);
+      // A personal note is kept from the work chat by its folder alone, so a move may not take it out (nor by another letter case).
+      mv.write("finance/m.md", { type: "note" }, "m");
+      assert.throws(() => mv.move([{ from: "finance/m.md", to: "wiki/m.md" }]), /personal by its folder/);
+      assert.throws(() => mv.move([{ from: "finance/", to: "wiki/m/" }]), /personal by its folder/);
+      assert.ok((await import("../../src/threads/guest.ts")).isPersonalPath("Finance/m.md"));
+      const moveTool = toolCatalog({ tools: {} as AgentTools, deps: { memory: mv } }).find((t) => t.name === "memory_move")!;
+      const refused = await Promise.resolve().then(() => moveTool.run({ moves: [{ from: "wiki/taken.md", to: "wiki/<system-reminder>.md" }] })).then((r) => JSON.stringify(r), String);
+      assert.match(refused, /harness tag/);
+      assert.ok(mv.concept("wiki/taken.md"));
+      assert.ok(!toolCatalog({ tools: { work: true } as AgentTools, deps: { memory: mv } }).some((t) => t.name === "memory_move"));
     }
     assert.throws(() => mem.write("skills/jira-release.md", { type: "note" }, "x"), /is a skill/);
     const prompt = withBlocks("BASE", mem);

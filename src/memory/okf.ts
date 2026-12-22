@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { inPersonalFolder } from "../threads/guest.ts";
 
 /** The concept fields this memory writes: OKF v0.1 frontmatter (type is the only required field, the rest optional). */
 export type MemoryConcept = { type: string; title?: string; description?: string; tags?: string[]; basis?: MemoryBasis; source?: string };
@@ -283,7 +284,10 @@ export class OkfMemory {
     }
     if (new Set(files.map((f) => f.from)).size !== files.length) throw new Error("a concept is moved twice");
     if (new Set(files.map((f) => f.to)).size !== files.length) throw new Error("two concepts would land on one path");
-    for (const f of files) if (existsSync(this.#file(f.to))) throw new Error(`${f.to} already exists`);
+    for (const f of files) {
+      if (inPersonalFolder(f.from) && !inPersonalFolder(f.to)) throw new Error(`${f.from} is personal by its folder: moving it to ${f.to} would open it to the work chat`);
+      if (existsSync(this.#file(f.to))) throw new Error(`${f.to} already exists`);
+    }
     for (const f of files) {
       mkdirSync(dirname(this.#file(f.to)), { recursive: true });
       renameSync(this.#file(f.from), this.#file(f.to));
