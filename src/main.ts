@@ -1253,7 +1253,7 @@ const activate = async () => {
           composing: (id) => {
             const origin = orchestrator.threads.origin(id);
             if (origin?.interface !== WEB_CHAT) return false;
-            return webChat.draft(origin.address) ?? webChat.isComposing(origin.address);
+            return webChat.composing(origin.address, id);
           },
           // A new chat opens its WebChat thread here, so the first message cannot be routed into some other thread.
           // Its agent is the router's pick for the first message.
