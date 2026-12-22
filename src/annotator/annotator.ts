@@ -127,13 +127,16 @@ export function prefetchAnnotatorRun(options: { oauthToken: string; model: () =>
     }
     const info = catalog.get("jira_info");
     if (info !== undefined) for (const key of clues.keys) lookups.push({ label: `jira ${key}`, run: () => info.run({ key }) });
-    const found = await Promise.allSettled(lookups.map(async (l) => ({ label: l.label, value: await l.run() })));
+    // The limit covers the lookups too: one that hangs (Jira has no request timeout) counts as failed after a third of it.
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), timeoutMs);
+    const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("lookup timed out")), timeoutMs / 3).unref());
+    late.catch(() => {});
+    const found = await Promise.allSettled(lookups.map(async (l) => ({ label: l.label, value: await Promise.race([l.run(), late]) })));
     const material = found
       .map((r, i) => (r.status === "fulfilled" ? `## ${r.value.label}\n${clip(r.value.value, 1500)}` : `## ${lookups[i]?.label} (실패)`))
       .join("\n\n");
     const history = recent.map((e) => `${e.at} ${e.direction === "in" ? "사용자/이벤트" : "rhobot"} (${e.type}): ${e.text.slice(0, 500)}`).join("\n");
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), timeoutMs);
     try {
       const stream = query({
         prompt: `지금: ${new Date().toISOString()}\n이 스레드: ${threadId}\n\n최근 대화(오래된 것부터):\n${history || "(없음)"}\n\n찾아 둔 자료:\n${material || "(없음)"}\n\n새 메시지:\n${text}`,
