@@ -209,9 +209,9 @@ export function Sidebar() {
       .live.filter((r) => r.node.channel === true && !archived().has(r.node.id))
       .sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? "")),
   );
-  // Temporary topics: split-off threads that are not standing channels, under the chat they came from. The server drops the mark after 72 quiet hours.
+  // Temporary topics: split-off threads that are not standing channels and Slack mentions' threads (ended ones too: they end once answered), under the chat they came from. The server drops the mark after 72 quiet hours.
   const tempRows = (iface: string) => (
-    <For each={data().live.filter((r) => r.node.temp === true && r.node.origin.interface === iface && !archived().has(r.node.id)).sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? ""))} keyed={(r: Row) => r.node.id}>
+    <For each={[...data().live, ...data().ended].filter((r) => r.node.temp === true && r.node.origin.interface === iface && !archived().has(r.node.id)).sort((a, b) => (b.node.at ?? "").localeCompare(a.node.at ?? ""))} keyed={(r: Row) => r.node.id}>
       {(r) => (
         <li style={{ "padding-left": "0.9rem" }}>
           <span class="twig">└</span>
@@ -221,9 +221,11 @@ export function Sidebar() {
               {channelName(r().node)}
             </span>
           </a>
-          <button type="button" title="이 토픽을 닫는다(기록은 남고 다시 쓰면 열림)" aria-label={`Archive topic ${channelName(r().node)}`} onClick={() => archive(r().node.id, channelName(r().node))}>
-            ×
-          </button>
+          <Show when={r().node.open}>
+            <button type="button" title="이 토픽을 닫는다(기록은 남고 다시 쓰면 열림)" aria-label={`Archive topic ${channelName(r().node)}`} onClick={() => archive(r().node.id, channelName(r().node))}>
+              ×
+            </button>
+          </Show>
         </li>
       )}
     </For>

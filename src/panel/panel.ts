@@ -31,6 +31,7 @@ import type { Parked } from "../orchestrator/sinks.ts";
 import type { SourceStatus } from "../sources/status.ts";
 import type { DeployQueueItem, DeployRecord, DeployState } from "../supervisor/state.ts";
 import type { Dispatch } from "../threads/dispatches.ts";
+import { isGuestOrigin } from "../threads/guest.ts";
 import type { GitStatus } from "./git.ts";
 import { xMedia } from "../relay/x-media.ts";
 
@@ -220,6 +221,14 @@ const withTitle = <T extends { id: string }>(deps: PanelDeps, t: T): T & { title
   return { ...t, ...(title === undefined ? {} : { title }), ...(topic === undefined ? {} : { topic }) };
 };
 
+/** Whether a Slack guest thread is a conversation to list: someone spoke to the bot, or it said something on its own (joining a chatter it read, its lounge visit). */
+export const guestTalk = (log: readonly { direction: "in" | "out"; event: Event }[]): boolean =>
+  log.some((e) => {
+    if (e.direction === "out") return readable(e);
+    const p = e.event.payload as { chatter?: unknown; loungeNews?: unknown } | null;
+    return e.event.type === "slack.mention" && p?.chatter !== true && p?.loungeNews !== true;
+  });
+
 /** Everything the panel shows as one read-only object (/api/state). */
 export async function snapshot(deps: PanelDeps) {
   return {
@@ -296,12 +305,13 @@ export function agentHeader(thread: { open: boolean; agent?: string; auto?: bool
 /** How long a finished dispatch stays in the thread list after it ends. */
 export const DISPATCH_LINGER_MS = 30 * 60_000;
 
-/** How long a temporary topic (a split-off thread that is not a standing channel) stays under its chat in the sidebar after it last moved. */
+/** How long a temporary topic (a split-off thread that is not a standing channel, or a Slack mention's thread) stays under its chat in the sidebar after it last moved. */
 export const TOPIC_LINGER_MS = 72 * 3_600_000;
 
 /**
  * kind dispatch: a 파견 (delegate_task fork), not a thread of its own; it stays under its parent while the parent shows.
  * temp: a temporary topic to list under its chat now. Hiding is only this flag going away: the thread stays as it is, and moving again brings it back.
+ * A Slack mention's thread (guest) is one too, and keeps the flag after it ends: it ends as soon as it has answered.
  */
 type TreeNode = { id: string; title?: string; topic?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; temp?: true; widget?: string; kind?: "dispatch"; at: string };
 type TreeRow = { node: TreeNode; depth: number };
@@ -310,13 +320,17 @@ type TreeRow = { node: TreeNode; depth: number };
  * Threads as a caller tree: each thread under the thread whose work opened it. live holds every open thread, with an ended
  * ancestor kept (dimmed) when it has open descendants; ended holds the rest. Roots run most recent first (last activity); children run oldest first, like calls.
  */
-export function threadForest(open: readonly { id: string; title?: string; topic?: string; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: boolean; widget?: string; createdAt?: string; lastActivity?: string }[], ended: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string }[], _waiting: ReadonlyMap<string, number> = new Map(), dispatches: readonly Dispatch[] = [], now = Date.now()): { live: TreeRow[]; ended: TreeRow[] } {
+export function threadForest(open: readonly { id: string; title?: string; topic?: string; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: boolean; widget?: string; createdAt?: string; lastActivity?: string; guest?: boolean }[], ended: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string; guest?: boolean }[], _waiting: ReadonlyMap<string, number> = new Map(), dispatches: readonly Dispatch[] = [], now = Date.now()): { live: TreeRow[]; ended: TreeRow[] } {
   // A finished dispatch is history: it shows under its parent only for a while after it ends, then leaves the list (its page stays reachable from the parent's report).
   dispatches = dispatches.filter((d) => d.finishedAt === undefined || now - Date.parse(d.finishedAt) < DISPATCH_LINGER_MS);
   const nodes = new Map<string, TreeNode>();
   for (const t of ended) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), open: false, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.parent === undefined ? {} : { parent: t.parent }), at: t.endedAt });
   for (const t of open) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), ...(t.topic === undefined ? {} : { topic: t.topic }), open: true, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.auto ? { auto: true } : {}), ...(t.parent === undefined ? {} : { parent: t.parent }), ...(t.causeType === undefined ? {} : { causeType: t.causeType }), ...(t.channel === true ? { channel: true } : {}), ...(t.widget === undefined ? {} : { widget: t.widget }), at: t.lastActivity ?? t.createdAt ?? "" });
   for (const n of nodes.values()) if (n.open && n.causeType === "thread.split" && n.channel !== true && n.widget === undefined && now - Date.parse(n.at) < TOPIC_LINGER_MS) n.temp = true;
+  for (const t of [...ended, ...open]) {
+    const n = nodes.get(t.id);
+    if (t.guest === true && n !== undefined && now - Date.parse(n.at) < TOPIC_LINGER_MS) n.temp = true;
+  }
   // A dispatch hangs under the thread that sent it; one whose thread is gone from the list is not shown at all.
   for (const d of dispatches) if (nodes.has(d.threadId) && !nodes.has(d.id)) nodes.set(d.id, { id: d.id, title: d.title, open: d.finishedAt === undefined, origin: { interface: "dispatch" }, parent: d.threadId, causeType: "파견", kind: "dispatch", at: d.startedAt });
   const children = new Map<string, TreeNode[]>();
@@ -1332,6 +1346,12 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     }
     return out;
   };
+  // Once a guest thread is a conversation it stays one, so only the others' logs are read again.
+  const guests = new Set<string>();
+  const listsGuest = (id: string): boolean => {
+    if (!guests.has(id) && guestTalk(options.deps.conversation(id)?.log ?? [])) guests.add(id);
+    return guests.has(id);
+  };
   const sidebarJson = () => {
     const waiting = new Map<string, number>();
     const requests = options.deps.requests();
@@ -1340,7 +1360,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     const titles = new Map(options.deps.threads().map((t) => [t.id, withTitle(options.deps, t).title]));
     const todos = requests.map((r) => ({ ...r, ...(r.threadId === undefined ? {} : { threadTitle: titles.get(r.threadId) ?? r.threadId }) }));
     const dispatches = options.deps.dispatches?.() ?? [];
-    const forest = threadForest(options.deps.threads().map((t) => withTitle(options.deps, t)), options.deps.endedThreads().map((t) => withTitle(options.deps, t)), waiting, dispatches);
+    const row = <T extends { id: string; origin: { interface: string } }>(t: T) => ({ ...withTitle(options.deps, t), ...(isGuestOrigin(t.origin) && listsGuest(t.id) ? { guest: true } : {}) });
+    const forest = threadForest(options.deps.threads().map(row), options.deps.endedThreads().map(row), waiting, dispatches);
     const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
     const main = options.deps.mainThread?.() ?? [];
     const mine = options.deps.userTodos?.() ?? [];

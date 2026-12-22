@@ -9,7 +9,7 @@ import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { type Message } from "../../src/threads/gemini-app-backend.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
-import { callGroups, describeCall, editKind, exploreSteps, FILE_MARK, groupCalls, IMAGE_MARK, logItems, resultView, saveBlob, saveUpload, type SettingsPage, startPanel, statusPage, type StatusPage, threadForest } from "../../src/panel/panel.ts";
+import { callGroups, describeCall, editKind, exploreSteps, FILE_MARK, groupCalls, guestTalk, IMAGE_MARK, logItems, resultView, saveBlob, saveUpload, type SettingsPage, startPanel, statusPage, type StatusPage, threadForest } from "../../src/panel/panel.ts";
 import { byFrequency, cadence, dayTime, frequency, monthOf, occurrences, scheduleHeadline, until as untilWords, weekOf } from "../../src/panel/schedules.ts";
 import type { Item, ItemOf } from "../../src/panel/log-types.ts";
 import { formatText } from "../../src/panel/format.ts";
@@ -458,6 +458,13 @@ try {
       const temp = threadForest([{ id: "P", origin: web }, topicAt("in", "2026-12-11T12:00:01Z"), topicAt("out", "2026-12-11T12:00:00Z"), topicAt("chan", "2026-12-14T11:00:00Z", { channel: true }), topicAt("wid", "2026-12-14T11:00:00Z", { widget: "todo" }), topicAt("rss", "2026-12-14T11:00:00Z", { causeType: "rss.item" })], [], new Map(), [], now);
       assert.deepEqual(temp.live.filter((r) => r.node.temp === true).map((r) => r.node.id), ["in"]);
       assert.equal(temp.live.some((r) => r.node.id === "out"), true);
+      // A Slack mention's thread is one too, also once it has answered and ended; a chatter the bot only read is not.
+      const slack = { interface: "Slack" };
+      const asked = threadForest([{ id: "now", origin: slack, lastActivity: "2026-12-14T11:59:00Z", guest: true }], [{ id: "answered", origin: slack, endedAt: "2026-12-14T11:00:00Z", guest: true }, { id: "stale", origin: slack, endedAt: "2026-12-11T12:00:00Z", guest: true }, { id: "read", origin: slack, endedAt: "2026-12-14T11:00:00Z" }], new Map(), [], now);
+      assert.deepEqual([...asked.live, ...asked.ended].filter((r) => r.node.temp === true).map((r) => r.node.id), ["now", "answered"]);
+      const said = (direction: "in" | "out", type: string, payload: unknown) => ({ direction, event: { id: "e", type, source: "Slack", createdAt: "2026-12-14T11:00:00Z", payload } as unknown as Event });
+      const chatter = said("in", "slack.mention", { text: "잡담", chatter: true });
+      assert.deepEqual([guestTalk([said("in", "slack.mention", { text: "질문" })]), guestTalk([chatter]), guestTalk([chatter, said("out", "message", { text: "한마디" })])], [true, false, true]);
     }
     const schedNow = Date.parse("2026-12-10T12:00:00+09:00");
     const sched = byFrequency([
