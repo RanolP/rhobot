@@ -226,6 +226,13 @@ try {
         }, "C1", "1.2");
         assert.deepEqual([[...on], fewest], [["white_check_mark"], 1]);
       }
+      // Slack's loading line holds one line of at most 50 characters: the step under way.
+      {
+        const { slackStatus } = await import("../../src/interfaces/slack.ts");
+        assert.equal(slackStatus("✅ 읽기\n⏳ <b>수정</b>\n▫️ 배포"), "수정");
+        assert.equal(slackStatus("찾는 중"), "찾는 중");
+        assert.ok([...slackStatus("가".repeat(80))].length <= 50);
+      }
       // The lounge speaks on its own only on the plain cron: weekdays 15:00 Seoul, the news on Wednesday, nothing otherwise.
       const at = (iso: string) => Date.parse(iso);
       assert.equal(loungeCron(at("2026-12-21T06:00:00Z")), "chatter"); // Mon 15:00 KST
