@@ -14,66 +14,47 @@ export async function getJson<T>(url: string): Promise<T | undefined> {
   }
 }
 
-/** Asks every mounted view to poll now (after a send, an answer, an archive). */
+/** Asks every mounted view to read again now (after a send, an answer, an archive). */
 export const refresh = () => void dispatchEvent(new Event("rhobot:refresh"));
 
 /**
- * Runs load now, every ms after, and on refresh(), until the returned stop.
- * A poll waits for the one before it (a slow server does not pile requests up), a hidden tab does not poll at all,
- * and the tab coming back polls at once.
- */
-export function every(ms: number, load: () => unknown): () => void {
-  let busy = false;
-  let again = false;
-  // A timer tick during a poll is dropped; a refresh() during one runs again right after it (it asks for news since the send).
-  const run = async (queue = false) => {
-    if (busy) return void (again ||= queue);
-    busy = true;
-    try {
-      await load();
-    } finally {
-      busy = false;
-      if (again) {
-        again = false;
-        void run();
-      }
-    }
-  };
-  const tick = () => {
-    if (!document.hidden) void run();
-  };
-  const force = () => void run(true);
-  void run();
-  const timer = setInterval(tick, ms);
-  addEventListener("rhobot:refresh", force);
-  document.addEventListener("visibilitychange", tick);
-  return () => {
-    clearInterval(timer);
-    removeEventListener("rhobot:refresh", force);
-    document.removeEventListener("visibilitychange", tick);
-  };
-}
-
-/**
  * The live stream (/api/stream): the server pushes the sidebar and the browser tabs when they change, and a stamp of
- * the thread on screen when its view changes. One connection for the whole app; it follows the route (a thread switch
- * reconnects for the new thread) and closes while the page is hidden.
+ * the thread and of the page on screen when what they show changes. One connection for the whole app; it follows the
+ * screen (another thread or page reconnects) and closes while the page is hidden. Every connection starts with the
+ * current stamps, so a view reads again after a drop and misses nothing.
  */
-type Kind = "sidebar" | "tabs" | "thread" | "scrum";
-const listeners: Record<Kind, Set<(data: unknown) => void>> = { sidebar: new Set(), tabs: new Set(), thread: new Set(), scrum: new Set() };
+type Kind = "sidebar" | "tabs" | "thread" | "page" | "scrum";
+const listeners: Record<Kind, Set<(data: unknown) => void>> = { sidebar: new Set(), tabs: new Set(), thread: new Set(), page: new Set(), scrum: new Set() };
 const latest: Partial<Record<Kind, unknown>> = {};
 let stream: EventSource | null = null;
-let streamFor: string | null | undefined;
-const threadOf = (view: string) => /^\/threads\/([^/]+)$/.exec(view)?.[1] ?? null;
+let streamFor: string | undefined;
+/** The page a mounted view follows (onPage); not read from the route, since a channel shows a page beside its chat. */
+let watched: { name: string } | undefined;
+const threadOf = (view: string) => /^\/threads\/([^/]+)$/.exec(view)?.[1];
+function streamUrl(): string {
+  const thread = threadOf(strip(location.pathname));
+  const query = new URLSearchParams({ ...(thread === undefined ? {} : { thread }), ...(watched === undefined ? {} : { page: watched.name }) }).toString();
+  return `/api/stream${query === "" ? "" : `?${query}`}`;
+}
 function syncStream() {
-  const want = document.hidden ? undefined : threadOf(strip(location.pathname));
+  const want = document.hidden ? undefined : streamUrl();
   if (want === streamFor && (stream !== null) === (want !== undefined)) return;
   stream?.close();
   stream = null;
   streamFor = want;
   delete latest.thread;
+  delete latest.page;
   if (want === undefined) return;
-  const es = new EventSource(`/api/stream${want === null ? "" : `?thread=${encodeURIComponent(want)}`}`);
+  const es = new EventSource(want);
+  // The browser reconnects a dropped stream by itself, but gives up on an HTTP error (a tunnel's 502 during a restart).
+  es.onerror = () => {
+    if (es.readyState !== EventSource.CLOSED) return;
+    setTimeout(() => {
+      if (stream !== es) return;
+      stream = null;
+      syncStream();
+    }, 5_000);
+  };
   for (const kind of Object.keys(listeners) as Kind[]) {
     es.addEventListener(kind, (m) => {
       latest[kind] = JSON.parse((m as MessageEvent<string>).data) as unknown;
@@ -131,6 +112,23 @@ export function on(kind: Kind, f: (data: unknown) => void): () => void {
   listeners[kind].add(f);
   if (latest[kind] !== undefined) f(latest[kind]);
   return () => void listeners[kind].delete(f);
+}
+
+/** Has the stream follow a page ("status", "amp/T-…") and calls run whenever what it shows changes, until the returned stop. */
+export function onPage(name: string, run: () => void): () => void {
+  const mine = { name };
+  watched = mine;
+  // Left to the end of the task: one view leaving and the next one coming reconnect once.
+  queueMicrotask(syncStream);
+  const off = on("page", (d) => {
+    if ((d as { name?: string }).name === name) run();
+  });
+  return () => {
+    off();
+    if (watched !== mine) return;
+    watched = undefined;
+    queueMicrotask(syncStream);
+  };
 }
 
 /**

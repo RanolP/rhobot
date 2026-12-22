@@ -371,6 +371,36 @@ try {
     while (!/event: thread\ndata: [^\n]*\n/.test(sse)) sse += new TextDecoder().decode((await reader.read()).value);
     await reader.cancel();
     assert.equal((JSON.parse(/event: thread\ndata: ([^\n]*)\n/.exec(sse)?.[1] ?? "{}") as { stamp?: string }).stamp, viewStamp);
+    // Regression caught: an info page polls, misses a change, or is told to read again when only a source's poll time moved.
+    {
+      let polled = 0;
+      let mcpError = "boom";
+      const live = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p1), mcp: () => [{ name: "demo", state: "failed" as const, lastError: mcpError }], sources: () => [{ source: "Watch", target: "x", lastPollAt: new Date(polled++).toISOString() }] }, log: (m) => logs.push(m) });
+      const follow = async (page: string) => {
+        const r = ((await get(live, `/api/stream?page=${page}`)).body as ReadableStream<Uint8Array>).getReader();
+        const stamps: string[] = [];
+        const reading = (async () => {
+          let text = "";
+          for (let c = await r.read(); !c.done; c = await r.read()) {
+            text += new TextDecoder().decode(c.value);
+            stamps.splice(0, stamps.length, ...[...text.matchAll(/event: page\ndata: ([^\n]*)\n/g)].map((m) => (JSON.parse(m[1] as string) as { stamp: string }).stamp));
+          }
+        })();
+        return { stamps, stop: async () => { await r.cancel(); await reading; } };
+      };
+      const [status, settings] = await Promise.all([follow("status"), follow("settings")]);
+      await until(() => status.stamps.length === 1 && settings.stamps.length === 1, "a page's stamp on connect");
+      const before = polled;
+      await until(() => polled > before, "the settings stamp to be taken again");
+      await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual([status.stamps.length, settings.stamps.length], [1, 1], "an unchanged page was pushed");
+      mcpError = "other";
+      p1.threads.open({ interface: "Console" });
+      await until(() => status.stamps.length === 2 && settings.stamps.length === 2, "a changed page's stamp");
+      await Promise.all([status.stop(), settings.stop()]);
+      assert.equal((await get(live, "/api/stream?page=nope")).status, 400);
+      await live.close();
+    }
     const rebuilt = new ThreadRegistry(join(dir, "threads"), () => {});
     assert.equal(rebuilt.ui(target.id).length, 2);
     const uiBody = { surfaceId: "s1", action: { name: "go", context: {} }, dataModel: { x: 1 } };

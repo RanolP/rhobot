@@ -257,6 +257,8 @@ export function statusPage(deps: PanelDeps) {
     schedules: deps.schedules().map((x) => ({ ...x, title: deps.threadTitle?.(x.threadId) })),
   };
 }
+/** The pages /api/stream?page= follows: the info pages, and an outside agent's conversation. */
+const PAGE_NAME = /^(?:status|settings|journal|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
 export type StatusPage = ReturnType<typeof statusPage>;
 export type SettingsPage = Awaited<ReturnType<typeof connections>>;
 
@@ -1359,7 +1361,31 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     const asked = askedHere(thread.log, id);
     return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)]), composerInfo(options.deps, thread)]);
   };
-  // Polled JSON: an unchanged body answers 304 with no body, and the browser hands fetch its cached copy.
+  /** What a page is drawn from, as a stamp that moves when the page would look different. */
+  const pageStamp = async (name: string): Promise<string> => {
+    const stamp = (shown: unknown) => createHash("sha1").update(JSON.stringify(shown) ?? "").digest("base64url");
+    const [kind, id] = name.split("/") as [string, string | undefined];
+    if (kind === "amp" && id !== undefined) {
+      const [doc] = await Promise.all([ampThread(id), ampThreads()]);
+      return stamp([doc.md, doc.error, ampTitle(id), ampHeader(id, ampMeta(id, log))]);
+    }
+    if (kind === "amp") {
+      const { threads, error } = await ampThreads();
+      return stamp([threads, error]);
+    }
+    if (kind === "cc" && id !== undefined) {
+      const s = options.deps.remote?.sessions().find((x) => x.id === id);
+      return s === undefined ? "none" : stamp([s, ccHeader(s), options.deps.remote?.transcript(id)]);
+    }
+    if (kind === "cc") return stamp(ccRows(options.deps.remote?.sessions() ?? []));
+    if (kind === "news") return stamp(options.deps.whatsNew?.() ?? []);
+    if (kind === "status") return stamp(statusPage(options.deps));
+    if (kind === "journal") return stamp(options.deps.journal(100));
+    // The sources' last poll times move every few seconds with nothing else new: they are read along with a real change.
+    const { sources, ...rest } = await connections(options.deps);
+    return stamp([rest, sources.map(({ lastPollAt: _, ...x }) => x)]);
+  };
+  // JSON the page reads again on a change: an unchanged body answers 304 with no body, and the browser hands fetch its cached copy.
   /** timing: phase → ms, sent as Server-Timing so the browser's network panel (or a fetch) shows where a slow view spends its time. */
   const sendPolled = (req: IncomingMessage, res: ServerResponse, body: string, timing?: Record<string, number>) => {
     const t0 = Date.now();
@@ -1437,11 +1463,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         return void (js === undefined ? send(res, 500, "text/plain", "the panel app did not build; see the log") : send(res, 200, "text/javascript", js));
       }
       if (req.method === "GET" && url.pathname === "/api/sidebar") return void sendPolled(req, res, sidebarJson());
-      // The live summary: the sidebar and the browser tabs in full (both small), and for the thread on screen only a
-      // stamp that moves when its view would; the page fetches the view itself when the stamp moves. Nothing is sent
-      // while nothing changes, so an idle panel makes no requests at all.
+      // The live summary: the sidebar and the browser tabs in full (both small), and for the thread and the page on screen
+      // only a stamp that moves when their view would; the browser fetches the view itself when the stamp moves. Nothing is
+      // sent while nothing changes, so an idle panel makes no requests at all.
       if (req.method === "GET" && url.pathname === "/api/stream") {
         const thread = url.searchParams.get("thread") ?? undefined;
+        const page = url.searchParams.get("page") ?? undefined;
+        if (page !== undefined && !PAGE_NAME.test(page)) return void send(res, 400, "text/plain", "no such page");
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
         const last = new Map<string, string>();
         const push = (kind: string, body: string) => {
@@ -1471,7 +1499,28 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         void appBuildId(appPage()).then((id) => push("build", JSON.stringify({ id })), (error: unknown) => log(`panel: build id failed: ${error instanceof Error ? error.message : String(error)}`));
         void tick();
         const timer = setInterval(() => void tick(), 1000);
-        req.on("close", () => clearInterval(timer));
+        // The page's stamp on a timer of its own: Settings may wait seconds on Jira, which must not hold the sidebar back.
+        let stamping = false;
+        const tickPage = async (name: string) => {
+          if (stamping) return;
+          stamping = true;
+          try {
+            push("page", JSON.stringify({ name, stamp: await pageStamp(name) }));
+          } catch (error) {
+            // Forgotten, so the page is told to read again once it can be read.
+            last.delete("page");
+            log(`panel: stamp of page ${name} failed: ${error instanceof Error ? error.message : String(error)}`);
+          } finally {
+            stamping = false;
+          }
+        };
+        if (page !== undefined) void tickPage(page);
+        // Status and Journal are in memory; the others read the keychain, files or an outside CLI's cache.
+        const pageTimer = page === undefined ? undefined : setInterval(() => void tickPage(page), page === "status" || page === "journal" ? 1000 : 4000);
+        req.on("close", () => {
+          clearInterval(timer);
+          clearInterval(pageTimer);
+        });
         return;
       }
       const shotPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/shot$/.exec(url.pathname);

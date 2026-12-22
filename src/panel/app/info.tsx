@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "s
 import type { SettingsPage, StatusPage } from "../panel.ts";
 import { ago, kst } from "../time.ts";
 import { issueParts, markdown, type WhatsNewIssue } from "../whats-new.ts";
-import { every, getJson, post, refresh } from "./api.ts";
+import { getJson, live, onPage, post, refresh } from "./api.ts";
 import { GitCard } from "./git.tsx";
 import { Fold } from "./messages.tsx";
 import { Schedules } from "./schedules.tsx";
@@ -10,15 +10,17 @@ import { Schedules } from "./schedules.tsx";
 /** Each page's last data, so coming back draws it at once while the fresh read runs. */
 const cache = new Map<string, { json: string; data: unknown }>();
 
-/** A page's data, read now, every ms and on refresh(); an unchanged read touches nothing. now moves by the minute, for relative times. */
-function usePage<T>(url: string, ms: number) {
+/** A page's data, read now, when the server says it changed and on refresh(); an unchanged read touches nothing. now moves by the minute, for relative times. */
+function usePage<T>(name: string, url: string) {
   const [box, setBox] = createSignal<{ data: T } | undefined>(cache.has(url) ? { data: cache.get(url)?.data as T } : undefined);
   const [failed, setFailed] = createSignal(false);
   const minute = () => Math.floor(Date.now() / 60_000) * 60_000;
   const [now, setNow] = createSignal(minute());
   onSettled(() => {
     let gone = false;
-    const stop = every(ms, async () => {
+    // Only the clock: it moves the relative times and asks the server nothing.
+    const clock = setInterval(() => setNow(minute()), 60_000);
+    const stop = live(async () => {
       const data = await getJson<T>(url);
       if (gone) return;
       setNow(minute());
@@ -28,9 +30,10 @@ function usePage<T>(url: string, ms: number) {
       if (cache.get(url)?.json === json) return;
       cache.set(url, { json, data });
       setBox({ data });
-    });
+    }, (run) => onPage(name, run));
     return () => {
       gone = true;
+      clearInterval(clock);
       stop();
     };
   });
@@ -380,21 +383,22 @@ const OutsideList = (props: { base: "amp" | "cc"; data: { threads: Outside[]; er
   </>
 );
 
-const PAGES: Record<string, { title: string; url: string; ms: number }> = {
-  status: { title: "Status", url: "/api/page/status", ms: 5_000 },
-  settings: { title: "Settings", url: "/api/page/settings", ms: 5_000 },
-  journal: { title: "Journal", url: "/api/page/journal", ms: 5_000 },
-  news: { title: "What's New", url: "/api/page/news", ms: 60_000 },
-  amp: { title: "Amp", url: "/api/amp/threads", ms: 60_000 },
-  cc: { title: "Claude 세션", url: "/api/cc/sessions", ms: 60_000 },
+/** By name, which the stream follows too (PAGE_NAME in panel.ts). */
+const PAGES: Record<string, { title: string; url: string }> = {
+  status: { title: "Status", url: "/api/page/status" },
+  settings: { title: "Settings", url: "/api/page/settings" },
+  journal: { title: "Journal", url: "/api/page/journal" },
+  news: { title: "What's New", url: "/api/page/news" },
+  amp: { title: "Amp", url: "/api/amp/threads" },
+  cc: { title: "Claude 세션", url: "/api/cc/sessions" },
 };
 
 /** Status, Settings, Journal, What's New and the lists of outside conversations: the server sends data, this draws it. */
 export function InfoView(props: { page: string }) {
   // The page is fixed for a mount: another one mounts its own view.
   const name = props.page;
-  const page = PAGES[name] as { title: string; url: string; ms: number };
-  const { data, failed, now } = usePage<unknown>(page.url, page.ms);
+  const page = PAGES[name] as { title: string; url: string };
+  const { data, failed, now } = usePage<unknown>(name, page.url);
   onSettled(() => {
     delete document.body.dataset.thread;
     document.title = `${page.title} · rhobot`;

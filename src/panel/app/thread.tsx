@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { bookmarkLines, bookmarkTopic, debug, every, getJson, live, navigate, on, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
+import { bookmarkLines, bookmarkTopic, debug, getJson, live, navigate, on, onPage, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
 import type { HeadPart, Item, ItemOf, Log } from "../log-types.ts";
 import { CardsView } from "./cards.tsx";
 import { type Composer,createComposer } from "./composer.ts";
@@ -284,11 +284,10 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; card
     composer.focus();
     // The view is read when the server's stamp for this thread moves (and once now).
     const mine = id();
-    // Amp has no push stream here: its thread is re-read on a timer (the server caches the CLI read and reads a thread it
-    // just sent to every few seconds).
+    // An outside thread is followed like a page: the server reads the agent and stamps what it got.
     // A switch reconnects the stream, which pushes the thread's current stamp at once: a stamp the shown (or loading)
     // view already has is not a change, so it reads nothing (a revisit of an unchanged thread makes no request).
-    const stop = amp ? every(4000, load) : live(load, (run) => (kick = run, on("thread", (d) => {
+    const stop = amp ? live(load, (run) => onPage(`${amp.kind}/${amp.id}`, run)) : live(load, (run) => (kick = run, on("thread", (d) => {
       const { id: of, stamp } = d as { id?: string; stamp?: string };
       if (of !== mine) return;
       if (stamp !== undefined && stamp === views.get(mine)?.stamp) return;
