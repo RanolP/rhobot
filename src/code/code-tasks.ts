@@ -816,10 +816,11 @@ const ZSH_SECRET_UNSET = `() {
 }
 `;
 
-/** A ZDOTDIR with no user files, only the secret unset. */
-function emptyDir(path: string): string {
+/** A ZDOTDIR with no user files, only the secret unset and mise's shims put first again: the system's startup files (nix-darwin's) set PATH anew over the one the child was given. */
+export function taskZdotdir(path: string, shims: string): string {
   mkdirSync(path, { recursive: true });
-  for (const file of [".zshenv", ".zshrc"]) writeFileSync(join(path, file), ZSH_SECRET_UNSET);
+  const first = `typeset -U path PATH\npath=('${shims.replaceAll("'", "'\\''")}' $path)\nexport PATH\n`;
+  for (const file of [".zshenv", ".zshrc"]) writeFileSync(join(path, file), ZSH_SECRET_UNSET + first);
   return path;
 }
 
@@ -909,7 +910,7 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
           // Caches inside the sandbox's writable cache dir; commits unsigned (no signing agent in the sandbox).
           XDG_CACHE_HOME: cacheDir,
           // The CLI snapshots the user's shell startup files into every Bash call, re-exporting secrets the env filter dropped: an empty ZDOTDIR (and no BASH_ENV/ENV) keeps the user's rc files out.
-          ZDOTDIR: emptyDir(join(cacheDir, "zdotdir")),
+          ZDOTDIR: taskZdotdir(join(cacheDir, "zdotdir"), miseShimsDir()),
           BASH_ENV: undefined,
           ENV: undefined,
           npm_config_cache: join(cacheDir, "npm"),
