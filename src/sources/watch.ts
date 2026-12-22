@@ -5,8 +5,11 @@ import { XMLParser } from "fast-xml-parser";
 import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 import type { EventInput } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
+import { decodeBody } from "../web/charset.ts";
 import { stripInvisible } from "./invisible.ts";
 import type { SourceStatus } from "./status.ts";
+
+const bodyText = async (response: Response): Promise<string> => decodeBody(await response.arrayBuffer(), response.headers.get("content-type") ?? "");
 
 export type WatchSource = { url: string; kind: "page" | "rss"; everyMin: number };
 /** A subscription the agent added (watch_add), kept in the data dir apart from settings.json. */
@@ -251,7 +254,7 @@ export class Watch {
     let url = entry.url;
     let items: number | undefined;
     const response = await this.#fetch(url);
-    let body = await response.text();
+    let body = await bodyText(response);
     if (!response.ok) throw new Error(`${url} answered ${response.status}`);
     if (entry.kind === "rss") {
       try {
@@ -261,7 +264,7 @@ export class Watch {
         if (found === undefined) throw new Error(`${url} is not an RSS/Atom feed and links to none`);
         url = found;
         const again = await this.#fetch(url);
-        body = await again.text();
+        body = await bodyText(again);
         if (!again.ok) throw new Error(`feed ${url} answered ${again.status}`);
         items = parseFeed(body).length;
       }
@@ -358,7 +361,7 @@ export class Watch {
     };
     try {
       const response = await this.#fetch(entry.url);
-      const body = await response.text();
+      const body = await bodyText(response);
       if (!response.ok) {
         const message = `fetch failed with status ${response.status}: ${body.slice(0, 200)}`;
         this.#log(`watch ${entry.url}: ${message}`);

@@ -884,6 +884,34 @@ try {
     assert.equal((await assertPublicUrl("https://example.com/a?b=1", pub)).hostname, "example.com");
   }
 
+  // Regression caught: web_read and the watcher decoded every page as UTF-8, so EUC-KR and Shift_JIS pages came back as replacement characters.
+  {
+    const { decodeBody } = await import("../../src/web/charset.ts");
+    const { Watch } = await import("../../src/sources/watch.ts");
+    const bytes = (...parts: (string | number[])[]) => new Uint8Array(parts.flatMap((p) => (typeof p === "string" ? [...Buffer.from(p, "utf8")] : p))).buffer;
+    const korean = [0xc7, 0xd1, 0xb1, 0xdb]; // "한글" in EUC-KR
+    const japanese = [0x94, 0x4c]; // "猫" in Shift_JIS
+    assert.match(decodeBody(bytes("<p>", korean), "text/html; charset=EUC-KR"), /한글/);
+    assert.match(decodeBody(bytes('<meta http-equiv="Content-Type" content="text/html; charset=Shift_JIS"><p>', japanese), "text/html"), /猫/);
+    assert.match(decodeBody(bytes('<?xml version="1.0" encoding="euc-kr"?><t>', korean), "application/xml"), /한글/);
+    assert.match(decodeBody(bytes(`<!--${"x".repeat(1200)}--><meta charset="euc-kr"><p>`, korean), "text/html"), /한글/);
+    // UTF-8 stays the answer when nothing, something unknown, or only a comment or a Markdown example declares otherwise.
+    assert.match(decodeBody(bytes("<p>한글"), "text/html"), /한글/);
+    assert.match(decodeBody(bytes('<meta charset="nope"><p>한글'), "text/html"), /한글/);
+    assert.match(decodeBody(bytes('<!-- <meta charset="euc-kr"> --><p>한글'), "text/html"), /한글/);
+    assert.match(decodeBody(bytes('`<meta charset="euc-kr">` 한글'), "text/markdown"), /한글/);
+
+    const dir = await mkdtemp(join(tmpdir(), "rhobot-charset-"));
+    const seen: unknown[] = [];
+    let price = "1";
+    const watch = new Watch({ stateFile: join(dir, "s.json"), emit: (e) => void seen.push(e.payload), log: () => {}, fetch: (async () => new Response(bytes("<p>", korean, ` price ${price} won now`), { headers: { "content-type": "text/html; charset=euc-kr" } })) as unknown as typeof fetch });
+    const page = { url: "https://example.com/", kind: "page" as const, everyMin: 60 };
+    await watch.poll(page);
+    price = "2";
+    await watch.poll(page);
+    assert.match(JSON.stringify(seen), /한글 price 2/);
+  }
+
   {
     const dir = await mkdtemp(join(tmpdir(), "rhobot-xbm-"));
     /** A copy that already holds these posts. */

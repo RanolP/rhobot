@@ -6,6 +6,7 @@
  */
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { decodeBody } from "./charset.ts";
 
 const TIMEOUT_MS = 15_000;
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -82,7 +83,7 @@ async function fetchPage(url: string): Promise<{ body: string; finalUrl: string;
   if (length > MAX_BYTES) throw new WebReadError(`Page too large (${length} bytes).`);
   const buf = await res.arrayBuffer();
   if (buf.byteLength > MAX_BYTES) throw new WebReadError(`Page too large (${buf.byteLength} bytes).`);
-  return { body: new TextDecoder().decode(buf), finalUrl: current, markdown, json };
+  return { body: decodeBody(buf, type), finalUrl: current, markdown, json };
 }
 
 type Extract = { title?: string; author?: string; published?: string; site?: string; wordCount: number; content: string; source: string };
