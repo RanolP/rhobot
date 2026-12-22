@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { repoOf } from "../github/reads.ts";
 import { runGh, type GhRunner } from "../sources/github.ts";
 
@@ -18,7 +18,7 @@ export const runGit: GitRunner = (args, cwd) =>
     child.on("close", (code) => done({ code, stdout, stderr }));
   });
 
-const PREFIX = /^[a-z0-9][a-z0-9-]*$/;
+const PREFIX = /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/;
 
 /**
  * A folder of the memory bundle kept as its own git repository (a private GitHub repo cloned in place), so one part of
@@ -37,7 +37,7 @@ export class MemoryRepos {
   }
 
   #dir(prefix: string): string {
-    if (!PREFIX.test(prefix)) throw new Error(`prefix must be one lowercase folder name (a-z, 0-9, -), got "${prefix}"`);
+    if (!PREFIX.test(prefix)) throw new Error(`prefix must be a folder path of lowercase names (a-z, 0-9, -), got "${prefix}"`);
     const dir = resolve(this.#root, prefix);
     if (!dir.startsWith(this.#root + sep)) throw new Error(`prefix leaves the memory: ${prefix}`);
     return dir;
@@ -63,7 +63,7 @@ export class MemoryRepos {
       if (made.code !== 0) throw new Error(`gh repo create ${repo} --private exited ${String(made.code)}: ${(made.stderr || made.stdout).slice(0, 500)}`);
       created = true;
     }
-    mkdirSync(this.#root, { recursive: true });
+    mkdirSync(dirname(dir), { recursive: true });
     await this.#run(["clone", `https://github.com/${repo}.git`, dir], this.#root);
     return `${created ? `Created private ${repo} and cloned` : `Cloned existing ${repo}`} into memory ${prefix}/. Write concepts under ${prefix}/ with memory_write; publish with memory_repo push after the user approves.`;
   }

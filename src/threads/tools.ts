@@ -439,7 +439,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
   return [
     ...coreTools(tools, deps.memory, threadId),
     ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic, () => threadId !== undefined && deps.transcript?.incomingTypes !== undefined && [...deps.transcript.incomingTypes(threadId)].some((t) => USER_CONVERSATION_TYPES.has(t)), deps.supersede) : []),
-    ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root))] : []),
+    ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root), deps.memory)] : []),
     ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs)] : []),
     ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
@@ -1009,12 +1009,13 @@ export function critiqueSharedPromptWrites(tools: NeutralTool[], critic: RuleCri
 }
 
 /** One memory folder kept as its own private GitHub repository (src/memory/repos.ts). */
-function memoryRepoTool(repos: MemoryRepos): NeutralTool {
+export function memoryRepoTool(repos: MemoryRepos, memory: OkfMemory): NeutralTool {
   return def(
     "memory_repo",
-    "Keep one top-level folder of the shared memory as its own GitHub repository, so that part (e.g. a taste library) lives and is shared on its own while search and memory_write still see it. action link: create repo (owner/name) as private when it does not exist and clone it into the memory folder prefix (must be absent or empty; move notes in after with memory_write). action status: uncommitted changes and unpushed commits. action pull: bring in commits made to the repository elsewhere (e.g. a shipped code task), rebasing local commits and keeping uncommitted notes. action push: commit every change under prefix with message and push. Push publishes to GitHub: call it only after the user approved that push (request_decision listing what changes), or under a standing approval the user gave for that repository.",
+    "Keep one folder of the shared memory (prefix, e.g. personal/taste; the name it had before a move still works) as its own GitHub repository, so that part (e.g. a taste library) lives and is shared on its own while search and memory_write still see it. action link: create repo (owner/name) as private when it does not exist and clone it into the memory folder prefix (must be absent or empty; move notes in after with memory_write). action status: uncommitted changes and unpushed commits. action pull: bring in commits made to the repository elsewhere (e.g. a shipped code task), rebasing local commits and keeping uncommitted notes. action push: commit every change under prefix with message and push. Push publishes to GitHub: call it only after the user approved that push (request_decision listing what changes), or under a standing approval the user gave for that repository.",
     { action: z.enum(["link", "status", "pull", "push"]), prefix: STR, repo: STR.optional(), message: STR.optional() },
-    ({ action, prefix, repo, message }) => {
+    ({ action, prefix: asked, repo, message }) => {
+      const prefix = memory.current(`${asked}/index.md`).slice(0, -"/index.md".length);
       if (action === "link") {
         if (repo === undefined) throw new Error("link needs repo (owner/name)");
         return repos.link(prefix, repo);

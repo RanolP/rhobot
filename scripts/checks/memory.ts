@@ -34,8 +34,7 @@ try {
     assert.throws(() => mem.list("../"), /inside the memory/);
     const calls: string[][] = [];
     const repos = new MemoryRepos(mem.root, { gh: async (a) => (calls.push(a), { code: 0, stdout: "", stderr: "" }), git: async () => ({ code: 0, stdout: "", stderr: "" }) });
-    await assert.rejects(repos.link("../out", "me/x"), /one lowercase folder/);
-    await assert.rejects(repos.link("a/b", "me/x"), /one lowercase folder/);
+    for (const bad of ["../out", "a/../b", "a//b", "/a"]) await assert.rejects(repos.link(bad, "me/x"), /lowercase names/);
     mkdirSync(join(tmp, "mr-memory", "full"), { recursive: true });
     writeFileSync(join(tmp, "mr-memory", "full", "n.md"), "x");
     await assert.rejects(repos.link("full", "me/x"), /already has files/);
@@ -49,6 +48,18 @@ try {
     const pulling = new MemoryRepos(mem.root, { git: async (a) => (gitCalls.push(a), { code: 0, stdout: a[0] === "rev-parse" ? `sha${head++}\n` : " 3 files changed", stderr: "" }) });
     assert.match(await pulling.pull("taste"), /Pulled sha0\.\.sha1/);
     assert.ok(gitCalls.some((a) => a.join(" ") === "-c commit.gpgsign=false pull --rebase --autostash"));
+    // A linked folder moves with its .git, never into one that is there, and its old name still reaches the repository.
+    mem.write("personal/x/a.md", { type: "note" }, "a");
+    assert.throws(() => mem.move([{ from: "taste/", to: "personal/x/" }]), /its own repository/);
+    assert.ok(existsSync(join(mem.root, "taste/device/mouse.md")));
+    mem.move([{ from: "taste/", to: "personal/taste/" }]);
+    assert.ok(existsSync(join(mem.root, "personal/taste/.git/trap.md")));
+    assert.ok(!existsSync(join(mem.root, "taste")));
+    const cwds: string[] = [];
+    const { memoryRepoTool } = await import("../../src/threads/tools.ts");
+    const tool = memoryRepoTool(new MemoryRepos(mem.root, { git: async (_a, cwd) => (cwds.push(cwd), { code: 0, stdout: "", stderr: "" }) }), mem);
+    for (const prefix of ["taste", "personal/taste"]) await tool.run({ action: "status", prefix });
+    assert.deepEqual([...new Set(cwds)], [join(mem.root, "personal/taste")]);
   }
 
   // md. A superseded note could not be deleted (only overwritten), so stale instructions stayed searchable and a "do not"
