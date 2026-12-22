@@ -12,7 +12,7 @@ import { Scheduler } from "../../src/scheduler/scheduler.ts";
 import { cadence, frequency, occurrences, renderLog, renderMonth, renderSchedules, renderWeek, scheduleHeadline, startPanel, threadForest } from "../../src/panel/panel.ts";
 import { validateA2ui } from "../../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../../src/threads/message-lint.ts";
-import { answersNag, stopDecision, stopSpent } from "../../src/threads/agent-thread.ts";
+import { answersNag, refusalLine, stopDecision, stopSpent } from "../../src/threads/agent-thread.ts";
 import { ANNOTATE_DEFAULTS, annotatable, createAnnotator, parseAnnotate, renderAnnotation } from "../../src/annotator/annotator.ts";
 import { ThreadRegistry } from "../../src/orchestrator/threads.ts";
 import { Supervisor } from "../../src/supervisor/supervisor.ts";
@@ -140,6 +140,11 @@ try {
       assert.equal(answersNag([tool, result, nag, answer, progress, system].join("\n")), true);
       assert.equal(answersNag([tool, result, answer, progress].join("\n")), false);
     }
+    // A refused request leaves a log line, whether another model answered in its place or the turn ended
+    assert.match(refusalLine("t1", { type: "system", subtype: "model_refusal_fallback", original_model: "a", fallback_model: "b", api_refusal_category: "bio" }) ?? "", /thread t1\): a → b, category bio/);
+    assert.match(refusalLine("t1", { type: "system", subtype: "model_refusal_no_fallback", original_model: "a", api_refusal_category: null }) ?? "", /a, no fallback, category unknown/);
+    assert.equal(refusalLine("t1", { type: "system", subtype: "init" }), undefined);
+    assert.equal(refusalLine("t1", { type: "result", subtype: "success" }), undefined);
     // Annotator: only chat messages long enough; settings validation; shadow logs in the background, inject waits and renders
     assert.equal(annotatable({ type: "telegram.message", payload: { text: "좋은듯" } }, 8), undefined);
     assert.equal(annotatable({ type: "telegram.message", payload: { text: "  아까 그 카드 어떻게 됐어?  " } }, 8), "아까 그 카드 어떻게 됐어?");

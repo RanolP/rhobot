@@ -331,6 +331,16 @@ export function answersNag(transcriptTail: string): boolean {
   return false;
 }
 
+/** The log line for a request the model's safeguards refused: retried on another model (which then answers in its place), or the turn
+ * ended there. Either way the turn otherwise looks ordinary, so the log is the only trace. undefined for any other message. */
+export function refusalLine(threadId: string, message: { type: string; subtype?: string; original_model?: string; fallback_model?: string; api_refusal_category?: string | null }): string | undefined {
+  if (message.type !== "system") return undefined;
+  const why = `category ${message.api_refusal_category ?? "unknown"}`;
+  if (message.subtype === "model_refusal_fallback") return `model refusal (thread ${threadId}): ${message.original_model} → ${message.fallback_model}, ${why}`;
+  if (message.subtype === "model_refusal_no_fallback") return `model refusal (thread ${threadId}): ${message.original_model}, no fallback, ${why}`;
+  return undefined;
+}
+
 /** The last bytes of a file ("" when it cannot be read). */
 function fileTail(path: string | undefined, bytes = 65_536): string {
   if (path === undefined) return "";
@@ -829,6 +839,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         // A suspension point: the tool results are in the session and no call is running.
         if (suspendAsked && message.type === "user" && message.parent_tool_use_id === null && toolsInFlight === 0) abort.abort();
         if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; }
+        const refused = refusalLine(threadId, message);
+        if (refused !== undefined) console.warn(refused);
         // The usage windows rhobot tracks are the default account's; another account's would read as that plan's.
         if (message.type === "rate_limit_event" && agent?.account === undefined) options.onRateLimit?.(message.rate_limit_info);
         // The tool list and MCP status the session starts with: a new thread can only share the cached prefix when these match too.
