@@ -812,18 +812,60 @@ try {
     assert.deepEqual(bookmarkFlow(fNew, 2, Date.parse("2026-12-22T01:00:00Z")), { left: 5, waiting: 0, addedSince: "2026-12-22", days: [{ day: "2026-12-22", added: 4, removed: 1 }, { day: "2026-12-21", added: 0, removed: 0 }] });
     // Regression caught: triaged posts stayed in the inbox until X had dropped them. Queued ones leave it at once (also an id
     // the copy does not have yet); one the Bot fails on goes to the back, and what is queued during a run is kept.
-    const { queueRemoval, removalQueue, removeNext, unqueueRemoval } = await import("../../src/relay/x-bookmarks-import.ts");
+    const { queueRemoval, removalQueue, removeBatch, unqueueRemoval } = await import("../../src/relay/x-bookmarks-import.ts");
     assert.deepEqual(queueRemoval(fNew, ["6", "5", "6", "2", "77"]), { queued: 3, waiting: 3 });
     assert.deepEqual(inboxBookmarks(fNew, {}).rows.map((r) => r.id), ["4", "3", "1"]);
     assert.deepEqual([bookmarkFlow(fNew, 1).left, bookmarkFlow(fNew, 1).waiting], [3, 3]);
     assert.throws(() => queueRemoval(fNew, ["4", "x.com/a"]), /not a tweet id/);
-    const failedRun = await removeNext(fNew, async () => { queueRemoval(fNew, ["4"]); throw new Error("Grok Bot did not answer"); });
-    assert.deepEqual([failedRun, removalQueue(fNew)], [{ id: "6", error: "Grok Bot did not answer" }, ["5", "77", "4", "6"]]);
-    assert.deepEqual(await removeNext(fNew, async () => ({ ok: true, steps: [{ data: { data: { bookmarked: false } } }] })), { id: "5" });
-    assert.match((await removeNext(fNew, async () => ({ steps: [{ data: { data: { bookmarked: true } } }] })))?.error ?? "", /true/);
+    const failedRun = await removeBatch(fNew, 1, async () => { queueRemoval(fNew, ["4"]); throw new Error("Grok Bot did not answer"); });
+    assert.deepEqual([failedRun, removalQueue(fNew)], [{ removed: [], error: "Grok Bot did not answer" }, ["5", "77", "4", "6"]]);
+    const off = (id?: string) => ({ ...(id === undefined ? {} : { tweet_id: id }), data: { data: { bookmarked: false } } });
+    // A Bot with the earlier skill takes off only the first id and does not name it: the rest stay queued.
+    assert.deepEqual([await removeBatch(fNew, 3, async () => ({ ok: true, steps: [off()] })), removalQueue(fNew)], [{ removed: ["5"] }, ["6", "77", "4"]]);
+    assert.match((await removeBatch(fNew, 1, async () => ({ steps: [{ data: { data: { bookmarked: true } } }] })))?.error ?? "", /true/);
     unqueueRemoval(fNew, ["6"]);
-    assert.deepEqual([removalQueue(fNew), inboxBookmarks(fNew, {}).rows.map((r) => r.id), localBookmarks(fNew, { query: "5" }).rows[0]!.removed], [["4", "77"], ["6", "3", "1"], true]);
-    assert.equal(await removeNext(join(dir, "none.jsonl"), async () => ({})), undefined);
+    assert.deepEqual([removalQueue(fNew), inboxBookmarks(fNew, {}).rows.map((r) => r.id), localBookmarks(fNew, { query: "5" }).rows[0]!.removed], [["77", "4"], ["6", "3", "1"], true]);
+    assert.equal(await removeBatch(join(dir, "none.jsonl"), 5, async () => ({})), undefined);
+    // Regression caught: each bookmark cost a Bot run of its own, which helped drain the user's weekly allowance. One run takes many
+    // off; ids whose step failed stay queued, unnamed steps among several are not guessed at.
+    queueRemoval(fNew, ["6", "3"]);
+    const asked: string[][] = [];
+    assert.deepEqual(await removeBatch(fNew, 20, async (ids) => { asked.push(ids); return { ok: false, steps: [off("4"), off("3"), { tweet_id: "77", ok: false, error: "x" }, off()] }; }), { removed: ["4", "3"] });
+    assert.deepEqual([asked, removalQueue(fNew)], [[["77", "4", "6", "3"]], ["77", "6"]]);
+    // Regression caught: with the allowance spent, every call still went out and waited minutes for nothing. Two silent runs pause calls
+    // for an hour, a reset time the user reports pauses them until then, and both survive a restart; a short wait proves nothing.
+    {
+      const { GrokBotUsage } = await import("../../src/relay/grokbot-usage.ts");
+      const { XSearch } = await import("../../src/relay/x-search.ts");
+      const uFile = join(dir, "grokbot.jsonl");
+      let t = Date.parse("2026-01-10T14:00:00Z"); // 23:00 KST
+      const u = new GrokBotUsage(uFile, () => t);
+      u.record("read", 60_000, "silent");
+      u.record("read", 60_000, "silent");
+      assert.equal(u.blocked(), undefined, "a caller that left early");
+      u.record("remove", 270_000, "silent");
+      u.record("search", 270_000, "silent");
+      assert.match(u.blocked() ?? "", /unanswered/);
+      let posts = 0;
+      const x = new XSearch({ store: { async get() { return "k"; }, async set() {} }, relayUrl: () => "https://relay.example", usage: u, now: () => t, waitMs: 5, fetch: (async () => { posts++; return new Response("{}"); }) as unknown as typeof fetch });
+      await assert.rejects(x.search("q"), /unanswered/);
+      assert.equal(posts, 0, "a paused call reaches the Bot");
+      t += 61 * 60_000; // 00:01 KST the next day
+      assert.equal(u.blocked(), undefined, "one try an hour");
+      await assert.rejects(x.search("q"), /did not answer/);
+      assert.equal(posts, 1);
+      u.report(undefined, t + 3_600_000 * 20);
+      const again = new GrokBotUsage(uFile, () => t);
+      assert.match(again.blocked() ?? "", /spent until 2026-01-11 20:01 KST/);
+      assert.deepEqual(again.summary(2).days, [{ day: "2026-01-11", runs: 1, silent: 0, kinds: { search: 1 } }, { day: "2026-01-10", runs: 4, silent: 2, kinds: { read: 2, remove: 1, search: 1 } }]);
+      again.record("search", 270_000, "silent");
+      again.record("search", 270_000, "silent");
+      t += 3_600_000 * 20 + 1;
+      assert.equal(again.blocked(), undefined, "open again after the reset");
+      again.report(40, t + 3_600_000);
+      assert.equal(again.blocked(), undefined, "40% used is not spent");
+      assert.equal(again.lastAt("remove"), Date.parse("2026-01-10T14:00:00Z"));
+    }
     // Korean drafts: Korean posts are skipped, a post the model leaves out is not asked again in the same run (no endless loop).
     const { translateBookmarks } = await import("../../src/relay/x-bookmarks-translate.ts");
     const f3 = join(dir, "t.jsonl");

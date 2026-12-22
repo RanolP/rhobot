@@ -5,7 +5,51 @@ import { getJson, setBookmarkTopic } from "./api.ts";
 type Bookmark = { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string };
 /** Bookmarks in and out per day, newest first (bookmarkFlow); it comes with the list's first page. */
 type Flow = { waiting: number; addedSince?: string; days: { day: string; added: number; removed: number }[] };
-type Page = { left: number; matched: number; rows: Bookmark[]; flow?: Flow };
+/** Agent runs rhobot's X tools spent on the user's Grok Bot plan, newest day first (GrokBotUsage.summary). */
+type GrokBot = { days: { day: string; runs: number; silent: number; kinds: Record<string, number> }[]; blocked?: string; reported?: { at: string; percent?: number; resetsAt?: string } };
+type Page = { left: number; matched: number; rows: Bookmark[]; flow?: Flow; grokBot?: GrokBot };
+
+const KIND_LABELS: Record<string, string> = { search: "X 검색", read: "북마크 읽기", remove: "북마크 빼기", edit: "북마크 편집" };
+
+/** Grok Bot runs per day: how hard rhobot leans on the plan, what for, and whether the Bot is out. */
+function GrokBotGraph(props: { usage: GrokBot }) {
+  const days = () => [...props.usage.days].reverse();
+  const top = () => Math.max(1, ...days().map((d) => d.runs));
+  const bar = (n: number) => (n === 0 ? 0 : Math.max(1, (n / top()) * 40));
+  const label = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
+  const kinds = (d: GrokBot["days"][number]) => Object.entries(d.kinds).map(([k, n]) => `${KIND_LABELS[k] ?? k} ${n}`).join(", ");
+  const today = () => props.usage.days[0];
+  const week = () => props.usage.days.slice(0, 7).reduce((sum, d) => sum + d.runs, 0);
+  const time = (iso: string) => new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  const reported = () => {
+    const r = props.usage.reported;
+    if (r === undefined || (r.resetsAt !== undefined && Date.parse(r.resetsAt) < Date.now())) return "";
+    return ` · ${time(r.at)} 기준 ${r.percent ?? 100}% 씀${r.resetsAt ? `, ${time(r.resetsAt)} 초기화` : ""}`;
+  };
+  return (
+    <figure class="xb-flow">
+      <figcaption class="meta">
+        Grok Bot 호출 오늘 <b>{today()?.runs ?? 0}번</b>
+        {today() && today()!.runs > 0 ? ` (${kinds(today()!)}${today()!.silent > 0 ? `, 무응답 ${today()!.silent}` : ""})` : ""} · 7일 {week()}번{reported()}
+        {props.usage.blocked !== undefined ? <b class="del"> · 호출 멈춤</b> : ""}
+      </figcaption>
+      <svg viewBox={`0 0 ${days().length * 10} 42`} preserveAspectRatio="none" role="img" aria-label={`최근 ${days().length}일 동안 날마다 Grok Bot을 부른 횟수`} style={{ height: "42px" }}>
+        <For each={days()}>
+          {(d: GrokBot["days"][number], i) => (
+            <g>
+              <title>{`${label(d.day)} ${d.runs}번${d.runs > 0 ? ` (${kinds(d)})` : ""}${d.silent > 0 ? ` · 무응답 ${d.silent}` : ""}`}</title>
+              <rect x={i() * 10} y="0" width="10" height="42" fill="transparent" />
+              <rect x={i() * 10 + 1} y={41 - bar(d.runs)} width="8" height={bar(d.runs)} fill="var(--border-strong)" />
+              <rect class="del" x={i() * 10 + 1} y={41 - bar(d.silent)} width="8" height={bar(d.silent)} />
+            </g>
+          )}
+        </For>
+        <line x1="0" x2={days().length * 10} y1="41.5" y2="41.5" />
+      </svg>
+      <div class="meta ends"><span>{label(days()[0]?.day ?? "")}</span><span>오늘</span></div>
+    </figure>
+  );
+}
 
 /** GitHub's additions/deletions graph for the bookmarks: in goes up in green, out goes down in red, one scale for both. */
 function FlowGraph(props: { flow: Flow }) {
@@ -119,6 +163,7 @@ export function BookmarksView() {
   const [rows, setRows] = createSignal<Bookmark[]>([]);
   const [info, setInfo] = createSignal<{ left: number; matched: number } | undefined>();
   const [flow, setFlow] = createSignal<Flow | undefined>();
+  const [grokBot, setGrokBot] = createSignal<GrokBot | undefined>();
   const [cur, setCur] = createSignal<Bookmark | undefined>();
   const [query, setQuery] = createSignal("");
   const [sort, setSort] = createSignal(localStorage.getItem("xb-sort") ?? "saved");
@@ -160,6 +205,7 @@ export function BookmarksView() {
     if (page === undefined) return;
     setInfo({ left: page.left, matched: page.matched });
     if (page.flow) setFlow(page.flow);
+    if (page.grokBot) setGrokBot(page.grokBot);
     setRows(reset ? page.rows : [...rows(), ...page.rows]);
   };
   onSettled(() => {
@@ -243,6 +289,7 @@ export function BookmarksView() {
       </section>
       <section class="xb-read">
         <Show when={flow()}>{(f) => <FlowGraph flow={f()} />}</Show>
+        <Show when={grokBot()}>{(u) => <GrokBotGraph usage={u()} />}</Show>
         <Show when={cur()} keyed fallback={<p class="meta xb-empty">왼쪽에서 북마크를 골라 줘.</p>}>
           {(b: Bookmark) => (
             <article

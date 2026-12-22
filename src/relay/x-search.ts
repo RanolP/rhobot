@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { SecretStore } from "../config/secrets.ts";
 import type { RelayReply } from "./client.ts";
+import type { GrokBotUsage, RunKind } from "./grokbot-usage.ts";
 
 /**
  * X (Twitter) search through the user's own Grok Bot. Grok Bot has no API for its X connector: only the Bot's model can call it,
@@ -34,7 +35,11 @@ export type XSearchOptions = {
   fetch?: typeof fetch;
   now?: () => number;
   waitMs?: number;
+  /** Counts every run and refuses calls while the Bot's allowance is spent. */
+  usage?: GrokBotUsage;
 };
+
+const KINDS: Record<string, RunKind> = { x_search: "search", x_bookmarks: "read" };
 
 export class XSearch {
   readonly #o: XSearchOptions;
@@ -87,25 +92,30 @@ export class XSearch {
   }
 
   /**
-   * Change the user's bookmarks: add (tweet ids, optional folder), remove, create a folder, or move (remove, then add
-   * to the folder: X has no move). Returns the routine's per-step results as they are.
+   * Change the user's bookmarks: add (tweet ids, optional folder), remove (tweet ids), create a folder, or move (remove, then
+   * add to the folder: X has no move). Returns the routine's per-step results as they are; a remove that did only some of its
+   * ids returns them too (removedIds reads which).
    */
-  async editBookmarks(edit: { action: "add"; tweetIds: string[]; folderId?: string } | { action: "remove"; tweetId: string } | { action: "create_folder"; name: string } | { action: "move"; tweetId: string; folderId: string }): Promise<unknown> {
+  async editBookmarks(edit: { action: "add"; tweetIds: string[]; folderId?: string } | { action: "remove"; tweetIds: string[] } | { action: "create_folder"; name: string } | { action: "move"; tweetId: string; folderId: string }): Promise<unknown> {
     const body: Record<string, unknown> = { type: "x_bookmarks_edit", action: edit.action };
     if (edit.action === "add") {
       if (edit.tweetIds.length === 0 || edit.tweetIds.length > 25) throw new Error("add takes 1-25 tweet ids");
       body.tweet_ids = edit.tweetIds;
       if (edit.folderId) body.folder_id = edit.folderId;
-    } else if (edit.action === "remove") body.tweet_id = edit.tweetId;
-    else if (edit.action === "create_folder") {
+    } else if (edit.action === "remove") {
+      if (edit.tweetIds.length === 0 || edit.tweetIds.length > 25) throw new Error("remove takes 1-25 tweet ids");
+      // tweet_id is all a Bot with the earlier skill reads: it takes off the first, and the rest stay queued.
+      body.tweet_id = edit.tweetIds[0];
+      body.tweet_ids = edit.tweetIds;
+    } else if (edit.action === "create_folder") {
       if (edit.name.length < 1 || edit.name.length > 25) throw new Error("a folder name is 1-25 characters");
       body.name = edit.name;
     } else {
       body.tweet_id = edit.tweetId;
       body.folder_id = edit.folderId;
     }
-    const result = (await this.#call(body)) as { ok?: boolean; error?: string; detail?: string };
-    if (result?.ok !== true) throw new Error(`X bookmark edit failed: ${[result?.error ?? "unknown error", result?.detail].filter(Boolean).join(": ")}`);
+    const result = (await this.#call(body)) as { ok?: boolean; error?: string; detail?: string; steps?: unknown[] };
+    if (result?.ok !== true && !(edit.action === "remove" && Array.isArray(result?.steps) && result.steps.length > 0)) throw new Error(`X bookmark edit failed: ${[result?.error ?? "unknown error", result?.detail].filter(Boolean).join(": ")}`);
     return result;
   }
 
@@ -116,6 +126,9 @@ export class XSearch {
     if (base === undefined) throw new Error("the relay is not set up: the user runs node scripts/relay-deploy.ts on the host");
     const [url, key] = await Promise.all([this.#o.store.get(X_SEARCH_SECRETS.url), this.#o.store.get(X_SEARCH_SECRETS.key)]);
     if (!url || !key) throw new Error(`Grok Bot is not connected: call grokbot_setup, have the user paste its prompt into a Grok Bot chat, then secret_request "${X_SEARCH_SECRETS.url}" (the routine's webhook POST-to URL) and "${X_SEARCH_SECRETS.key}" (its key)`);
+    const blocked = this.#o.usage?.blocked();
+    if (blocked !== undefined) throw new Error(blocked);
+    const kind = KINDS[String(request.type)] ?? (request.action === "remove" ? "remove" : "edit");
     const now = this.#now();
     while (this.#sent.length > 0 && now - this.#sent[0]! > 3_600_000) this.#sent.shift();
     if (this.#sent.length >= MAX_PER_HOUR) throw new Error(`${MAX_PER_HOUR} X searches in the last hour, the cap; try later`);
@@ -145,6 +158,7 @@ export class XSearch {
     const result = await Promise.race([arrived, timeout]);
     clearTimeout(timer);
     this.#pending.delete(id);
+    this.#o.usage?.record(kind, result === undefined ? wait : this.#now() - now, result === undefined ? "silent" : (result as { ok?: boolean }).ok === true ? "ok" : "failed");
     if (result === undefined) throw new Error(`Grok Bot did not answer within ${Math.round(wait / 1000)} seconds (check the routine's runs in the Grok Bot app${request.type !== "x_search" ? "; an older setup only knows x_search: call grokbot_setup and have the user paste the new prompt" : ""})`);
     return result;
   }
@@ -210,8 +224,8 @@ B2. If list_folders is true, call get_users_bookmark_folders(id, max_results, pa
 B3. Result: {"type":"x_bookmarks_result","req_id":<same>,"ok":true,"results":[{"ok":true,"data":[..],"includes":{..},"meta":<connector meta unchanged>}]}, or a failing one with "ok":false,"error","detail". Copy the values as they are.
 
 Bookmark edit request: {"type":"x_bookmarks_edit","req_id":"..","expires_at":"..","action":"add|remove|create_folder|move","tweet_ids"?,"tweet_id"?,"folder_id"?,"name"?,"callback_url":".."}. Also on the user-X connector; take the numeric id from get_users_me first.
-E1. add: create_users_bookmark(id, tweet_ids, folder_id when present). remove: delete_users_bookmark(id, tweet_id). create_folder: create_users_bookmark_folder(id, name). move: delete_users_bookmark(id, tweet_id), then create_users_bookmark(id, tweet_id, folder_id); if the add fails, add it back without folder_id so the bookmark is not lost.
-E2. Result: {"type":"x_bookmarks_edit_result","req_id":<same>,"ok":<true only if every call succeeded>,"steps":[{"tool":..,"ok":..,"data":<connector response unchanged>,"error"?:..}],"error"?:..,"detail"?:..}.
+E1. add: create_users_bookmark(id, tweet_ids, folder_id when present). remove: delete_users_bookmark(id, tweet_id) for every id in tweet_ids (or the one tweet_id when there is no list), all calls in the same turn, in parallel; one that fails does not stop the others. create_folder: create_users_bookmark_folder(id, name). move: delete_users_bookmark(id, tweet_id), then create_users_bookmark(id, tweet_id, folder_id); if the add fails, add it back without folder_id so the bookmark is not lost.
+E2. Result: {"type":"x_bookmarks_edit_result","req_id":<same>,"ok":<true only if every call succeeded>,"steps":[{"tool":..,"tweet_id":<the id this call was for>,"ok":..,"data":<connector response unchanged>,"error"?:..}],"error"?:..,"detail"?:..}.
 
 Rules: search, read or change bookmarks only as a request says; change only the tweets and folders it names. Do not change this skill unless I ask.
 ---

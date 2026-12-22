@@ -63,7 +63,7 @@ export const workHubTool = (name: string): boolean => name.startsWith("executor_
 
 export const WORK_DROPPED: ReadonlySet<string> = new Set([
   // thread_import would copy other threads' (personal) conversation into the work thread's history and session.
-  "thread_import", "mail_unsubscribe", "x_bookmarks", "x_bookmarks_import", "x_bookmarks_local", "x_bookmarks_classify", "x_bookmarks_mark_removed", "x_bookmark_edit", "grokbot_setup",
+  "thread_import", "mail_unsubscribe", "x_bookmarks", "x_bookmarks_import", "x_bookmarks_local", "x_bookmarks_classify", "x_bookmarks_mark_removed", "x_bookmark_edit", "grokbot_setup", "grokbot_usage",
 ]);
 
 /**

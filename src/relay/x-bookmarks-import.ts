@@ -47,8 +47,8 @@ export function markRemoved(file: string, ids: string[], at: string = new Date()
 }
 
 /**
- * The removal queue: bookmarks triaged but still on X. The Bot takes one off per run (about 30 s, 60 runs an hour), so an agent
- * only queues them; they leave the inbox at once and removeNext takes them off X one by one. Kept beside the copy, not in
+ * The removal queue: bookmarks triaged but still on X. Every Bot run spends the user's weekly allowance, so an agent
+ * only queues them; they leave the inbox at once and removeBatch takes them off X many to a run. Kept beside the copy, not in
  * its rows: an id can be queued before a pull has brought it into the copy.
  */
 const queueFile = (file: string) => `${file}.queue.json`;
@@ -73,26 +73,38 @@ export function unqueueRemoval(file: string, ids: string[]): void {
   if (rest.length < queue.length) writeAtomic(queueFile(file), JSON.stringify(rest));
 }
 
-/** Takes the first queued bookmark off X. One the Bot fails on goes to the back, so a dead id does not hold up the rest. */
-export async function removeNext(file: string, remove: (id: string) => Promise<unknown>): Promise<{ id: string; error?: string } | undefined> {
-  const id = removalQueue(file)[0];
-  if (id === undefined) return undefined;
+/**
+ * The ids a remove's result says are off X. A step without its id (a Bot with the earlier skill, which takes off only the first)
+ * counts for the first id when it is the only step; otherwise it is left out, and removing that id again later does no harm.
+ */
+function removedIds(result: unknown, ids: string[]): string[] {
+  const steps = ((result ?? {}) as { steps?: { tweet_id?: unknown }[] }).steps ?? [];
+  const off = steps.filter((s) => /"bookmarked"\s*:\s*false/.test(JSON.stringify(s))).map((s) => (s.tweet_id === undefined ? (steps.length === 1 ? ids[0] : undefined) : String(s.tweet_id)));
+  return ids.filter((id) => off.includes(id));
+}
+
+/**
+ * Takes the first queued bookmarks off X in one Bot run. Those the Bot did not take off go to the back, so a dead id does
+ * not hold up the rest; error: why none came off.
+ */
+export async function removeBatch(file: string, size: number, remove: (ids: string[]) => Promise<unknown>): Promise<{ removed: string[]; error?: string } | undefined> {
+  const ids = removalQueue(file).slice(0, size);
+  if (ids.length === 0) return undefined;
+  let removed: string[] = [];
   let error: string | undefined;
   try {
-    const result = JSON.stringify(await remove(id));
-    if (!/"bookmarked"\s*:\s*false/.test(result)) error = result.slice(0, 300);
+    const result = await remove(ids);
+    removed = removedIds(result, ids);
+    if (removed.length === 0) error = JSON.stringify(result).slice(0, 300);
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
+  if (removed.length > 0) markRemoved(file, removed);
   // Read again after the wait: ids queued or withdrawn meanwhile must not be written over.
   const queue = removalQueue(file);
-  if (error === undefined) {
-    markRemoved(file, [id]);
-    unqueueRemoval(file, [id]);
-    return { id };
-  }
-  if (queue.includes(id)) writeAtomic(queueFile(file), JSON.stringify([...queue.filter((q) => q !== id), id]));
-  return { id, error };
+  const left = ids.filter((id) => queue.includes(id) && !removed.includes(id));
+  writeAtomic(queueFile(file), JSON.stringify([...queue.filter((q) => !ids.includes(q)), ...left]));
+  return { removed, ...(error === undefined ? {} : { error }) };
 }
 
 /**

@@ -84,7 +84,8 @@ import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
 import { syncAll } from "./scrum/sync.ts";
 import { submittedReader } from "./scrum/submitted.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
-import { bookmarkFlow, type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved, pullNewBookmarks, queueRemoval, removeNext, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
+import { bookmarkFlow, type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved, pullNewBookmarks, queueRemoval, removeBatch, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
+import { GrokBotUsage } from "./relay/grokbot-usage.ts";
 import { classifyBookmarks, type ClassifyRequest } from "./relay/x-bookmarks-classify.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
 import { claudeFeedforward } from "./panel/feedforward.ts";
@@ -473,7 +474,8 @@ const activate = async () => {
   const codeTasks = new CodeTasks({ keep, dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
   // X search through the user's Grok Bot (src/relay/x-search.ts): a routine webhook out, its result back through the relay's /x/done.
-  const xSearch = new XSearch({ store: keyringStore(), relayUrl: () => relay.url() });
+  const grokBotUsage = new GrokBotUsage(`${dataDir}/grokbot-usage.jsonl`);
+  const xSearch = new XSearch({ store: keyringStore(), relayUrl: () => relay.url(), usage: grokBotUsage });
   const secretIntake = new SecretIntake({ store: keyringStore(), relayUrl: () => relay.url(), onStored: (threadId, name) => {
     // The Slack socket was opened with the token read at startup; a replaced app-level token takes effect now, not at the next restart.
     if (name === "slack-app-token") void keyringStore().get(name).then((token) => { if (token) slack?.useAppToken(token.trim()); });
@@ -531,6 +533,10 @@ const activate = async () => {
     },
     xSearch: {
       setup: () => xSearch.setupPrompt(),
+      usage: (days: number, report?: { percent?: number; resetsAt?: number }) => {
+        if (report !== undefined) grokBotUsage.report(report.percent, report.resetsAt);
+        return grokBotUsage.summary(days);
+      },
       search: (query: string, options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }) => xSearch.search(query, options),
       bookmarks: (options: { folderId?: string; next?: string; max?: number; folders?: boolean }) => xSearch.bookmarks(options),
       editBookmarks: async (edit: Parameters<XSearch["editBookmarks"]>[0]) => {
@@ -906,18 +912,17 @@ const activate = async () => {
       .finally(() => { drafting = false; });
   }
   draftKorean();
-  // Takes queued bookmarks off X, one per tick: 48 an hour leaves room for searches under the Bot's 60-run cap. After a
-  // failure (the Bot silent, the cap reached) it rests, so an outage does not eat the runs searches need.
+  // Takes queued bookmarks off X, 20 to a run and a run every half hour: each run spends the user's weekly Grok Bot allowance,
+  // and nobody waits for these (they left the inbox when queued). While the Bot is out it starts nothing.
   let removing = false;
-  let removalRestUntil = 0;
+  let removalTriedAt = 0;
   const removalTimer = setInterval(() => {
-    if (removing || Date.now() < removalRestUntil) return;
+    if (removing || Date.now() - Math.max(removalTriedAt, grokBotUsage.lastAt("remove")) < 30 * 60_000 || grokBotUsage.blocked() !== undefined) return;
     removing = true;
-    void removeNext(`${dataDir}/x-bookmarks.jsonl`, (id) => xSearch.editBookmarks({ action: "remove", tweetId: id }))
+    removalTriedAt = Date.now();
+    void removeBatch(`${dataDir}/x-bookmarks.jsonl`, 20, (ids) => xSearch.editBookmarks({ action: "remove", tweetIds: ids }))
       .then((r) => {
-        if (r?.error === undefined) return;
-        removalRestUntil = Date.now() + 10 * 60_000;
-        console.error(`bookmark removal: ${r.id} stays queued: ${r.error}`);
+        if (r?.error !== undefined) console.error(`bookmark removal: none came off, all stay queued: ${r.error}`);
       })
       .catch((error: unknown) => console.error(`bookmark removal: ${error instanceof Error ? error.message : String(error)}`))
       .finally(() => { removing = false; });
@@ -1297,7 +1302,7 @@ const activate = async () => {
           remote: { sessions: () => remoteTasks.sessions(), transcript: (id) => remoteTasks.transcript(id), send: (id, text) => remoteTasks.send(id, text) },
           bookmarks: (page) => ({
             ...inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { offset: page.offset, query: page.query, sort: (["new", "old", "author"] as const).find((s) => s === page.sort) ?? "saved", limit: 50 }),
-            ...(page.offset === 0 ? { flow: bookmarkFlow(`${dataDir}/x-bookmarks.jsonl`, 30) } : {}),
+            ...(page.offset === 0 ? { flow: bookmarkFlow(`${dataDir}/x-bookmarks.jsonl`, 30), grokBot: grokBotUsage.summary(30) } : {}),
           }),
           mail: () => fastmailWatch.inbox(),
           notes: noteTree(memory),
