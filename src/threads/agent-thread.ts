@@ -10,7 +10,8 @@ import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_P
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tools.ts";
 import { validateA2ui } from "./a2ui.ts";
-import { GUEST_PROMPT, WORK_PERSONA, isGuestOrigin, isWorkOrigin, SLACK, workHubTool } from "./guest.ts";
+import { GUEST_PROMPT, WORK_PERSONA, isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK, workHubTool } from "./guest.ts";
+import type { CodeChannelRequest } from "../interfaces/slack.ts";
 import { TELEGRAM_PERSONA } from "./persona.ts";
 
 /** The Telegram DM interface's name (src/interfaces/telegram-dm.ts). */
@@ -19,7 +20,7 @@ import type { UsageReport } from "../observers/token-usage.ts";
 import { CallSampler, firstCallOf, statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import type { RateLimitInfo } from "../observers/budget.ts";
 import type { Scheduler, ScheduleSpec } from "../scheduler/scheduler.ts";
-import type { InterfaceRef } from "../orchestrator/event.ts";
+import type { Event as RhobotEvent, InterfaceRef } from "../orchestrator/event.ts";
 import { OWNER_CHAT } from "../orchestrator/chat.ts";
 import type { DeliveryReceipt } from "../interfaces/interface.ts";
 import type { Rollovers, ThreadRegistry } from "../orchestrator/threads.ts";
@@ -136,6 +137,8 @@ export type AgentTools = {
   guestChannel?: string;
   /** The guest is the owner (a mention by the user in a channel): an improvement they ask for may be built without asking again. */
   guestIsOwner?: true;
+  /** A channel mention may move its work into a Slack code channel of its own (a new guest thread there); absent elsewhere. */
+  openCodeChannel?(name: string, brief: string): Promise<{ channel: string }>;
   /**
    * Set when the user speaks from a work-only chat (their DM with the company Slack bot): the user's personal memory
    * (guest.ts isPersonalPath), other threads' conversations and the personal tools (guest.ts WORK_DROPPED, the hub's mail,
@@ -1179,11 +1182,22 @@ export const ASIDE_PROMPT = `[btw] This is a side fork of the conversation above
 /** How a thread's agent id becomes session settings (read now, so edits reach the next session), and where session prompts are kept. */
 export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: PromptStore };
 
+/** open_code_channel for a turn someone's mention opened: not in a code channel already, nor on talk nobody addressed to the bot. */
+export function codeChannelTool(event: Pick<RhobotEvent, "type" | "payload">, open: (request: CodeChannelRequest) => Promise<{ channel: string }>): Pick<AgentTools, "openCodeChannel"> {
+  const p = (event.payload ?? {}) as Record<string, unknown>;
+  const { channel, messageId, threadTs, asker } = p;
+  if (event.type !== "slack.mention" || p["codeChannel"] === true || p["chatter"] === true || p["loungeNews"] === true || typeof channel !== "string" || typeof messageId !== "string") return {};
+  return {
+    openCodeChannel: (name, brief) =>
+      open({ channel, messageId, name, brief, ...(typeof threadTs === "string" ? { threadTs } : {}), ...(typeof asker === "string" ? { asker } : {}), ...(p["askerIsOwner"] === true ? { askerIsOwner: true } : {}) }),
+  };
+}
+
 /**
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search">; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[] } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search">; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[]; /** Opens a Slack code channel for a mention (src/interfaces/slack.ts). */ openCodeChannel?: (request: CodeChannelRequest) => Promise<{ channel: string }> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   const selfWithdraw = options.selfWithdraw;
   let taskSeq = 0;
@@ -1470,6 +1484,11 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         }
       };
 
+      // A code channel puts no 👀 on messages: its status line says the bot is at work from the start of the turn.
+      if (!idleWake && isCodeOrigin(thread.origin)) {
+        composing = true;
+        ctx.composing("start");
+      }
       let run: AgentRun;
       try {
         const tools: AgentTools = {
@@ -1594,6 +1613,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
                   guest: true as const,
                   ...(String(thread.origin?.address).split(":")[1] ? { guestChannel: String(thread.origin?.address).split(":")[1] as string } : {}),
                   ...((event.payload as { askerIsOwner?: unknown } | undefined)?.askerIsOwner === true ? { guestIsOwner: true as const } : {}),
+                  ...(options.openCodeChannel && !idleWake && !retiring ? codeChannelTool(event, options.openCodeChannel) : {}),
                 }
               : isWorkOrigin(thread.origin) ? { work: true as const } : thread.origin?.interface === TELEGRAM_DM ? { telegram: true as const } : {}),
             ...(event.type === DRIVE_PREPARE && !compacting && !retiring ? { readOnly: "drive.prepare is read-only (the user is asleep): put the result in memory prepared/ and an agenda item instead; the morning drive.tick brings it out" } : {}),

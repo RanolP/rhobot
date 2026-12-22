@@ -184,8 +184,40 @@ try {
       const { htmlToSlack, slackRichText,slackToPlain, slackRule, slackButtons, slackDecision, loungeCron, seoulClock, missingScopes } = await import("../../src/interfaces/slack.ts");
       // A restart names every missing scope at once: the token seen on the day the lounge could not join lacked these two.
       const seenScopes = "app_mentions:read,chat:write,im:write,reactions:write,im:history,im:read,channels:history,groups:history,users:read";
-      assert.deepEqual(missingScopes(seenScopes, true), ["chat:write.customize", "files:write", "channels:join", "channels:read"]);
-      assert.deepEqual(missingScopes(seenScopes, false), ["chat:write.customize", "files:write"]);
+      assert.deepEqual(missingScopes(seenScopes, true), ["chat:write.customize", "files:write", "code_channels:manage", "channels:join", "channels:read"]);
+      assert.deepEqual(missingScopes(seenScopes, false), ["chat:write.customize", "files:write", "code_channels:manage"]);
+      // A code channel is one lasting guest thread: its next message goes on in the open one, its answers land in the channel
+      // itself, and only a real mention elsewhere is offered a new channel.
+      {
+        const { createSlack, isCodeChannel } = await import("../../src/interfaces/slack.ts");
+        const { codeChannelTool } = await import("../../src/threads/agent-thread.ts");
+        const { isGuestOrigin: guestOrigin } = await import("../../src/threads/guest.ts");
+        assert.equal(guestOrigin({ interface: "Slack", address: "code:C9" }), true);
+        assert.equal(isCodeChannel({ channel: { properties: { record_channel: { record_type: "agent_channel" } } } }), true);
+        assert.equal(isCodeChannel({ channel: { properties: {} } }), false);
+        const said = { source: "Slack", type: "slack.mention", payload: { channel: "C9", codeChannel: true, guest: true, text: "q" } } as never;
+        assert.deepEqual(slackRule(() => "main-1", () => {}, () => undefined).evaluate(said), { route: { newThread: { interface: "Slack", address: "code:C9" } } });
+        assert.deepEqual(slackRule(() => "main-1", () => {}, (a) => (a === "code:C9" ? "t9" : undefined)).evaluate(said), { route: { thread: "t9" } });
+        const asked: unknown[] = [];
+        const open = async (r: unknown) => (asked.push(r), { channel: "C9" });
+        await codeChannelTool({ type: "slack.mention", payload: { channel: "C1", messageId: "1.2", threadTs: "1.0", asker: "kim" } }, open).openCodeChannel?.("n", "b");
+        assert.deepEqual(asked, [{ channel: "C1", messageId: "1.2", name: "n", brief: "b", threadTs: "1.0", asker: "kim" }]);
+        for (const off of [{ codeChannel: true }, { chatter: true }]) assert.deepEqual(codeChannelTool({ type: "slack.mention", payload: { channel: "C1", messageId: "1.2", ...off } }, open), {});
+        const { iface } = createSlack({ botToken: "t", appToken: "a", log: () => {} });
+        const realFetch = globalThis.fetch;
+        const sent: { url: string; body: URLSearchParams }[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          sent.push({ url: String(url), body: new URLSearchParams(String(init?.body)) });
+          return new Response(JSON.stringify({ ok: true, ts: "2.0" }));
+        }) as typeof fetch;
+        try {
+          await iface.deliver({ type: "message", payload: { text: "답" } } as never, { address: "code:C9" } as never);
+          const post = sent.find((s) => s.url.endsWith("chat.postMessage"));
+          assert.deepEqual([post?.body.get("channel"), post?.body.get("thread_ts")], ["C9", null]);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+      }
       // A sent file is uploaded into the question's thread with its caption; before, only the caption or "[파일 name]" showed.
       {
         const { createSlack } = await import("../../src/interfaces/slack.ts");

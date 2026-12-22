@@ -127,7 +127,7 @@ export function appTokenMismatch(botApp: string | undefined, socketApp: string |
 }
 
 /** Every bot scope the features use, so a restart names what is missing at once instead of one failure at a time. */
-export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "chat:write.customize","im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history", "files:write"] as const;
+export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "chat:write.customize","im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history", "files:write", "code_channels:manage"] as const;
 /**
  * The name the bot's messages show. Slack fixes the bot user's display name at install and its manifest refuses non-ASCII
  * there, so a Korean name goes on each message instead (chat.postMessage username, needs chat:write.customize; without
@@ -255,11 +255,13 @@ export async function seenToDone(call: (method: string, body: Json) => Promise<u
 
 /**
  * Addresses: "dm:<channel>" is the owner's DM with the bot (the Slack main conversation); "guest:<channel>:<thread ts>" is a
- * mention in a channel, answered in that Slack thread by a one-shot guest thread (src/threads/guest.ts).
+ * mention in a channel, answered in that Slack thread by a one-shot guest thread (src/threads/guest.ts); "code:<channel>" is
+ * a Slack code channel, one lasting guest thread for the whole channel.
  */
 function addressOf(payload: Json): string | undefined {
   const channel = payload["channel"];
   if (typeof channel !== "string") return undefined;
+  if (payload["codeChannel"] === true) return `code:${channel}`;
   if (payload["guest"] === true && typeof payload["threadTs"] === "string") return `guest:${channel}:${payload["threadTs"]}`;
   // A lounge post (the daily news) goes to the channel itself, not into a thread.
   if (payload["guest"] === true) return `guest:${channel}`;
@@ -268,16 +270,20 @@ function addressOf(payload: Json): string | undefined {
 
 /**
  * The owner's Slack DMs are one main conversation, apart from Telegram's and Discord's (as discordMainRule); a mention
- * from anyone in a channel opens its own guest thread, never the main one.
+ * from anyone in a channel opens its own guest thread, never the main one. A code channel's messages go on in the thread
+ * already open for that channel (codeThread finds it by address).
  */
-export function slackRule(main: () => string | undefined, unclaimed: (event: Event) => void): Rule {
+export function slackRule(main: () => string | undefined, unclaimed: (event: Event) => void, codeThread: (address: string) => string | undefined = () => undefined): Rule {
   return {
     name: "slack",
     evaluate(event) {
       if (event.source !== SLACK || event.threadId !== undefined || !isRecord(event.payload)) return "pass";
       const address = addressOf(event.payload);
       if (address === undefined) return "pass";
-      if (event.type === "slack.mention") return { route: { newThread: { interface: SLACK, address } } };
+      if (event.type === "slack.mention") {
+        const open = event.payload["codeChannel"] === true ? codeThread(address) : undefined;
+        return { route: open !== undefined ? { thread: open } : { newThread: { interface: SLACK, address } } };
+      }
       if (event.type !== "slack.message") return "pass";
       const thread = main();
       if (thread !== undefined) return { route: { thread } };
@@ -298,7 +304,18 @@ export type SlackOptions = {
   addressed?: Addressed;
   /** The mentions already taken (channel:ts → when), kept across restarts so a catch-up or Slack's retry is not answered twice. */
   heardFile?: string;
+  /** The open thread of a code channel's address, if any: with none, a message there carries the channel's recent talk. */
+  codeThread?: (address: string) => string | undefined;
 };
+
+/** What opening a code channel needs: the message it grows out of, its name, and the work to start there. */
+export type CodeChannelRequest = { channel: string; messageId: string; threadTs?: string; name: string; brief: string; asker?: string; askerIsOwner?: boolean };
+
+/** Whether conversations.info describes a code channel (Slack's documented check; properties.code_channel may be empty on a new one). */
+export function isCodeChannel(info: Json): boolean {
+  const properties = isRecord(info["channel"]) && isRecord(info["channel"]["properties"]) ? info["channel"]["properties"] : {};
+  return isRecord(properties["record_channel"]) && properties["record_channel"]["record_type"] === "agent_channel";
+}
 
 /** On every (re)connect the bot looks this far back for mentions it missed while it was down, instead of waiting for Slack's retry. */
 export const CATCHUP_MS = 10 * 60_000;
@@ -324,7 +341,13 @@ export function missedMentions(msgs: Json[], thread: (m: Json) => Json[], botId:
  */
 export type SlackSearchOptions = { channel?: string; after?: number; before?: number; limit?: number };
 
-export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]> } {
+export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]>; openCodeChannel(request: CodeChannelRequest): Promise<{ channel: string }> } {
+  /** Set at start: opening a code channel hands its first work to a new thread as an event. */
+  let submitted: Submit | undefined;
+  /** Per channel, whether it is a code channel (fixed at creation, so asked once). */
+  const codeChannels = new Map<string, boolean>();
+  /** Per code channel: the Slack thread the last message was in; the answer goes there, or to the channel itself (Slack's convention). */
+  const codeReply = new Map<string, string>();
   let appToken = options.appToken;
   const call = async (method: string, body: Json, token = options.botToken): Promise<Json> => {
     const encoded = slackBody(body);
@@ -431,6 +454,13 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     },
     // The thread stops composing when its answer went out or its turn ended: the 👀 that stood for "working on it" comes off.
     composing(state, address) {
+      // A code channel is one session, and its own status line says the bot is at work (its turn starts composing by itself).
+      const code = typeof address === "string" ? /^code:([^:]+)$/.exec(address)?.[1] : undefined;
+      if (code !== undefined) {
+        void call("agents.sessions.setStatus", { channel_id: code, status: state === "start" ? "processing" : "active", username: SLACK_BOT_NAME })
+          .catch((e: unknown) => options.log(`slack: code channel status not set: ${e instanceof Error ? e.message : String(e)}`));
+        return;
+      }
       if (state !== "stop" || typeof address !== "string") return;
       const m = /^dm:([^:]+)$/.exec(address);
       const channel = m?.[1];
@@ -446,11 +476,12 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     },
     async deliver(event, ctx) {
       const address = typeof ctx.address === "string" ? ctx.address : undefined;
-      const m = address === undefined ? null : /^(dm|guest):([^:]+)(?::(.+))?$/.exec(address);
+      const m = address === undefined ? null : /^(dm|guest|code):([^:]+)(?::(.+))?$/.exec(address);
       if (m === null) throw new Error(`slack: bad address ${String(ctx.address)}`);
-      const guest = m[1] === "guest";
+      // A code channel is read by a whole channel too, so it keeps every guest limit; only where the answer lands differs.
+      const guest = m[1] !== "dm";
       const channel = m[2] as string;
-      const where = guest ? { channel, thread_ts: m[3] } : { channel, thread_ts: dmThread.get(channel) };
+      const where = m[1] === "code" ? { channel, thread_ts: codeReply.get(channel) } : guest ? { channel, thread_ts: m[3] } : { channel, thread_ts: dmThread.get(channel) };
       const p = event.payload;
       if (event.type === "reaction") {
         const ts = isRecord(p) ? p["messageId"] : undefined;
@@ -520,7 +551,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
         for (const ts of picked.get(address) ?? []) void seenToDone(call, channel, ts);
         picked.delete(address);
       }
-      return { where: guest ? `slack thread ${channel} ${m[3]}` : `slack DM ${channel}` };
+      return { where: m[1] === "code" ? `slack code channel ${channel}` : guest ? `slack thread ${channel} ${m[3]}` :`slack DM ${channel}` };
     },
   };
 
@@ -607,6 +638,33 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     picked.set(address, [...(picked.get(address) ?? []), ts].slice(-10));
   };
 
+  const inCodeChannel = async (channel: string): Promise<boolean> => {
+    const known = codeChannels.get(channel);
+    if (known !== undefined) return known;
+    try {
+      const code = isCodeChannel(await call("conversations.info", { channel }));
+      codeChannels.set(channel, code);
+      return code;
+    } catch (e) {
+      // Without groups:read a private channel cannot be told apart: it stays an ordinary channel until the token changes. Other failures are asked again.
+      const message = e instanceof Error ? e.message : String(e);
+      if (message.includes("missing_scope")) codeChannels.set(channel, false);
+      options.log(`slack: channel ${channel} not checked for a code channel: ${message}`);
+      return false;
+    }
+  };
+
+  /** A code channel's recent talk (oldest first), for a thread that starts in the middle of it. */
+  const channelContext = async (channel: string, upto: string): Promise<{ from: string; text: string }[]> => {
+    const h = await call("conversations.history", { channel, latest: upto, limit: THREAD_CONTEXT }).catch(() => undefined);
+    const out: { from: string; text: string }[] = [];
+    for (const m of (Array.isArray(h?.["messages"]) ? h["messages"] : []).filter(isRecord).reverse()) {
+      if (String(m["ts"]) === upto) continue;
+      out.push({ from: typeof m["user"] === "string" ? await nameOf(m["user"]) : "bot", text: slackToPlain(String(m["text"] ?? ""), botId).slice(0, 1500) });
+    }
+    return out;
+  };
+
   const onEvent = async (submit: Submit, e: Json) => {
     if (typeof e["channel"] === "string" && lounge.has(e["channel"]) && e["type"] === "message") {
       await onLounge(submit, e, e["channel"]);
@@ -618,6 +676,16 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     const ts = String(e["ts"]);
     if (user === options.ownerId && typeof e["action_token"] === "string") actionToken = e["action_token"];
     const text = slackToPlain(typeof e["text"] === "string" ? e["text"] : "", botId);
+    // In a code channel every message is the session's, mention or not. A mention arrives twice (app_mention and message); take() keeps one.
+    if ((e["type"] === "app_mention" || (e["type"] === "message" && e["channel_type"] !== "im" && e["subtype"] === undefined)) && (await inCodeChannel(channel))) {
+      if (text.trim() === "" || !take(channel, ts)) return;
+      const threadTs = typeof e["thread_ts"] === "string" ? e["thread_ts"] : undefined;
+      if (threadTs === undefined) codeReply.delete(channel);
+      else codeReply.set(channel, threadTs);
+      const context = threadTs !== undefined ? await threadContext(channel, threadTs, ts) : options.codeThread?.(`code:${channel}`) === undefined ? await channelContext(channel, ts) : [];
+      submit(SLACK, { type: "slack.mention", payload: { channel, codeChannel: true, messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
+      return;
+    }
     // A reply in the thread of the bot's own channel post is said to the bot, mention or not: it answers in that thread.
     // (A mention arrives as app_mention too and is answered there.)
     if (e["type"] === "message" && e["channel_type"] !== "im" && e["subtype"] === undefined && typeof e["thread_ts"] === "string" && text.trim() !== "" && !(botId !== undefined && String(e["text"] ?? "").includes(`<@${botId}>`))) {
@@ -783,7 +851,23 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
 
   return {
     iface,
+    async openCodeChannel(request) {
+      const submit = submitted;
+      if (submit === undefined) throw new Error("slack is not started");
+      // session_id makes a retry return the same channel; the origin invites the asker and puts the channel's card under their message.
+      const made = await call("agents.conversations.create", { name: request.name.slice(0, 200), session_id: `${request.channel}:${request.messageId}`, origin_channel_id: request.channel, origin_message_ts: request.messageId });
+      const channel = String(made["channel_id"]);
+      codeChannels.set(channel, true);
+      const context = await threadContext(request.channel, request.threadTs ?? request.messageId, "");
+      submit(SLACK, { type: "slack.mention", payload: { channel, codeChannel: true, opened: true, ...(request.asker === undefined ? {} : { asker: request.asker }), ...(request.askerIsOwner === true ? { askerIsOwner: true } : {}), text: request.name, brief: request.brief, guest: true, oneShot: true, public: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
+      // The question is answered by the channel's card: its 👀 becomes ✅ as after an answer.
+      const address = `guest:${request.channel}:${request.threadTs ?? request.messageId}`;
+      for (const ts of picked.get(address) ?? []) void seenToDone(call, request.channel, ts);
+      picked.delete(address);
+      return { channel };
+    },
     async start(submit) {
+      submitted = submit;
       const auth = await call("auth.test", {});
       botId = typeof auth["user_id"] === "string" ? auth["user_id"] : undefined;
       options.log(`slack: bot ${String(auth["user"])} in ${String(auth["team"])}${options.ownerId === undefined ? "; slack-owner-id not set, so DMs are refused" : ""}`);

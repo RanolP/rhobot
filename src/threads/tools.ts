@@ -247,6 +247,18 @@ function guestCatalog(run: ToolRun): NeutralTool[] {
       return `Chart sent.${idsNote(sent)}`;
     },
   ));
+  const open = run.tools.openCodeChannel;
+  if (open !== undefined) {
+    tools.push(def(
+      "open_code_channel",
+      "Open a dedicated Slack code channel for work that will not fit one answer here, and start the work there. Slack invites the asker, puts a card linking to it under their message and keeps the privacy of this channel. name: the task in a few words, shown as the channel's title. brief: what to find out or do, in full: the new channel's thread starts from it and this Slack thread's text only. Then exit without a message here. On an error, answer here instead.",
+      { name: STR, brief: STR },
+      async ({ name, brief }) => {
+        await open(name, brief);
+        return "Code channel opened; the work goes on there. Exit now, without a message here.";
+      },
+    ));
+  }
   const drive = run.deps.drive, threadId = run.threadId;
   if (drive === undefined || threadId === undefined) return tools;
   const owner = run.tools.guestIsOwner === true;
