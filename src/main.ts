@@ -542,8 +542,9 @@ const activate = async () => {
     },
   };
   const watchTools = {
-    subscribe: (entry: { url: string; kind: "page" | "rss"; everyMin: number; note?: string }) => watcher.subscribe(entry),
+    subscribe: (entry: { url: string; kind: "page" | "rss"; everyMin: number; note?: string; title?: string; group?: string }) => watcher.subscribe(entry),
     unsubscribe: (url: string) => watcher.unsubscribe(url),
+    relabel: (url: string, label: { title?: string; group?: string }) => watcher.relabel(url, label),
     list: () => ({ subscriptions: watcher.subscriptions(), polled: watcher.status() }),
   };
   const toolCalls = new ToolCallLedger(`${dataDir}/tool-calls.jsonl`);
