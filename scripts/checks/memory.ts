@@ -62,6 +62,35 @@ try {
     assert.deepEqual([...new Set(cwds)], [join(mem.root, "personal/taste")]);
   }
 
+  // mi. memory_import copies notes word for word: the body is the source's (only wikilinks change), nothing is written when
+  // one target is taken or one file fails, and a credential in a note is refused like in any memory write.
+  {
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const { memoryImportTool } = await import("../../src/threads/tools.ts");
+    const mem = new OkfMemory(join(tmp, "mi-memory"));
+    mem.write("taste/paper/old.md", { type: "paper", source: "KB memory/wiki/논문/old.md (u-1, 17)" }, "x");
+    // A note that cites the file among other sources is not the file moved.
+    mem.write("notes/cites.md", { type: "note", source: "asked in chat; KB memory/wiki/없는/글.md, web" }, "x");
+    const files: Record<string, string> = {
+      "memory/wiki/기술/a.md": '---\nid: id-a\ntitle: "A: 제목"\ntags:\n- tech\n- topic/plt\n---\n\n# A\n\n| 표 | [[기술/b]] |\n  들여쓰기 [[논문/old|옛 논문]] [[없는/글]]\n',
+      "memory/wiki/기술/b.md": "---\ntitle: B\ntags: [x, y]\n---\n본문 --- 그대로\n",
+      "memory/wiki/기술/key.md": `---\ntitle: K\n---\nghp_${"a".repeat(36)}\n`,
+    };
+    const tool = memoryImportTool(mem, { read: async (_repo, path) => files[path] ?? Promise.reject(new Error(`404 ${path}`)) });
+    const run = (names: string[]) => tool.run({ repo: "me/kb", root: "memory/wiki", files: names.map((n) => ({ from: `memory/wiki/기술/${n}.md`, to: `wiki/pl/${n}.md` })) }) as Promise<string>;
+    await assert.rejects(run(["a", "gone"]), /404/);
+    assert.equal(mem.concept("wiki/pl/a.md"), undefined);
+    assert.deepEqual(JSON.parse(await run(["a", "b"])).unresolved, ["없는/글"]);
+    const a = mem.concept("wiki/pl/a.md")!;
+    assert.deepEqual([a.title, a.tags, a.source], ["A: 제목", ["tech", "topic/plt"], "me/kb memory/wiki/기술/a.md (id-a)"]);
+    assert.equal(a.body.trim(), "# A\n\n| 표 | wiki/pl/b.md |\n  들여쓰기 옛 논문(taste/paper/old.md) [[없는/글]]");
+    assert.equal(mem.concept("wiki/pl/b.md")!.body.trim(), "본문 --- 그대로");
+    await assert.rejects(run(["b"]), /taken/);
+    files["memory/wiki/기술/c.md"] = "C\n";
+    await assert.rejects(run(["c", "key"]), /credential/);
+    assert.deepEqual(["c", "key"].map((n) => mem.concept(`wiki/pl/${n}.md`)), [undefined, undefined]);
+  }
+
   // md. A superseded note could not be deleted (only overwritten), so stale instructions stayed searchable and a "do not"
   // note got added beside them. memory_delete removes it from search, keeps the text in history, and leaves blocks alone.
   {

@@ -65,6 +65,8 @@ export const workHubTool = (name: string): boolean => name.startsWith("executor_
 export const WORK_DROPPED: ReadonlySet<string> = new Set([
   // memory_move names personal notes in its answer (the ones it relinked).
   "memory_move",
+  // memory_import would bring the user's personal repository into memory from the work chat.
+  "memory_import",
   // thread_import would copy other threads' (personal) conversation into the work thread's history and session.
   "thread_import", "mail_unsubscribe", "x_bookmarks", "x_bookmarks_import", "x_bookmarks_local", "x_bookmarks_classify", "x_bookmarks_mark_removed", "x_bookmark_edit", "grokbot_setup", "grokbot_usage",
 ]);

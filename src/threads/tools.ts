@@ -13,7 +13,8 @@ import { OPS } from "../jira/html-edit.ts";
 import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts";
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
 import { CONFIRM_CHOICES, type ElicitGate } from "../mcp/elicit.ts";
-import { MEMORY_BASES, SKILL_MAX, skillTooBig, type OkfMemory } from "../memory/okf.ts";
+import { MEMORY_BASES, SKILL_MAX, skillTooBig, type MemoryConcept, type OkfMemory } from "../memory/okf.ts";
+import { importNotes } from "../memory/import.ts";
 import { MemoryRepos } from "../memory/repos.ts";
 import { evaluate as evaluateMemoryRanking } from "../memory/rank-eval.ts";
 import type { Transcript } from "../memory/transcript.ts";
@@ -440,6 +441,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
     ...coreTools(tools, deps.memory, threadId),
     ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic, () => threadId !== undefined && deps.transcript?.incomingTypes !== undefined && [...deps.transcript.incomingTypes(threadId)].some((t) => USER_CONVERSATION_TYPES.has(t)), deps.supersede) : []),
     ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root), deps.memory)] : []),
+    ...(allow("github") && deps.memory && deps.github ? [memoryImportTool(deps.memory, deps.github.reads)] : []),
     ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs)] : []),
     ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
@@ -1024,6 +1026,23 @@ export function memoryRepoTool(repos: MemoryRepos, memory: OkfMemory): NeutralTo
       if (action === "pull") return repos.pull(prefix);
       if (message === undefined) throw new Error("push needs message");
       return repos.push(prefix, message);
+    },
+  );
+}
+
+/** Notes of a GitHub repository copied into the memory word for word (src/memory/import.ts). */
+export function memoryImportTool(memory: OkfMemory, github: Pick<GithubReads, "read">): NeutralTool {
+  return def(
+    "memory_import",
+    "Copy markdown notes of a GitHub repository the user owns (their other knowledge base) into the shared memory word for word, without you retyping them: use it to move notes in bulk. files: {from: path in the repository, to: memory path}; root: the folder its [[wikilinks]] are relative to (e.g. memory/wiki). Title and tags come from each note's frontmatter, source names the repository file, and wikilinks to notes imported now or before become memory paths. All or nothing when a target exists or a file cannot be read. Returns imported and unresolved (links left as written). The repository must have been read before (github_read).",
+    { repo: STR, root: z.string().optional(), type: STR.optional(), files: z.array(z.object({ from: STR, to: STR })).min(1).max(200) },
+    async ({ repo, root, type, files }) => {
+      // The text comes from outside like any other write, so it passes the same gate; all of it before the first is written.
+      const passed: { path: string; concept: MemoryConcept; body: string }[] = [];
+      const [gate] = gateMemoryWrites([{ name: "memory_write", description: "", shape: {}, run: (raw: unknown) => passed.push(raw as (typeof passed)[number]) }]);
+      const done = await importNotes(memory, (path) => github.read(repo, path), (path, concept, body) => gate!.run({ path, concept, body }), { repo: repoOf(repo), root: root ?? "", type: type ?? "wiki", files });
+      for (const { path, concept, body } of passed) memory.write(path, concept, body);
+      return JSON.stringify(done);
     },
   );
 }
