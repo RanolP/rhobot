@@ -1030,9 +1030,13 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
       sweep(path);
       return `Saved ${path}.`;
     }),
-    def("memory_patch", "Replace the one exact occurrence of old_text in a memory concept's body with new_text, keeping its front matter (path: relative .md). To insert, give a unique anchor line as old_text and the anchor plus the new lines as new_text. Use it for a long note (a topic wiki) instead of rewriting it whole with memory_write: a rewrite drops what another thread wrote meanwhile.", { path: STR, old_text: STR, new_text: STR }, ({ path, old_text, new_text }) => {
+    def("memory_patch", "Replace the one exact occurrence of old_text in a memory concept's body with new_text, keeping its front matter (path: relative .md). To insert, give a unique anchor line as old_text and the anchor plus the new lines as new_text. Use it for a long note (a topic wiki) instead of rewriting it whole with memory_write: a rewrite drops what another thread wrote meanwhile. title: a new title for the note (the panel's document tree shows it); alone, only the title changes.", { path: STR, old_text: STR.optional(), new_text: STR.optional(), title: STR.optional() }, ({ path, old_text, new_text, title }) => {
       // No supersede sweep: a one-line edit is not a new concept that replaces other notes.
-      return memory.patch(path, old_text, new_text);
+      if ((old_text === undefined) !== (new_text === undefined)) throw new Error("give old_text and new_text together");
+      if (old_text === undefined && title === undefined) throw new Error("give old_text and new_text, or title");
+      const done = old_text === undefined || new_text === undefined ? `Retitled ${path}.` : memory.patch(path, old_text, new_text);
+      if (title !== undefined) memory.retitle(path, title);
+      return done;
     }),
     def("memory_delete", "Delete one concept from the shared memory: path (relative .md), why (one line). Use it when a note is wrong, superseded or something the user no longer wants done: delete the note that says to do it rather than writing a second note or rule that forbids it (the old note keeps being found and followed). Blocks and skills have their own edit tools. The text is kept in history, so deleting is reversible.", { path: STR, why: STR }, ({ path, why }) => memory.remove(path, why)),
     def("memory_rank_eval", "Read-only experiment: replay the logged memory searches (recall source memory) and score alternative rankers (baseline, recency, zoxide-style frecency, McFly-style selection history, combined; weights 0.5/1/2) by where the concept the agent then opened would have landed. Returns searches (with hits), unopened (had hits, none opened), empty (no hits at all), trials and per ranker MRR, hit@1, hit@3, and trials moved up (better) or down (worse) against baseline.", {}, () => evaluateMemoryRanking(memory.accessLog())),

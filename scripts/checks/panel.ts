@@ -63,6 +63,43 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.notEqual(JSON.stringify(tree.stamp("wiki")), before);
 }
 
+// The user's edits on a page: a part lands at its place, or where it moved to when rhobot wrote meanwhile; a part that
+// changed or stands twice is refused and nothing is written over; the other fields stay. A new document gets a free name
+// inside its parent, and hidden folders take no edit.
+{
+  const { OkfMemory } = await import("../../src/memory/okf.ts");
+  const { noteTree } = await import("../../src/panel/note-tree.ts");
+  const { bareMark, nextMark } = await import("../../src/panel/notes.ts");
+  const memory = new OkfMemory(join(tmp, "note-edit"));
+  memory.write("wiki/a.md", { type: "wiki", title: "가", tags: ["t"], source: "s" }, "하나\n\n둘\n\n둘");
+  memory.write("private/terms.md", { type: "note" }, "x");
+  const tree = noteTree(memory);
+  assert.equal(tree.edit("wiki/a", 4, "둘", "셋"), true);
+  assert.equal(memory.concept("wiki/a.md")?.body, "하나\n\n셋\n\n둘");
+  memory.patch("wiki/a.md", "하나", "앞에 더\n\n하나");
+  assert.equal(tree.edit("wiki/a", 4, "셋", "넷"), true);
+  assert.equal(tree.edit("wiki/a", 4, "셋", "다섯"), false);
+  assert.equal(tree.edit("wiki/a", 0, "", "덮기"), false);
+  memory.patch("wiki/a.md", "넷", "둘");
+  assert.equal(tree.edit("wiki/a", 1, "둘", "여섯"), false);
+  assert.equal(memory.concept("wiki/a.md")?.body, "앞에 더\n\n하나\n\n둘\n\n둘");
+  // A line rhobot made longer while the user wrote in it is not overwritten by half.
+  memory.patch("wiki/a.md", "하나", "하나와 반");
+  assert.equal(tree.edit("wiki/a", 7, "하나", "하나 고침"), false);
+  assert.ok(memory.concept("wiki/a.md")?.body.includes("\n하나와 반\n"));
+  tree.rename("wiki/a", "나");
+  const { title, tags, source, type } = memory.concept("wiki/a.md") ?? {};
+  assert.deepEqual([title, tags, source, type], ["나", ["t"], "s", "wiki"]);
+  assert.deepEqual([tree.create("wiki", "새 글: 1"), tree.create("wiki", "새 글 1"), tree.create("wiki/a", "Index")], ["wiki/새-글-1", "wiki/새-글-1-2", "wiki/a/index-2"]);
+  assert.equal(tree.edit("wiki/새-글-1", 0, "", "첫 줄"), true);
+  assert.equal(tree.page("wiki/새-글-1")?.body, "첫 줄");
+  assert.equal(tree.edit("wiki", 0, "", "폴더 글"), true);
+  assert.equal(memory.concept("wiki/index.md")?.body, "폴더 글");
+  for (const f of [() => tree.edit("private/terms", 0, "x", "y"), () => tree.create("private", "z"), () => tree.rename("wiki/../private/terms", "z"), () => tree.create("", "z")]) assert.throws(f);
+  assert.deepEqual(["  - [x] a", "3. a", "* a", "글"].map(nextMark), ["  - [ ] ", "4. ", "* ", ""]);
+  assert.deepEqual(["- ", "2.", "- [ ] ", "- a", "", "-a"].map(bareMark), [true, true, true, false, false, false]);
+}
+
 // A note's text in blocks: each block's place gives its own source back, list items nest by indent, and a fence or a table
 // stays one block.
 {

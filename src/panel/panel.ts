@@ -1305,6 +1305,12 @@ main.nt{position:relative;display:flex;padding:0;overflow:hidden;height:100%;min
 .nb.li{display:grid;grid-template-columns:1.6rem minmax(0,1fr);padding-left:calc(var(--depth)*1.6rem)}.nb .mk{user-select:none;color:var(--text);opacity:.75;padding-left:.2rem;white-space:nowrap}.nb.done>div{color:var(--muted);text-decoration:line-through}
 .nt-body code{font-size:.86em;padding:.1em .3em;border-radius:4px;background:#8882}.nt-body pre{padding:.9rem 1rem;border-radius:6px;background:var(--sunken);font-size:14px;line-height:1.5}.nt-body .nb blockquote{margin:0;padding:.1rem 0 .1rem .9rem;border-left:3px solid var(--text);color:inherit}.nt-body hr{border:0;border-top:1px solid var(--border);margin:.75rem 0}.nt-body .table{margin:.4rem 0}.nt-body table{font-size:15px}.nt-body th{background:var(--sunken);font-weight:600}
 .nt-body a{color:inherit;text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:3px}.nt-body a:hover{text-decoration-color:currentColor}.nt-body a.note-link{font-weight:550}
+.nb,.nt article>h1{cursor:text}.nb a,.nb input{cursor:pointer}.nb .mk input{margin:0;width:16px;height:16px;vertical-align:-2px}
+.nt textarea.nt-edit{display:block;box-sizing:border-box;width:100%;margin:0;padding:3px 0;border:0;border-radius:2px;min-height:0;box-shadow:0 0 0 5px var(--sunken);background:var(--sunken);color:var(--text);font:inherit;line-height:inherit;resize:none;overflow:hidden;outline:none}.nt textarea.nt-title{font-size:32px;font-weight:700;line-height:1.25;letter-spacing:-.01em;margin-bottom:1.25rem}
+.nt textarea.nt-name{flex:1;min-width:0;min-height:0;box-sizing:border-box;margin:0;padding:.3rem .25rem;border:0;background:transparent;color:var(--text);font:inherit;font-size:14px;line-height:20px;resize:none;overflow:hidden}
+.nt-add{opacity:0}.nt-row:hover .nt-add,.nt-row.on .nt-add,.nt-add:focus-visible{opacity:1}
+.nt-end{all:unset;display:block;width:100%;min-height:5rem;padding-top:3px;cursor:text;color:var(--muted)}.nt-end .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.nt-lost{margin:1rem clamp(1.25rem,6cqw,3.5rem);padding:.75rem 1rem;border:1px solid var(--danger);border-radius:8px}.nt-lost button{float:right}.nt-lost pre{white-space:pre-wrap;margin:.5rem 0 0;font:inherit}
 .nt-sub{margin-top:.5rem!important}.nt-sub a{display:flex;align-items:center;gap:.5rem;padding:.3rem .3rem;border-radius:6px;color:var(--text);font-size:16px}.nt-sub a:hover{background:#8881}.nt-sub svg{flex:none;color:var(--muted)}.nt-sub a span{min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nt-src{margin-top:3rem;padding-top:.75rem;border-top:1px solid var(--border)}
 .nt-toc{position:absolute;top:84px;right:6px;z-index:2}.nt-toc .lines{display:grid;justify-items:end;gap:8px;padding:8px 6px}.nt-toc .lines i{height:2px;border-radius:2px;background:var(--border-strong)}.nt-toc .lines i.on{background:var(--text)}
@@ -1865,7 +1871,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         uploads.set(token, line);
         return void send(res, 200, "application/json", JSON.stringify({ token }));
       }
-      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/note", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
         const body = await readJson(req, url.pathname === "/api/chat/send" ? MAX_UPLOAD : MAX_BODY);
@@ -1957,6 +1963,21 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             const result = options.deps.closeThread(id);
             if (!result) return void send(res, 409, "text/plain", `thread ${id} is not open`);
             return void ok({ result });
+          }
+          // The user's own hand on a document of the 노트 tree: a part of its text, its title, or a new one inside it.
+          if (url.pathname === "/api/note") {
+            const notes = options.deps.notes;
+            if (!notes) return void send(res, 404, "text/plain", "no notes");
+            const { at, old, text, title, inside } = body;
+            if (typeof title === "string") {
+              if (title.trim() === "") return void send(res, 400, "text/plain", "title is empty");
+              if (inside === true) return void ok({ id: notes.create(id, title.trim()) });
+              notes.rename(id, title.trim());
+              return void ok();
+            }
+            if (typeof at !== "number" || typeof old !== "string" || typeof text !== "string") return void send(res, 400, "text/plain", "at, old and text are required");
+            if (!notes.edit(id, at, old, text)) return void send(res, 409, "text/plain", "that part of the document changed meanwhile");
+            return void ok();
           }
           if (url.pathname === "/api/todos/done") {
             if (!options.deps.todoDone?.(id)) return void send(res, 409, "text/plain", `to-do ${id} is not open`);

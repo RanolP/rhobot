@@ -199,12 +199,41 @@ export class OkfMemory {
     const file = this.#file(path);
     if (!existsSync(file)) throw new Error(`no memory concept at ${path}`);
     if (old === "") throw new Error("old_text is empty");
-    const text = readFileSync(file, "utf8");
-    const b = body(text);
+    const b = body(readFileSync(file, "utf8"));
     const at = b.indexOf(old);
     if (at === -1) throw new Error(`old_text not found in ${path}; read it (recall source memory with path) and copy exactly`);
     if (b.indexOf(old, at + 1) !== -1) throw new Error(`old_text occurs more than once in ${path}; include more context`);
-    const f = fields(text);
+    this.#rewrite(path, { body: b.slice(0, at) + replacement + b.slice(at + old.length) }, now);
+    return `Patched ${path}.`;
+  }
+
+  /**
+   * An edit made on the page itself: old at its place in the body becomes text. When the body moved meanwhile (a thread
+   * wrote to it), old still lands if it occurs once; otherwise false, and nothing is written over. old is whole lines: a
+   * line someone else made longer is another line, not a place for it.
+   */
+  editAt(path: string, at: number, old: string, text: string, now: Date = new Date()): boolean {
+    const b = body(this.read(path));
+    if (old === "" && b !== "") return false;
+    const whole = (i: number) => (i === 0 || b[i - 1] === "\n") && (i + old.length === b.length || b[i + old.length] === "\n");
+    const places: number[] = [];
+    for (let i = b.indexOf(old); i !== -1 && places.length < 2; i = old === "" ? -1 : b.indexOf(old, i + 1)) if (whole(i)) places.push(i);
+    const from = b.startsWith(old, at) && whole(at) ? at : places.length === 1 ? (places[0] as number) : -1;
+    if (from === -1) return false;
+    this.#rewrite(path, { body: b.slice(0, from) + text + b.slice(from + old.length) }, now);
+    return true;
+  }
+
+  /** Gives a concept another title, its text and other fields as they were. */
+  retitle(path: string, title: string, now: Date = new Date()): void {
+    this.#rewrite(path, { title }, now);
+  }
+
+  /** Writes a concept again with another body or title, keeping every other frontmatter field. */
+  #rewrite(path: string, change: { body?: string; title?: string }, now: Date): void {
+    if (isBlockPath(path) || isSkillPath(path)) throw new Error(`${path} is a memory block or a skill: it has its own edit tools`);
+    const text = readFileSync(this.#file(path), "utf8");
+    const f: Record<string, unknown> = { ...fields(text), ...(change.title === undefined ? {} : { title: change.title }) };
     const str = (k: string) => (typeof f[k] === "string" ? (f[k] as string) : undefined);
     const known = new Set(["type", "title", "description", "tags", "basis", "source", "timestamp"]);
     const extra = Object.fromEntries(Object.entries(f).filter(([k]) => !known.has(k)));
@@ -216,8 +245,7 @@ export class OkfMemory {
       ...(str("basis") === undefined ? {} : { basis: str("basis") }),
       ...(str("source") === undefined ? {} : { source: str("source") }),
     } as MemoryConcept;
-    this.#put(path, concept, b.slice(0, at) + replacement + b.slice(at + old.length), extra, now);
-    return `Patched ${path}.`;
+    this.#put(path, concept, change.body ?? body(text), extra, now);
   }
 
   /**

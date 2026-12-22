@@ -52,6 +52,14 @@ export function linkNotes(html: string, links: NotePage["links"]): string {
  */
 export type NoteBlock = { from: number; to: number; kind: "text" | "item"; text: string; depth: number; mark: string; done?: boolean };
 const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+/** What a new list item right after this one starts with ("  - ", "4. ", "- [ ] "); "" after anything else. */
+export function nextMark(source: string): string {
+  const m = /^(\s*)([-*+]|(\d+)([.)]))(\s+)(\[[ xX]\]\s+)?/.exec(source);
+  return m ? `${m[1]}${m[3] === undefined ? m[2] : `${Number(m[3]) + 1}${m[4]}`}${m[5]}${m[6] === undefined ? "" : "[ ] "}` : "";
+}
+/** Whether a block's source is a list item with nothing written in it yet. */
+export const bareMark = (source: string): boolean => /^\s*(?:[-*+]|\d+[.)])(?:\s+(?:\[[ xX]\])?\s*)?$/.test(source);
+
 const alone = (line: string) => /^#{1,4}\s/.test(line) || /^---+\s*$/.test(line);
 const starts = (line: string) => alone(line) || /^```/.test(line) || /^>/.test(line) || /^\s*\|.*\|\s*$/.test(line) || ITEM.test(line);
 export function noteBlocks(body: string): NoteBlock[] {

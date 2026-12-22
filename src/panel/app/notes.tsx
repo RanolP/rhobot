@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import { getJson, onPage, setBookmarkTopic } from "./api.ts";
+import { getJson, onPage, post, setBookmarkTopic } from "./api.ts";
+import { BlockEditor, type Leave } from "./note-edit.tsx";
 import { autolink } from "../format.ts";
-import { linkNotes, type NoteBlock, noteBlocks, type NoteHit, type NoteNode, type NotePage, notePaths, shortTitle } from "../notes.ts";
+import { bareMark, linkNotes, nextMark, type NoteBlock, noteBlocks, type NoteHit, type NoteNode, type NotePage, notePaths, shortTitle } from "../notes.ts";
 import { inline, markdown } from "../whats-new.ts";
 
 /** How many documents a folder shows before 더 보기. */
@@ -23,6 +24,7 @@ const hashOf = (id: string) => `#${encodeURI(id)}`;
 const ICON = {
   chevron: ["m9 18 6-6-6-6"],
   page: ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4", "M16 13H8", "M16 17H8", "M10 9H8"],
+  plus: ["M5 12h14", "M12 5v14"],
   side: ["M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z", "M9 3v18"],
 };
 function Icon(props: { d: string[] }) {
@@ -34,7 +36,7 @@ function Icon(props: { d: string[] }) {
 }
 
 /** What the rows of the tree share. */
-type Tree = { here: () => string; open: () => string[]; kids: () => Record<string, NoteNode[]>; toggle: (id: string) => void };
+type Tree = { here: () => string; open: () => string[]; kids: () => Record<string, NoteNode[]>; toggle: (id: string) => void; adding: () => string | undefined; setAdding: (id: string | undefined) => void; add: (parent: string, title: string) => void };
 
 /** Documents in a list, the first STEP of them and more on demand. */
 function Nodes(props: { nodes: NoteNode[] | undefined; depth: number; tree: Tree }) {
@@ -67,7 +69,17 @@ function TreeRow(props: { node: NoteNode; depth: number; tree: Tree }) {
         <a role="treeitem" aria-level={props.depth + 1} aria-expanded={props.node.kids ? (isOpen() ? "true" : "false") : undefined} aria-selected={isHere() ? "true" : "false"} data-id={props.node.id} href={hashOf(props.node.id)} title={props.node.title}>
           {shortTitle(props.node.title)}
         </a>
+        <button type="button" tabindex="-1" class="nt-ic nt-add" title="이 안에 새 문서" aria-label={`${props.node.title} 안에 새 문서`} onClick={() => props.tree.setAdding(props.node.id)}><Icon d={ICON.plus} /></button>
       </div>
+      <Show when={props.tree.adding() === props.node.id}>
+        <div class="nt-row" style={{ "padding-left": `${(props.depth + 1) * 14 + 4}px` }}>
+          <span class="nt-ic"><Icon d={ICON.page} /></span>
+          <BlockEditor single class="nt-name" value="" placeholder="새 문서 제목" label="새 문서 제목" leave={(title, next) => {
+            props.tree.setAdding(undefined);
+            if (next.to === "down" && title.trim() !== "") props.tree.add(props.node.id, title.trim());
+          }} />
+        </div>
+      </Show>
       <Show when={isOpen()}>
         <ul role="group">
           <Nodes nodes={props.tree.kids()[props.node.id]} depth={props.depth + 1} tree={props.tree} />
@@ -77,13 +89,23 @@ function TreeRow(props: { node: NoteNode; depth: number; tree: Tree }) {
   );
 }
 
+/**
+ * The block being written: from is where it starts in the text (-1: a new block of an empty document); after: a new block
+ * behind that one; value: what the editor opens with; title: the document's title instead.
+ */
+type Writing = { from: number; after: boolean; value: string; caret?: number; title?: true };
+/** One change of the open document's text, sent as the part it replaces, so it never writes over what changed elsewhere. */
+type Change = { at: number; old: string; text: string };
+
+const titled = (b: NoteBlock) => b.from === 0 && b.text.startsWith("# ");
 const headingOf = (b: NoteBlock) => /^(#{1,4})\s+(.*)$/.exec(b.text);
 
 /**
  * 노트: the wiki and notes rhobot keeps in the shared memory as a tree of documents, read by both of us (after Notion:
  * documents inside documents, folded in the side list; the place of the open one above it; its headings at the right
  * edge). The open document (and the part dragged over) rides on the next message in the chat beside it, so "fix this
- * part" needs no path; what rhobot writes shows in the tree and on the page by itself.
+ * part" needs no path; what rhobot writes shows in the tree and on the page by itself. A click on a block writes in it
+ * where it stands; each block is saved as it is left, as a change of that part alone.
  */
 export function NotesView() {
   const stored = localStorage.getItem("notes-tree");
@@ -98,6 +120,17 @@ export function NotesView() {
   const [missing, setMissing] = createSignal(false);
   const [side, setSide] = createSignal(true);
   const [heading, setHeading] = createSignal(0);
+  const [writing, setWriting] = createSignal<Writing | undefined>();
+  const [adding, setAdding] = createSignal<string | undefined>();
+  const [lost, setLost] = createSignal<string | undefined>();
+  // What the handlers work on: a signal set in a handler reads as its old value until the handler ends.
+  let doc: NotePage | undefined;
+  let now: Writing | undefined;
+  let undo: Change[] = [];
+  let sending: Promise<void> = Promise.resolve();
+  let unsent = 0;
+  let stale = false;
+  let fresh: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let searches = 0;
   let wanted = "";
@@ -121,19 +154,136 @@ export function NotesView() {
     void loadKids(id);
   };
   const topic = (n: NotePage, quote?: string) => setBookmarkTopic({ kind: "note", id: n.file ?? `${n.id}/`, url: "", text: shortTitle(n.title), ...(quote ? { quote } : {}) });
+  const setDoc = (n: NotePage | undefined) => {
+    doc = n;
+    setPage(n);
+  };
+  const write = (w: Writing | undefined) => {
+    now = w;
+    setWriting(w);
+    if (w === undefined && stale && unsent === 0) void load(wanted, false);
+  };
+  /** Reads the document again, but never under the user's writing: then it waits until that is saved and left. */
   const load = async (id: string, first: boolean) => {
+    const held = () => !first && (now !== undefined || unsent > 0);
+    if (held()) return void (stale = true);
     const n = await getJson<NotePage>(`/api/note?id=${encodeURIComponent(id)}`);
     if (wanted !== id) return;
+    if (held()) return void (stale = true);
+    stale = false;
     setMissing(n === undefined);
-    setPage(n);
+    setDoc(n);
     if (!first) return;
+    undo = [];
     if (n) topic(n);
     setHeading(0);
     queueMicrotask(() => pane?.scrollTo(0, 0));
+    if (n && fresh === id) startEnd();
+    fresh = undefined;
+  };
+  /** Sends in order; the page already shows the change. What cannot be saved is handed back to the user, not dropped. */
+  const send = (id: string, body: object, text: string) => {
+    unsent++;
+    sending = sending.then(async () => {
+      const res = await post("/api/note", { id, ...body }).catch(() => undefined);
+      unsent--;
+      if (!res?.ok) {
+        stale = true;
+        undo = [];
+        setLost(text);
+        toast(res?.status === 409 ? "그사이 이 부분이 바뀌어서 저장하지 못했어. 쓴 글은 위에 남겨 뒀어." : "저장하지 못했어. 쓴 글은 위에 남겨 뒀어.");
+      }
+      if (now === undefined && unsent === 0) void load(wanted, false);
+      else stale = true;
+    });
+  };
+  const change = (c: Change, undoing = false) => {
+    if (!doc || c.old === c.text) return;
+    setDoc({ ...doc, body: (doc.body.slice(0, c.at) + c.text + doc.body.slice(c.at + c.old.length)).trim() });
+    if (!undoing) undo.push({ at: c.at, old: c.text, text: c.old });
+    send(doc.id, c, c.text);
+  };
+  const all = () => noteBlocks(doc?.body ?? "");
+  const source = (b: NoteBlock) => (doc as NotePage).body.slice(b.from, b.to);
+  const startAt = (b: NoteBlock | undefined, caret?: number) => write(b && !titled(b) ? { from: b.from, after: false, value: source(b), ...(caret === undefined ? {} : { caret }) } : undefined);
+  /** A new block at the end of the document. */
+  const startEnd = () => write({ from: all().at(-1)?.from ?? -1, after: true, value: "" });
+  const leave = (w: Writing, text: string, next: Leave) => {
+    if (w !== now || !doc) return;
+    if (w.title) {
+      const title = text.trim();
+      if (title !== "" && title !== doc.title) {
+        setDoc({ ...doc, title });
+        topic(doc);
+        send(doc.id, { title }, title);
+        for (const x of ["", ...opened]) void sending.then(() => loadKids(x));
+      }
+      return next.to === "down" ? (all().length > 0 ? write(undefined) : startEnd()) : write(undefined);
+    }
+    const blocks = all();
+    const i = blocks.findIndex((b) => b.from === w.from);
+    const b = blocks[i];
+    const clean = bareMark(text) ? "" : text.replace(/\s+$/, "");
+    // The rest of a split block goes with it in one change, and the writing goes on in front of it.
+    const mark = next.to === "new" ? nextMark(clean) : "";
+    const gap = mark === "" ? "\n\n" : "\n";
+    const rest = next.to === "new" ? next.rest.replace(/^ +/, "") : "";
+    const whole = rest === "" ? clean : `${clean}${gap}${mark}${rest}`;
+    let start = b?.from ?? 0;
+    if (w.after && whole !== "") {
+      const src = b ? source(b) : "";
+      const sep = b === undefined ? "" : nextMark(src) !== "" && nextMark(whole) !== "" ? "\n" : "\n\n";
+      start = b ? b.from + src.length + sep.length : 0;
+      change({ at: b?.from ?? 0, old: src, text: `${src}${sep}${whole}` });
+    } else if (!w.after && b && whole === "") {
+      // The block goes with the blank lines between it and its neighbour, which stays in the change so an undo has a place to land.
+      const near = blocks[i - 1] ?? blocks[i + 1];
+      const from = Math.min(b.from, near?.from ?? b.from);
+      change({ at: from, old: doc.body.slice(from, Math.max(b.to, near?.to ?? b.to)), text: near ? source(near) : "" });
+    } else if (!w.after && b) change({ at: b.from, old: source(b), text: whole });
+    if (next.to === "none") return write(undefined);
+    if (next.to === "up") return startAt(blocks[w.after ? i : i - 1]);
+    const after = all();
+    const at = after.findIndex((x) => x.from === start);
+    if (next.to === "down") return startAt(after[(w.after && whole === "" ? i : at) + 1], 0);
+    if (rest !== "") return startAt(after[at + 1], mark.length);
+    write({ from: whole === "" ? w.from : start, after: true, value: mark });
+  };
+  const add = async (parent: string, title: string) => {
+    const res = await post("/api/note", { id: parent, title, inside: true }).catch(() => undefined);
+    if (!res?.ok) return toast("문서를 만들지 못했어.");
+    const { id } = (await res.json()) as { id: string };
+    fresh = id;
+    if (!opened.includes(parent)) keepOpen([...opened, parent]);
+    for (const x of ["", ...opened]) void loadKids(x);
+    location.hash = hashOf(id);
+  };
+  /** A click on a block writes in it, at the letter clicked; a drag, a link or a button stays what it is. */
+  const onClick = (e: MouseEvent) => {
+    const t = e.target as Element;
+    const s = window.getSelection();
+    if (!doc || t.closest("a,button,input,textarea,summary,.nt-src,.nt-sub") || (s && !s.isCollapsed)) return;
+    if (t.closest("h1")) return write({ from: 0, after: false, value: doc.title, title: true });
+    const from = t.closest("[data-b]")?.getAttribute("data-b");
+    if (from === undefined || from === null) return;
+    const b = all().find((x) => x.from === Number(from));
+    if (!b) return;
+    const near = (s?.anchorNode?.textContent ?? "").slice(Math.max(0, (s?.anchorOffset ?? 0) - 16), s?.anchorOffset ?? 0);
+    const at = near === "" ? -1 : source(b).indexOf(near);
+    startAt(b, at === -1 ? undefined : at + near.length);
+  };
+  const onUndo = (e: KeyboardEvent) => {
+    if (e.key !== "z" || e.shiftKey || !(e.metaKey || e.ctrlKey) || now || (document.activeElement as HTMLElement | null)?.closest("input,textarea,[contenteditable]")) return;
+    const c = undo.pop();
+    if (!c) return;
+    e.preventDefault();
+    change(c, true);
   };
   const show = (id: string) => {
     if (id === "" || id === wanted) return;
     wanted = id;
+    now = undefined;
+    setWriting(undefined);
     setHere(id);
     localStorage.setItem("notes-open", id);
     // The documents above it open, so the tree shows where it is.
@@ -158,11 +308,13 @@ export function NotesView() {
     const go = () => show(idInHash());
     addEventListener("hashchange", go);
     addEventListener("popstate", go);
+    addEventListener("keydown", onUndo);
     if (idInHash() === "") history.replaceState(null, "", hashOf(localStorage.getItem("notes-open")?.replace(/(?:\/index)?\.md$/, "") || "wiki"));
     go();
     return () => {
       removeEventListener("hashchange", go);
       removeEventListener("popstate", go);
+      removeEventListener("keydown", onUndo);
     };
   });
   onCleanup(() => {
@@ -172,7 +324,7 @@ export function NotesView() {
   });
 
   // A text that opens with its own "# title" says the page's title twice: that line is left out.
-  const blocks = createMemo(() => noteBlocks(page()?.body ?? "").filter((b) => b.from > 0 || !b.text.startsWith("# ")));
+  const blocks = createMemo(() => noteBlocks(page()?.body ?? "").filter((b) => !titled(b)));
   const heads = createMemo(() => blocks().flatMap((b) => {
     const h = headingOf(b);
     return h ? [{ from: b.from, level: (h[1] as string).length, text: (h[2] as string).replace(/[*`]/g, "") }] : [];
@@ -211,7 +363,17 @@ export function NotesView() {
     else return;
     e.preventDefault();
   };
-  const tree: Tree = { here, open, kids, toggle };
+  const tree: Tree = { here, open, kids, toggle, adding, setAdding, add: (parent, title) => void add(parent, title) };
+  const editor = (w: Writing) => <BlockEditor value={w.value} {...(w.caret === undefined ? {} : { caret: w.caret })} label="블록 고치기" placeholder="글을 쓰면 돼. # 제목, - 목록, [ ] 할 일" leave={(text, next) => leave(w, text, next)} />;
+  /** The new block being written behind this one. */
+  const behind = (from: number) => {
+    const w = writing();
+    return w?.after && w.from === from ? w : undefined;
+  };
+  const inside = (from: number) => {
+    const w = writing();
+    return w && !w.after && !w.title && w.from === from ? w : undefined;
+  };
 
   return (
     <main id="main" class={{ nt: true, "no-side": !side() }} ref={(el: HTMLElement) => { root = el; }}>
@@ -274,29 +436,51 @@ export function NotesView() {
             setHeading(Math.max(0, headEls().findLastIndex((h) => h.getBoundingClientRect().top < line)));
           }}
         >
+          <Show when={lost()}>{(text) => <div class="nt-lost"><b>저장하지 못한 글</b><button type="button" class="quiet" onClick={() => setLost(undefined)}>지우기</button><pre>{text()}</pre></div>}</Show>
           <Show when={missing()}><p class="nt-none">이 문서는 없어. 지워졌거나 옮겨졌어.</p></Show>
           <Show when={page()}>
             {(p) => (
               <article
+                onClick={onClick}
                 onMouseUp={(e) => {
                   const el = e.currentTarget;
                   setTimeout(() => readSel(el), 0);
                 }}
               >
-                <h1>{shortTitle(p().title)}<Show when={p().title !== shortTitle(p().title)}><small>{p().title.slice(shortTitle(p().title).length).trim()}</small></Show></h1>
+                <Show
+                  when={writing()?.title === true && writing()}
+                  keyed
+                  fallback={<h1>{shortTitle(p().title)}<Show when={p().title !== shortTitle(p().title)}><small>{p().title.slice(shortTitle(p().title).length).trim()}</small></Show></h1>}
+                >
+                  {(w: Writing) => <BlockEditor single class="nt-edit nt-title" value={w.value} label="문서 제목" leave={(text, next) => leave(w, text, next)} />}
+                </Show>
                 <div class="nt-body news-body">
                   <For each={blocks()} keyed={(b: NoteBlock) => `${b.from}:${b.text}`}>
                     {(b) => (
-                      <Show when={b().kind === "item"} fallback={<div class="nb" data-h={headingOf(b()) ? "" : undefined} innerHTML={html(b())} />}>
-                        <div class={{ nb: true, li: true, done: b().done === true }} style={{ "--depth": String(b().depth) }}>
-                          <span class="mk">
-                            {b().done !== undefined ? <input type="checkbox" checked={b().done === true} disabled aria-label="할 일" /> : /\d/.test(b().mark) ? b().mark : ["•", "◦", "▪"][b().depth % 3]}
-                          </span>
-                          <div innerHTML={html(b())} />
-                        </div>
-                      </Show>
+                      <>
+                        <Show
+                          when={inside(b().from)}
+                          keyed
+                          fallback={
+                            <Show when={b().kind === "item"} fallback={<div class="nb" data-b={b().from} data-h={headingOf(b()) ? "" : undefined} innerHTML={html(b())} />}>
+                              <div class={{ nb: true, li: true, done: b().done === true }} data-b={b().from} style={{ "--depth": String(b().depth) }}>
+                                <span class="mk">
+                                  {b().done !== undefined ? <input type="checkbox" checked={b().done === true} aria-label={b().text.slice(0, 80)} onChange={() => { const src = source(b()); change({ at: b().from, old: src, text: src.replace(/\[([ xX])\]/, (_, x: string) => (x === " " ? "[x]" : "[ ]")) }); }} /> : /\d/.test(b().mark) ? b().mark : ["•", "◦", "▪"][b().depth % 3]}
+                                </span>
+                                <div innerHTML={html(b())} />
+                              </div>
+                            </Show>
+                          }
+                        >
+                          {editor}
+                        </Show>
+                        <Show when={behind(b().from)} keyed>{editor}</Show>
+                      </>
                     )}
                   </For>
+                  {/* A document with nothing shown yet: its first block. */}
+                  <Show when={blocks().length === 0 && writing()?.after === true && writing()} keyed>{editor}</Show>
+                  <button type="button" class="nt-end" onClick={startEnd}>{blocks().length === 0 && writing() === undefined ? "눌러서 쓰거나, 옆 대화에서 써 달라고 해." : ""}<span class="sr">끝에 쓰기</span></button>
                 </div>
                 <Show when={rest().length > 0}>
                   <ul class="nt-sub" aria-label="하위 문서">

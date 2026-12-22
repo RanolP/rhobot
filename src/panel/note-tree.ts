@@ -16,6 +16,11 @@ export type NoteTree = {
   search: (query: string) => NoteHit[];
   /** Moves when a document is made or removed anywhere, or the text of this one changes. */
   stamp: (id: string) => unknown;
+  /** The user's own edit on the page: old at that place of the text becomes text. false: that part changed meanwhile. */
+  edit: (id: string, at: number, old: string, text: string) => boolean;
+  rename: (id: string, title: string) => void;
+  /** A new, empty document inside another; returns its id. */
+  create: (parent: string, title: string) => string;
 };
 
 /** The shared memory as a tree of documents: folders and files read where they are, one level at a time. */
@@ -63,9 +68,28 @@ export function noteTree(memory: OkfMemory): NoteTree {
   };
   const folders = (id: string): string[] =>
     readdirSync(`${memory.root}/${id}`, { withFileTypes: true }).filter((e) => e.isDirectory() && shown(`${id}${e.name}`)).flatMap((e) => [`${id}${e.name}`, ...folders(`${id}${e.name}/`)]);
+  /** The file a document's text is written to; a folder with none gets its index.md. */
+  const writable = (id: string): string => {
+    if (page(id) === undefined) throw new Error(`no document ${id}`);
+    const file = fileOf(id);
+    if (file !== undefined) return file;
+    memory.write(`${id}/index.md`, { type: "note", title: titleOf(id) }, "");
+    return `${id}/index.md`;
+  };
   return {
     children,
     page,
+    edit: (id, at, old, text) => memory.editAt(writable(id), at, old, text),
+    rename: (id, title) => memory.retitle(writable(id), title),
+    create: (parent, title) => {
+      if (page(parent) === undefined) throw new Error(`no document ${parent}`);
+      const slug = title.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "doc";
+      const taken = (id: string) => id.endsWith("/index") || fileOf(id) !== undefined || isDir(id);
+      let id = `${parent}/${slug}`;
+      for (let n = 2; taken(id); n++) id = `${parent}/${slug}-${n}`;
+      memory.write(`${id}.md`, { type: "note", title, basis: "told" }, "");
+      return id;
+    },
     search: (query) => memory.search(query, 200).filter((c) => noteVisible(c.path)).slice(0, 50).map((c) => {
       const id = noteId(c.path);
       return { id, title: c.title ?? c.path, where: above(id).map((x) => x.title).join(" / ") };
