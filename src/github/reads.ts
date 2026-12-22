@@ -145,6 +145,15 @@ export class GithubReads {
     return clip(bytes.toString("utf8"));
   }
 
+  /** Every file under a folder of the default branch, by its full path; an incomplete listing is an error. */
+  async paths(repoInput: string, folder: string): Promise<string[]> {
+    const repo = this.#repo(repoInput);
+    const under = `${folder.replace(/^\/+|\/+$/g, "")}/`;
+    const body = (await this.#get(`repos/${repo}/git/trees/${encodeURIComponent(await this.#defaultRef(repo))}`, { recursive: "1" })) as { tree?: { path?: unknown; type?: unknown }[]; truncated?: unknown };
+    if (body.truncated === true) throw new Error(`GitHub truncated the tree of ${repo}; name the files of ${folder} one by one`);
+    return (body.tree ?? []).flatMap((e) => (e.type === "blob" && typeof e.path === "string" && e.path.startsWith(under) ? [e.path] : []));
+  }
+
   /** A text file whole and as stored; anything read() would describe or cut instead (directory, symlink, submodule, binary) is an error. */
   async file(repoInput: string, path: string): Promise<string> {
     const repo = this.#repo(repoInput);
