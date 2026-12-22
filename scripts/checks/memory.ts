@@ -218,6 +218,40 @@ try {
           globalThis.fetch = realFetch;
         }
       }
+      // Right after a restart nothing remembers the talk's thread: a deploy result still goes into the one the owner last wrote
+      // in, not under the DM's newest message (the bot's own stray post) or outside any thread.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const bot = (ts: string) => ({ ts, user: "B1", bot_id: "B" });
+        const owner = (ts: string) => ({ ts, user: "U1" });
+        const realFetch = globalThis.fetch;
+        /** Where two answers land after a restart, given the channel's threads (each its root and replies). */
+        const landing = async (address: string, talks: { ts: string }[][]) => {
+          const { iface } = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
+          const sent: { method: string; thread: string | null }[] = [];
+          globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+            const method = String(url).split("/").pop() ?? "";
+            const body = new URLSearchParams(String(init?.body));
+            sent.push({ method, thread: body.get("thread_ts") });
+            const messages = method === "conversations.replies" ? talks.find((t) => t[0]?.ts === body.get("ts")) : talks.map((t) => ({ ...t[0], ...(t.length > 1 ? { latest_reply: t.at(-1)?.ts } : {}) }));
+            return new Response(JSON.stringify({ ok: true, ts: "60.0", messages }));
+          }) as typeof fetch;
+          for (const text of ["배포됐어", "하나 더"]) await iface.deliver({ type: "message", payload: { text } } as never, { address } as never);
+          assert.equal(sent.filter((s) => s.method === "conversations.history").length, 1);
+          return sent.filter((s) => s.method === "chat.postMessage").map((s) => s.thread);
+        };
+        try {
+          // An agent DM's thread has the bot's own root.
+          assert.deepEqual(await landing("dm:D1", [[bot("50.0")], [owner("30.0"), bot("31.0")], [bot("10.0"), owner("39.0"), bot("40.0")]]), ["10.0", "10.0"]);
+          // The bot's later reply in an old thread does not outrank what the owner wrote since.
+          assert.deepEqual(await landing("dm:D1", [[owner("35.0")], [bot("10.0"), owner("20.0"), bot("40.0")]]), ["35.0", "35.0"]);
+          // A code channel follows a person's reply into its thread, and answers a top-level message in the channel itself.
+          assert.deepEqual(await landing("code:C9", [[owner("30.0")], [owner("10.0"), bot("11.0"), owner("40.0")]]), ["10.0", "10.0"]);
+          assert.deepEqual(await landing("code:C9", [[owner("30.0"), bot("31.0")], [owner("10.0"), owner("20.0")]]), [null, null]);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+      }
       // A sent file is uploaded into the question's thread with its caption; before, only the caption or "[파일 name]" showed.
       {
         const { createSlack } = await import("../../src/interfaces/slack.ts");

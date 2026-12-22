@@ -324,6 +324,28 @@ export function missedMentions(msgs: Json[], thread: (m: Json) => Json[], botId:
 }
 
 /**
+ * Where a person last wrote in a channel: the root of that message's thread (itself when top-level) and whether it was a
+ * reply. `msgs` is the channel's history (top-level messages); its latest_reply counts the bot's replies too, so it only
+ * bounds which threads are worth reading, newest first.
+ */
+export async function lastTalk(msgs: Json[], replies: (root: string) => Promise<Json[]>, person: (user: string) => boolean): Promise<{ root: string; threaded: boolean } | undefined> {
+  const said = (m: Json) => typeof m["user"] === "string" && m["bot_id"] === undefined && m["subtype"] === undefined && person(m["user"]);
+  let last: { at: number; root: string; threaded: boolean } | undefined;
+  const see = (m: Json, root: string, threaded: boolean) => {
+    const at = Number(m["ts"]);
+    if (said(m) && (last === undefined || at > last.at)) last = { at, root, threaded };
+  };
+  for (const m of msgs) see(m, String(m["ts"]), false);
+  const threads = msgs.filter((m) => m["latest_reply"] !== undefined).sort((a, b) => Number(b["latest_reply"]) - Number(a["latest_reply"]));
+  for (const t of threads) {
+    if (last !== undefined && Number(t["latest_reply"]) <= last.at) break;
+    const root = String(t["ts"]);
+    for (const r of await replies(root)) if (String(r["ts"]) !== root) see(r, root, true);
+  }
+  return last;
+}
+
+/**
  * Slack over Socket Mode (a WebSocket the app opens, so no public URL): the owner's DMs become slack.message events, and a
  * mention of the bot in a channel by anyone becomes a slack.mention (a guest question). What a thread sends goes back to
  * the DM or into the Slack thread of the mention.
@@ -336,7 +358,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   /** Per channel, whether it is a code channel (fixed at creation, so asked once). */
   const codeChannels = new Map<string, boolean>();
   /** Per code channel: the Slack thread the last message was in; the answer goes there, or to the channel itself (Slack's convention). */
-  const codeReply = new Map<string, string>();
+  const codeReply = new Map<string, string | undefined>();
   let appToken = options.appToken;
   const call = async (method: string, body: Json, token = options.botToken): Promise<Json> => {
     const encoded = slackBody(body);
@@ -427,7 +449,28 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     return true;
   };
   /** Per DM channel: the thread the owner's last message is in (or starts, when it was top-level), where the answers go. */
-  const dmThread = new Map<string, string>();
+  const dmThread = new Map<string, string | undefined>();
+  /**
+   * The Slack thread an answer goes to. Both maps are empty after a restart, and what is sent before the next message comes in
+   * (a deploy result, a reminder) would land outside the talk: the place is then read back from the channel itself.
+   */
+  const replyThread = async (kind: "dm" | "code", channel: string): Promise<string | undefined> => {
+    const known = kind === "dm" ? dmThread : codeReply;
+    if (known.has(channel)) return known.get(channel);
+    try {
+      const messages = async (method: string, body: Json) => {
+        const r = await call(method, { channel, ...body });
+        return (Array.isArray(r["messages"]) ? r["messages"] : []).filter(isRecord);
+      };
+      const last = await lastTalk(await messages("conversations.history", { limit: 100 }), (ts) => messages("conversations.replies", { ts, limit: 1000 }), (u) => (kind === "dm" ? u === options.ownerId : u !== botId));
+      // As when the message comes in live: a DM always answers in a thread, a code channel only when the message was in one.
+      // A message that came in meanwhile knows better.
+      if (!known.has(channel)) known.set(channel, kind === "dm" || last?.threaded === true ? last?.root : undefined);
+    } catch (e) {
+      options.log(`slack: reply thread not found: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return known.get(channel);
+  };
   const iface: Interface = {
     name: SLACK,
     addressedOnly: true,
@@ -459,7 +502,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       // A code channel is read by a whole channel too, so it keeps every guest limit; only where the answer lands differs.
       const guest = m[1] !== "dm";
       const channel = m[2] as string;
-      const where = m[1] === "code" ? { channel, thread_ts: codeReply.get(channel) } : guest ? { channel, thread_ts: m[3] } : { channel, thread_ts: dmThread.get(channel) };
+      const where = { channel, thread_ts: m[1] === "guest" ? m[3] : await replyThread(m[1] === "code" ? "code" : "dm", channel) };
       const p = event.payload;
       if (event.type === "reaction") {
         const ts = isRecord(p) ? p["messageId"] : undefined;
@@ -651,8 +694,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     if ((e["type"] === "app_mention" || (e["type"] === "message" && e["channel_type"] !== "im" && e["subtype"] === undefined)) && (await inCodeChannel(channel))) {
       if (text.trim() === "" || !take(channel, ts)) return;
       const threadTs = typeof e["thread_ts"] === "string" ? e["thread_ts"] : undefined;
-      if (threadTs === undefined) codeReply.delete(channel);
-      else codeReply.set(channel, threadTs);
+      codeReply.set(channel, threadTs);
       const context = threadTs !== undefined ? await threadContext(channel, threadTs, ts) : options.codeThread?.(`code:${channel}`) === undefined ? await channelContext(channel, ts) : [];
       submit(SLACK, { type: "slack.mention", payload: { channel, codeChannel: true, messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
       return;
