@@ -700,11 +700,11 @@ const activate = async () => {
       if (refused || transientExhausted(error, attempt)) {
         const moved = attempt < MAX_RESUMES ? orchestrator.agentLimited(threadId, Date.now() + (refused ? UNSUPPORTED_MS : TRANSIENT_ASIDE_MS), "model") : undefined;
         if (moved !== undefined) {
-          const cause = refused ? "이 계정에서 모델을 못 씀" : "모델 오류가 재시도 뒤에도 이어짐";
+          const cause = refused ? "이 계정에서 모델을 못 씀" : "재시도로 안 풀리는 모델 오류";
           const { id } = scheduler.add(threadId, { at: kst(Date.now() + 5_000), text: `[실제 원인: 사용 한도가 아니라 ${cause} ${reason}] ${RESUME_LEAD}(재시도 ${attempt + 1}/${MAX_RESUMES}). 에이전트를 ${moved}로 바꿨다. 끊긴 요청: ${original.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
           console.error(`turn of ${threadId} ${refused ? "refused its model" : "kept failing transiently"} (${reason}); moved to ${moved}, resume scheduled now (${id})`);
           if (!userMessage) return;
-          return refused ? "이 스레드 모델을 이 계정에서 못 써서 다른 모델로 바꿔 바로 이어갈게." : "모델 오류가 계속돼서 다른 모델로 바꿔 바로 이어갈게.";
+          return refused ? "이 스레드 모델을 이 계정에서 못 써서 다른 모델로 바꿔 바로 이어갈게." : "모델 오류가 나서 다른 모델로 바꿔 바로 이어갈게.";
         }
       }
       if (at === undefined) {

@@ -48,12 +48,14 @@ export function transientRetryAt(error: unknown, now: number, attempt = 0): numb
 /**
  * A transient failure that outlasted its retries: the model keeps failing (a Gemini outage of hours), and every new event
  * would start its own retry chain on it and be dropped the same way. The model is set aside for TRANSIENT_ASIDE_MS and the
- * thread moves to another agent, as a refused model does.
+ * thread moves to another agent, as a refused model does. A downgrade rejection (the app served another model than the one
+ * asked for) is no stalled stream: retries minutes later were rejected the same way, so it counts as exhausted at once.
  */
 export const TRANSIENT_ASIDE_MS = 2 * 3_600_000;
+const DOWNGRADED = /MODEL_DOWNGRADE_REJECTED/;
 export function transientExhausted(error: unknown, attempt: number): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return TRANSIENT.test(message) && attempt >= MAX_TRANSIENT_RETRIES;
+  return TRANSIENT.test(message) && (attempt >= MAX_TRANSIENT_RETRIES || DOWNGRADED.test(message));
 }
 
 /**
