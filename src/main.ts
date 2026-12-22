@@ -83,7 +83,7 @@ import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
 import { syncAll } from "./scrum/sync.ts";
 import { submittedReader } from "./scrum/submitted.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
-import { type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved } from "./relay/x-bookmarks-import.ts";
+import { bookmarkFlow, type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved, pullNewBookmarks } from "./relay/x-bookmarks-import.ts";
 import { classifyBookmarks, type ClassifyRequest } from "./relay/x-bookmarks-classify.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
 import { claudeFeedforward } from "./panel/feedforward.ts";
@@ -540,7 +540,15 @@ const activate = async () => {
       },
       markRemoved: (ids: string[]) => markRemoved(`${dataDir}/x-bookmarks.jsonl`, ids),
       classifyBookmarks: (request: ClassifyRequest) => classifyBookmarks(`${dataDir}/x-bookmarks.jsonl`, request, { key: nexusKey, saved: `${dataDir}/x-bookmarks-sorted.json` }),
-      importBookmarks: (pages: number) => importBookmarks(`${dataDir}/x-bookmarks.jsonl`, async (next, waitMs) => (await xSearch.bookmarks({ max: 50, waitMs, ...(next ? { next } : {}) })) as BookmarkPage, { pages }),
+      importBookmarks: async (pages: number) => {
+        const file = `${dataDir}/x-bookmarks.jsonl`;
+        const fetchPage = async (next: string | undefined, waitMs: number) => (await xSearch.bookmarks({ max: 50, waitMs, ...(next ? { next } : {}) })) as BookmarkPage;
+        const backlog = await importBookmarks(file, fetchPage, { pages });
+        if (!backlog.finished || backlog.pages > 0) return backlog;
+        const pulled = pages === 0 ? {} : await pullNewBookmarks(file, fetchPage, { pages });
+        if (pages > 0) draftKorean();
+        return { ...pulled, flow: bookmarkFlow(file) };
+      },
       localBookmarks: (options: { offset?: number; limit?: number; query?: string; chars?: number }) => localBookmarks(`${dataDir}/x-bookmarks.jsonl`, options),
     },
   };
@@ -886,9 +894,16 @@ const activate = async () => {
   }
   orchestrator.start();
   // Korean drafts for the bookmark inbox, filled in the background on a cheap model; a restart resumes where it stopped.
-  void translateBookmarks(`${dataDir}/x-bookmarks.jsonl`, claudeTranslate({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "bookmark.translate", ...stats }) }), { log: (message) => console.error(message) })
-    .then((r) => { if (r.done > 0) console.error(`bookmark translate: ${r.done} drafted${r.failed ? `, stopped: ${r.failed}` : ""}`); })
-    .catch((error) => console.error(`bookmark translate: ${error instanceof Error ? error.message : String(error)}`));
+  let drafting = false;
+  function draftKorean(): void {
+    if (drafting) return;
+    drafting = true;
+    void translateBookmarks(`${dataDir}/x-bookmarks.jsonl`, claudeTranslate({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "bookmark.translate", ...stats }) }), { log: (message) => console.error(message) })
+      .then((r) => { if (r.done > 0) console.error(`bookmark translate: ${r.done} drafted${r.failed ? `, stopped: ${r.failed}` : ""}`); })
+      .catch((error) => console.error(`bookmark translate: ${error instanceof Error ? error.message : String(error)}`))
+      .finally(() => { drafting = false; });
+  }
+  draftKorean();
   // Code tasks a restart cut off: their threads hear so (code_send resumes them).
   codeTasks.recover();
   // Dispatches (delegate_task) a restart cut off: their threads would otherwise wait forever for the task.done.

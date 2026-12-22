@@ -2,18 +2,21 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { XPost } from "./x-search.ts";
 
 /**
- * A one-time import of the user's X bookmark backlog, pulled page by page through the Grok Bot bridge so the full list never
- * passes through an agent's context while it is sorted into groups. It is a staging copy, not a mirror: new bookmarks are
- * read with x_bookmarks as they come, and triaged ones live on in memory notes. A side state file keeps the next page token
- * so the import resumes across calls (each page is one 20-40 second Bot run).
+ * The local copy of the user's X bookmarks, pulled page by page through the Grok Bot bridge so the full list never passes
+ * through an agent's context while it is sorted. importBookmarks walks the backlog once, pullNewBookmarks then keeps the top
+ * current; triaged rows stay, marked removed. Side state files keep the next page token so both resume across calls (each
+ * page is one 20-40 second Bot run).
  */
 export type BookmarkPage = { posts: XPost[]; next?: string };
 type ImportState = { next?: string; done?: boolean; updatedAt?: string };
 
 const idOf = (url: string) => /status\/(\d+)/.exec(url)?.[1];
 
-/** A row of the copy; removedAt: when it was taken off X (triaged), so the copy stays as the record but leaves the inbox. */
-type Saved = XPost & { id: string; removedAt?: string; ko?: string };
+/**
+ * A row of the copy; removedAt: when it was taken off X (triaged), so the copy stays as the record but leaves the inbox.
+ * savedAt: when a pull of new bookmarks first saw it (absent on the first import).
+ */
+type Saved = XPost & { id: string; savedAt?: string; removedAt?: string; ko?: string };
 
 /** Stores Korean drafts by id (src/relay/x-bookmarks-translate.ts); "" means the post is already Korean. */
 export function setKorean(file: string, ko: Record<string, string>): number {
@@ -105,6 +108,69 @@ export function localBookmarks(file: string, options: { offset?: number; limit?:
 function writeAtomic(file: string, text: string): void {
   writeFileSync(`${file}.tmp`, text);
   renameSync(`${file}.tmp`, file);
+}
+
+/** Bookmarks in and out per KST day, newest day first, and how many are still on X. added counts rows a pull of new ones saw first that day. */
+export type BookmarkFlow = { left: number; days: { day: string; added: number; removed: number }[] };
+export function bookmarkFlow(file: string, days = 7, now: number = Date.now()): BookmarkFlow {
+  const dayOf = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10);
+  const all = readBookmarks(file);
+  const count = (field: "savedAt" | "removedAt", day: string) => all.filter((b) => b[field] !== undefined && dayOf(Date.parse(b[field]!)) === day).length;
+  return {
+    left: all.filter((b) => b.removedAt === undefined).length,
+    days: Array.from({ length: days }, (_, n) => dayOf(now - n * 86_400_000)).map((day) => ({ day, added: count("savedAt", day), removed: count("removedAt", day) })),
+  };
+}
+
+/**
+ * Puts the bookmarks made since the last pull on top of the copy, walking from the newest until a page holds one the copy
+ * already had. A walk cut short (pages, time, a Bot failure) saves its token and place, and the next call finishes it before
+ * looking at the top again: starting over would meet the rows just added and leave a hole below them.
+ */
+export async function pullNewBookmarks(
+  file: string,
+  fetchPage: (next: string | undefined, waitMs: number) => Promise<BookmarkPage>,
+  options: { pages: number; now?: () => number; budgetMs?: number },
+): Promise<{ added: number; pages: number; caughtUp: boolean; stopped?: string }> {
+  const now = options.now ?? Date.now;
+  const deadline = now() + (options.budgetMs ?? 240_000);
+  const walkFile = `${file}.new.json`;
+  let walk = existsSync(walkFile) ? (JSON.parse(readFileSync(walkFile, "utf8")) as { next?: string; placed: number }) : { placed: 0 };
+  let added = 0;
+  let pages = 0;
+  while (pages < options.pages) {
+    const left = deadline - now();
+    if (left < 45_000) return { added, pages, caughtUp: false, stopped: "time budget used up; call again to continue" };
+    let page: BookmarkPage;
+    try {
+      page = await fetchPage(walk.next, left);
+    } catch (error) {
+      if (pages === 0) throw error;
+      return { added, pages, caughtUp: false, stopped: error instanceof Error ? error.message : String(error) };
+    }
+    pages++;
+    // Read after the wait: a removal recorded meanwhile must not be written over.
+    const all = readBookmarks(file);
+    const have = new Set(all.map((b) => b.id));
+    // Only rows still on X mark the end: one taken off and bookmarked again would end the walk early.
+    const before = new Set(all.slice(walk.placed).filter((b) => b.removedAt === undefined).map((b) => b.id));
+    const ids = page.posts.map((post) => idOf(post.url));
+    const savedAt = new Date(now()).toISOString();
+    const fresh: Saved[] = [];
+    page.posts.forEach((post, n) => {
+      const id = ids[n];
+      if (id === undefined || have.has(id)) return;
+      have.add(id);
+      fresh.push({ ...post, id, savedAt });
+    });
+    if (fresh.length > 0) writeAtomic(file, [...all.slice(0, walk.placed), ...fresh, ...all.slice(walk.placed)].map((b) => JSON.stringify(b)).join("\n") + "\n");
+    added += fresh.length;
+    const caughtUp = !page.next || ids.some((id) => id !== undefined && before.has(id));
+    walk = caughtUp ? { placed: 0 } : { next: page.next!, placed: walk.placed + fresh.length };
+    writeAtomic(walkFile, JSON.stringify(walk));
+    if (caughtUp) return { added, pages, caughtUp: true };
+  }
+  return { added, pages, caughtUp: false };
 }
 
 /** Pulls up to `pages` more pages, resuming from the saved token until X has no more. Returns progress, never the posts. */

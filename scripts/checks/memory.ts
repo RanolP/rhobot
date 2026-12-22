@@ -793,6 +793,23 @@ try {
     assert.deepEqual([inbox.left, inbox.rows.map((r) => r.id)], [1, ["2118893726189945216"]]);
     assert.equal(localBookmarks(f2, { query: "2130937311437484291" }).rows[0]!.removed, true);
     assert.equal(markRemoved(f2, ["2130937311437484291"]).marked, 0);
+    // New bookmarks land on top in X's order. A walk cut short goes on from its token, so no hole is left under the rows
+    // already added; a removed row met again does not end the walk. The flow counts them per KST day.
+    const { bookmarkFlow, pullNewBookmarks } = await import("../../src/relay/x-bookmarks-import.ts");
+    const post = (id: number) => ({ url: `https://x.com/a/status/${id}`, text: `t${id}` });
+    const fNew = join(dir, "new.jsonl");
+    await importBookmarks(fNew, async () => ({ posts: [post(2), post(1)] }), { pages: 1 });
+    markRemoved(fNew, ["2"], "2026-12-21T15:30:00.000Z");
+    const pagesByToken: Record<string, { posts: { url: string; text: string }[]; next?: string }> = {
+      top: { posts: [post(6), post(2), post(5)], next: "b" }, b: { posts: [post(4), post(3)], next: "c" }, c: { posts: [post(1)], next: "d" },
+    };
+    const seen: string[] = [];
+    const pull = (pages: number) => pullNewBookmarks(fNew, async (next) => { seen.push(next ?? "top"); return pagesByToken[next ?? "top"]!; }, { pages, now: () => Date.parse("2026-12-22T01:00:00Z") });
+    assert.deepEqual(await pull(1), { added: 2, pages: 1, caughtUp: false });
+    assert.deepEqual(await pull(5), { added: 2, pages: 2, caughtUp: true });
+    assert.deepEqual(seen, ["top", "b", "c"]);
+    assert.deepEqual(localBookmarks(fNew, {}).rows.map((r) => r.id), ["6", "5", "4", "3", "2", "1"]);
+    assert.deepEqual(bookmarkFlow(fNew, 2, Date.parse("2026-12-22T01:00:00Z")), { left: 5, days: [{ day: "2026-12-22", added: 4, removed: 1 }, { day: "2026-12-21", added: 0, removed: 0 }] });
     // Batch remove: every id gets its own run, a failing or timing-out id is reported and does not stop the rest.
     const { removeBookmarks } = await import("../../src/threads/tools.ts");
     const asked: string[] = [];
