@@ -333,6 +333,8 @@ export class CodeTasks {
     task.state = "running";
     delete task.finishedAt;
     delete task.restarts;
+    // Left over from a run that was stopped before it read them: a restart during this run must not deliver them as new.
+    delete task.queued;
     this.#save();
     this.#launch(task, `[follow-up from rhobot]\n${text}\n\nWhen done, commit as before and end with the same kind of report.`);
     return { id, delivered: "resumed" };
