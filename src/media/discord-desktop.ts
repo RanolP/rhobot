@@ -34,8 +34,13 @@ export function absoluteKey(key: string, now: Date): string {
 
 export function parseMessages(tree: string, now: Date = new Date()): { key: string; text: string }[] {
   const out: { key: string; text: string }[] = [];
-  const re = /- AXGroup "((?:(?!\n\s*- AX)[\s\S])*?)"(?: \[[^\n]*\])?(?=\n|$)(?:\n\s*- AXHeading "([^"\n]*)")?/g;
-  const groups = [...tree.matchAll(re)].map((m) => ({ body: (m[1] ?? "").trim(), heading: m[2]?.trim() }));
+  const re = /- AXGroup "((?:(?!\n\s*- AX)[\s\S])*?)"(?: \[[^\n]*\])?(?=\n|$)/g;
+  const found = [...tree.matchAll(re)];
+  // A reply shows the quoted message before its own heading, so look for the "author time" heading anywhere up to the next group.
+  const groups = found.map((m, i) => ({
+    body: (m[1] ?? "").trim(),
+    heading: /- AXHeading "([^"\n]*(?:오전|오후) \d{1,2}:\d{2})"/.exec(tree.slice(m.index + m[0].length, found[i + 1]?.index))?.[1]?.trim(),
+  }));
   for (let i = 0; i < groups.length; i++) {
     let g = groups[i]!;
     // Discord nests each message in two groups with the same label; the inner one carries the heading.

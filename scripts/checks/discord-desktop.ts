@@ -60,6 +60,15 @@ line , 오전 10:15" [help="반응 1개"]
     - AXStaticText = "second"`;
 assert.deepEqual(parseMessages(followUp, day2).map((m) => m.key), ["Ann tag 2026. 12. 12. 오전 10:14", "Ann tag 2026. 12. 12. 오전 10:15"]);
 
+// a reply has the quoted message between its group and its heading: the key is still the replier's own
+const reply = `${followUp}
+- AXGroup "Bob 님이 Ann 님에게 답장 , sure , 오전 10:20"
+  - AXGroup "Bob 님이 Ann 님에게 답장 , sure , 오전 10:20"
+    - [5] AXButton "Ann" [actions=[press]]
+    - AXStaticText = "second"
+    - AXHeading "Bob 2026. 12. 13. 오전 10:20"`;
+assert.equal(parseMessages(reply, day2).at(-1)?.key, "Bob 2026. 12. 13. 오전 10:20");
+
 assert.deepEqual(parseOptions(`- [4] AXStaticText = "news, 공지 채널, Acme" [id=qs-option-0 actions=[pick,press]]`), [{ row: "4", text: "news, 공지 채널, Acme" }]);
 assert.deepEqual(backTo("#news | Acme - Discord"), { query: "news", match: "Acme" });
 assert.deepEqual(backTo("@Someone - Discord"), { query: "Someone", match: "Someone" });
