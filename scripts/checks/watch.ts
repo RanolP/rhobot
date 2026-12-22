@@ -60,20 +60,34 @@ try {
   site["/page"] = { type: "text/html", body: "<p>stock ok</p><p>price 9</p><p>12</p><p>476 Followers</p><p>2,430 posts</p><p>15h</p>" };
   await w.poll(page);
   assert.equal(watchEvents.length, 2);
-  // bi4. Regression caught: a popularity field inside a one-line JSON page ticking emits a change every poll, or masking it hides a real change (another number, or text past the excerpt cut).
-  const jsonPage = (upvotes: number, price: number, tail: string) => ({ type: "text/html", body: `<p>[{"upvotes":${upvotes},"price":${price},"summary":"${"x".repeat(2500)}","title":"${tail}"}]</p>` });
-  site["/page"] = jsonPage(7, 10, "A");
+  // bi4. Regression caught: a ">" inside an attribute value ends the tag early, so the page's JSON props leak into the text and every vote or trending reorder emits a change (huggingface.co/papers); or a new entry goes unnoticed.
+  const propsPage = (papers: [title: string, votes: number][]) => ({
+    type: "text/html",
+    body: `<div data-props="${JSON.stringify(papers.map(([title, upvotes]) => ({ title, upvotes, summary: "D1->D4 cliff" }))).replaceAll('"', "&quot;")}">${papers.map(([title, votes]) => `<h3 class="[&>svg]:w-4">${title}</h3><a href=/login>${votes || "-"}</a>`).join("")}</div>`,
+  });
+  assert.equal(htmlToText(propsPage([["A", 7]]).body), "A\n7");
+  assert.equal(htmlToText("<p title=it's>one</p><p>it's 1 < 2</p>"), "one\nit's 1 < 2");
+  site["/page"] = propsPage([["A", 7], ["B", 3], ["C", 0]]);
   await w.poll(page);
   watchEvents.length = 2;
-  site["/page"] = jsonPage(8, 10, "A");
+  site["/page"] = propsPage([["B", 9], ["A", 8], ["C", 1]]);
   await w.poll(page);
   assert.equal(watchEvents.length, 2);
-  site["/page"] = jsonPage(8, 11, "A");
+  site["/page"] = propsPage([["B", 9], ["New", 1], ["A", 8], ["C", 1]]);
   await w.poll(page);
-  assert.equal(watchEvents.length, 3);
-  site["/page"] = jsonPage(9, 11, "B");
-  await w.poll(page);
-  assert.equal(watchEvents.length, 4);
+  assert.deepEqual(watchEvents[2]?.payload, { url: page.url, after: "New" });
+  // A text saved by an older extraction is replaced without an event, and the next real change still emits.
+  {
+    const stateFile = join(tmp, "durable-watch", "old-text.json");
+    await writeFile(stateFile, JSON.stringify({ [page.url]: { hash: "old", text: "leaked props" } }));
+    const upgraded: EventInput[] = [];
+    const uw = new Watch({ stateFile, emit: (i) => upgraded.push(i), log: () => undefined });
+    await uw.poll(page);
+    assert.equal(upgraded.length, 0);
+    site["/page"] = propsPage([["Newer", 1], ["B", 9], ["New", 1], ["A", 8], ["C", 1]]);
+    await uw.poll(page);
+    assert.equal(upgraded.length, 1);
+  }
   site["/page"] = { type: "text/html", body: "<p>stock ok</p><p>price 9</p>" };
   await w.poll(page);
   watchEvents.length = 1;

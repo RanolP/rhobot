@@ -28,7 +28,13 @@ const KEEP_TEXT = 200_000;
 const KEEP_SEEN = 1000;
 
 /** Last-seen state per url, in the durable state dir so a restart does not re-emit. A page keeps its text for the line diff; a feed keeps item ids. */
-type State = { [url: string]: { hash: string; text: string } | { seen: string[] } };
+type State = { [url: string]: { hash: string; text: string; v?: number } | { seen: string[] } };
+/** Raised when htmlToText changes what it keeps: a text saved by an older version is replaced quietly, not reported as a page change. */
+const TEXT_VERSION = 2;
+
+/** One tag, a ">" inside a quoted attribute value included (JSON in data-props, a class like "[&>svg]"). */
+const TAG = /<\/?([a-z][a-z0-9-]*)(?:[^>=]|=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["']))*>/gi;
+const BLOCK = /^(p|div|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|nav|blockquote|pre|hr)$/i;
 
 const ENTITIES: { [name: string]: string } = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
@@ -41,7 +47,7 @@ export function htmlToText(html: string): string {
   return html
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<(script|style|template)\b[\s\S]*?<\/\1>/gi, "")
-    .replace(/<\/?(p|div|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|nav|blockquote|pre|hr)\b[^>]*>/gi, "\n")
+    .replace(TAG, (_, name: string) => (BLOCK.test(name) ? "\n" : ""))
     .replace(/<[^>]+>/g, "")
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
       if (body.startsWith("#")) {
@@ -72,14 +78,11 @@ function keepLines(text: string): string {
 
 /**
  * A counter line masked: a bare number ("6.8K", "35m", "15h"; votes, views, relative times tick on their own) or a number
- * with one label word after it ("476 Followers", "2,430 posts"). A number inside text ("price 10") stays.
- * A page that carries its data as JSON in one long line has its popularity fields masked by name ("upvotes":7); other
- * JSON numbers (a price, a version) stay.
+ * with one label word after it ("476 Followers", "2,430 posts"), or the lone "-" a counter shows at zero. A number inside
+ * text ("price 10") stays.
  */
 const shape = (line: string): string =>
-  (/^[\d,.:+\-%kKmMbBhsdwy ]+$/.test(line) && /\d/.test(line)) || /^\d[\d,.]*\s*[kKmMbB]?\s+[A-Za-z]+$/.test(line)
-    ? "#"
-    : line.replace(/("(?:upvotes|likes|downloads|views|numComments|githubStars|stargazers_count)"\s*:\s*)\d+/g, "$1#");
+  line === "-" || (/^[\d,.:+\-%kKmMbBhsdwy ]+$/.test(line) && /\d/.test(line)) || /^\d[\d,.]*\s*[kKmMbB]?\s+[A-Za-z]+$/.test(line) ? "#" : line;
 
 /** Whether two page texts differ beyond reordered lines and bare counters (a line set compared by shape). */
 export function meaningfulChange(before: string, after: string): boolean {
@@ -367,21 +370,20 @@ export class Watch {
     const after = htmlToText(html);
     const hash = createHash("sha256").update(after).digest("hex");
     const previous = this.#state[url];
-    const before = previous && "hash" in previous ? previous : undefined;
+    const before = previous && "hash" in previous && previous.v === TEXT_VERSION ? previous : undefined;
     const kept = keepLines(after);
     // Only numbers or line order moved (vote counters, trending order): save quietly, no event.
     if (before && before.hash !== hash && meaningfulChange(keepLines(before.text), kept)) {
       const gone = onlyIn(before.text, kept);
       const added = onlyIn(kept, before.text);
       // The same excerpt on both sides (a cut line, a duplicate shuffled) is no change to report.
-      // Not compared by shape: in a long line the counter may sit inside the excerpt and the real change past its cut.
       if (gone !== added) {
         // The subscription's note says what the user wanted from this watch, so the thread can judge the change against it.
         const why = this.#subs.find((s) => s.url === url)?.note;
         this.#emit({ type: "watch.changed", payload: { url, ...(gone === "" ? {} : { before: gone }), after: added, ...(why === undefined ? {} : { note: why }) } });
       }
     }
-    if (!before || before.hash !== hash) this.#save(url, { hash, text: kept });
+    if (!before || before.hash !== hash) this.#save(url, { hash, text: kept, v: TEXT_VERSION });
   }
 
   #rss(url: string, xml: string): void {
