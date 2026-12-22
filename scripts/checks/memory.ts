@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Event } from "../../src/orchestrator/event.ts";
-import { existsSync, mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
 import { resolvePaths } from "../../src/config/paths.ts";
 import { askText, publicLeak, replyReference } from "../../src/interfaces/discord-dm.ts";
 import { fileURLToPath } from "node:url";
@@ -830,12 +830,8 @@ try {
     assert.deepEqual(bookmarkFlow(fNew, 2, Date.parse("2026-12-22T01:00:00Z")), { left: 5, waiting: 0, addedSince: "2026-12-22", days: [{ day: "2026-12-22", added: 4, removed: 1 }, { day: "2026-12-21", added: 0, removed: 0 }] });
     // Regression caught: triaged posts stayed in the inbox until X had dropped them. Queued ones leave it at once (also an id
     // the copy does not have yet); one the Bot fails on goes to the back, and what is queued during a run is kept.
-    const { adoptQueueFile, queueRemoval, removalDue, removalQueue, settleRemoval, unqueueRemoval } = await import("../../src/relay/x-bookmarks-import.ts");
-    // The queue's earlier file moves into the database once, in its order.
-    writeFileSync(`${fNew}.queue.json`, JSON.stringify(["6", "5", "2"]));
-    adoptQueueFile(fNew);
-    adoptQueueFile(fNew);
-    assert.deepEqual([removalQueue(fNew), existsSync(`${fNew}.queue.json`)], [["6", "5"], false]);
+    const { queueRemoval, removalDue, removalQueue, settleRemoval, unqueueRemoval } = await import("../../src/relay/x-bookmarks-import.ts");
+    assert.deepEqual(queueRemoval(fNew, ["6", "5", "2"]), { queued: 2, waiting: 2 });
     assert.deepEqual(queueRemoval(fNew, ["6", "5", "6", "2", "77"]), { queued: 1, waiting: 3 });
     assert.deepEqual(inboxBookmarks(fNew, {}).rows.map((r) => r.id), ["4", "3", "1"]);
     assert.deepEqual([bookmarkFlow(fNew, 1).left, bookmarkFlow(fNew, 1).waiting], [3, 3]);

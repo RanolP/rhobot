@@ -74,17 +74,6 @@ export function unqueueRemoval(file: string, ids: string[]): void {
   for (const id of ids) queue.delete(id);
 }
 
-/** Moves the queue's earlier file into the database once; the renamed file stays until the move is seen to hold. */
-export function adoptQueueFile(file: string): void {
-  const old = `${file}.queue.json`;
-  if (!existsSync(old)) return;
-  const ids = JSON.parse(readFileSync(old, "utf8")) as string[];
-  queueRemoval(file, ids);
-  const kept = new Set(removalQueue(file));
-  const removed = new Set(readBookmarks(file).filter((b) => b.removedAt !== undefined).map((b) => b.id));
-  if (ids.every((id) => kept.has(id) || removed.has(id))) renameSync(old, `${old}.moved`);
-}
-
 /** Ids to one Bot run. */
 const REMOVE_BATCH = 25;
 /** The queue goes out once nothing was added for this long, so a triage session's removals leave together; a full batch need not wait. */

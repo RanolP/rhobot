@@ -84,7 +84,7 @@ import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
 import { syncAll } from "./scrum/sync.ts";
 import { submittedReader } from "./scrum/submitted.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
-import { adoptQueueFile, bookmarkFlow, bookPull, inboxBookmarks, localBookmarks, markRemoved, queueRemoval, removalDue, settleRemoval, startPull, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
+import { bookmarkFlow, bookPull, inboxBookmarks, localBookmarks, markRemoved, queueRemoval, removalDue, settleRemoval, startPull, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
 import { GrokBotUsage } from "./relay/grokbot-usage.ts";
 import { classifyBookmarks, type ClassifyRequest } from "./relay/x-bookmarks-classify.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
@@ -106,7 +106,7 @@ import { Transcript } from "./memory/transcript.ts";
 import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
 import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
 import { geminiAppBackend } from "./threads/gemini-app-backend.ts";
-import { existsSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
 import { keepIn } from "./durable/kept.ts";
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
@@ -929,7 +929,8 @@ const activate = async () => {
   }
   draftKorean();
   // Queued bookmarks come off X in batches (removalDue). The request only goes out here; its answer is booked in xSearch's onAnswer.
-  adoptQueueFile(`${dataDir}/x-bookmarks.jsonl`);
+  // The files its state lived in before the database; this line goes once they are gone.
+  for (const old of ["queue.json.moved", "state.json", "new.json"]) rmSync(`${dataDir}/x-bookmarks.jsonl.${old}`, { force: true });
   const removalTimer = setInterval(() => {
     xSearch.expire();
     const ids = removalDue(`${dataDir}/x-bookmarks.jsonl`, grokBotUsage);
