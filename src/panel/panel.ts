@@ -4,6 +4,7 @@ import { createWriteStream, mkdirSync, readFileSync, renameSync, statSync, write
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { Feedforward } from "./feedforward.ts";
 import type { QuickReplies } from "./quick-replies.ts";
 import { readable, ReadMarks, unreadOf } from "./read-marks.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -1295,7 +1296,7 @@ const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8
 <body><div id="root"></div><script>${CONFIRM_SCRIPT}${SURFACE_SCRIPT}${BROWSER_SCRIPT}</script><script type="module" src="/app.js"></script></body></html>`;
 
 /** Starts the panel on 127.0.0.1. Every request needs the cookie that the one-time URL (?token=) sets, except that URL itself. */
-export async function startPanel(options: { port: number; deps: PanelDeps; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; readMarks?: ReadMarks }): Promise<Panel> {
+export async function startPanel(options: { port: number; deps: PanelDeps; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks }): Promise<Panel> {
   const token = options.token ?? randomBytes(24).toString("base64url");
   // The agent's own browser is logged in too, so it can open the panel, look at it and judge its own UI.
   browserHub.authorize(COOKIE, token);
@@ -1657,6 +1658,16 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           return [];
         });
         return void send(res, 200, "application/json", JSON.stringify({ replies }));
+      }
+      if (req.method === "POST" && url.pathname === "/api/chat/feedforward") {
+        const body = await readJson(req);
+        const text = typeof body["text"] === "string" ? body["text"].slice(0, 4000) : "";
+        const context = typeof body["context"] === "string" ? body["context"] : "";
+        const hints = !options.feedforward || text.trim() === "" ? [] : await options.feedforward(text, context).catch((error: unknown) => {
+          options.log?.(`feedforward failed: ${error instanceof Error ? error.message : String(error)}`);
+          return [];
+        });
+        return void send(res, 200, "application/json", JSON.stringify({ hints }));
       }
       if (req.method === "GET" && url.pathname === "/api/composer") {
         return void sendPolled(req, res, JSON.stringify(composerInfo(options.deps)));

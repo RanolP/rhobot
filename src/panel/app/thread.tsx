@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { bookmarkLines, bookmarkTopic, debug, getJson, live, navigate, on, onPage, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
+import type { Hint } from "../feedforward.ts";
 import type { HeadPart, Item, ItemOf, Log } from "../log-types.ts";
 import { type Composer,createComposer } from "./composer.ts";
 import { Head, reuse, Rows, Working } from "./messages.tsx";
@@ -282,6 +283,8 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
       onChange: (text) => drafts.set(draftOf, text),
       onSubmit: () => submit(),
       onFiles: (files) => attach(files),
+      // An outside agent's thread is left alone: its unsent text goes nowhere but to that agent.
+      ...(amp ? {} : { hints: askHints }),
     });
     setImages(trays.get(id()) ?? []);
     composer.focus();
@@ -318,6 +321,14 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
       composer?.dispose();
     };
   });
+
+  /** The words of an unsent message rhobot would have to guess about, read against the last few messages here. */
+  const askHints = async (text: string): Promise<Hint[]> => {
+    const context = items.filter((x) => x.kind === "msg" && x.text !== undefined).slice(-6)
+      .map((x) => (x.kind === "msg" ? `${x.side === "in" ? "User" : "Assistant"}: ${(x.text ?? "").replace(/<[^>]*>/g, "").slice(0, 500)}` : "")).join("\n");
+    const res = await post("/api/chat/feedforward", { text, context });
+    return res.ok ? ((await res.json()) as { hints: Hint[] }).hints : [];
+  };
 
   const setTray = (next: Att[]) => {
     trays.set(id(), next);

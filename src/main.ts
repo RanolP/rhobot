@@ -86,6 +86,7 @@ import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved } from "./relay/x-bookmarks-import.ts";
 import { classifyBookmarks, type ClassifyRequest } from "./relay/x-bookmarks-classify.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
+import { claudeFeedforward } from "./panel/feedforward.ts";
 import { claudeQuickReplies } from "./panel/quick-replies.ts";
 import { XSearch } from "./relay/x-search.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
@@ -1166,6 +1167,8 @@ const activate = async () => {
         })()),
         // Words picked out of a rhobot message get replies written for them; Haiku, one bare request each.
         quickReplies: claudeQuickReplies({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "panel.quick-replies", ...stats }) }),
+        // The words of an unsent message rhobot would have to guess about; one Haiku request per pause in the typing.
+        feedforward: claudeFeedforward({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "panel.feedforward", ...stats }) }),
         // Under the supervisor the panel takes a free port and the supervisor's proxy owns settings.panel.port.
         port: supervised ? 0 : settings.panel.port,
         // One token kept in the keychain, so the browser cookie survives service restarts; `pnpm panel` opens it.

@@ -32,28 +32,31 @@ export function parseQuickReplies(text: string): string[] {
   return out.slice(0, 4);
 }
 
+export type HaikuOptions = { oauthToken: string; model?: string; onStats?: (stats: RunStats) => void; fetchImpl?: typeof fetch };
+
 /**
- * Haiku through the Messages API directly: the SDK starts a CLI process per call, seconds the user would wait with a phrase
- * selected, while one bare request answers in about a second.
+ * Haiku through the Messages API directly: the SDK starts a CLI process per call, seconds the user would wait at the page,
+ * while one bare request answers in about a second.
  */
-export function claudeQuickReplies(options: { oauthToken: string; model?: string; onStats?: (stats: RunStats) => void; fetchImpl?: typeof fetch }): QuickReplies {
-  const fetchImpl = options.fetchImpl ?? fetch;
+export async function askHaiku(options: HaikuOptions, prompt: string, maxTokens: number): Promise<string> {
   const model = options.model ?? "claude-haiku-4-5";
-  return async (quote, message) => {
-    const started = Date.now();
-    const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { authorization: `Bearer ${options.oauthToken}`, "anthropic-version": "2023-06-01", "anthropic-beta": "oauth-2025-04-20", "content-type": "application/json" },
-      body: JSON.stringify({ model, max_tokens: 200, system: "You are Claude Code, Anthropic's official CLI for Claude.", messages: [{ role: "user", content: quickRepliesPrompt(quote, message) }] }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) throw new Error(`quick replies: ${response.status} ${(await response.text().catch(() => "")).slice(0, 200)}`);
-    const body = (await response.json()) as { content?: { type: string; text?: string }[]; usage?: { input_tokens?: number; output_tokens?: number } };
-    const input = body.usage?.input_tokens ?? 0;
-    const output = body.usage?.output_tokens ?? 0;
-    // Haiku 4.5 list price per token, for the ledger only.
-    const costUsd = (input * 1 + output * 5) / 1_000_000;
-    options.onStats?.({ costUsd, durationMs: Date.now() - started, numTurns: 1, models: { [model]: { input, output, cacheRead: 0, cacheCreation: 0, costUsd } } });
-    return parseQuickReplies((body.content ?? []).map((c) => c.text ?? "").join(""));
-  };
+  const started = Date.now();
+  const response = await (options.fetchImpl ?? fetch)("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { authorization: `Bearer ${options.oauthToken}`, "anthropic-version": "2023-06-01", "anthropic-beta": "oauth-2025-04-20", "content-type": "application/json" },
+    body: JSON.stringify({ model, max_tokens: maxTokens, system: "You are Claude Code, Anthropic's official CLI for Claude.", messages: [{ role: "user", content: prompt }] }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`${response.status} ${(await response.text().catch(() => "")).slice(0, 200)}`);
+  const body = (await response.json()) as { content?: { type: string; text?: string }[]; usage?: { input_tokens?: number; output_tokens?: number } };
+  const input = body.usage?.input_tokens ?? 0;
+  const output = body.usage?.output_tokens ?? 0;
+  // Haiku 4.5 list price per token, for the ledger only.
+  const costUsd = (input * 1 + output * 5) / 1_000_000;
+  options.onStats?.({ costUsd, durationMs: Date.now() - started, numTurns: 1, models: { [model]: { input, output, cacheRead: 0, cacheCreation: 0, costUsd } } });
+  return (body.content ?? []).map((c) => c.text ?? "").join("");
+}
+
+export function claudeQuickReplies(options: HaikuOptions): QuickReplies {
+  return async (quote, message) => parseQuickReplies(await askHaiku(options, quickRepliesPrompt(quote, message), 200));
 }

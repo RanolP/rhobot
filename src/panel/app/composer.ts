@@ -12,6 +12,8 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorState, Prec } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, MatchDecorator, placeholder, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
+import type { Hint } from "../feedforward.ts";
+import { feedforward } from "./hints.ts";
 
 // Thread candidates for #-mentions: the sidebar's live then ended threads, re-read at most every 15 seconds.
 type Cand = { insert: string; label: string; hint?: string };
@@ -126,6 +128,8 @@ export function createComposer(host: HTMLElement, opts: {
   onSubmit(): void;
   /** Files pasted or dropped into the editor; true when they were taken (the editor then ignores the event). */
   onFiles(files: FileList | null | undefined): boolean;
+  /** Which words of the text typed so far are open to a guess; without it nothing is marked. */
+  hints?(text: string): Promise<Hint[]>;
 }): Composer {
   void loadRepos();
   void loadThreads();
@@ -141,6 +145,7 @@ export function createComposer(host: HTMLElement, opts: {
         markdown({ base: markdownLanguage }),
         syntaxHighlighting(style),
         mentionPlugin,
+        opts.hints ? feedforward(opts.hints) : [],
         autocompletion({ override: [mentions], icons: false }),
         // Below the completion keymap (highest), above the defaults: Enter sends unless the mention list takes it.
         Prec.high(keymap.of([

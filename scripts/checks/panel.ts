@@ -173,6 +173,36 @@ try {
     assert.deepEqual(await claudeQuickReplies({ oauthToken: "t", fetchImpl: fake })("그대로 지워도 돼?", "로그 그대로 지워도 돼?"), ["왜?", "더 자세히"]);
   }
 
+  // bt1r. Feedforward: only words that are in the message and matter get a hint; a mark follows its words through edits
+  // elsewhere, goes when they are edited, and words already answered in parentheses are not marked again.
+  {
+    const { parseHints, hintRanges, claudeFeedforward } = await import("../../src/panel/feedforward.ts");
+    const { hintField, marksOf, setHints } = await import("../../src/panel/app/hints.ts");
+    const { EditorState } = await import("@codemirror/state");
+    const text = "다음 주에 애들이랑 갈 데 찾아 줘";
+    const answer = JSON.stringify([
+      { quote: "애들", ask: "몇 살이야?", ui: "scale", options: [3, "", 6, 9], guess: 2, impact: 5 },
+      { quote: "다음 주", ask: "언제?", ui: "date", options: [], impact: 4 },
+      { quote: "갈 데", ask: "어떤 데?", ui: "choice", options: ["공원", "박물관"], guess: 0, impact: 2 },
+      { quote: "없는 말", ask: "?", ui: "choice", options: ["a", "b"], impact: 5 },
+      { quote: "찾아", ask: "?", ui: "choice", options: ["하나"], impact: 5 },
+    ]);
+    const hints = parseHints(`네.\n${answer}`, text);
+    assert.deepEqual(hints, [{ quote: "애들", ask: "몇 살이야?", ui: "scale", options: ["3", "6", "9"], guess: 1 }, { quote: "다음 주", ask: "언제?", ui: "date", options: [] }]);
+    assert.deepEqual(parseHints("no json", text), []);
+    const fake = (async () => new Response(JSON.stringify({ content: [{ type: "text", text: answer }] }))) as unknown as typeof fetch;
+    assert.equal((await claudeFeedforward({ oauthToken: "t", fetchImpl: fake })(text, "")).length, 2);
+    assert.deepEqual(hintRanges(text, hints).map((r) => text.slice(r.from, r.to)), ["다음 주", "애들"]);
+    assert.deepEqual(hintRanges("애들(9)이랑 가", hints), []);
+    let state = EditorState.create({ doc: text, extensions: [hintField] });
+    const quotes = () => marksOf(state.field(hintField).deco).map((m) => state.sliceDoc(m.from, m.to));
+    state = state.update({ effects: setHints.of(hintRanges(text, hints)) }).state;
+    state = state.update({ changes: { from: 0, insert: "혹시 " } }).state;
+    assert.deepEqual(quotes(), ["다음 주", "애들"]);
+    state = state.update({ changes: { from: state.doc.toString().indexOf("들"), to: state.doc.toString().indexOf("들") + 1 } }).state;
+    assert.deepEqual(quotes(), ["다음 주"]);
+  }
+
   // bt1b. Regression caught: the agent's browser holds the panel cookie, so a write to a loopback host from it approves deploys, pushes or posts as the user.
   {
     const { loopbackWriteBlocked } = await import("../../src/browser/hub.ts");
