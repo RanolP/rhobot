@@ -363,8 +363,8 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     const head = [topic ? `↳ 할 일: ${topic.title}` : "", mark ? bookmarkLines(mark) : ""].filter((s) => s !== "").join("\n");
     const text = head ? `${head}\n${typed}` : typed;
     if (topic) setTodoTopic(undefined);
-    // The open bookmark stays the context while it is open; the dragged part, and a card asked about, is used once.
-    if (mark?.kind === "card") setBookmarkTopic(undefined);
+    // The open bookmark stays the context while it is open; the dragged part (all a note ever attaches), and a card asked about, is used once.
+    if (mark?.kind === "card" || mark?.kind === "note") setBookmarkTopic(undefined);
     else if (mark?.quote) {
       const { quote: _used, ...rest } = mark;
       setBookmarkTopic(rest);

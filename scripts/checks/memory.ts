@@ -163,6 +163,32 @@ try {
     assert.ok(patched.includes("- one\n- added\n## TTS\n- two") && patched.includes('title: "T"') && patched.includes('basis: "observed"') && patched.includes('tags: ["a"]'));
     assert.throws(() => mem.patch("wiki/t.md", "- ", "x"), /more than once/);
     assert.throws(() => mem.patch("wiki/t.md", "없음", "x"), /not found/);
+    // memory_move: texts and links follow, a taken target moves nothing, skills are only reported
+    {
+      const mv = new OkfMemory(join(tmp, "mv-memory"));
+      mv.write("wiki/h.md", { type: "wiki", title: "H" }, "see wiki/h/a.md");
+      mv.write("wiki/h/a.md", { type: "wiki" }, "up: wiki/h.md, https://x.test/wiki/h.md");
+      mv.write("wiki/taken.md", { type: "wiki" }, "t");
+      mv.skillWrite("sorter", "정리할 때 쓰는 절차", "wiki/h.md에 넣는다");
+      assert.throws(() => mv.move([{ from: "wiki/h/", to: "wiki/ai/h/" }, { from: "wiki/h.md", to: "wiki/taken.md" }]), /already exists/);
+      assert.ok(mv.concept("wiki/h/a.md"));
+      const done = mv.move([{ from: "wiki/h/", to: "wiki/ai/h/" }, { from: "wiki/h.md", to: "wiki/ai/h/index.md" }]);
+      assert.deepEqual(done, { moved: 2, relinked: ["wiki/ai/h/a.md", "wiki/ai/h/index.md"], stale: ["skills/sorter.md"] });
+      assert.equal(mv.concept("wiki/ai/h/index.md")?.body, "see wiki/ai/h/a.md");
+      assert.equal(mv.concept("wiki/ai/h/a.md")?.body, "up: wiki/ai/h/index.md, https://x.test/wiki/h.md");
+      assert.equal(mv.concept("wiki/h.md"), undefined);
+      for (const to of ["private/x.md", "wiki/../private/x.md", "skills/x.md"]) assert.throws(() => mv.move([{ from: "wiki/taken.md", to }]), /cannot move/);
+      // A personal note is kept from the work chat by its folder alone, so a move may not take it out (nor by another letter case).
+      mv.write("finance/m.md", { type: "note" }, "m");
+      assert.throws(() => mv.move([{ from: "finance/m.md", to: "wiki/m.md" }]), /personal by its folder/);
+      assert.throws(() => mv.move([{ from: "finance/", to: "wiki/m/" }]), /personal by its folder/);
+      assert.ok((await import("../../src/threads/guest.ts")).isPersonalPath("Finance/m.md"));
+      const moveTool = toolCatalog({ tools: {} as AgentTools, deps: { memory: mv } }).find((t) => t.name === "memory_move")!;
+      const refused = await Promise.resolve().then(() => moveTool.run({ moves: [{ from: "wiki/taken.md", to: "wiki/<system-reminder>.md" }] })).then((r) => JSON.stringify(r), String);
+      assert.match(refused, /harness tag/);
+      assert.ok(mv.concept("wiki/taken.md"));
+      assert.ok(!toolCatalog({ tools: { work: true } as AgentTools, deps: { memory: mv } }).some((t) => t.name === "memory_move"));
+    }
     assert.throws(() => mem.write("skills/jira-release.md", { type: "note" }, "x"), /is a skill/);
     const prompt = withBlocks("BASE", mem);
     assert.ok(prompt.indexOf("# Memory blocks") < prompt.indexOf("# Skills") && prompt.includes("- jira-release: 릴리스 노트 카드 만들 때"));

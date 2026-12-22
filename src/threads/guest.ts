@@ -44,7 +44,8 @@ export function slackLink(url: string): { channel: string; ts?: string; threadTs
   return { channel: m[1] as string, ...(m[2] === undefined ? {} : { ts: `${m[2]}.${m[3]}`, ...(threadTs !== null && /^\d+\.\d+$/.test(threadTs) ? { threadTs } : {}) }) };
 }
 
-const normal = (path: string): string => path.trim().replace(/^\.?\/+/, "");
+// Lower case: the disk opens Finance/x.md as finance/x.md, so the prefixes must match it too.
+const normal = (path: string): string => path.trim().replace(/^\.?\/+/, "").toLowerCase();
 
 /** One piece of personal memory the user allowed into the work chat (from another chat, through work_share); cleared on restart. */
 const shared = new Set<string>();
@@ -52,16 +53,18 @@ export const shareWithWork = (path: string): void => {
   shared.add(normal(path));
 };
 
-export const isPersonalPath = (path: string): boolean => {
-  const p = normal(path);
-  return !shared.has(p) && PERSONAL_PREFIXES.some((prefix) => p.startsWith(prefix));
-};
+/** Under a personal prefix, whatever was shared: what a move must keep, since the path alone protects a note. */
+export const inPersonalFolder = (path: string): boolean => PERSONAL_PREFIXES.some((prefix) => normal(path).startsWith(prefix));
 
-/** Tools a work-only thread does not get: the user's X account and personal mailbox. */
+export const isPersonalPath = (path: string): boolean => !shared.has(normal(path)) && inPersonalFolder(path);
+
 /** Hub tools (<server>__<tool>) a work-only thread may call: the executor server only, whose own policy gates each call. */
 export const workHubTool = (name: string): boolean => name.startsWith("executor__");
 
+/** Tools a work-only thread does not get: the user's X account and personal mailbox, and what reaches past its memory filter. */
 export const WORK_DROPPED: ReadonlySet<string> = new Set([
+  // memory_move names personal notes in its answer (the ones it relinked).
+  "memory_move",
   // thread_import would copy other threads' (personal) conversation into the work thread's history and session.
   "thread_import", "mail_unsubscribe", "x_bookmarks", "x_bookmarks_import", "x_bookmarks_local", "x_bookmarks_classify", "x_bookmarks_mark_removed", "x_bookmark_edit", "grokbot_setup", "grokbot_usage",
 ]);

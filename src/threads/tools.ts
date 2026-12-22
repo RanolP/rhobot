@@ -1041,7 +1041,8 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
       return done;
     }),
     def("memory_delete", "Delete one concept from the shared memory: path (relative .md), why (one line). Use it when a note is wrong, superseded or something the user no longer wants done: delete the note that says to do it rather than writing a second note or rule that forbids it (the old note keeps being found and followed). Blocks and skills have their own edit tools. The text is kept in history, so deleting is reversible.", { path: STR, why: STR }, ({ path, why }) => memory.remove(path, why)),
-    def("memory_rank_eval", "Read-only experiment: replay the logged memory searches (recall source memory) and score alternative rankers (baseline, recency, zoxide-style frecency, McFly-style selection history, combined; weights 0.5/1/2) by where the concept the agent then opened would have landed. Returns searches (with hits), unopened (had hits, none opened), empty (no hits at all), trials and per ranker MRR, hit@1, hit@3, and trials moved up (better) or down (worse) against baseline.", {}, () => evaluateMemoryRanking(memory.accessLog())),
+    def("memory_move", "Move concepts of the shared memory to other paths, e.g. to rearrange the document tree of the wiki. moves: {from, to} pairs, both .md files or both folders ending in \"/\". The texts stay as they are and every note naming an old path is pointed at the new one. All or nothing: a missing source or a taken target moves none. Returns moved, relinked (notes rewritten) and stale (blocks and skills still naming an old path: fix them with their own edit tools). Schedules and agenda items are not looked at.", { moves: z.array(z.object({ from: STR, to: STR })).min(1) }, ({ moves }) => JSON.stringify(memory.move(moves))),
+    def("memory_rank_eval","Read-only experiment: replay the logged memory searches (recall source memory) and score alternative rankers (baseline, recency, zoxide-style frecency, McFly-style selection history, combined; weights 0.5/1/2) by where the concept the agent then opened would have landed. Returns searches (with hits), unopened (had hits, none opened), empty (no hits at all), trials and per ranker MRR, hit@1, hit@3, and trials moved up (better) or down (worse) against baseline.", {}, () => evaluateMemoryRanking(memory.accessLog())),
     def("memory_block_append",`Append a line to a memory block (the always-in-prompt memory shown under # Memory blocks in the system prompt, shared by every thread). Fails over the block's char limit. ${RULE_TEXT_GUIDE}`, { label: STR, content: STR }, ({ label, content }) => memory.blockAppend(label, content)),
     def("memory_block_replace", "Replace the one exact occurrence of old_content in a memory block with new_content (empty new_content deletes it). Copy old_content exactly from the system prompt.", { label: STR, old_content: STR, new_content: STR }, ({ label, old_content, new_content }) => memory.blockReplace(label, old_content, new_content)),
     def("memory_block_rethink", "Rewrite a memory block whole (to reorganize or condense it). A label that does not exist yet creates a new block and needs description (what belongs in it); limit is its char limit (default 2000, max 5000).", { label: STR, new_value: STR, description: STR.optional(), limit: z.number().int().positive().optional() }, ({ label, new_value, description, limit }) => memory.blockRethink(label, new_value, { ...(description === undefined ? {} : { description }), ...(limit === undefined ? {} : { limit }) })),
@@ -1067,7 +1068,7 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
 }
 
 /** Tools whose text lands in the shared memory and is read back by later sessions. */
-const MEMORY_WRITES: ReadonlySet<string> = new Set(["memory_write", "memory_patch", ...SHARED_PROMPT_WRITES]);
+const MEMORY_WRITES: ReadonlySet<string> = new Set(["memory_write", "memory_patch", "memory_move", ...SHARED_PROMPT_WRITES]);
 
 /**
  * Harness markup a later session trusts as rhobot's own frame, not memory content. Text copied from a web page or an MCP
@@ -1084,17 +1085,18 @@ const SECRET = /\b(sk-ant-[A-Za-z0-9_-]{20,}|sk-(proj-)?[A-Za-z0-9]{32,}|gh[pous
  */
 export function gateMemoryWrites(tools: NeutralTool[]): NeutralTool[] {
   const MATCH_ARGS = new Set(["old_text", "old_content"]);
-  return tools.map((t) => (MEMORY_WRITES.has(t.name) ? { ...t, run: (raw: unknown) => {
-    const args = { ...((raw ?? {}) as Record<string, unknown>) };
-    for (const [k, v] of Object.entries(args)) {
-      if (typeof v !== "string" || MATCH_ARGS.has(k)) continue;
-      const tag = FORGED_TAG.exec(v);
-      if (tag) throw new Error(`${t.name} refused: ${k} contains the harness tag ${tag[0]}>, which a later session would read as a system message. Quote it without the angle brackets if the note is about it.`);
-      if (SECRET.test(v)) throw new Error(`${t.name} refused: ${k} contains what looks like a credential. Keep secrets out of memory (secret_request stores them); write where it lives instead.`);
-      args[k] = stripInvisible(v);
-    }
-    return t.run(args);
-  } } : t));
+  // Lists and objects are walked too: memory_move's paths end up in the notes that link to them.
+  const clean = (tool: string, k: string, v: unknown): unknown => {
+    if (MATCH_ARGS.has(k)) return v;
+    if (Array.isArray(v)) return v.map((x) => clean(tool, k, x));
+    if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([key, x]) => [key, clean(tool, key, x)]));
+    if (typeof v !== "string") return v;
+    const tag = FORGED_TAG.exec(v);
+    if (tag) throw new Error(`${tool} refused: ${k} contains the harness tag ${tag[0]}>, which a later session would read as a system message. Quote it without the angle brackets if the note is about it.`);
+    if (SECRET.test(v)) throw new Error(`${tool} refused: ${k} contains what looks like a credential. Keep secrets out of memory (secret_request stores them); write where it lives instead.`);
+    return stripInvisible(v);
+  };
+  return tools.map((t) => (MEMORY_WRITES.has(t.name) ? { ...t, run: (raw: unknown) => t.run(clean(t.name, "args", raw ?? {})) } : t));
 }
 
 /** Every tool name offered to any run since start, so the tools review can list registered tools nobody called. */
