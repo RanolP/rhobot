@@ -506,7 +506,10 @@ try {
     await writeFile(join(agoDir, "threads", "gone01.jsonl"), onGone);
     await mkdir(join(agoDir, "archive", "threads"), { recursive: true });
     await writeFile(join(agoDir, "archive", "threads", "gone02.jsonl"), onGone);
+    // An AGENT.md that does not parse right now (a typo) is not gone: its thread keeps the name and gets the agent back once fixed.
+    await writeFile(join(agoDir, "threads", "typo01.jsonl"), onGone.replace("astra", "broken"));
     const agoGone = mkAgo();
+    assert.equal(agoGone.threads.agent("typo01"), "broken");
     assert.equal(agoGone.reviveThread("gone02"), true);
     assert.deepEqual([agoGone.threads.agent("gone01"), agoGone.threads.agent("gone02"), agoGone.threads.agent(jiraThread?.id as string)], ["opus", "opus", "jira-triage"]);
     // Regression caught: a model the provider refused is forgotten on restart (kept only in memory), so after a deploy the
