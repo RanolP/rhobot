@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { readBookmarks } from "./x-bookmarks-import.ts";
 
 /**
@@ -28,9 +30,11 @@ const TRIES = 3;
 /** No new row is started after this, so a slow call still returns inside the 5-minute tool timeout. */
 const BUDGET_MS = 200_000;
 
-export type ClassifyRequest = { offset?: number; limit?: number };
+/** minAdult: return only the rows whose adult flag is at least this (the others are still sorted and saved). */
+export type ClassifyRequest = { offset?: number; limit?: number; minAdult?: number };
 export type ClassifiedRow = { i: number; id: string; author?: string; lane: string; p: number; flags: Record<string, number>; text: string };
-export type ClassifyDeps = { key: () => string | undefined; fetch?: typeof fetch; sleep?: (ms: number) => Promise<void>; now?: () => number };
+/** saved: the file that keeps the answers, so a row is asked about once and stays readable after the Nexus plan ends. */
+export type ClassifyDeps = { key: () => string | undefined; saved?: string; fetch?: typeof fetch; sleep?: (ms: number) => Promise<void>; now?: () => number };
 export type Classified = { total: number; next?: number; stopped?: string; rows: ClassifiedRow[]; failed: { id: string; error: string }[]; models: Record<string, number>; tokens: number };
 
 type Answer = { lane: string; p: number; flags: Record<string, number> };
@@ -56,6 +60,22 @@ const SYSTEM = [
   ...Object.entries(FLAGS).map(([name, question]) => `${name}: probability from 0 to 1 that the answer is yes. ${question}`),
 ].join("\n");
 
+/** Answers belong to the questions they were given for: changing a lane or a flag above starts over. */
+const QUESTIONS = createHash("sha256").update(SYSTEM).digest("hex").slice(0, 12);
+
+function readSaved(path: string | undefined): Record<string, Answer> {
+  if (path === undefined || !existsSync(path)) return {};
+  const data = JSON.parse(readFileSync(path, "utf8")) as { questions: string; answers: Record<string, Answer> };
+  return data.questions === QUESTIONS ? data.answers : {};
+}
+
+/** Read again right before writing (no await between), so calls running side by side keep each other's answers. */
+function save(path: string | undefined, fresh: Record<string, Answer>): void {
+  if (path === undefined || Object.keys(fresh).length === 0) return;
+  writeFileSync(`${path}.tmp`, JSON.stringify({ questions: QUESTIONS, answers: { ...readSaved(path), ...fresh } }));
+  renameSync(`${path}.tmp`, path);
+}
+
 /** The model's reply as an answer. Anything missing or out of range throws: a missing flag must not read as 0, i.e. as "not adult". */
 function parseAnswer(content: string): Answer {
   const data = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) as Record<string, unknown>;
@@ -69,7 +89,9 @@ function parseAnswer(content: string): Answer {
   return { lane, p: num("p"), flags: Object.fromEntries(flagNames.map((name) => [name, num(name)])) };
 }
 
-async function ask(post: { author: string; text: string }, key: string, deps: ClassifyDeps): Promise<{ answer: Answer; model: string; tokens: number }> {
+async function ask(post: { author: string; text: string }, deps: ClassifyDeps): Promise<{ answer: Answer; model: string; tokens: number }> {
+  const key = deps.key()?.trim();
+  if (!key) throw new Refused("no Fireworks key is stored (secret fireworks-api-key): store one with secret_request");
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   for (let attempt = 1; ; attempt++) {
     const res = await (deps.fetch ?? fetch)(CHAT_URL, {
@@ -99,8 +121,8 @@ async function ask(post: { author: string; text: string }, key: string, deps: Cl
  * end). A refusal or the time budget ends the call early: the rows before it are kept, stopped says why, next is the first row left.
  */
 export async function classifyBookmarks(file: string, request: ClassifyRequest, deps: ClassifyDeps): Promise<Classified> {
-  const key = deps.key()?.trim();
-  if (!key) throw new Error("no Fireworks key is stored (secret fireworks-api-key): store one with secret_request");
+  const saved = readSaved(deps.saved);
+  const fresh: Record<string, Answer> = {};
   const now = deps.now ?? Date.now;
   const deadline = now() + BUDGET_MS;
   const all = readBookmarks(file);
@@ -119,9 +141,13 @@ export async function classifyBookmarks(file: string, request: ClassifyRequest, 
       const { b, i } = todo[at++]!;
       if (now() > deadline) return stopAt(i, "out of time for one call");
       try {
-        const { answer, model, tokens: used } = await ask({ author: b.author ?? "", text: b.text ?? "" }, key, deps);
-        tokens += used;
-        models[model] = (models[model] ?? 0) + 1;
+        let answer = saved[b.id];
+        if (answer === undefined) {
+          const asked = await ask({ author: b.author ?? "", text: b.text ?? "" }, deps);
+          tokens += asked.tokens;
+          models[asked.model] = (models[asked.model] ?? 0) + 1;
+          answer = fresh[b.id] = asked.answer;
+        }
         rows.push({ i, id: b.id, ...(b.author === undefined ? {} : { author: b.author }), ...answer, text: (b.text ?? "").replace(/\s+/g, " ").trim().slice(0, 60) });
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);
@@ -131,6 +157,7 @@ export async function classifyBookmarks(file: string, request: ClassifyRequest, 
     }
   };
   await Promise.all(Array.from({ length: PARALLEL }, worker));
+  save(deps.saved, fresh);
   // Read through a call: TypeScript does not see the assignment the workers make.
   const stopped = ((): { i: number; why: string } | undefined => stop)();
   const before = (row: { i: number }) => stopped === undefined || row.i < stopped.i;
@@ -139,6 +166,6 @@ export async function classifyBookmarks(file: string, request: ClassifyRequest, 
   const next = stopped?.i ?? (end < all.length ? end : undefined);
   return {
     total: all.length, ...(next === undefined ? {} : { next }), ...(stopped === undefined ? {} : { stopped: stopped.why }),
-    rows: kept, failed: failed.filter(before).map(({ id, error }) => ({ id, error })), models, tokens,
+    rows: kept.filter((row) => row.flags["adult"]! >= (request.minAdult ?? 0)), failed: failed.filter(before).map(({ id, error }) => ({ id, error })), models, tokens,
   };
 }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import { sdkEnv } from "../threads/agent-thread.ts";
-import type { Runner } from "./releases.ts";
+import { WHOLE_DIFF, type Runner } from "./releases.ts";
 import { insideDir } from "./self.ts";
 import { parseReview, reviewPrompt, type ReviewRound, type ReviewVerdict } from "./tier.ts";
 
@@ -33,7 +33,7 @@ export function claudeDeployReviewer(options: { oauthToken: string; model?: stri
     try {
       const from = base ?? `${sha}^`;
       const log = await run("git", ["log", "--format=%s", `${from}..${sha}`], worktree);
-      const diff = await run("git", ["diff", "--no-renames", "-U5", from, sha], worktree);
+      const diff = await run("git", ["diff", "--no-renames", "-U5", from, sha], worktree, WHOLE_DIFF);
       if (log.code !== 0 || diff.code !== 0) return { safe: false, confidence: 0, summary: "diff를 읽지 못함", findings: ["git 실패"] };
       // A snapshot, not the live worktree: the agent may keep editing it (stacking) while the review runs.
       const dir = await mkdtemp(join(tmpdir(), "rhobot-review-"));

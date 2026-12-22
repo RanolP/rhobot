@@ -741,6 +741,11 @@ try {
     assert.match(cut.stopped ?? "", /429: window spent/);
     await assert.rejects(classifyBookmarks(f5, {},{ key: () => "fw_test", fetch: (async () => new Response("no credit", { status: 402 })) as unknown as typeof fetch }), /402: no credit/);
     await assert.rejects(classifyBookmarks(f5, {},{ key: () => undefined }), /secret_request/);
+    // Answers are saved: a second call over the same rows asks nothing (no key needed), and minAdult only trims what comes back.
+    const saved = `${dir}/sorted.json`;
+    await classifyBookmarks(f5, {}, { key: () => "fw_test", saved, fetch: nexus(() => reply({ lane: "taste", p: 0.9, adult: 0.7, minor: 0 })) });
+    const again = await classifyBookmarks(f5, { minAdult: 0.3 }, { key: () => undefined, saved });
+    assert.deepEqual([again.rows.map((r) => r.id), again.failed, again.tokens], [["3"], [], 0]);
     await rm(dir, { recursive: true, force: true });
   }
 
