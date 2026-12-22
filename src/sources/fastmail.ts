@@ -12,7 +12,7 @@ export const MAIL_EVENT = "mail.received";
  * Carried in every mail.received so the thread that classifies it, whatever its model, sees where the rules are before
  * deciding: a thread that skipped them announced a receipt the rules say to record and archive silently.
  */
-export const TRIAGE_NOTES = ["mail/triage-rules.md", "mail/unsubscribed-senders.md", "mail/unsubscribed-senders-2.md", "mail/cold-outreach.md"];
+export const TRIAGE_NOTES = ["triage-rules", "unsubscribed-senders", "unsubscribed-senders-2", "cold-outreach"].map((n) => `personal/mail/${n}.md`);
 const PAGE = 50;
 const KEEP_SEEN = 500;
 
