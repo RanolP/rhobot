@@ -17,12 +17,14 @@ export type EventCard = { title?: string; link?: string; fields: Field[]; raw: s
 /** A stretch of a one-line text; hint reads as content, code as code. */
 export type Part = { t: string; as?: "code" | "hint" };
 export type SysDetail = { text?: string; list?: string[]; pre?: string };
-export type ThreadRef = { id: string; title: string };
+/** A self-deploy approval. below: the stack's lower layers, newest first, whose own cards were folded into this one. */
+export type DeployCard = { head: string; body: string; fields: [string, string][]; below?: { line: string; fields: [string, string][] }[] };
+export type ThreadRef ={ id: string; title: string };
 
 export type Item = { id: string } & (
   | { kind: "day"; at: string }
   /** format: telegram = the thread's own HTML subset, user = typed text with mentions, markdown = an outside agent's words. */
-  | { kind: "msg"; side: "in" | "out"; at?: string; type?: string; text?: string; format: "telegram" | "user" | "markdown"; images: string[]; files: string[]; reacts: string[]; origin?: ThreadRef & { moved: boolean }; deploy?: { head: string; body: string; fields: [string, string][] }; event?: EventCard }
+  | { kind: "msg"; side: "in" | "out"; at?: string; type?: string; text?: string; format: "telegram" | "user" | "markdown"; images: string[]; files: string[]; reacts: string[]; origin?: ThreadRef & { moved: boolean }; deploy?: DeployCard; event?: EventCard }
   | { kind: "sys"; at: string; type: string; parts: Part[]; tone?: "ok" | "bad" | "warn"; moved?: ThreadRef; from?: ThreadRef; text?: string; detail?: SysDetail; event?: EventCard }
   | { kind: "usage"; at: string; ratio: number }
   | { kind: "calls"; count: number; failed: number; groups: CallGroup[] }

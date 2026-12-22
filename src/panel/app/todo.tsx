@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { getJson, href, on, post, refresh, setTodoTopic } from "./api.ts";
-import { type Req, Request } from "./thread.tsx";
+import { groupAsks } from "../deploy.ts";
+import { type AskGroup, Asked, type Req } from "./thread.tsx";
 
 /** One of the user's own to-dos (a memory note under todo/). */
 export type Mine = { path: string; title: string; description?: string; someday?: boolean };
@@ -34,7 +35,7 @@ function useTodoData() {
 
 /** How many to-dos ask for the user now (someday wishes excluded): the sidebar link's badge. */
 export function todoCount(d: TodoData): number {
-  return (d.todos ?? []).length + (d.mine ?? []).filter((m) => !m.someday).length;
+  return groupAsks(d.todos ?? []).length + (d.mine ?? []).filter((m) => !m.someday).length;
 }
 
 /**
@@ -45,7 +46,7 @@ export function TodoView() {
   const data = useTodoData();
   const now = createMemo(() => (data().mine ?? []).filter((m) => !m.someday));
   const someday = createMemo(() => (data().mine ?? []).filter((m) => m.someday));
-  const asks = createMemo(() => data().todos ?? []);
+  const asks = createMemo(() => groupAsks(data().todos ?? []));
   return (
     <main id="main" class="todo-board">
       <h1>할 일</h1>
@@ -65,13 +66,13 @@ export function TodoView() {
             답할 것 <Show when={asks().length > 0}><span class="badge">{asks().length}</span></Show>
           </h2>
           <Show when={asks().length > 0} fallback={<p class="meta">없어.</p>}>
-            <For each={asks()} keyed={(r: Req) => r.id}>
-              {(r) => (
+            <For each={asks()} keyed={(g: AskGroup) => g.key}>
+              {(g) => (
                 <div class="todo">
-                  <Show when={r().threadId}>
-                    {(t) => <a class="meta" href={href(`/threads/${encodeURIComponent(t())}`)}>↳ {r().threadTitle ?? t()}</a>}
+                  <Show when={g().reqs[0]?.threadId}>
+                    {(t) => <a class="meta" href={href(`/threads/${encodeURIComponent(t())}`)}>↳ {g().reqs[0]?.threadTitle ?? t()}</a>}
                   </Show>
-                  <Request req={r()} />
+                  <Asked group={g()} />
                 </div>
               )}
             </For>
@@ -107,7 +108,7 @@ function MineItem(props: { todo: Mine; chat: string }) {
   };
   return (
     <div class="todo" hidden={busy()}>
-      <div class="item">
+      <div class="item mine">
         <a class="talk" href={href(props.chat)} title="이 할 일로 대화하기" onClick={() => setTodoTopic({ path: props.todo.path, title: props.todo.title })}>
           <span class="q">{props.todo.title}</span>
           <Show when={props.todo.description}>{(d) => <span class="meta">{d()}</span>}</Show>

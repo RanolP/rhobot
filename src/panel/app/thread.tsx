@@ -5,8 +5,10 @@ import { type Composer, createComposer } from "./composer.ts";
 import { Head, reuse, Rows, Working } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
 import { Sketch } from "./sketch.tsx";
+import { groupAsks, type Layer } from "../deploy.ts";
+import { Stack } from "./stack.tsx";
 
-export type Req = { id: string; threadId?: string; threadTitle?: string; kind: "input" | "decision"; question: string; options?: string[] };
+export type Req = { id: string; threadId?: string; threadTitle?: string; kind: "input" | "decision"; question: string; options?: string[]; layers?: Layer[] };
 type Limit = { type: string; percent: number; resetsAt?: string; status?: string; at?: string };
 /** agents: set on an ended thread, the agents it may reopen on (its own resumes the session, another continues from a compacted handoff). */
 type ComposerInfo = { agent?: string; model?: string; limits: Limit[]; agents?: { id: string; model: string }[] };
@@ -449,8 +451,8 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
         )}
       </Show>
       <div id="reqs">
-        <For each={reqs()} keyed={(r: Req) => r.id}>
-          {(r) => <Request req={r()} />}
+        <For each={groupAsks(reqs())} keyed={(g: AskGroup) => g.key}>
+          {(g) => <Asked group={g()} />}
         </For>
       </div>
       <form
@@ -511,6 +513,14 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     </div>
   );
 }
+
+export type AskGroup = { key: string; reqs: Req[]; stack?: Layer[] };
+/** One entry of the open questions: a stack of deploy approvals, or a single request. */
+export const Asked = (props: { group: AskGroup }) => (
+  <Show when={props.group.stack} fallback={<Request req={props.group.reqs[0] as Req} />}>
+    {(stack) => <Stack name={props.group.key} stack={stack()} reqs={props.group.reqs} />}
+  </Show>
+);
 
 /** An open request: the first line of the question (the rest folds, a deploy approval carries a long diffstat), its answer controls and a close button. */
 export function Request(props: { req: Req }) {

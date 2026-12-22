@@ -1138,7 +1138,22 @@ const activate = async () => {
           modelId: (name) => usageLedger.modelId(name),
           threads:() => { const parents = orchestrator.threadParents(); return orchestrator.threads.list().map((t) => ({ id: t.id, origin: t.origin, agent: t.agent, createdAt: t.createdAt, ...(parents.has(t.id) ? { parent: parents.get(t.id) as string } : {}),...(t.cause === undefined ? {} : { causeType: t.cause.type }),...(t.cause?.channel === true || orchestrator.threads.widget(t.id) !== undefined ? { channel: true } : {}),...(orchestrator.threads.widget(t.id) === undefined ? {} : { widget: orchestrator.threads.widget(t.id) as string }),...(t.auto ? { auto: true } : {}), ...(orchestrator.threads.lastActivity(t.id) === undefined ? {} : { lastActivity: orchestrator.threads.lastActivity(t.id) as string }), ...(usageObserver.usage(t.id) === undefined ? {} : { usageRatio: (usageObserver.usage(t.id) as { ratio: number }).ratio }), ...(() => { const r = orchestrator.threads.rollovers(t.id); return r && r.count > 0 ? { rollovers: r } : {}; })() })); },
           schedules: () => scheduler.listAll(),
-          requests: () => requests.awaitingUser(),
+          // A self-deploy approval carries its stack, so the page shows one question per stack and the user picks how far up to deploy.
+          requests: () => {
+            const open = requests.awaitingUser();
+            if (!open.some((r) => r.question.startsWith("rhobot self-deploy"))) return open;
+            const stacks = pendingStacks(dataDir);
+            return open.map((r) => {
+              const stack = stacks.find((layers) => layers.some((l) => l.id === r.id));
+              if (stack === undefined) return r;
+              const layers = stack.slice(0, stack.findIndex((l) => l.id === r.id) + 1).map((l) => {
+                const own = requests.get(l.id);
+                const held = own === undefined ? ("approved" as const) : own.held === true ? ("review" as const) : undefined;
+                return { id: l.id, sha: l.sha, reason: l.reason, ...(l.stat === undefined ? {} : { stat: l.stat }), ...(held === undefined ? {} : { held }) };
+              });
+              return { ...r, layers };
+            });
+          },
           userTodos: () => memory.list("todo/").map((c) => ({ path: c.path, title: c.title ?? c.path, ...(c.description === undefined ? {} : { description: c.description }), ...(c.tags?.includes("someday") ? { someday: true } : {}) })),
           todoDone: (path) => {
             if (!path.startsWith("todo/") || !memory.list("todo/").some((c) => c.path === path)) return false;
