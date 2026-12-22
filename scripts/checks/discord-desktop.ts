@@ -44,13 +44,29 @@ assert.equal(parseMessages(`- AXGroup "Q , x , 오늘 오후 1:00"\n  - AXHeadin
 const k2 = parseMessages(`- AXGroup "D , x , 오전 12:57"\n  - AXHeading "D 오전 12:57"`, day1)[0]?.key;
 assert.equal(sinceKey(parseMessages(`- AXGroup "D , x , 어제 오전 12:57"\n  - AXHeading "D 어제 오전 12:57"`, day2), k2).more, false);
 
+// a follow-up by the same author has no heading: it takes the author and date of the message above
+const followUp = `- AXGroup "Ann tag , first
+
+post , 2026. 12. 12. 오전 10:14"
+  - AXSplitter "2026년 12월 12일"
+  - AXGroup "Ann tag , first
+
+post , 2026. 12. 12. 오전 10:14" [help="반응 1개"]
+    - AXHeading "Ann tag 2026. 12. 12. 오전 10:14"
+- AXGroup "Ann tag , second
+line , 오전 10:15"
+  - AXGroup "Ann tag , second
+line , 오전 10:15" [help="반응 1개"]
+    - AXStaticText = "second"`;
+assert.deepEqual(parseMessages(followUp, day2).map((m) => m.key), ["Ann tag 2026. 12. 12. 오전 10:14", "Ann tag 2026. 12. 12. 오전 10:15"]);
+
 assert.deepEqual(parseOptions(`- [4] AXStaticText = "news, 공지 채널, Acme" [id=qs-option-0 actions=[pick,press]]`), [{ row: "4", text: "news, 공지 채널, Acme" }]);
 assert.deepEqual(backTo("#news | Acme - Discord"), { query: "news", match: "Acme" });
 assert.deepEqual(backTo("@Someone - Discord"), { query: "Someone", match: "Someone" });
 
 // Flow against a fake driver: the window title follows the last clicked option.
 const listText = `- Discord (pid 2) "@Someone - Discord" [window_id: 1] [off-screen]structuredContent: {"windows":[{"bounds":{"height":736,"width":1164,"x":34,"y":-910}}]}`;
-const run = async (locked: boolean, otherSpace = false) => {
+const run = async (locked: boolean, otherSpace = false, blank = false) => {
   const calls: string[] = [];
   let title = "@Someone - Discord";
   let typed = "";
@@ -73,7 +89,8 @@ const run = async (locked: boolean, otherSpace = false) => {
         const opts = typed === "news" ? `- [4] AXStaticText = "news, 공지 채널, Acme" [id=qs-option-0 actions=[pick,press]]` : typed === "Someone" ? `- [4] AXStaticText = "Someone, 사용자" [id=qs-option-0 actions=[pick,press]]` : "";
         return { text: `snapshot_id=s1\n${opts}`, isError: false };
       }
-      if (args["query"] === "AXGroup|AXHeading") return { text: tree, isError: false };
+      // like CuaDriver, a query keeps only the matching lines, so multi-line labels survive only without one
+      if (args["query"] === undefined) return { text: blank ? `- [0] AXWindow "${title}"` : tree, isError: false };
       return { text: `snapshot_id=s2\n- [0] AXWindow "${title}"`, isError: false };
     }
     return { text: "ok", isError: false };
@@ -101,6 +118,10 @@ assert.equal(open.calls.filter((c) => c === "set_window_frame").length, 2, "wind
 const space = await run(false, true);
 assert.equal(space.result.locked, false, "another Space is not a locked screen");
 if (!space.result.locked) assert.equal(space.result.channels[0]?.last, ann);
+
+// a channel where nothing could be read is an error, not "no new messages"
+const empty = await run(false, false, true);
+if (!empty.result.locked) assert.match(empty.result.channels[0]?.error ?? "", /no messages could be read/);
 passed = true;
 } finally {
   await finish(passed);

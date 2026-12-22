@@ -34,11 +34,28 @@ export function absoluteKey(key: string, now: Date): string {
 
 export function parseMessages(tree: string, now: Date = new Date()): { key: string; text: string }[] {
   const out: { key: string; text: string }[] = [];
-  const re = /- AXGroup "((?:(?!\n\s*- AX)[\s\S])*?)"(?: \[[^\]\n]*\])?\n\s*- AXHeading "([^"\n]*)"/g;
-  for (const m of tree.matchAll(re)) {
-    const body = (m[1] ?? "").trim();
-    const key = absoluteKey((m[2] ?? "").trim(), now);
-    if (!body.includes(" , ") || key === "") continue;
+  const re = /- AXGroup "((?:(?!\n\s*- AX)[\s\S])*?)"(?: \[[^\n]*\])?(?=\n|$)(?:\n\s*- AXHeading "([^"\n]*)")?/g;
+  const groups = [...tree.matchAll(re)].map((m) => ({ body: (m[1] ?? "").trim(), heading: m[2]?.trim() }));
+  for (let i = 0; i < groups.length; i++) {
+    let g = groups[i]!;
+    // Discord nests each message in two groups with the same label; the inner one carries the heading.
+    const next = groups[i + 1];
+    const nested = g.heading === undefined && next?.body === g.body;
+    if (nested) {
+      g = next;
+      i++;
+    }
+    const { body } = g;
+    if (!body.includes(" , ")) continue;
+    let key = g.heading === undefined ? "" : absoluteKey(g.heading, now);
+    if (g.heading === undefined && nested) {
+      // A follow-up by the same author has no heading, only a time: author and date come from the message above.
+      const time = /(?:오전|오후) \d{1,2}:\d{2}$/;
+      const at = time.exec(body)?.[0];
+      const above = out[out.length - 1]?.key;
+      if (at) key = above && time.test(above) ? above.replace(time, at) : absoluteKey(`${body.split(" , ")[0]} ${at}`, now);
+    }
+    if (key === "") continue;
     if (out.some((o) => o.key === key && o.text === body)) continue;
     out.push({ key, text: body.length > BODY_MAX ? `${body.slice(0, BODY_MAX)}…` : body });
   }
@@ -123,10 +140,20 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
           reads.push({ query: spec.query, messages: [], error: at.error });
           continue;
         }
-        const tree = await call("get_window_state", { ...w, query: "AXGroup|AXHeading", max_elements: 400, include_screenshot: false });
-        const all = parseMessages(tree.text);
+        // No query: CuaDriver filters the tree line by line, which cuts every multi-line message after its first line.
+        let all: { key: string; text: string }[] = [];
+        for (let i = 0; i < 3 && all.length === 0; i++) {
+          if (i > 0) await sleep(800);
+          const tree = await call("get_window_state", { ...w, max_elements: 2000, include_screenshot: false });
+          all = parseMessages(tree.text);
+        }
+        // Nothing readable is a failed read, not "no new messages".
+        if (all.length === 0) {
+          reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages: [], error: "no messages could be read on screen" });
+          continue;
+        }
         const { messages, more } = sinceKey(all, spec.after);
-        reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages, ...(all.length ? { last: all[all.length - 1]?.key } : {}), ...(more ? { more } : {}) });
+        reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages, last: all[all.length - 1]!.key, ...(more ? { more } : {}) });
       } catch (error) {
         reads.push({ query: spec.query, messages: [], error: error instanceof Error ? error.message : String(error) });
       }
