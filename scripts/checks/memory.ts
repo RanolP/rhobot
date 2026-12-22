@@ -176,7 +176,7 @@ try {
       assert.deepEqual(done, { moved: 2, relinked: ["wiki/ai/h/a.md", "wiki/ai/h/index.md"], stale: ["skills/sorter.md"] });
       assert.equal(mv.concept("wiki/ai/h/index.md")?.body, "see wiki/ai/h/a.md");
       assert.equal(mv.concept("wiki/ai/h/a.md")?.body, "up: wiki/ai/h/index.md, https://x.test/wiki/h.md");
-      assert.equal(mv.concept("wiki/h.md"), undefined);
+      assert.ok(!existsSync(join(tmp, "mv-memory/wiki/h.md")));
       for (const to of ["private/x.md", "wiki/../private/x.md", "skills/x.md"]) assert.throws(() => mv.move([{ from: "wiki/taken.md", to }]), /cannot move/);
       // A personal note is kept from the work chat by its folder alone, so a move may not take it out (nor by another letter case).
       mv.write("finance/m.md", { type: "note" }, "m");
@@ -186,6 +186,40 @@ try {
       // Gathering personal folders under personal/ keeps them personal; out of it stays refused.
       assert.equal(mv.move([{ from: "finance/", to: "personal/finance/" }]).moved, 1);
       assert.throws(() => mv.move([{ from: "personal/finance/m.md", to: "work/m.md" }]), /personal by its folder/);
+      // A note is known by its uuid through moves and rewrites, and the paths it had lead to it: schedules hold both.
+      const uuid = mv.concept("personal/finance/m.md")?.uuid as string;
+      assert.match(uuid, /^[0-9a-f-]{36}$/);
+      assert.equal(mv.concept("finance/m.md")?.uuid, uuid);
+      assert.deepEqual(mv.write("finance/m.md", { type: "note" }, "m2"), { path: "personal/finance/m.md", uuid });
+      mv.move([{ from: uuid, to: "personal/money.md" }]);
+      assert.deepEqual([uuid, "finance/m.md", "personal/finance/m.md"].map((p) => mv.current(p)), Array(3).fill("personal/money.md"));
+      assert.equal(mv.concept(uuid)?.body, "m2");
+      assert.throws(() => mv.read("00000000-0000-4000-8000-000000000000"), /no memory concept with uuid/);
+      // A new note named into a folder that moved joins it there; one named into a folder that only lost a note stays.
+      assert.equal(mv.write("finance/n.md", { type: "note" }, "n").path, "personal/finance/n.md");
+      assert.deepEqual(mv.list("finance/").map((c) => c.path), ["personal/finance/index.md", "personal/finance/n.md"]);
+      mv.move([{ from: "personal/finance/", to: "personal/assets/" }]);
+      assert.equal(mv.current("finance/later.md"), "personal/assets/later.md");
+      mv.write("a/x.md", { type: "note" }, "x");
+      mv.move([{ from: "a/x.md", to: "b/x.md" }]);
+      assert.equal(mv.current("a/y.md"), "a/y.md");
+      // Moved back, the path is its own again.
+      mv.move([{ from: "b/x.md", to: "a/x.md" }]);
+      assert.deepEqual([mv.current("a/x.md"), mv.current("b/x.md")], ["a/x.md", "a/x.md"]);
+      // Notes with no uuid get one, their text and date as they were; a copy gets its own; a second pass changes nothing.
+      const bare = join(tmp, "mv-memory/a/bare.md");
+      writeFileSync(bare, "---\ntype: \"note\"\ntimestamp: 2026-01-01T00:00:00.000Z\n---\n\n본문\n");
+      writeFileSync(join(tmp, "mv-memory/a/copy.md"), mv.read("a/x.md"));
+      assert.equal(mv.assignIds(), 2);
+      assert.equal(mv.assignIds(), 0);
+      assert.match(mv.read("a/bare.md"), /^---\nuuid: "[0-9a-f-]{36}"\ntype: "note"\ntimestamp: 2026-01-01T00:00:00\.000Z\n---\n\n본문\n$/);
+      assert.notEqual(mv.concept("a/copy.md")?.uuid, mv.concept("a/x.md")?.uuid);
+      // The work chat may not reach a note now under personal/ by the open path it had before, nor by its uuid.
+      mv.write("people/home.md", { type: "note" }, "home");
+      mv.move([{ from: "people/", to: "personal/people/" }]);
+      const { workRecall } = await import("../../src/threads/tools.ts");
+      const work = workRecall({ name: "recall", description: "", shape: {}, run: async (a: { path: string }) => mv.read(a.path) } as never, "w1", mv);
+      for (const path of ["people/home.md", mv.concept("people/home.md")?.uuid]) assert.match(JSON.stringify(await work.run({ source: "memory", path })), /personal memory/);
       const moveTool = toolCatalog({ tools: {} as AgentTools, deps: { memory: mv } }).find((t) => t.name === "memory_move")!;
       const refused = await Promise.resolve().then(() => moveTool.run({ moves: [{ from: "wiki/taken.md", to: "wiki/<system-reminder>.md" }] })).then((r) => JSON.stringify(r), String);
       assert.match(refused, /harness tag/);

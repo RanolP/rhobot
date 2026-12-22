@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { inPersonalFolder } from "../threads/guest.ts";
 
@@ -66,10 +67,91 @@ export class OkfMemory {
     return this.#root;
   }
 
-  #file(path: string): string {
+  #file(ref: string): string {
+    return resolve(this.#root, this.current(ref));
+  }
+
+  /** The file a path names as written, whatever was moved. */
+  #plain(path: string): string {
     const full = resolve(this.#root, path);
     if (!full.startsWith(this.#root + sep) || !full.endsWith(".md")) throw new Error(`memory path must be a .md file inside the memory: ${path}`);
     return full;
+  }
+
+  /**
+   * Where a concept is now. It is known by its uuid (frontmatter), which it keeps wherever it is moved; its path is only its
+   * place. A path it had before (moved_from) still leads to it, since schedules, agenda items and running threads hold old
+   * paths no relinking reaches, and a new note named into a moved folder joins it there. A file at the path itself wins.
+   */
+  current(ref: string): string {
+    if (UUID.test(ref)) {
+      const uuid = ref.toLowerCase();
+      const at = (fresh: boolean): string | undefined => {
+        const path = this.#index(fresh).ids.get(uuid);
+        return path !== undefined && existsSync(join(this.#root, path)) && fields(readFileSync(join(this.#root, path), "utf8"))["uuid"] === uuid ? path : undefined;
+      };
+      const path = at(false) ?? at(true);
+      if (path === undefined) throw new Error(`no memory concept with uuid ${ref}`);
+      return path;
+    }
+    const full = this.#plain(ref);
+    const path = relative(this.#root, full);
+    if (existsSync(full)) return path;
+    const moved = this.#index().moved.get(path);
+    if (moved !== undefined && existsSync(join(this.#root, moved))) return moved;
+    const forward = this.#forward(path);
+    return forward === undefined ? path : this.current(forward);
+  }
+
+  /** A path inside a folder that was moved whole and is empty now, at the folder's new place. */
+  #forward(path: string): string | undefined {
+    for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
+      const dir = path.slice(0, i + 1);
+      const to = this.#index().moved.get(dir);
+      const full = join(this.#root, dir);
+      if (to !== undefined && !(existsSync(full) && this.#all(full).length > 0)) return to + path.slice(dir.length);
+    }
+    return undefined;
+  }
+
+  #known: { ids: Map<string, string>; moved: Map<string, string> } | undefined;
+
+  /** Every concept's place by uuid and by the places it had. A folder's old name is kept by its index.md. */
+  #index(fresh = false): { ids: Map<string, string>; moved: Map<string, string> } {
+    if (this.#known !== undefined && !fresh) return this.#known;
+    const ids = new Map<string, string>();
+    const moved = new Map<string, string>();
+    for (const path of this.#all()) {
+      const f = fields(readFileSync(join(this.#root, path), "utf8"));
+      if (typeof f["uuid"] === "string" && !ids.has(f["uuid"])) ids.set(f["uuid"], path);
+      for (const old of movedFrom(f)) {
+        if (!old.endsWith("/")) moved.set(old, path);
+        else if (path.endsWith("/index.md")) moved.set(old, path.slice(0, -"index.md".length));
+      }
+    }
+    return (this.#known = { ids, moved });
+  }
+
+  /** Gives a uuid to every concept that has none (written before uuids, or by hand); returns how many. Blocks and skills go by name. */
+  assignIds(): number {
+    const seen = new Set<string>();
+    let given = 0;
+    for (const path of this.#all()) {
+      if (isBlockPath(path) || isSkillPath(path)) continue;
+      const file = join(this.#root, path);
+      const text = readFileSync(file, "utf8");
+      const uuid = fields(text)["uuid"];
+      // A copied file carries its original's uuid: the second one gets its own.
+      if (typeof uuid === "string" && UUID.test(uuid) && !seen.has(uuid)) {
+        seen.add(uuid);
+        continue;
+      }
+      writeFileSync(`${file}.tmp`, withFields(text, { uuid: randomUUID() }));
+      renameSync(`${file}.tmp`, file);
+      given++;
+    }
+    this.#known = undefined;
+    return given;
   }
 
   /** Every concept file path, relative to the bundle root, in a stable order. */
@@ -95,12 +177,14 @@ export class OkfMemory {
   search(query: string, limit = 20, track?: AccessTrack): MemoryHit[] {
     const words = [...new Set(query.toLowerCase().split(/\s+/).filter((w) => w !== ""))];
     if (words.length === 0) throw new Error("memory search needs a query");
-    const docs: { path: string; text: string; head: string; body: string }[] = [];
+    const docs: { path: string; text: string; tokens: number; head: string; body: string }[] = [];
     for (const path of this.#all()) {
-      const text = readFileSync(join(this.#root, path), "utf8");
+      const raw = readFileSync(join(this.#root, path), "utf8");
+      // A short word ("3d") would match a uuid by chance.
+      const text = raw.replace(/^uuid: .*$/m, "uuid:");
       const lower = text.toLowerCase();
       const end = lower.startsWith("---") ? lower.indexOf("\n---", 3) : -1;
-      docs.push({ path, text, head: path.toLowerCase() + "\n" + (end === -1 ? "" : lower.slice(0, end)), body: end === -1 ? lower : lower.slice(end + 4) });
+      docs.push({ path, text, tokens: Math.ceil(Buffer.byteLength(raw, "utf8") / 4),head: path.toLowerCase() + "\n" + (end === -1 ? "" : lower.slice(0, end)), body: end === -1 ? lower : lower.slice(end + 4) });
     }
     const df = words.map((w) => docs.filter((d) => d.head.includes(w) || d.body.includes(w)).length);
     const scored: { doc: (typeof docs)[number]; covered: number; score: number }[] = [];
@@ -122,7 +206,7 @@ export class OkfMemory {
     // write time, so other rankers can re-order the same candidates offline.
     if (track) this.#access({ kind: "search", query, ...track, hits: top.map(({ doc, covered, score }) => ({ path: doc.path, covered, score: Math.round(score * 1000) / 1000, ...(typeof fields(doc.text)["timestamp"] === "string" ? { ts: fields(doc.text)["timestamp"] } : {}) })) });
     const now = new Date();
-    return top.map(({ doc, covered }) => ({ path: doc.path, ...frontmatter(doc.text), ...editedAge(doc.text, now), tokens: Math.ceil(Buffer.byteLength(doc.text, "utf8") / 4), matched: `${covered}/${words.length}`, lines: matchLines(doc.text, words) }));
+    return top.map(({ doc, covered }) => ({ path: doc.path, ...frontmatter(doc.text), ...editedAge(doc.text, now), tokens: doc.tokens, matched: `${covered}/${words.length}`, lines: matchLines(doc.text, words) }));
   }
 
   /**
@@ -135,8 +219,12 @@ export class OkfMemory {
     if (!dir.endsWith("/")) throw new Error(`memory list needs a folder ending in "/": ${prefix}`);
     const full = resolve(this.#root, dir);
     if (full !== this.#root && !full.startsWith(this.#root + sep)) throw new Error(`memory folder must be inside the memory: ${prefix}`);
-    if (!existsSync(full) || !statSync(full).isDirectory()) return [];
-    return this.#all(full).map((path) => {
+    const paths = existsSync(full) && statSync(full).isDirectory() ? this.#all(full) : [];
+    if (paths.length === 0) {
+      const to = this.#forward(`${relative(this.#root, full)}/`);
+      return to === undefined ? [] : this.list(to);
+    }
+    return paths.map((path) => {
       const text = readFileSync(join(this.#root, path), "utf8");
       return { path, ...frontmatter(text), ...editedAge(text, new Date()), tokens: Math.ceil(Buffer.byteLength(text, "utf8") / 4) };
     });
@@ -144,17 +232,20 @@ export class OkfMemory {
 
   /** The full text of one concept file (frontmatter and body), as stored. track: log the read as an agent's open (rank-eval's label). */
   read(path: string, track?: AccessTrack): string {
-    const text = readFileSync(this.#file(path), "utf8");
-    if (track) this.#access({ kind: "read", path, ...track });
+    const at = this.current(path);
+    const text = readFileSync(join(this.#root, at), "utf8");
+    if (track) this.#access({ kind: "read", path: at, ...track });
     return text;
   }
 
-  /** One concept with its frontmatter fields and body apart; undefined when there is none at path. */
-  concept(path: string): (MemoryConcept & { path: string; edited?: string; body: string }) | undefined {
-    const file = this.#file(path);
+  /** One concept with its frontmatter fields and body apart, path being where it is now; undefined when there is none at path. */
+  concept(ref: string): (MemoryConcept & { path: string; uuid?: string; edited?: string; body: string }) | undefined {
+    const path = this.current(ref);
+    const file = join(this.#root, path);
     if (!existsSync(file)) return undefined;
     const text = readFileSync(file, "utf8");
-    return { path, ...frontmatter(text), ...editedAge(text, new Date()), body: body(text) };
+    const uuid = fields(text)["uuid"];
+    return { path, ...(typeof uuid === "string" ? { uuid } : {}), ...frontmatter(text), ...editedAge(text, new Date()), body: body(text) };
   }
 
   /** Agent searches and opens, append-only at the bundle root (MEMORY_ACCESS); a failed append never breaks the call. */
@@ -182,11 +273,13 @@ export class OkfMemory {
     return out;
   }
 
-  /** Writes (or replaces) one concept: the frontmatter carries the type and the optional fields, a timestamp, and the body follows. */
-  write(path: string, concept: MemoryConcept, body: string, now: Date = new Date()): void {
-    if (isBlockPath(path)) throw new Error(`${path} is a memory block: change it with memory_block_append / memory_block_replace / memory_block_rethink`);
-    if (isSkillPath(path)) throw new Error(`${path} is a skill: change it with skill_write / skill_patch`);
+  /** Writes (or replaces) one concept: the frontmatter carries the type and the optional fields, a timestamp, and the body follows. Returns where it is and its uuid. */
+  write(ref: string, concept: MemoryConcept, body: string, now: Date = new Date()): { path: string; uuid: string } {
+    if (isBlockPath(ref)) throw new Error(`${ref} is a memory block: change it with memory_block_append / memory_block_replace / memory_block_rethink`);
+    if (isSkillPath(ref)) throw new Error(`${ref} is a skill: change it with skill_write / skill_patch`);
+    const path = this.current(ref);
     this.#put(path, concept, body, {}, now);
+    return { path, uuid: String(fields(readFileSync(join(this.#root, path), "utf8"))["uuid"]) };
   }
 
   /**
@@ -236,7 +329,7 @@ export class OkfMemory {
     const text = readFileSync(this.#file(path), "utf8");
     const f: Record<string, unknown> = { ...fields(text), ...(change.title === undefined ? {} : { title: change.title }) };
     const str = (k: string) => (typeof f[k] === "string" ? (f[k] as string) : undefined);
-    const known = new Set(["type", "title", "description", "tags", "basis", "source", "timestamp"]);
+    const known = new Set(["type", "title", "description", "tags", "basis", "source", "timestamp", "uuid", "moved_from"]);
     const extra = Object.fromEntries(Object.entries(f).filter(([k]) => !known.has(k)));
     const concept = {
       type: str("type") ?? "note",
@@ -259,10 +352,11 @@ export class OkfMemory {
     if (isSkillPath(path)) throw new Error(`${path} is a skill: change it with skill_patch`);
     const file = this.#file(path);
     if (!existsSync(file)) throw new Error(`no memory concept at ${path}`);
-    const dir = join(this.#root, HISTORY_DIR, path.replace(/^\.?\//, "").replace(/\.md$/, ""));
+    const dir = join(this.#root, HISTORY_DIR, relative(this.#root, file).replace(/\.md$/, ""));
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${now.toISOString().replace(/[:.]/g, "-")}.deleted`), `why: ${why}\n\n${readFileSync(file, "utf8")}`);
     unlinkSync(file);
+    this.#known = undefined;
     return `Deleted ${path}.`;
   }
 
@@ -270,15 +364,17 @@ export class OkfMemory {
    * Moves concepts to other paths, texts untouched, and points the notes that name the old path at the new one. from and to
    * are both .md files or both folders ending in "/". Everything is checked before the first file moves. Blocks and skills
    * steer every turn and have guarded edit tools, so those that name an old path are only returned (stale), not rewritten.
+   * Each concept keeps its uuid and notes the place it left (moved_from); a folder's is noted by its index.md, made if absent.
    */
-  move(moves: { from: string; to: string }[]): { moved: number; relinked: string[]; stale: string[] } {
+  move(asked: { from: string; to: string }[]): { moved: number; relinked: string[]; stale: string[] } {
+    const moves = asked.map(({ from, to }) => ({ from: UUID.test(from) ? this.current(from) : from, to }));
     const files: { from: string; to: string }[] = [];
     for (const { from, to } of moves) {
       for (const p of [from, to]) {
         if (p.split("/").some((s) => s.startsWith(".")) || p.startsWith("/") || p.includes("//") || /^(?:blocks|skills|private)\//.test(p)) throw new Error(`cannot move from or to ${p}`);
       }
       if (from.endsWith("/") !== to.endsWith("/")) throw new Error(`give two .md files or two folders ending in "/": ${from} -> ${to}`);
-      const found = from.endsWith("/") ? this.list(from).map((c) => c.path) : existsSync(this.#file(from)) ? [from] : [];
+      const found = from.endsWith("/") ? this.list(from).map((c) => c.path).filter((p) => p.startsWith(from)) : existsSync(this.#plain(from)) ? [from] : [];
       if (found.length === 0) throw new Error(`no memory concept at ${from}`);
       for (const f of found) files.push({ from: f, to: to + f.slice(from.length) });
     }
@@ -286,34 +382,59 @@ export class OkfMemory {
     if (new Set(files.map((f) => f.to)).size !== files.length) throw new Error("two concepts would land on one path");
     for (const f of files) {
       if (inPersonalFolder(f.from) && !inPersonalFolder(f.to)) throw new Error(`${f.from} is personal by its folder: moving it to ${f.to} would open it to the work chat`);
-      if (existsSync(this.#file(f.to))) throw new Error(`${f.to} already exists`);
+      if (existsSync(this.#plain(f.to))) throw new Error(`${f.to} already exists`);
     }
     for (const f of files) {
-      mkdirSync(dirname(this.#file(f.to)), { recursive: true });
-      renameSync(this.#file(f.from), this.#file(f.to));
+      mkdirSync(dirname(this.#plain(f.to)), { recursive: true });
+      renameSync(this.#plain(f.from), this.#plain(f.to));
     }
+    const left = new Map(files.map((f) => [f.to, [f.from]]));
+    for (const { from, to } of moves) {
+      if (!to.endsWith("/")) continue;
+      const index = `${to}index.md`;
+      if (!existsSync(this.#plain(index))) writeFileSync(this.#plain(index), withFields("", { type: "note", uuid: randomUUID(), timestamp: new Date().toISOString() }));
+      left.set(index, [...(left.get(index) ?? []), from]);
+    }
+    const names = new Set([...left.values()].flat());
     // One pass over all old paths, the longest first, so a new path is never taken for another move's old one.
     const target = new Map(moves.map((m) => [m.from, m.to]));
-    const names = [...target.keys()].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    const old = new RegExp(`(?<![\\w/.-])(?:${names.join("|")})`, "g");
+    const patterns = [...target.keys()].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const old = new RegExp(`(?<![\\w/.-])(?:${patterns.join("|")})`, "g");
     const relinked: string[] = [];
     const stale: string[] = [];
     for (const path of this.#all()) {
       const text = readFileSync(join(this.#root, path), "utf8");
-      const next = text.replace(old, (n) => target.get(n) ?? n);
-      if (next === text) continue;
-      if (isBlockPath(path) || isSkillPath(path)) stale.push(path);
-      else {
-        writeFileSync(join(this.#root, path), next);
-        relinked.push(path);
+      const had = movedFrom(fields(text));
+      // The places a concept had are history, not links: they stay as they were.
+      const line = /^moved_from: .*$/m.exec(text)?.[0];
+      const linked = text.replace(old, (n) => target.get(n) ?? n);
+      const next = line === undefined ? linked : linked.replace(/^moved_from: .*$/m, () => line);
+      if (isBlockPath(path) || isSkillPath(path)) {
+        if (next !== text) stale.push(path);
+        continue;
       }
+      if (next !== text) relinked.push(path);
+      // An old name leads to the concept that left it last, and never away from where one is.
+      const places = [...had.filter((n) => !names.has(n)), ...(left.get(path) ?? [])].filter((n) => n !== path && n !== `${dirname(path)}/`);
+      const out = places.join("\n") === had.join("\n") ? next : withFields(next, { moved_from: places.length === 0 ? undefined : places });
+      if (out !== text) writeFileSync(join(this.#root, path), out);
     }
+    this.#known = undefined;
     return { moved: files.length, relinked, stale };
   }
 
   #put(path: string, concept: MemoryConcept, body: string, extra: Record<string, unknown>, now: Date = new Date()): void {
     const file = this.#file(path);
     const lines = ["---", `type: ${JSON.stringify(concept.type)}`];
+    // Whoever writes it, a concept keeps its uuid and the places it had. Blocks and skills go by name.
+    if (!isBlockPath(path) && !isSkillPath(path)) {
+      const kept = existsSync(file) ? fields(readFileSync(file, "utf8")) : {};
+      const uuid = typeof kept["uuid"] === "string" && UUID.test(kept["uuid"]) ? kept["uuid"] : randomUUID();
+      lines.push(`uuid: ${JSON.stringify(uuid)}`);
+      const places = movedFrom(kept);
+      if (places.length > 0) lines.push(`moved_from: ${JSON.stringify(places)}`);
+      this.#known?.ids.set(uuid, relative(this.#root, file));
+    }
     if (concept.title !== undefined) lines.push(`title: ${JSON.stringify(concept.title)}`);
     if (concept.description !== undefined) lines.push(`description: ${JSON.stringify(concept.description)}`);
     if (concept.tags !== undefined) lines.push(`tags: ${JSON.stringify(concept.tags)}`);
@@ -752,6 +873,20 @@ const DEFAULT_BLOCKS: { label: string; description: string; limit: number }[] = 
   { label: "human", description: "사용자에 대해 매번 알아야 할 것: 이름·역할·일하는 맥락, 말투와 형식 취향, 싫어하는 것, 반복해서 정정받은 것. 한 번뿐인 일이나 세부 사항은 넣지 않는다.", limit: 2000 },
   { label: "rhobot", description: "rhobot 자신이 매번 알아야 할 것: 환경과 도구의 사실, 정한 규칙, 하다가 배운 함정과 그 해결. 긴 절차는 memory 노트로 두고 여기엔 경로만 남긴다.", limit: 2000 },
 ];
+
+/** A concept's lasting name, in its uuid field. */
+export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** The places a concept was moved from; a folder's ends in "/". */
+const movedFrom = (f: Record<string, unknown>): string[] => (Array.isArray(f["moved_from"]) ? (f["moved_from"] as unknown[]).map(String) : []);
+
+/** The text with these frontmatter fields set (undefined: removed), every other line as it was. */
+function withFields(text: string, set: Record<string, unknown>): string {
+  const match = /^---\n([\s\S]*?)\n---/.exec(text);
+  const others = (match?.[1] ?? "").split("\n").filter((l) => l !== "" && !Object.keys(set).some((k) => l.startsWith(`${k}:`)));
+  const given = Object.entries(set).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: ${JSON.stringify(v)}`);
+  return `---\n${[...given, ...others].join("\n")}\n---${match ? text.slice(match[0].length) : `\n\n${text}`}`;
+}
 
 /** Every frontmatter field, JSON-parsed where it parses. */
 function fields(text: string): Record<string, unknown> {

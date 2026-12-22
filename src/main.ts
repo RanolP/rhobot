@@ -905,6 +905,9 @@ const activate = async () => {
     console.error("probe: wiring ok");
     process.exit(0);
   }
+  // Notes from before uuids, or put there by hand or a git pull, get theirs.
+  const named = memory.assignIds();
+  if (named > 0) console.log(`memory: gave ${named} notes a uuid`);
   // Untrusted-input marks (deploy tier, memory-block confirm) count only the current session: a handoff is the rewind.
   transcript.sessionStartFrom((id) => orchestrator.threads.rollovers(id)?.last?.at);
   // Threads from before the archive existed: their history is rebuilt once from the event journals, so recall reaches it too.

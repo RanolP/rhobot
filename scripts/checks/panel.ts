@@ -53,7 +53,14 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.deepEqual(tree.children("news").map((n) => n.id), ["news/2026-12-02", "news/2026-12-01"]);
   const page = tree.page("wiki/pl/design");
   assert.deepEqual([page?.file, page?.crumbs.map((c) => c.title)], ["wiki/pl/design.md", ["위키", "언어"]]);
-  assert.deepEqual(tree.page("wiki")?.links, { "wiki/art/index.md": { id: "wiki/art", title: "그림" } });
+  assert.deepEqual(tree.page("wiki")?.links, { "wiki/art/index.md": { id: "wiki/art", title: "그림", uuid: memory.concept("wiki/art/index.md")?.uuid } });
+  // A document opens by its uuid and by the place it had, and shows where it is now; a hidden one opens by neither.
+  const art = tree.page("wiki/art")?.uuid as string;
+  memory.move([{ from: "wiki/art/", to: "wiki/pl/art/" }]);
+  assert.deepEqual([tree.page(art)?.id, tree.page("wiki/art")?.id, tree.page("wiki/art/3d")?.id], ["wiki/pl/art", "wiki/pl/art", "wiki/pl/art/3d"]);
+  assert.deepEqual(tree.children(art).map((n) => n.id), ["wiki/pl/art/3d"]);
+  assert.equal(tree.page(memory.concept("private/terms.md")?.uuid as string), undefined);
+  memory.move([{ from: "wiki/pl/art/", to: "wiki/art/" }]);
   assert.deepEqual([tree.page("news")?.file, tree.page("news")?.body], [undefined, ""]);
   for (const id of ["private", "private/terms", "wiki/../private/terms", "../note-tree/wiki", "", "none"]) assert.equal(tree.page(id), undefined, id);
   assert.deepEqual(tree.search("설계").map((h) => [h.id, h.where]), [["wiki/pl/design", "위키 / 언어"]]);

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
-import type { OkfMemory } from "../memory/okf.ts";
-import { type NoteHit, noteId, type NoteNode, type NotePage, notePaths, noteVisible } from "./notes.ts";
+import { type OkfMemory, UUID } from "../memory/okf.ts";
+import { type NoteHit, noteId, type NoteNode, type NotePage, notePaths, type NoteRef, noteVisible } from "./notes.ts";
 
 /** What the top folders are called for the user; a folder with an index.md is called by that document's title. */
 const NAMES: Record<string, string> = {
@@ -9,6 +9,7 @@ const NAMES: Record<string, string> = {
 /** The folders that come before the others, which go by name. */
 const FIRST = ["work", "personal", "wiki", "notes"];
 
+/** Every id taken here may be a document's uuid, its place in the tree, or a place it had. */
 export type NoteTree = {
   /** The documents right under one ("" for the top). */
   children: (id: string) => NoteNode[];
@@ -36,14 +37,27 @@ export function noteTree(memory: OkfMemory): NoteTree {
       .map((e) => (e.isDirectory() ? e.name : e.name.slice(0, -3)));
     return [...new Set(found)].filter((n) => shown(id === "" ? n : `${id}/${n}`));
   };
-  const titleOf = (id: string): string => {
+  /** Where the document is now. */
+  const place = (ref: string): string => {
+    if (UUID.test(ref)) {
+      try {
+        return noteId(memory.current(ref));
+      } catch {
+        return ref;
+      }
+    }
+    if (ref === "" || !shown(ref) || names(ref).length > 0 || fileOf(ref) !== undefined) return ref;
+    const moved = [`${ref}.md`, `${ref}/index.md`].map((p) => memory.current(p)).find((p) => existsSync(`${memory.root}/${p}`));
+    return moved === undefined ? ref : noteId(moved);
+  };
+  const refOf = (id: string): NoteRef => {
     const file = fileOf(id);
     const name = id.split("/").at(-1) as string;
-    const title = file === undefined ? undefined : memory.concept(file)?.title;
+    const c = file === undefined ? undefined : memory.concept(file);
     // A folder's own text is often titled as its list of contents: in the tree it is the folder.
-    return title?.replace(/(?<=\S)\s+(?:목차|색인)$/, "") ?? NAMES[id] ?? name;
+    return { id, title: c?.title?.replace(/(?<=\S)\s+(?:목차|색인)$/, "") ?? NAMES[id] ?? name, ...(c?.uuid === undefined ? {} : { uuid: c.uuid }) };
   };
-  const node = (id: string): NoteNode => ({ id, title: titleOf(id), kids: names(id).length > 0 });
+  const node = (id: string): NoteNode => ({ ...refOf(id), kids: names(id).length > 0 });
   const rank = (id: string) => (FIRST.includes(id) ? FIRST.indexOf(id) : FIRST.length);
   const dated = (id: string) => /(?:^|\/)\d{4}-[^/]*$/.test(id);
   const children = (id: string): NoteNode[] =>
@@ -55,7 +69,7 @@ export function noteTree(memory: OkfMemory): NoteTree {
       .sort((a, b) => rank(a.id) - rank(b.id) || (dated(a.id) && dated(b.id) ? b.id.localeCompare(a.id) : a.title.localeCompare(b.title, "ko", { numeric: true })));
   const above = (id: string) => {
     const parts = id.split("/");
-    return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join("/")).map((p) => ({ id: p, title: titleOf(p) }));
+    return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join("/")).map(refOf);
   };
   const page = (id: string): NotePage | undefined => {
     if (!shown(id)) return undefined;
@@ -63,7 +77,10 @@ export function noteTree(memory: OkfMemory): NoteTree {
     if (file === undefined && !isDir(id)) return undefined;
     const c = file === undefined ? undefined : memory.concept(file);
     const body = c?.body ?? "";
-    const links = Object.fromEntries(notePaths(body).filter((p) => noteVisible(p) && existsSync(`${memory.root}/${p}`)).map((p) => [p, { id: noteId(p), title: memory.concept(p)?.title ?? p }]));
+    const links = Object.fromEntries(notePaths(body).filter((p) => noteVisible(p) && existsSync(`${memory.root}/${p}`)).map((p) => {
+      const to = memory.concept(p);
+      return [p, { id: noteId(p), title: to?.title ?? p, ...(to?.uuid === undefined ? {} : { uuid: to.uuid }) }];
+    }));
     return { ...node(id), ...(file === undefined ? {} : { file }), body, ...(c?.edited === undefined ? {} : { edited: c.edited.slice(0, 10) }), ...(c?.source === undefined ? {} : { source: c.source }), crumbs: above(id), children: children(id), links };
   };
   const folders = (id: string): string[] =>
@@ -73,15 +90,16 @@ export function noteTree(memory: OkfMemory): NoteTree {
     if (page(id) === undefined) throw new Error(`no document ${id}`);
     const file = fileOf(id);
     if (file !== undefined) return file;
-    memory.write(`${id}/index.md`, { type: "note", title: titleOf(id) }, "");
+    memory.write(`${id}/index.md`, { type: "note", title: refOf(id).title }, "");
     return `${id}/index.md`;
   };
   return {
-    children,
-    page,
-    edit: (id, at, old, text) => memory.editAt(writable(id), at, old, text),
-    rename: (id, title) => memory.retitle(writable(id), title),
-    create: (parent, title) => {
+    children: (id) => children(place(id)),
+    page: (id) => page(place(id)),
+    edit: (id, at, old, text) => memory.editAt(writable(place(id)), at, old, text),
+    rename: (id, title) => memory.retitle(writable(place(id)), title),
+    create: (inside, title) => {
+      const parent = place(inside);
       if (page(parent) === undefined) throw new Error(`no document ${parent}`);
       const slug = title.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "doc";
       const taken = (id: string) => id.endsWith("/index") || fileOf(id) !== undefined || isDir(id);
@@ -92,8 +110,8 @@ export function noteTree(memory: OkfMemory): NoteTree {
     },
     search: (query) => memory.search(query, 200).filter((c) => noteVisible(c.path)).slice(0, 50).map((c) => {
       const id = noteId(c.path);
-      return { id, title: c.title ?? c.path, where: above(id).map((x) => x.title).join(" / ") };
+      return { ...refOf(id), title: c.title ?? c.path, where: above(id).map((x) => x.title).join(" / ") };
     }),
-    stamp: (id) => [id === "" ? undefined : page(id), folders("").map((f) => statSync(`${memory.root}/${f}`).mtimeMs)],
+    stamp: (id) => [id === "" ? undefined : page(place(id)), folders("").map((f) => statSync(`${memory.root}/${f}`).mtimeMs)],
   };
 }

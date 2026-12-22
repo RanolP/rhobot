@@ -199,8 +199,8 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
     run.tools.guest === true
       ? guestCatalog(run)
       : run.tools.work === true
-        ? baseCatalog(run).filter((t) => !WORK_DROPPED.has(t.name)).map((t) => (t.name === "recall" ? workRecall(t, run.threadId) : t))
-        : [...baseCatalog(run), workShareTool()];
+        ? baseCatalog(run).filter((t) => !WORK_DROPPED.has(t.name)).map((t) => (t.name === "recall" ? workRecall(t, run.threadId, run.deps.memory) : t))
+        : [...baseCatalog(run), workShareTool(run.deps.memory)];
   const record = run.deps.review?.calls;
   for (const name of [...base.map((t) => t.name), "code_run"]) catalogNames.add(name);
   const all = [...base, codeRunTool(base)].map((t) => (record === undefined ? t : timed(t, record, run.threadId))).map((t) => (OUTBOUND_GATED.has(t.name) || OUTSIDE_WORK.has(t.name) ? credentialGated(t) : t));
@@ -297,17 +297,27 @@ function guestCatalog(run: ToolRun): NeutralTool[] {
 const PERSONAL_REFUSAL =
   "personal memory: this chat is the company Slack, so it is not read here. Do not guess its content. If the answer needs it, tell the user in one line that it is personal memory and ask on Telegram (send_to_chat telegram) whether this one note may be used in Slack; once they allow it there, it is shared and this read works.";
 
+/** The path a note is at now, given its uuid or a path it had: whether it is personal goes by that place, not by the name used. */
+const placeOf = (memory: Pick<OkfMemory, "current"> | undefined, ref: string): string => {
+  try {
+    return memory === undefined || ref.endsWith("/") ? ref : memory.current(ref);
+  } catch {
+    // No such note: the read itself says so.
+    return ref;
+  }
+};
+
 /**
  * recall for a work-only thread: personal memory paths refuse and drop out of search hits, and the conversation archive
  * stays inside this thread (other threads hold the user's personal talk).
  */
-export function workRecall(tool: NeutralTool, threadId: string | undefined): NeutralTool {
+export function workRecall(tool: NeutralTool, threadId: string | undefined, memory?: Pick<OkfMemory, "current">): NeutralTool {
   return {
     ...tool,
     run: async (args) => {
       const a = args as { source?: string; path?: string; all_threads?: boolean; thread?: string };
       const source = a.source ?? "conversation";
-      if (source === "memory" && typeof a.path === "string" && isPersonalPath(a.path)) return { error: PERSONAL_REFUSAL };
+      if (source === "memory" && typeof a.path === "string" && isPersonalPath(placeOf(memory, a.path))) return { error: PERSONAL_REFUSAL };
       if (source === "conversation" && (a.all_threads === true || (a.thread !== undefined && a.thread !== threadId)))
         return { error: "this chat is the company Slack: only its own conversation can be searched here (other chats hold the user's personal talk)" };
       const result = await tool.run(args);
@@ -318,13 +328,14 @@ export function workRecall(tool: NeutralTool, threadId: string | undefined): Neu
 }
 
 /** For the user's other chats: let one personal memory note into the company Slack DM after the user said yes. */
-const workShareTool = (): NeutralTool => def(
+const workShareTool = (memory: OkfMemory | undefined): NeutralTool => def(
   "work_share",
   "Let one personal memory note (finance, mail, taste, private notes and the like) be read in the user's company Slack DM, after the user allowed it in this chat when that Slack conversation asked. path: the memory path (e.g. taste/vn/x.md). Lasts until rhobot restarts. Only for what the user explicitly allowed.",
   { path: STR },
   ({ path }) => {
-    shareWithWork(path);
-    return { shared: path };
+    const at = placeOf(memory, path);
+    shareWithWork(at);
+    return { shared: at };
   },
 );
 
@@ -1027,10 +1038,10 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
       .catch((error) => console.error(`memory: supersede check of ${path} failed: ${error instanceof Error ? error.message : String(error)}`));
   };
   const guarded = guardSharedPromptWrites([
-    def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept; to add or change part of a long note (a wiki) use memory_patch instead of rewriting it.", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, basis, source, body }) => {
-      memory.write(path, { type, ...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
-      sweep(path);
-      return `Saved ${path}.`;
+    def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept; to add or change part of a long note (a wiki) use memory_patch instead of rewriting it. Returns the note's uuid, its lasting name: a path changes when the user rearranges the documents, so name a note by uuid in a schedule or an agenda item (every memory path argument takes a uuid too).", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, basis, source, body }) => {
+      const saved = memory.write(path, { type,...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
+      sweep(saved.path);
+      return `Saved ${saved.path} (uuid ${saved.uuid}).`;
     }),
     def("memory_patch", "Replace the one exact occurrence of old_text in a memory concept's body with new_text, keeping its front matter (path: relative .md). To insert, give a unique anchor line as old_text and the anchor plus the new lines as new_text. Use it for a long note (a topic wiki) instead of rewriting it whole with memory_write: a rewrite drops what another thread wrote meanwhile. title: a new title for the note (the panel's document tree shows it); alone, only the title changes.", { path: STR, old_text: STR.optional(), new_text: STR.optional(), title: STR.optional() }, ({ path, old_text, new_text, title }) => {
       // No supersede sweep: a one-line edit is not a new concept that replaces other notes.
@@ -1041,7 +1052,7 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
       return done;
     }),
     def("memory_delete", "Delete one concept from the shared memory: path (relative .md), why (one line). Use it when a note is wrong, superseded or something the user no longer wants done: delete the note that says to do it rather than writing a second note or rule that forbids it (the old note keeps being found and followed). Blocks and skills have their own edit tools. The text is kept in history, so deleting is reversible.", { path: STR, why: STR }, ({ path, why }) => memory.remove(path, why)),
-    def("memory_move", "Move concepts of the shared memory to other paths, e.g. to rearrange the document tree of the wiki. moves: {from, to} pairs, both .md files or both folders ending in \"/\". The texts stay as they are and every note naming an old path is pointed at the new one. All or nothing: a missing source or a taken target moves none. Returns moved, relinked (notes rewritten) and stale (blocks and skills still naming an old path: fix them with their own edit tools). Schedules and agenda items are not looked at.", { moves: z.array(z.object({ from: STR, to: STR })).min(1) }, ({ moves }) => JSON.stringify(memory.move(moves))),
+    def("memory_move", "Move concepts of the shared memory to other paths, e.g. to rearrange the document tree of the wiki. moves: {from, to} pairs, both .md files or both folders ending in \"/\". The texts stay as they are and every note naming an old path is pointed at the new one. All or nothing: a missing source or a taken target moves none. Returns moved, relinked (notes rewritten) and stale (blocks and skills still naming an old path: fix them with their own edit tools). Each note keeps its uuid, and its old path still leads to it, so schedules and agenda items need no edit. A moved folder without an index.md gets an empty one.", { moves: z.array(z.object({ from: STR, to: STR })).min(1) }, ({ moves }) => JSON.stringify(memory.move(moves))),
     def("memory_rank_eval","Read-only experiment: replay the logged memory searches (recall source memory) and score alternative rankers (baseline, recency, zoxide-style frecency, McFly-style selection history, combined; weights 0.5/1/2) by where the concept the agent then opened would have landed. Returns searches (with hits), unopened (had hits, none opened), empty (no hits at all), trials and per ranker MRR, hit@1, hit@3, and trials moved up (better) or down (worse) against baseline.", {}, () => evaluateMemoryRanking(memory.accessLog())),
     def("memory_block_append",`Append a line to a memory block (the always-in-prompt memory shown under # Memory blocks in the system prompt, shared by every thread). Fails over the block's char limit. ${RULE_TEXT_GUIDE}`, { label: STR, content: STR }, ({ label, content }) => memory.blockAppend(label, content)),
     def("memory_block_replace", "Replace the one exact occurrence of old_content in a memory block with new_content (empty new_content deletes it). Copy old_content exactly from the system prompt.", { label: STR, old_content: STR, new_content: STR }, ({ label, old_content, new_content }) => memory.blockReplace(label, old_content, new_content)),
@@ -1206,7 +1217,7 @@ function routingTools(routing: NonNullable<ToolDeps["routing"]>, threadId: strin
 function recallTool(transcript: ToolDeps["transcript"], threadId: string | undefined, tools: AgentTools, memory: OkfMemory | undefined, logs: NonNullable<NonNullable<ToolDeps["review"]>["logs"]> | undefined): NeutralTool {
   return def(
     "recall",
-    "Look things up in what rhobot remembers. source (default conversation): threads = list every thread the host knows (id, origin, agent, auto, lastActivity; find a thread to address or judge); log = the last lines of rhobot's own process log (query: words that must all appear in a line, e.g. \"error\" or a thread id; since: ISO time; limit: lines, default 100, max 500; read it yourself when something failed); memory = the shared memory (OKF bundle): with path (e.g. people/ranolp.md) read that concept in full; with a folder path ending in / (e.g. news/2026-12-12/) list every concept under it (path, type, title, description, basis, source, tokens), for a sweep that word search would leave holes in; else search by query (concepts ranked best first: those with all the words, then those with some, rare words and title/description hits weighing more; returns path, type, title, description, edited (last write and its age: check an old claim about something that changes against its live source before acting on it) and tokens, the rough cost of reading that concept in full, so open only the hits worth their size; limit). conversation = the following. " +
+    "Look things up in what rhobot remembers. source (default conversation): threads = list every thread the host knows (id, origin, agent, auto, lastActivity; find a thread to address or judge); log = the last lines of rhobot's own process log (query: words that must all appear in a line, e.g. \"error\" or a thread id; since: ISO time; limit: lines, default 100, max 500; read it yourself when something failed); memory = the shared memory (OKF bundle): with path (e.g. people/ranolp.md, or the note's uuid) read that concept in full; with a folder path ending in / (e.g. news/2026-12-12/) list every concept under it (path, type, title, description, basis, source, tokens), for a sweep that word search would leave holes in; else search by query (concepts ranked best first: those with all the words, then those with some, rare words and title/description hits weighing more; returns path, type, title, description, edited (last write and its age: check an old claim about something that changes against its live source before acting on it) and tokens, the rough cost of reading that concept in full, so open only the hits worth their size; limit). conversation = the following. " +
       "Search the full conversation archive:every message and event this thread (or, with all_threads, any thread) received or sent, kept verbatim outside your context. Use it when a detail from before a compaction or handoff is missing (what the user said, a decision, an id, a link). query: words that must all appear (case-insensitive; empty lists the latest entries). since/until: ISO time bounds. Hits come newest first as {at, threadId, direction (in: to the thread, out: from it), type, eventId, text, messageIds?, replyTo?}: messageIds are the chat message ids (Telegram message_id; the user's message, or what a sent one got), replyTo the message it answered; a bare id as query finds that message and its replies (e.g. to read what payload.replyTo.messageId points at). around: an eventId from a hit, to read the conversation around it (radius entries each side, default 5). thread: one other thread's id (from source threads) to read only its conversation, e.g. to judge whether it is over before close_thread.",
     { source: z.enum(["conversation", "threads", "log", "memory"]).optional(), path: STR.optional(), query: STR.optional(), all_threads: z.boolean().optional(), thread: STR.optional(), since: STR.optional(), until: STR.optional(), around: STR.optional(), radius: z.number().int().optional(), limit: z.number().int().optional() },
     (a) => {

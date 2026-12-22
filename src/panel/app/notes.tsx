@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid
 import { getJson, onPage, post, setBookmarkTopic } from "./api.ts";
 import { BlockEditor, type Leave } from "./note-edit.tsx";
 import { autolink } from "../format.ts";
-import { bareMark, linkNotes, nextMark, type NoteBlock, noteBlocks, type NoteHit, type NoteNode, type NotePage, notePaths, shortTitle } from "../notes.ts";
+import { bareMark, linkNotes, nextMark, type NoteBlock, noteBlocks, noteHash, type NoteHit, type NoteNode, type NotePage, notePaths, type NoteRef, shortTitle } from "../notes.ts";
 import { inline, markdown } from "../whats-new.ts";
 
 /** How many documents a folder shows before 더 보기. */
@@ -10,7 +10,7 @@ const STEP = 50;
 /** Under this width the tree lies over the page instead of beside it. */
 const NARROW = 620;
 
-/** The document in the address: #wiki/asset-gen/3d. The view's own path stays, so a channel keeps its chat beside it. */
+/** The document in the address: its uuid, or its place in the tree (#wiki/asset-gen/3d). The view's own path stays, so a channel keeps its chat beside it. */
 const idInHash = () => {
   try {
     return decodeURIComponent(location.hash.slice(1));
@@ -18,7 +18,6 @@ const idInHash = () => {
     return "";
   }
 };
-const hashOf = (id: string) => `#${encodeURI(id)}`;
 
 /** Lucide's marks (ISC). */
 const ICON = {
@@ -66,7 +65,7 @@ function TreeRow(props: { node: NoteNode; depth: number; tree: Tree }) {
             <Icon d={ICON.chevron} />
           </button>
         </Show>
-        <a role="treeitem" aria-level={props.depth + 1} aria-expanded={props.node.kids ? (isOpen() ? "true" : "false") : undefined} aria-selected={isHere() ? "true" : "false"} data-id={props.node.id} href={hashOf(props.node.id)} title={props.node.title}>
+        <a role="treeitem" aria-level={props.depth + 1} aria-expanded={props.node.kids ? (isOpen() ? "true" : "false") : undefined} aria-selected={isHere() ? "true" : "false"} data-id={props.node.id} href={noteHash(props.node)} title={props.node.title}>
           {shortTitle(props.node.title)}
         </a>
         <button type="button" tabindex="-1" class="nt-ic nt-add" title="이 안에 새 문서" aria-label={`${props.node.title} 안에 새 문서`} onClick={() => props.tree.setAdding(props.node.id)}><Icon d={ICON.plus} /></button>
@@ -162,6 +161,19 @@ export function NotesView() {
     setWriting(w);
     if (w === undefined && stale && unsent === 0) void load(wanted, false);
   };
+  /** Marks the open document in the tree, where it is now, with the documents above it open. Its address is its uuid. */
+  let placed = "";
+  const place = (n: NotePage | undefined, first: boolean) => {
+    const id = n?.id ?? "";
+    if (n?.uuid !== undefined && idInHash() !== n.uuid) history.replaceState(null, "", noteHash(n));
+    if (n?.uuid !== undefined) localStorage.setItem("notes-open", n.uuid);
+    if (!first && id === placed) return;
+    placed = id;
+    setHere(id);
+    const above = (n?.crumbs ?? []).map((c) => c.id).filter((x) => !opened.includes(x));
+    if (above.length > 0) keepOpen([...opened, ...above]);
+    for (const x of above) void loadKids(x);
+  };
   /** Reads the document again, but never under the user's writing: then it waits until that is saved and left. */
   const load = async (id: string, first: boolean) => {
     const held = () => !first && (now !== undefined || unsent > 0);
@@ -172,6 +184,7 @@ export function NotesView() {
     stale = false;
     setMissing(n === undefined);
     setDoc(n);
+    place(n, first);
     if (!first) return;
     undo = [];
     setHeading(0);
@@ -199,7 +212,7 @@ export function NotesView() {
     if (!doc || c.old === c.text) return;
     setDoc({ ...doc, body: (doc.body.slice(0, c.at) + c.text + doc.body.slice(c.at + c.old.length)).trim() });
     if (!undoing) undo.push({ at: c.at, old: c.text, text: c.old });
-    send(doc.id, c, c.text);
+    send(doc.uuid ?? doc.id, c, c.text);
   };
   const all = () => noteBlocks(doc?.body ?? "");
   const source = (b: NoteBlock) => (doc as NotePage).body.slice(b.from, b.to);
@@ -212,7 +225,7 @@ export function NotesView() {
       const title = text.trim();
       if (title !== "" && title !== doc.title) {
         setDoc({ ...doc, title });
-        send(doc.id, { title }, title);
+        send(doc.uuid ?? doc.id, { title }, title);
         for (const x of ["", ...opened]) void sending.then(() => loadKids(x));
       }
       return next.to === "down" ? (all().length > 0 ? write(undefined) : startEnd()) : write(undefined);
@@ -253,7 +266,7 @@ export function NotesView() {
     fresh = id;
     if (!opened.includes(parent)) keepOpen([...opened, parent]);
     for (const x of ["", ...opened]) void loadKids(x);
-    location.hash = hashOf(id);
+    location.hash = noteHash({ id });
   };
   /** A click on a block writes in it, at the letter clicked; a drag, a link or a button stays what it is. */
   const onClick = (e: MouseEvent) => {
@@ -281,12 +294,7 @@ export function NotesView() {
     wanted = id;
     now = undefined;
     setWriting(undefined);
-    setHere(id);
     localStorage.setItem("notes-open", id);
-    // The documents above it open, so the tree shows where it is.
-    const above = id.split("/").slice(1).map((_, i) => id.split("/").slice(0, i + 1).join("/")).filter((x) => !opened.includes(x));
-    if (above.length > 0) keepOpen([...opened, ...above]);
-    for (const x of above) void loadKids(x);
     if ((root?.clientWidth ?? NARROW) < NARROW) setSide(false);
     void load(id, true);
     unfollow?.();
@@ -306,7 +314,7 @@ export function NotesView() {
     addEventListener("hashchange", go);
     addEventListener("popstate", go);
     addEventListener("keydown", onUndo);
-    if (idInHash() === "") history.replaceState(null, "", hashOf(localStorage.getItem("notes-open")?.replace(/(?:\/index)?\.md$/, "") || "wiki"));
+    if (idInHash() === "") history.replaceState(null, "", noteHash({ id: localStorage.getItem("notes-open") || "wiki" }));
     go();
     return () => {
       removeEventListener("hashchange", go);
@@ -401,7 +409,7 @@ export function NotesView() {
             <For each={hits() ?? []} keyed={(h: NoteHit) => h.id}>
               {(h) => (
                 <li>
-                  <a class={{ on: here() === h().id }} href={hashOf(h().id)} title={h().title}>
+                  <a class={{ on: here() === h().id }} href={noteHash(h())} title={h().title}>
                     <span>{shortTitle(h().title)}</span>
                     <small>{h().where}</small>
                   </a>
@@ -418,8 +426,8 @@ export function NotesView() {
         <header class="nt-bar">
           <button type="button" class="nt-ic" aria-label={side() ? "문서 트리 접기" : "문서 트리 펴기"} aria-expanded={side() ? "true" : "false"} onClick={() => setSide(!side())}><Icon d={ICON.side} /></button>
           <div role="navigation" class="nt-crumbs" aria-label="위치">
-            <For each={page()?.crumbs ?? []} keyed={(c: { id: string }) => c.id}>
-              {(c) => <><a href={hashOf(c().id)} title={c().title}>{shortTitle(c().title)}</a><i aria-hidden="true">/</i></>}
+            <For each={page()?.crumbs ?? []} keyed={(c: NoteRef) => c.id}>
+              {(c) => <><a href={noteHash(c())} title={c().title}>{shortTitle(c().title)}</a><i aria-hidden="true">/</i></>}
             </For>
             <span aria-current="page">{shortTitle(page()?.title ?? "")}</span>
           </div>
@@ -510,7 +518,7 @@ function Subs(props: { nodes: NoteNode[] }) {
   return (
     <>
       <For each={props.nodes.slice(0, shown())} keyed={(n: NoteNode) => n.id}>
-        {(n) => <li><a href={hashOf(n().id)}><Icon d={ICON.page} /><span>{n().title}</span></a></li>}
+        {(n) => <li><a href={noteHash(n())}><Icon d={ICON.page} /><span>{n().title}</span></a></li>}
       </For>
       <Show when={props.nodes.length > shown()}>
         <li><button type="button" class="nt-more" onClick={() => setShown(shown() + STEP * 2)}>더 보기 ({props.nodes.length - shown()})</button></li>

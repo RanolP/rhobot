@@ -1,12 +1,17 @@
 /**
  * One document of the 노트 tree. id is its memory path without ".md": a folder is a document too, whose text is the
- * index.md in it (or the .md file beside it with its name), so documents nest inside documents.
+ * index.md in it (or the .md file beside it with its name), so documents nest inside documents. uuid is what it is known by
+ * wherever it is moved (none: a folder with no text of its own); id is its place in the tree now.
  */
-export type NoteNode = { id: string; title: string; kids: boolean };
+export type NoteRef = { id: string; title: string; uuid?: string };
+export type NoteNode = NoteRef & { kids: boolean };
 /** A document opened: file is the memory file its body comes from (none: a folder with no text of its own). */
-export type NotePage = NoteNode & { file?: string; body: string; edited?: string; source?: string; crumbs: { id: string; title: string }[]; children: NoteNode[]; links: Record<string, { id: string; title: string }> };
+export type NotePage = NoteNode & { file?: string; body: string; edited?: string; source?: string; crumbs: NoteRef[]; children: NoteNode[]; links: Record<string, NoteRef> };
 /** A search hit, with the titles of the documents above it. */
-export type NoteHit = { id: string; title: string; where: string };
+export type NoteHit = NoteRef & { where: string };
+
+/** A document's address on the page: by uuid, so it still opens after a move. */
+export const noteHash = (n: { id: string; uuid?: string }): string => `#${n.uuid ?? encodeURI(n.id)}`;
 
 /** Folders with a page or a prompt section of their own: rhobot's always-on blocks and skills, the to-dos, the word filter. */
 const HIDDEN = new Set(["blocks", "skills", "todo", "private"]);
@@ -41,7 +46,7 @@ export function linkNotes(html: string, links: NotePage["links"]): string {
     if (inLink > 0) return part;
     return part.replace(PATHS, (path) => {
       const to = links[path];
-      return to === undefined ? path : `<a class="note-link" href="#${esc(encodeURI(to.id))}" title="${esc(path)}">${esc(shortTitle(to.title))}</a>`;
+      return to === undefined ? path : `<a class="note-link" href="${esc(noteHash(to))}" title="${esc(path)}">${esc(shortTitle(to.title))}</a>`;
     });
   }).join("");
 }
