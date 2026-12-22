@@ -136,6 +136,21 @@ try {
     assert.equal(big.filter((item) => !known.has(item.id)).length, 0);
     assert.deepEqual(nextSeen(["old1", "old2"], [{ id: "n", title: "", link: "" }]), ["old1", "old2", "n"]);
   }
+  // bk1b. Regression caught: a restart forgets the failing streak, so a dead page is reported again after every deploy, its recovery never is, or a burst of restarts turns one blip into a failure.
+  {
+    const stateFile = join(tmp, "durable-watch", "failing-state.json");
+    const got: string[] = [];
+    let polls = 0;
+    const restarted = (ok = false) => new Watch({ stateFile, emit: (i) => got.push(i.type), log: () => undefined, fetch: (async () => (polls++, new Response("x", { status: ok ? 200 : 500 }))) as typeof fetch });
+    for (let i = 0; i < 4; i++) await restarted().poll(page, true);
+    assert.deepEqual([got, polls], [[], 4]);
+    for (let i = 0; i < 2; i++) await restarted().poll(page);
+    assert.deepEqual(got, ["watch.failed"]);
+    for (let i = 0; i < 4; i++) await restarted().poll(page);
+    assert.deepEqual(got, ["watch.failed"]);
+    for (let i = 0; i < 2; i++) await restarted(true).poll(page);
+    assert.deepEqual(got, ["watch.failed", "watch.recovered"]);
+  }
   siteServer.close();
   siteServer.closeAllConnections();
 

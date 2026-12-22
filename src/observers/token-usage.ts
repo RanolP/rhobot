@@ -1,3 +1,4 @@
+import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { EventInput } from "../orchestrator/event.ts";
 
 export const SOURCE = "TokenUsageObserver";
@@ -7,7 +8,7 @@ export type UsageReport = { threadId: string; sessionId: string; usedTokens?: nu
 
 /**
  * External observer of context usage: it sits outside AgentThread and only submits an event; the orchestrator routes it like any other.
- * One event per backend session (a handoff starts a new session, which is observed again). Memory only: after a restart a session may be reported once more.
+ * One event per backend session (a handoff starts a new session, which is observed again), kept across restarts.
  */
 export function createTokenUsageObserver(options: {
   threshold: number;
@@ -15,10 +16,12 @@ export function createTokenUsageObserver(options: {
   maxTokens?: number;
   submit: (source: string, input: EventInput) => void;
   log: (message: string) => void;
+  keep?: Keep;
 }) {
-  const reported = new Set<string>();
+  const keep = options.keep ?? keepNothing;
+  const reported = keep<true>("usage-reported");
   /** at: when the turn ended (ms), so the next turn can tell how long the session sat idle (prompt cache gone after ~5 min). */
-  const latest = new Map<string, { ratio: number; sessionId: string; at: number }>();
+  const latest = keep<{ ratio: number; sessionId: string; at: number }>("usage-latest");
   return {
     /** Share of the context window used after the thread's last observed turn. */
     usage: (threadId: string) => latest.get(threadId),
@@ -33,7 +36,7 @@ export function createTokenUsageObserver(options: {
       latest.set(threadId, { ratio, sessionId, at: Date.now() });
       const crossed = ratio >= options.threshold || (options.maxTokens !== undefined && usedTokens >= options.maxTokens);
       if (!crossed || reported.has(sessionId)) return;
-      reported.add(sessionId);
+      reported.set(sessionId, true);
       // Named by threadId, so the orchestrator delivers it to that thread without asking the router.
       options.submit(SOURCE, { type: "usage.threshold", threadId, payload: { threadId, sessionId, ratio } });
     },

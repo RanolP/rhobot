@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { XMLParser } from "fast-xml-parser";
+import { KeptMap } from "../durable/kept.ts";
 import type { EventInput } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import { stripInvisible } from "./invisible.ts";
@@ -188,9 +189,8 @@ export class Watch {
   readonly #fetch: typeof fetch;
   readonly #timers = new Map<string, ReturnType<typeof setInterval>>();
   readonly #last = new Map<string, { at: string; error?: string }>();
-  /** Failed polls in a row per url, and the urls that already reported watch.failed (both reset on success). */
-  readonly #streak = new Map<string, number>();
-  readonly #failing = new Set<string>();
+  /** Per failing url: failed polls in a row, when the last one was counted, and whether watch.failed was reported. Gone on success. */
+  readonly #failing: KeptMap<{ polls: number; at: number; told: boolean }>;
   #entries: readonly WatchSource[] = [];
   /** settings.json's sources.watch, as last configured; the polled set is it plus the agent's subscriptions. */
   #configured: readonly WatchSource[] = [];
@@ -203,6 +203,7 @@ export class Watch {
 
   constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; subscriptionsFile?: string; itemLogFile?: string }) {
     this.#file = options.stateFile;
+    this.#failing = new KeptMap(`${options.stateFile}.failing`);
     this.#itemLog = options.itemLogFile;
     this.#emit = options.emit;
     this.#log = options.log;
@@ -281,6 +282,7 @@ export class Watch {
     const before = this.#subs.length;
     this.#subs = this.#subs.filter((s) => s.url !== url);
     if (this.#subs.length === before) return false;
+    this.#failing.delete(url);
     this.#saveSubs();
     this.configure(this.#configured);
     return true;
@@ -307,7 +309,7 @@ export class Watch {
     for (const [key, entry] of wanted) {
       if (this.#timers.has(key)) continue;
       this.#timers.set(key, setInterval(() => void this.poll(entry), entry.everyMin * 60_000).unref());
-      void this.poll(entry);
+      void this.poll(entry, true);
     }
   }
 
@@ -330,22 +332,29 @@ export class Watch {
    * Like a sensor whose unexpected exit is reported back to its owner (Jido's StartSensor), a watch that keeps failing
    * says so once: FAIL_STREAK failures in a row emit watch.failed { url, error, failures, origin, note? }, and the first success
    * after that emits watch.recovered { url }. A single blip stays in the log and the status only.
+   * early: the poll configure makes at once, on every start. Several deploys in a row must not turn one blip into a streak,
+   * so its failure counts only when the entry's interval has passed since the last one counted.
    */
-  async poll(entry: WatchSource): Promise<void> {
+  async poll(entry: WatchSource, early = false): Promise<void> {
     const note = (error?: string) => {
       this.#last.set(entry.url, { at: new Date().toISOString(), ...(error === undefined ? {} : { error }) });
-      const streak = error === undefined ? 0 : (this.#streak.get(entry.url) ?? 0) + 1;
-      this.#streak.set(entry.url, streak);
-      if (error !== undefined && streak === FAIL_STREAK) {
+      const was = this.#failing.get(entry.url);
+      if (error === undefined) {
+        this.#failing.delete(entry.url);
+        if (was?.told === true) this.#emit({ type: "watch.recovered", payload: { url: entry.url } });
+        return;
+      }
+      if (early && was !== undefined && Date.now() - was.at < entry.everyMin * 60_000) return;
+      const streak = (was?.polls ?? 0) + 1;
+      const told = was?.told === true;
+      if (!told && streak >= FAIL_STREAK) {
         // settings.json entries win over a subscription of the same url (configure) and watch_remove cannot drop them.
         const fromSettings = this.#configured.some((c) => c.url === entry.url);
         const sub = fromSettings ? undefined : this.#subs.find((s) => s.url === entry.url);
         const origin = fromSettings ? "settings" : "subscription";
         this.#emit({ type: "watch.failed", payload: { url: entry.url, error, failures: streak, origin, ...(sub?.note === undefined ? {} : { note: sub.note }) } });
-        this.#failing.add(entry.url);
-      } else if (error === undefined && this.#failing.delete(entry.url)) {
-        this.#emit({ type: "watch.recovered", payload: { url: entry.url } });
       }
+      this.#failing.set(entry.url, { polls: streak, at: Date.now(), told: told || streak >= FAIL_STREAK });
     };
     try {
       const response = await this.#fetch(entry.url);

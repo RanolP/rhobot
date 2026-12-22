@@ -9,6 +9,7 @@ import type { QuickReplies } from "./quick-replies.ts";
 import { readable, ReadMarks, unreadOf } from "./read-marks.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { storybook, type ToolEntry } from "./storybook.ts";
@@ -1298,7 +1299,8 @@ const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8
 <body><div id="root"></div><script>${CONFIRM_SCRIPT}${SURFACE_SCRIPT}${BROWSER_SCRIPT}</script><script type="module" src="/app.js"></script></body></html>`;
 
 /** Starts the panel on 127.0.0.1. Every request needs the cookie that the one-time URL (?token=) sets, except that URL itself. */
-export async function startPanel(options: { port: number; deps: PanelDeps; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks }): Promise<Panel> {
+export async function startPanel(options: { port: number; deps: PanelDeps; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks; keep?: Keep }): Promise<Panel> {
+  const keep = options.keep ?? keepNothing;
   const token = options.token ?? randomBytes(24).toString("base64url");
   // The agent's own browser is logged in too, so it can open the panel, look at it and judge its own UI.
   browserHub.authorize(COOKIE, token);
@@ -1406,9 +1408,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     send(res, 200, "application/json", body, { ETag: tag, "Cache-Control": "no-cache", ...st({ hash: Date.now() - t0 }) });
   };
   /** Uploaded files waiting for the send that names them: token → the line the message carries. */
-  const uploads = new Map<string, string>();
+  const uploads = keep<string>("panel-uploads");
   /** One-time login codes → expiry (ms). */
-  const loginCodes = new Map<string, number>();
+  const loginCodes = keep<number>("panel-login-codes");
   const readJson = (req: IncomingMessage, max = MAX_BODY) =>
     new Promise<Record<string, unknown>>((resolve, reject) => {
       let size = 0;
@@ -1915,7 +1917,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     token,
     loginCode: () => {
       const now = Date.now();
-      for (const [c, at] of loginCodes) if (at < now) loginCodes.delete(c);
+      loginCodes.prune((at) => at < now);
       const code = randomBytes(18).toString("base64url");
       loginCodes.set(code, now + LOGIN_CODE_TTL_MS);
       return code;

@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { KeptMap, keepNothing, type Keep } from "../durable/kept.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultPaths } from "../config/paths.ts";
@@ -148,7 +149,7 @@ function chunks(text: string): string[] {
 
 /**
  * A /rqq event's address: rqq:<interaction id>:<DM channel>. What its thread says goes into that interaction's own response
- * (the command answers itself); the channel is the fallback once the interaction is gone (a restart, past 15 minutes).
+ * (the command answers itself); the channel is the fallback once the interaction is gone (past 15 minutes).
  */
 function rqqAddress(payload: Json): string | undefined {
   const channelId = payload["channelId"];
@@ -182,7 +183,8 @@ export function discordMainRule(main: () => string | undefined, unclaimed: (even
 
 /** stateFile keeps the open questions across restarts: a deploy restarts rhobot while its own approval question waits. */
 /** external: the supervisor holds the gateway (src/supervisor/discord-gateway.ts) and hands its dispatches to dispatch(). */
-export type DiscordDmOptions = { token: string; log: (message: string) => void; stateFile?: string; external?: boolean };
+/** keep: where open /rqq interactions outlive a restart, so their answer still lands in the command's own response. */
+export type DiscordDmOptions = { token: string; log: (message: string) => void; stateFile?: string; external?: boolean; keep?: Keep };
 
 /** channel and content: where the question's last message is and what it says, so retire/release can edit it in place. held: buttons not shown yet. */
 type Asked = { id: string; kind: string; options: string[]; at?: number; channel?: string; content?: string; held?: boolean };
@@ -190,16 +192,6 @@ type Asked = { id: string; kind: string; options: string[]; at?: number; channel
 const INPUT_TTL_MS = 30 * 60_000;
 /** An interaction token can edit its response for 15 minutes; a little short of that, the answer goes to the DM instead. */
 const INTERACTION_TTL_MS = 14 * 60_000;
-
-function loadAsked(file: string | undefined): Map<string, Asked> {
-  if (file === undefined || !existsSync(file)) return new Map();
-  try {
-    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    return new Map(isRecord(raw) ? Object.entries(raw).filter((e): e is [string, Asked] => isRecord(e[1]) && typeof e[1]["id"] === "string") : []);
-  } catch {
-    return new Map();
-  }
-}
 
 /**
  * Discord DM chat with the application's owner over the Gateway (no library): only the owner's DMs become discord.message
@@ -231,24 +223,10 @@ export function createDiscordDm(options: DiscordDmOptions): {
   let seq: number | null = null;
   let stopped = false;
   /** Bot message id → the request it asked (request_input / request_decision), so a button on it or the next plain message answers that request. */
-  const asked = loadAsked(options.stateFile);
-  const saveAsked = () => {
-    if (options.stateFile === undefined) return;
-    try {
-      const tmp = `${options.stateFile}.tmp`;
-      writeFileSync(tmp, JSON.stringify(Object.fromEntries(asked)));
-      renameSync(tmp, options.stateFile);
-    } catch (error) {
-      options.log(`discord: saving open questions failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  };
-  const forget = (messageId: string) => {
-    asked.delete(messageId);
-    saveAsked();
-  };
+  const asked = new KeptMap<Asked>(options.stateFile, 50);
   const typing = new Map<string, ReturnType<typeof setInterval>>();
   /** Open /rqq interactions by id: where their answer goes (the interaction webhook) and whether it has a first part yet. */
-  const rqqs = new Map<string, { appId: string; token: string; at: number; answered: boolean; public: boolean }>();
+  const rqqs = (options.keep ?? keepNothing)<{ appId: string; token: string; at: number; answered: boolean; public: boolean }>("discord-rqq");
   /** The owner's DM channel with the bot: where a /rqq asked elsewhere falls back, and where a leaking answer goes instead. */
   let ownerDm: string | undefined;
   const dmChannel = async (): Promise<string | undefined> => {
@@ -275,7 +253,13 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const one = /^rqq:([^:]+):(.+)$/.exec(address);
       const channel = one?.[2] ?? address;
       // /rqq: the answer is the command's own response (its "생각 중…" becomes the answer, more parts follow it).
-      const interaction = one?.[1] === undefined ? undefined : rqqs.get(one[1]);
+      const interactionId = one?.[1] ?? "";
+      const interaction = rqqs.get(interactionId);
+      const answeredNow = () => {
+        if (interaction === undefined || interaction.answered) return;
+        interaction.answered = true;
+        rqqs.set(interactionId, interaction);
+      };
       // A question (request_input/decision) or a link button goes to the DM channel below, where buttons and `asked` work.
       const plain = !(isRecord(p) && (isRecord(p["request"]) || isRecord(p["button"])));
       if (interaction !== undefined && plain && Date.now() - interaction.at < INTERACTION_TTL_MS) {
@@ -289,14 +273,14 @@ export function createDiscordDm(options: DiscordDmOptions): {
           const note = { content: "-# 답에 공개하면 안 되는 정보가 있어서 DM으로 보냈어.", allowed_mentions: { parse: [] } };
           if (interaction.answered) await rest("POST", hook, note);
           else await rest("PATCH", `${hook}/messages/@original`, note);
-          interaction.answered = true;
+          answeredNow();
           options.log(`discord: /rqq ${one?.[1]} answer held back from a public channel (${leak}), sent to DM`);
           return { where: `discord DM ${channel} (held back from public /rqq: ${leak})` };
         }
         for (const part of chunks(htmlToDiscord(text))) {
           if (interaction.answered) await rest("POST", hook, { content: part, allowed_mentions: { parse: [] } });
           else await rest("PATCH", `${hook}/messages/@original`, { content: part, allowed_mentions: { parse: [] } });
-          interaction.answered = true;
+          answeredNow();
         }
         return { where: `discord /rqq ${one?.[1]}` };
       }
@@ -348,8 +332,6 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const last = ids.at(-1);
       if (request && last !== undefined) {
         asked.set(last, { id: request["id"] as string, kind: String(request["kind"] ?? "input"), options: opts, at: Date.now(), channel, content: parts.at(-1) ?? "", ...(held && asButtons ? { held: true } : {}) });
-        for (const old of [...asked.keys()].slice(0, Math.max(0, asked.size - 50))) asked.delete(old);
-        saveAsked();
       }
       return { where: `discord DM ${channel}` };
     },
@@ -375,7 +357,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
     // answered elsewhere (panel, Telegram), and a stale guess would swallow ordinary chat.
     const last = [...asked.entries()].at(-1);
     if (last !== undefined && last[1].kind !== "decision" && text.trim() !== "" && Date.now() - (last[1].at ?? 0) < INPUT_TTL_MS) {
-      forget(last[0]);
+      asked.delete(last[0]);
       // Answered elsewhere already (no open request took it): the message is ordinary chat, not lost.
       if (submit(DISCORD, { type: "user.input", payload: { requestId: last[1].id, text } }) !== false) return;
     }
@@ -422,7 +404,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const index = /^decision:(\d+)$/.exec(String(data["custom_id"] ?? ""))?.[1];
       const choice = request !== undefined && index !== undefined ? request.options[Number(index)] : undefined;
       if (request === undefined || choice === undefined) return void reply("이미 답했거나 지난 질문이야.", true);
-      forget(messageId);
+      asked.delete(messageId);
       const content = typeof message["content"] === "string" ? message["content"] : "";
       // Answered or closed elsewhere (panel, Telegram, a superseded deploy layer): say so and drop the buttons, never show it as picked.
       if (submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } }) === false) {
@@ -441,7 +423,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
     const id = i["id"];
     if (appId !== undefined) {
       rqqs.set(id, { appId, token: i["token"], at: Date.now(), answered: false, public: isPublic });
-      for (const [old, r] of rqqs) if (Date.now() - r.at > INTERACTION_TTL_MS) rqqs.delete(old);
+      rqqs.prune((r) => Date.now() - r.at > INTERACTION_TTL_MS);
     }
     const go = (fallback: string) =>
       submit(DISCORD, { type: "discord.message", payload: { channelId: fallback, userId: ownerId, text, oneShot: true, ...(isPublic ? { public: true } : {}), ...(appId !== undefined ? { rqq: id } : {}) } });
@@ -505,7 +487,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const found = findAsked(requestId);
       if (found === undefined) return;
       const [messageId, at] = found;
-      forget(messageId);
+      asked.delete(messageId);
       if (at.channel === undefined || at.content === undefined) return;
       await edit(messageId, at, `${at.content}\n⏭ ${note}`, []).catch((e: unknown) => options.log(`discord: retiring ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
     },
@@ -518,7 +500,6 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const content = withStage(at.content, stage).slice(0, MAX_LEN);
       if (content === at.content) return;
       asked.set(messageId, { ...at, content });
-      saveAsked();
       await edit(messageId, at, content, []).catch((e: unknown) => options.log(`discord: staging ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
     },
     /** A held decision now needs the user: the note joins the message and its buttons appear. Never throws. */
@@ -530,7 +511,6 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const content = `${at.content}\n${htmlToDiscord(note)}`.slice(0, MAX_LEN);
       const { held: _held, ...kept } = at;
       asked.set(messageId, { ...kept, content });
-      saveAsked();
       await edit(messageId, at, content, decisionRows(at.options)).catch((e: unknown) => options.log(`discord: releasing ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
     },
     async start(submit) {

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { query, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
+import { KeptMap } from "../durable/kept.ts";
 import type { Runner } from "../supervisor/releases.ts";
 import { insideDir } from "../supervisor/self.ts";
 
@@ -122,6 +123,7 @@ export class CodeTasks {
 
   constructor(options: CodeTasksOptions) {
     this.#o = options;
+    this.#cleanups = new KeptMap(join(options.dir, "cleanups.json"));
     try {
       const file = this.#file();
       if (existsSync(file)) for (const t of JSON.parse(readFileSync(file, "utf8")) as CodeTask[]) this.#tasks.set(t.id, t);
@@ -487,8 +489,8 @@ export class CodeTasks {
     return { threadId, removed };
   }
 
-  /** Cleanups waiting for the user's answer (request id → task ids); a restart drops them (asking again is cheap). */
-  readonly #cleanups = new Map<string, string[]>();
+  /** Cleanups waiting for the user's answer (request id → task ids). */
+  readonly #cleanups: KeptMap<string[]>;
 
   /** Stops a running task; its worktree and commits stay. */
   stop(id: string): boolean {

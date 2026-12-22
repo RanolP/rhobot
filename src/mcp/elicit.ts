@@ -1,3 +1,5 @@
+import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
+
 /** What a server asked the user to confirm (MCP form elicitation): its message and the form it wants back. */
 export type Elicitation = { server: string; message: string; schema: Record<string, unknown> };
 export type ElicitResult = { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> };
@@ -17,13 +19,18 @@ export const CONFIRM_CHOICES = ["허용", "거절"] as const;
  * and never from the model, lets the next identical request through once.
  */
 export class ElicitGate {
-  readonly #pending = new Map<string, Elicitation>();
-  readonly #approved = new Set<string>();
-  readonly #asked = new Map<string, string>();
+  readonly #pending: KeptMap<Elicitation>;
+  readonly #approved: KeptMap<true>;
+  readonly #asked: KeptMap<string>;
   readonly #classifier: ElicitClassifier | undefined;
   readonly #log: (message: string) => void;
 
-  constructor(options: { classifier?: ElicitClassifier; log?: (message: string) => void } = {}) {
+  /** keep: the user's answer may come after a restart, and so may the call it lets through. */
+  constructor(options: { classifier?: ElicitClassifier; log?: (message: string) => void; keep?: Keep } = {}) {
+    const keep = options.keep ?? keepNothing;
+    this.#pending = keep("elicit-pending", 50);
+    this.#approved = keep("elicit-approved", 50);
+    this.#asked = keep("elicit-asked", 50);
     this.#classifier = options.classifier;
     this.#log = options.log ?? (() => undefined);
   }
@@ -65,7 +72,7 @@ export class ElicitGate {
     const key = this.#asked.get(requestId);
     if (key === undefined) return false;
     this.#asked.delete(requestId);
-    if (choice === CONFIRM_CHOICES[0]) this.#approved.add(key);
+    if (choice === CONFIRM_CHOICES[0]) this.#approved.set(key, true);
     else this.#pending.delete(key);
     return true;
   }

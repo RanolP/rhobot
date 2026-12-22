@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { Holding } from "../orchestrator/resources.ts";
 import type { Interface, Submit } from "./interface.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
@@ -22,6 +23,8 @@ export type TelegramDmOptions = {
   log: (message: string) => void;
   /** How often the "typing" action is repeated while a message is being composed; Telegram shows it for about 5 s. Default 4000. */
   typingIntervalMs?: number;
+  /** Where the recent messages' places (which topic an answer goes to) outlive a restart. */
+  keep?: Keep;
   /** A press on an initiative's feedback buttons (payload.initiative of a message): records how the user took it. Throws when the id is unknown. */
   onFeedback?: (initiativeId: string, outcome: FeedbackOutcome) => void;
   /** DM topics: one forum topic per thread in the private chat (opt-in with true; default one flat chat, topic mode off at Telegram). */
@@ -303,7 +306,8 @@ export function telegramMainRule(main: () => string | undefined, unclaimed?: (ev
 /** Telegram DM: messages from allowed users become events; a message delivered here goes to the chat id in its address. */
 export function createTelegramDm(options: TelegramDmOptions): { iface: Interface; stickers: ReturnType<typeof telegramStickers>; start(submit: Submit): void; stop(): void; pollOnce(submit: Submit, signal?: AbortSignal): Promise<void>; retire(requestId: string, note: string): Promise<void>; release(requestId: string, note: string): Promise<void>; stage(requestId: string, stage: string): Promise<void>; verifyInitData(initData: string, maxAgeS?: number): number | undefined; setMenuApp(url: string): Promise<void> } {
   const allowed = new Set(options.allowedUserIds);
-  const told = new Set<number>();
+  const keep = options.keep ?? keepNothing;
+  const told = keep<true>("telegram-told");
   const abort = new AbortController();
   let loop: Promise<void> | undefined;
   /** Set once the menu button opens the Mini App (setMenuApp); the command menu no longer replaces it. */
@@ -415,7 +419,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
   type State = { offset: number; inputs: Record<string, string>; decisions: Record<string, string[]>; sent: Record<string, { chatId: number; messageId: number; text: string }>; topics: Record<string, { chatId: number; topicId: number; closedAt?: number }>; authors: Record<string, string>; forceReplyCleared?: boolean };
   let loaded: State | undefined;
   // The last bot message per chat (and topic), with the thread that sent it: a plain follow-up attaches it as payload.previous.
-  const lastBot = new Map<string, { threadId: string; text: string }>();
+  const lastBot = keep<{ threadId: string; text: string }>("telegram-last-bot");
   const load = async (): Promise<State> => {
     if (loaded) return loaded;
     // A file cut short (a restart mid-write before writes were atomic) must not take the whole interface down: fall back to the
@@ -638,14 +642,13 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
           // Remembered so the thread's first answer knows which topic to use. Only /new opens a fresh topic; a plain
           // main-chat message is answered in the main chat (a topic per message clutters the chat).
           if (isRecord(submitted) && typeof submitted["id"] === "string") {
-            remember(submitted["id"], { chatId: chat["id"], ...(topicId !== undefined && command === null ? { topicId } : {}), ...(command !== null ? { open: true } : {}), title: raw });
+            inbound.set(submitted["id"], { chatId: chat["id"], ...(topicId !== undefined && command === null ? { topicId } : {}), ...(command !== null ? { open: true } : {}), title: raw });
           }
           if (typeof message["message_id"] === "number") {
-            messageTopics.set(message["message_id"], topicId ?? 0);
-            if (messageTopics.size > INBOUND_KEEP) messageTopics.delete(messageTopics.keys().next().value as number);
+            messageTopics.set(String(message["message_id"]), topicId ?? 0);
           }
-        } else if (!told.has(from["id"])) {
-          told.add(from["id"]);
+        } else if (!told.has(String(from["id"]))) {
+          told.set(String(from["id"]), true);
           options.log(`telegram: ignoring user ${from["id"]} (not in settings telegram.allowedUserIds)`);
           await call(options, "sendMessage", { chat_id: chat["id"], text: `이 봇은 허용된 사용자만 쓴다. 너의 user id: ${from["id"]}` });
         }
@@ -664,13 +667,9 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
   const INBOUND_KEEP = 500;
   /** Recent user messages by event id: their chat, topic (absent: the main chat), whether to open a topic (/new) and text, for the answer's topic. */
   type Inbound = { chatId: number; topicId?: number; open?: boolean; title: string };
-  const inbound = new Map<string, Inbound>();
-  const remember = (eventId: string, value: Inbound) => {
-    inbound.set(eventId, value);
-    if (inbound.size > INBOUND_KEEP) inbound.delete(inbound.keys().next().value as string);
-  };
+  const inbound = keep<Inbound>("telegram-inbound", INBOUND_KEEP);
   /** The topic (0: main chat) of recent user messages by message id, so a reply is attached only inside the same topic. */
-  const messageTopics = new Map<number, number>();
+  const messageTopics = keep<number>("telegram-message-topics", INBOUND_KEEP);
   const creating = new Map<string, Promise<number | undefined>>();
   /** The topic this outgoing event goes to, opening one if the thread just started from a user message; undefined: the main chat. */
   /** Why the last answer of a thread went to the main chat, for the delivery receipt (the agent sees it in its send tool's result). */
@@ -717,7 +716,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
       const dot = event.id.lastIndexOf(".");
       const origin = dot < 0 ? undefined : inbound.get(event.id.slice(0, dot));
       if (origin === undefined || origin.chatId !== chatId) {
-        mainWhy.set(threadId, origin === undefined ? "thread has no topic and this turn was not opened by a user message seen since the last restart (drive, event or older thread)" : "the user's message came from another chat");
+        mainWhy.set(threadId, origin === undefined ? "thread has no topic and this turn was not opened by a recent user message (drive, event or older thread)" : "the user's message came from another chat");
         return undefined;
       }
       let topicId = origin.topicId;
@@ -852,7 +851,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
       // payload.replyTo (a message id) makes the message a reply to it; a vanished message still lets it go out unattached.
       // A message from another topic is not attached (a reply across topics would pull the answer out of its topic).
       const rawReplyTo = isRecord(event.payload) && typeof event.payload["replyTo"] === "number" ? event.payload["replyTo"] : undefined;
-      const replyTopic = rawReplyTo === undefined ? undefined : messageTopics.get(rawReplyTo);
+      const replyTopic = rawReplyTo === undefined ? undefined : messageTopics.get(String(rawReplyTo));
       const replyTo = rawReplyTo !== undefined && (replyTopic === undefined || replyTopic === (topicId ?? 0)) ? rawReplyTo : undefined;
       const replyParameters = replyTo === undefined ? undefined : { message_id: replyTo, allow_sending_without_reply: true };
       const reply = { ...inTopic, ...(replyParameters === undefined ? {} : { reply_parameters: replyParameters }) };

@@ -10,6 +10,7 @@ import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tool
 import { validateA2ui } from "./a2ui.ts";
 import { GUEST_PROMPT, WORK_PERSONA, isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK } from "./guest.ts";
 import type { CodeChannelRequest } from "../interfaces/slack.ts";
+import { keepNothing, type Keep } from "../durable/kept.ts";
 import { TELEGRAM_PERSONA } from "./persona.ts";
 
 /** The Telegram DM interface's name (src/interfaces/telegram-dm.ts). */
@@ -1181,7 +1182,7 @@ export function codeChannelTool(event: Pick<RhobotEvent, "type" | "payload">, op
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; comesToMind?: (text: string) => { id: string; what: string; condition?: string; ageDays: number } | undefined; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search">; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[]; /** Opens a Slack code channel for a mention (src/interfaces/slack.ts). */ openCodeChannel?: (request: CodeChannelRequest) => Promise<{ channel: string }> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; comesToMind?: (text: string) => { id: string; what: string; condition?: string; ageDays: number } | undefined; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search">; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[]; /** Where the per-thread counts below outlive a restart. */ keep?: Keep; /** Opens a Slack code channel for a mention (src/interfaces/slack.ts). */ openCodeChannel?: (request: CodeChannelRequest) => Promise<{ channel: string }> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   const selfWithdraw = options.selfWithdraw;
   const causeOf = (threadId: string) => options.threads?.list().find((t) => t.id === threadId)?.cause;
@@ -1262,7 +1263,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
     });
     return { id };
   };
-  const userTurns = new Map<string, number>();
+  const keep = options.keep ?? keepNothing;
+  const userTurns = keep<number>("user-turns");
   const reviewing = new Set<string>();
   const silent = () => { throw new Error("not available in a background review: nobody is messaged; save to memory or end"); };
   /** Fire and forget: a fork of the session reviews it; a failure is only logged, and one review per thread runs at a time. */
@@ -1287,8 +1289,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
   };
   const idle = options.idle;
   const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  // Smallest context seen per session (the base idle compaction cannot shrink); in memory, so a restart re-learns it.
-  const sessionBase = new Map<string, number>();
+  // Smallest context seen per session (the base idle compaction cannot shrink). Learned again after a restart it would be the
+  // grown size, and that session would never look worth compacting.
+  const sessionBase = keep<number>("session-base");
   // Named SendUnavailable so a backend that sends its final text itself can tell "this run may not send" from a failed send.
   const unavailable = () => { throw Object.assign(new Error("not available during a forced handoff: call handoff only"), { name: "SendUnavailable" }); };
   const quiet = () => { throw Object.assign(new Error("not available during idle housekeeping (idle handoff or compaction): the user is not messaged; save to memory if needed, then call exit if the thread is over, else go on with the idle prompt"), { name: "SendUnavailable" }); };

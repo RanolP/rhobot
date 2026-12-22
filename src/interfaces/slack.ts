@@ -3,7 +3,8 @@ import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
 import { publicLeak } from "./discord-dm.ts";
 import { SLACK, slackLink } from "../threads/guest.ts";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { KeptMap, keepNothing, type Keep } from "../durable/kept.ts";
 import type { Addressed, ChatLine } from "./slack-addressed.ts";
 
 const API = "https://slack.com/api";
@@ -293,6 +294,8 @@ export type SlackOptions = {
   addressed?: Addressed;
   /** The mentions already taken (channel:ts → when), kept across restarts so a catch-up or Slack's retry is not answered twice. */
   heardFile?: string;
+  /** Where what the bot remembers between messages (an open question, 👀 to take off, the lounge's talk) outlives a restart. */
+  keep?: Keep;
   /** The open thread of a code channel's address, if any: with none, a message there carries the channel's recent talk. */
   codeThread?: (address: string) => string | undefined;
 };
@@ -400,11 +403,13 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   };
   let socket: WebSocket | undefined;
   let stopped = false;
-  /** The owner's last free-text question: their next DM answers it while fresh. */
-  let asking: { id: string; at: number } | undefined;
+  const keep = options.keep ?? keepNothing;
+  /** Per DM channel, the owner's last free-text question: their next DM answers it while fresh. */
+  const asking = keep<{ id: string; at: number }>("slack-asking");
   /**
    * The owner's latest action_token (it rides on their DM and mention events). Slack's Real-time Search API takes a bot
-   * token only with one, and searches as that user: public channels the bot is not in become readable.
+   * token only with one, and searches as that user: public channels the bot is not in become readable. A credential to search
+   * as the owner, so it stays in memory; their next message brings a new one.
    */
   let actionToken: string | undefined;
   const names = new Map<string, string>();
@@ -420,32 +425,18 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   };
 
   /** DM messages still wearing the "seen" 👀, per channel: it comes off once the answer is written. */
-  const seen = new Map<string, Set<string>>();
+  const seen = keep<string[]>("slack-seen");
   /** Channel questions wearing the pickup 👀, by guest address: each becomes ✅ when the answer is posted there. */
-  const picked = new Map<string, string[]>();
+  const picked = keep<string[]>("slack-picked");
   /** Mentions taken, by channel:ts (see heardFile): one answer each, whether it came live, by Slack's retry or by a catch-up. */
-  const heard = new Map<string, number>();
-  if (options.heardFile !== undefined && existsSync(options.heardFile)) {
-    try {
-      for (const [k, at] of Object.entries(JSON.parse(readFileSync(options.heardFile, "utf8")) as Record<string, number>)) heard.set(k, at);
-    } catch {}
-  }
+  const heard = new KeptMap<number>(options.heardFile);
   /** Takes a mention: false when it was already taken (by this process or the one before the restart). */
   const take = (channel: string, ts: string): boolean => {
     const key = `${channel}:${ts}`;
     if (heard.has(key)) return false;
     const now = Date.now();
     heard.set(key, now);
-    for (const [k, at] of heard) if (now - at > 2 * CATCHUP_MS) heard.delete(k);
-    if (options.heardFile !== undefined) {
-      try {
-        const tmp = `${options.heardFile}.tmp`;
-        writeFileSync(tmp, JSON.stringify(Object.fromEntries(heard)));
-        renameSync(tmp, options.heardFile);
-      } catch (e) {
-        options.log(`slack: heard file not written: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
+    heard.prune((at) => now - at > 2 * CATCHUP_MS);
     return true;
   };
   /** Per DM channel: the thread the owner's last message is in (or starts, when it was top-level), where the answers go. */
@@ -559,7 +550,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
         const head = shown.trim() === "" ? [] : [rich ?? { type: "section", text: { type: "mrkdwn", text: shown } }];
         await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: shown.replace(/​/g, ""), blocks: [...head, buttons], unfurl_links: false, unfurl_media: false });
       }
-      if (request !== undefined && opts.length === 0 && !guest) asking = { id: request["id"] as string, at: Date.now() };
+      if (request !== undefined && opts.length === 0 && !guest) asking.set(channel, { id: request["id"] as string, at: Date.now() });
       // A channel question's 👀 ("picked up") turns into ✅ ("answered") once the answer is in its thread.
       if (guest && address !== undefined) {
         for (const ts of picked.get(address) ?? []) void seenToDone(call, channel, ts);
@@ -583,9 +574,9 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
 
   const lounge = new Set(options.lounge ?? []);
   /** Per lounge channel: chatter since the last cron run (read by that run, never a trigger on its own). */
-  const chatter = new Map<string, { msgs: { from: string; bot: boolean; text: string; ts: string; threadTs?: string }[] }>();
+  const chatter = keep<{ from: string; bot: boolean; text: string; ts: string; threadTs?: string }[]>("slack-chatter");
   /** Per lounge channel: the latest lines, the bot's own included, as the addressee judge reads them. */
-  const loungeLines = new Map<string, ChatLine[]>();
+  const loungeLines = keep<ChatLine[]>("slack-lounge-lines");
 
   /** A lounge message, from a person or another bot: kept for the cron run; answered now only when said to the bot. */
   const onLounge = async (submit: Submit, e: Json, channel: string) => {
@@ -603,35 +594,32 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     const ts = String(e["ts"]);
     const lines: ChatLine[] = [...(loungeLines.get(channel) ?? []), { from, text: text.slice(0, 1500) }].slice(-THREAD_CONTEXT);
     loungeLines.set(channel, lines);
-    const c = chatter.get(channel) ?? { msgs: [] };
-    c.msgs = [...c.msgs, { from, bot, text: text.slice(0, 1500), ts, ...(typeof e["thread_ts"] === "string" ? { threadTs: e["thread_ts"] } : {}) }].slice(-THREAD_CONTEXT);
-    chatter.set(channel, c);
+    chatter.set(channel, [...(chatter.get(channel) ?? []), { from, bot, text: text.slice(0, 1500), ts, ...(typeof e["thread_ts"] === "string" ? { threadTs: e["thread_ts"] } : {}) }].slice(-THREAD_CONTEXT));
     // Said to the bot (judged from the talk, not a keyword): answered now in its thread. Only people: two bots must not ping-pong.
     const addressed = !bot && options.addressed !== undefined && (await options.addressed(lines, SLACK_BOT_NAME).catch((err: unknown) => (options.log(`slack: addressee judge failed: ${String(err)}`), false)));
     if (addressed) {
       if (!take(channel, ts)) return;
       const threadTs = typeof e["thread_ts"] === "string" ? e["thread_ts"] : ts;
       ack(channel, ts, threadTs);
-      c.msgs = [];
+      chatter.delete(channel);
       submit(SLACK, { type: "slack.mention", payload: { channel, threadTs, messageId: ts, asker: from, ...(e["user"] === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, addressed: true, ...(lines.length > 1 ? { threadContext: lines.slice(0, -1).map(({ from: f, text: t }) => ({ from: f, text: t })) } : {}) } });
     }
   };
 
-  /** The Seoul day the cron last ran (two ticks can land in the same minute when the event loop lags). */
-  let cronDay: string | undefined;
+  /** The Seoul day the cron last ran: two ticks, or a restart, can land in the same minute. */
+  const cronRan = keep<string>("slack-lounge-cron");
   /** The lounge cron (see loungeCron): once a weekday at a fixed minute, one guest turn per lounge channel at most. */
   const loungeTick = (submit: Submit) => {
     const now = Date.now();
     const run = loungeCron(now);
     const day = seoulClock(now).day;
-    if (run === undefined || cronDay === day) return;
-    cronDay = day;
+    if (run === undefined || cronRan.get("day") === day) return;
+    cronRan.set("day", day);
     for (const channel of lounge) {
-      const c = chatter.get(channel) ?? { msgs: [] };
-      const context = c.msgs.map(({ from: f, text: t }) => ({ from: f, text: t }));
-      const last = c.msgs.at(-1);
-      c.msgs = [];
-      chatter.set(channel, c);
+      const msgs = chatter.get(channel) ?? [];
+      const context = msgs.map(({ from: f, text: t }) => ({ from: f, text: t }));
+      const last = msgs.at(-1);
+      chatter.delete(channel);
       if (run === "news") {
         if (options.loungeNews !== true) continue;
         submit(SLACK, { type: "slack.mention", payload: { channel, asker: "rhobot", text: "주간 라운지 들를 차례다.", guest: true, oneShot: true, public: true, loungeNews: true } });
@@ -739,7 +727,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       return;
     }
     ack(channel, ts);
-    seen.set(channel, (seen.get(channel) ?? new Set()).add(ts));
+    seen.set(channel, [...(seen.get(channel) ?? []), ts]);
     // An AI-app DM (Agents & AI Apps on) holds the talk in a thread of its Chat tab: the answer goes there, or it lands in History.
     if (typeof e["thread_ts"] === "string") {
       if (dmThread.get(channel) !== e["thread_ts"]) options.log(`slack: DM talk moved to thread ${e["thread_ts"]}`);
@@ -749,10 +737,10 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     else dmThread.set(channel, ts);
     const lag = Date.now() - Number(ts) * 1000;
     if (lag > 3_000) options.log(`slack: DM arrived ${Math.round(lag / 1000)}s after it was sent`);
-    if (asking !== undefined && text !== "" && Date.now() - asking.at < INPUT_TTL_MS) {
-      const id = asking.id;
-      asking = undefined;
-      if (submit(SLACK, { type: "user.input", payload: { requestId: id, text } }) !== false) return;
+    const asked = asking.get(channel);
+    if (asked !== undefined && text !== "" && Date.now() - asked.at < INPUT_TTL_MS) {
+      asking.delete(channel);
+      if (submit(SLACK, { type: "user.input", payload: { requestId: asked.id, text } }) !== false) return;
     }
     submit(SLACK, { type: "slack.message", payload: { channel, userId: user, messageId: ts, text } });
   };

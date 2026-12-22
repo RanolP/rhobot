@@ -105,6 +105,7 @@ import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
 import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
 import { geminiAppBackend } from "./threads/gemini-app-backend.ts";
 import { existsSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
+import { keepIn } from "./durable/kept.ts";
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
 import { Requests } from "./requests/requests.ts";
@@ -177,6 +178,8 @@ const routing = {
     return evaluateRouting(routeLog.read(), target, options.instructions === undefined ? "live" : "override", { labels: options.labels, regressions: options.regressions });
   },
 };
+/** What the host remembers between events outlives a restart here, one small file per map (src/durable/kept.ts). */
+const keep = keepIn(`${dataDir}/kept`);
 /** Telegram feedback presses reach the drive ledger through this, set once the drive exists. */
 let recordFeedback: ((id: string, outcome: FeedbackOutcome) => void) | undefined;
 /** The /status board, bound once the drive and the task registry exist. */
@@ -186,6 +189,7 @@ const telegram = settings.telegram.enabled
       token: await secrets.requireValid(SECRET_NAMES.telegramBotToken, (token) => checkTelegramToken(token)),
       allowedUserIds: settings.telegram.allowedUserIds,
       stateFile: `${dataDir}/telegram-dm.json`,
+      keep,
       log: (message) => console.error(message),
       // Bound late: drive is built further down, and a press can only arrive after polling starts.
       onFeedback: (id, outcome) => {
@@ -198,7 +202,7 @@ const telegram = settings.telegram.enabled
   : undefined;
 // Discord DM: on when the discord-bot-token secret is stored (the panel's secret page); its owner is the only user.
 const discordToken = await keyringStore().get("discord-bot-token");
-const discord = discordToken ? createDiscordDm({ token: discordToken, stateFile: `${dataDir}/discord-dm.json`, external: discordViaSupervisor(), log: (message) => console.error(message) }) : undefined;
+const discord = discordToken ? createDiscordDm({ token: discordToken, stateFile: `${dataDir}/discord-dm.json`, keep, external: discordViaSupervisor(), log: (message) => console.error(message) }) : undefined;
 // Slack: on when both slack-bot-token (xoxb-) and slack-app-token (xapp-, Socket Mode) are stored; slack-owner-id is the
 // owner's member id, whose DMs are the Slack main conversation. A mention in a channel by anyone is a read-only guest question.
 // slack-lounge: the bots' channel ids (comma-separated); only these hear the bot on its own (other channels are for people
@@ -210,7 +214,7 @@ const loungeMode = slackLoungeAuto?.trim();
 const loungeAuto = loungeMode !== "off" && lounge.length > 0;
 /** The open thread of a Slack code channel, by address; bound once the orchestrator exists. */
 let slackCodeThread: (address: string) => string | undefined = () => undefined;
-const slack = slackBot && slackApp ? createSlack({ codeThread: (address) => slackCodeThread(address), botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode !== "chatter" } : {}), addressed: claudeAddressed({ oauthToken }), heardFile: `${dataDir}/slack-heard.json`, log: (message) => console.error(message) }) : undefined;
+const slack = slackBot && slackApp ? createSlack({ codeThread: (address) => slackCodeThread(address), botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode !== "chatter" } : {}), addressed: claudeAddressed({ oauthToken }), heardFile: `${dataDir}/slack-heard.json`, keep, log: (message) => console.error(message) }) : undefined;
 /** A request answered or closed without its buttons: every chat interface that showed it retires them (never throws). */
 const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
 /** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */
@@ -221,7 +225,7 @@ const jiraAuth = new JiraAuth({ store: keyringStore() });
 const jiraMcp = new JiraMcp({ auth: jiraAuth });
 const jira = new JiraReads(jiraMcp);
 // Servers' mid-call confirmations (Google Workspace): auto mode lets routine ones through; the rest wait for the user (mcp_confirm).
-const elicitGate = new ElicitGate({ classifier: claudeAutoMode({ oauthToken }), log: (message) => console.error(message) });
+const elicitGate = new ElicitGate({ keep, classifier: claudeAutoMode({ oauthToken }), log: (message) => console.error(message) });
 const hub = new McpHub({ secret: (name) => keyringStore().get(name), store: keyringStore(), log: (message) => console.error(message), gate: elicitGate });
 await hub.configure(settings.mcpServers);
 hub.start();
@@ -233,6 +237,7 @@ const live: { orchestrator?: Orchestrator } = {};
 // The plan's rate-limit windows as the SDK last reported them, and per session the bands its last [budget] line showed.
 const budget = createBudget({ stateFile: `${dataDir}/limits.json` });
 const usageObserver = createTokenUsageObserver({
+  keep,
   threshold: settings.observer.usageThreshold,
   // Cache reads still count against the plan quota (about 0.1x per token), so every turn re-reads the whole context:
   // a long-lived thread's size is its quota cost per turn. Hand off well before the window fills.
@@ -355,8 +360,9 @@ const activate = async () => {
     // A reused idle thread gets the procedure and digest again only when they changed (idlePayload).
     idle: ({ digest, quiet }) => {
       const skill = driveSkills("quota-leftover-experiments");
-      const reuse = idleThreadId !== undefined && orchestrator.threads.has(idleThreadId) ? idleThreadId : undefined;
-      const seen = reuse !== undefined && idleSeen?.threadId === reuse ? idleSeen : undefined;
+      const reuse = idleThread();
+      const last = idleSeen.get("last");
+      const seen = reuse !== undefined && last?.threadId === reuse ? last : undefined;
       idlePending = { ...(skill.procedure === undefined ? {} : { procedure: skill.procedure }), digestKey: digestKey(digest) };
       orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_IDLE, payload: idlePayload({ quiet, slack: { sevenDay: roundSlack(budget.slack("seven_day", 7 * 86_400_000)), fiveHour: roundSlack(budget.slack("five_hour", 5 * 3_600_000)) } }, skill, digest, seen) });
     },
@@ -457,7 +463,7 @@ const activate = async () => {
   const codeNetwork = new RepoNetwork(`${dataDir}/code-network.json`);
   // The review discussion of each thread's waiting stack (tier.ts REVIEW_MAX_ROUNDS): the rounds so far, carried to the next
   // layer or the next answer of the same stack; cleared when the review approves or hands the stack to the user.
-  const reviewRounds = new Map<string, ReviewRound[]>();
+  const reviewRounds = keep<ReviewRound[]>("review-rounds");
   const reviewLog = new DeployReviewLog(`${dataDir}/deploy-reviews.jsonl`);
   const reviewing = new Set<string>(); // approvals this process has started a review of
   const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
@@ -580,10 +586,14 @@ const activate = async () => {
   const dispatches = new DispatchLog(`${dataDir}/dispatches.json`);
   // Suspend and resume dispatches across a restart (createAgentThread hands these over through tasks.control).
   let taskControl: TaskControl | undefined;
-  // The one thread drive.idle keeps going to (driveRoute), learned from where the last one was routed; a restart opens a new one.
-  let idleThreadId: string | undefined;
+  // The one thread drive.idle keeps going to (driveRoute), learned from where the last one was routed.
+  const idleThreads = keep<string>("drive-idle-thread");
+  const idleThread = (): string | undefined => {
+    const id = idleThreads.get("last");
+    return id !== undefined && orchestrator.threads.has(id) ? id : undefined;
+  };
   // What the idle thread last got (procedure, digest key), and what the drive.idle being routed carries until onRoute sees it.
-  let idleSeen: { threadId: string; procedure?: string; digestKey: string } | undefined;
+  const idleSeen = keep<{ threadId: string; procedure?: string; digestKey: string }>("drive-idle-seen");
   let idlePending: { procedure?: string; digestKey: string } | undefined;
   // The user's main conversation (telegramMainRule): the thread plain Telegram main-chat messages keep going to. Learned from
   // where the router put the first one while none was open, and kept across restarts.
@@ -736,9 +746,9 @@ const activate = async () => {
       return `이 스레드의 모델이 사용 한도에 걸려서 멈췄어. ${hhmm}쯤 리셋되면 이어서 할게.`;
     },
     interfaces: () => plugins.interfaces,
-    rules: () => [deployRoute(), driveRoute(driveOrigin, () => (idleThreadId !== undefined && orchestrator.threads.has(idleThreadId) ? idleThreadId : undefined)),telegramNewThreadRule(), telegramMainRule(mainThread, (event) => { mainPending = event.id; }), discordMainRule(discordThread, (event) => { discordPending = event.id; }), slackRule(slackThread, (event) => { slackPending = event.id; }, (address) => slackCodeThread(address)), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
+    rules: () => [deployRoute(), driveRoute(driveOrigin, idleThread), telegramNewThreadRule(), telegramMainRule(mainThread, (event) => { mainPending = event.id; }), discordMainRule(discordThread, (event) => { discordPending = event.id; }), slackRule(slackThread, (event) => { slackPending = event.id; }, (address) => slackCodeThread(address)), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
     builtinInterfaces: [createConsole(), webChat.iface, ...(telegram ? [telegram.iface] : []), ...(discord ? [discord.iface] : []), ...(slack ? [slack.iface] : [])],
-    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, accountToken, nexusKey, hub, geminiFetch: toolDeps.geminiFetch, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, scrum: toolDeps.scrum,...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ onUsage: (report) => usageObserver.report(report), ...(slack ? { openCodeChannel: slack.openCodeChannel } : {}), transcript, skillsRead: (threadId) => memory.skillsReadBy(threadId, Date.now() - 12 * 3_600_000).slice(0, 8),onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), comesToMind: (text) => drive.comesToMind(text), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); const same = u !== undefined && u.sessionId === sessionId; return budget.line(sessionId ?? `new:${threadId}`, same ? u.ratio : undefined, same ? Date.now() - u.at : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), markChannel: (id: string, widget?: string | null) => orchestrator.markChannel(id, widget), importHistory: (from, to, pick, by) => orchestrator.importHistory(from, to, pick, by),panelLoginLink: () => (panel && settings.panel.publicHost ? `https://${settings.panel.publicHost}/?login=${panel.loginCode()}` : undefined), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, mainThread: mainThreads, withdrawRequest: (threadId: string, id: string, why: string) => { const r = requests.get(id); if (r === undefined || r.question.startsWith("rhobot self-deploy")) return false; if (r.threadId !== threadId) console.error(`request ${id} of thread ${r.threadId} withdrawn by ${threadId}: ${why}`); requests.close(id); void retireRequest(id, why); return true; }, chatOrigin: (chat: "telegram" | "discord" | "slack-lounge") => { if (chat === "slack-lounge") return slack !== undefined && lounge[0] !== undefined ? { interface: "Slack", address: `guest:${lounge[0]}` } : undefined; const id = chat === "discord" ? discordThread() : mainThread(); return id === undefined ? undefined : orchestrator.threads.origin(id); }, idle: IDLE_COMPACTION, continueAfterHandoff: (threadId) => { if (orchestrator.threads.has(threadId)) orchestrator.submit("HandoffContinue", { type: CONTINUE_EVENT, threadId, payload: {} }); }, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, control: (c: TaskControl) => { taskControl = c; }, session: (id: string, sessionId: string) => dispatches.session(id, sessionId), suspended: (_threadId: string, task: { id: string; sessionId: string }) => { runningTasks.delete(task.id); dispatches.suspend(task.id, task.sessionId); }, started: (threadId: string, task: { id: string; title: string; instructions: string; agentId?: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfWithdraw: async (threadId: string, requestId: string, why: string) => {
+    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, accountToken, nexusKey, hub, geminiFetch: toolDeps.geminiFetch, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, scrum: toolDeps.scrum,...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ keep, onUsage: (report) => usageObserver.report(report),...(slack ? { openCodeChannel: slack.openCodeChannel } : {}), transcript, skillsRead: (threadId) => memory.skillsReadBy(threadId, Date.now() - 12 * 3_600_000).slice(0, 8),onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), comesToMind: (text) => drive.comesToMind(text), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); const same = u !== undefined && u.sessionId === sessionId; return budget.line(sessionId ?? `new:${threadId}`, same ? u.ratio : undefined, same ? Date.now() - u.at : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), markChannel: (id: string, widget?: string | null) => orchestrator.markChannel(id, widget), importHistory: (from, to, pick, by) => orchestrator.importHistory(from, to, pick, by),panelLoginLink: () => (panel && settings.panel.publicHost ? `https://${settings.panel.publicHost}/?login=${panel.loginCode()}` : undefined), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, mainThread: mainThreads, withdrawRequest: (threadId: string, id: string, why: string) => { const r = requests.get(id); if (r === undefined || r.question.startsWith("rhobot self-deploy")) return false; if (r.threadId !== threadId) console.error(`request ${id} of thread ${r.threadId} withdrawn by ${threadId}: ${why}`); requests.close(id); void retireRequest(id, why); return true; }, chatOrigin: (chat: "telegram" | "discord" | "slack-lounge") => { if (chat === "slack-lounge") return slack !== undefined && lounge[0] !== undefined ? { interface: "Slack", address: `guest:${lounge[0]}` } : undefined; const id = chat === "discord" ? discordThread() : mainThread(); return id === undefined ? undefined : orchestrator.threads.origin(id); }, idle: IDLE_COMPACTION, continueAfterHandoff: (threadId) => { if (orchestrator.threads.has(threadId)) orchestrator.submit("HandoffContinue", { type: CONTINUE_EVENT, threadId, payload: {} }); }, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, control: (c: TaskControl) => { taskControl = c; }, session: (id: string, sessionId: string) => dispatches.session(id, sessionId), suspended: (_threadId: string, task: { id: string; sessionId: string }) => { runningTasks.delete(task.id); dispatches.suspend(task.id, task.sessionId); }, started: (threadId: string, task: { id: string; title: string; instructions: string; agentId?: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfWithdraw: async (threadId: string, requestId: string, why: string) => {
       // The agent withdrawing its own waiting layer goes down the user's discard path (worktree reset, restack), only for this thread's layers.
       const item = readDeployQueue(dataDir).find((entry) => entry.box === "pending" && entry.id === requestId);
       if (item === undefined || item.threadId !== threadId) throw new Error(`no self-deploy of this thread is waiting under ${requestId}; nothing was withdrawn`);
@@ -764,7 +774,10 @@ const activate = async () => {
       if (layers.length === 0) reviewRounds.delete(threadId);
       const carried = [...(reviewRounds.get(threadId) ?? [])];
       const last = carried.at(-1);
-      if (reviewReply !== undefined && last !== undefined) carried[carried.length - 1] = { ...last, reply: reviewReply };
+      if (reviewReply !== undefined && last !== undefined) {
+        carried[carried.length - 1] = { ...last, reply: reviewReply };
+        reviewRounds.set(threadId, carried); // a restart mid-review reads the reply back (resumeDeployReviews)
+      }
       const stale = layers.at(-1);
       if (stale !== undefined && stale.sha === sha) {
         closeDeployApproval(stale.id, "superseded", "같은 층을 다시 요청함");
@@ -833,8 +846,9 @@ const activate = async () => {
       }
       // The thread the latest drive.idle went to is the idle thread; the next drive.idle reuses it while it is open.
       if (record.type === DRIVE_IDLE && record.destination.startsWith("thread:")) {
-        idleThreadId = record.destination.slice("thread:".length);
-        if (idlePending !== undefined) idleSeen = { threadId: idleThreadId, ...idlePending };
+        const threadId = record.destination.slice("thread:".length);
+        idleThreads.set("last", threadId);
+        if (idlePending !== undefined) idleSeen.set("last", { threadId, ...idlePending });
         idlePending = undefined;
       }
       routeLog.append({ kind: "dispatch", id: routeLog.nextId(), at: new Date().toISOString(), ...record });
@@ -1036,7 +1050,7 @@ const activate = async () => {
       const base = await runCommand("git", ["merge-base", good, item.sha], process.cwd());
       if (base.code !== 0 || reviewing.has(item.id)) continue;
       console.error(`deploy review ${item.id}: lost in a restart, started again`);
-      startDeployReview({ approvalRequest: item.id, threadId: item.threadId, worktree: threadWorktree(dataDir, item.threadId), base: base.output.trim(), sha: item.sha, carried: [] });
+      startDeployReview({ approvalRequest: item.id, threadId: item.threadId, worktree: threadWorktree(dataDir, item.threadId), base: base.output.trim(), sha: item.sha, carried: reviewRounds.get(item.threadId) ?? [] });
     }
   }
   // Approved stack layers held per thread until DEPLOY_SETTLE_MS pass with no further approval there; then the highest one
@@ -1155,6 +1169,7 @@ const activate = async () => {
   // The panel is the user's own door to the host: loopback only, and the token in this URL is the key.
   const panel = settings.panel.enabled
     ? await startPanel({
+        keep,
         uploadDir: `${dataDir}/uploads`,
         readMarks: new ReadMarks(`${dataDir}/panel-read.json`, (message) => console.error(message)),
         // Tweets linked in chat show in Korean; each translation is one small Haiku call, kept on disk by URL.

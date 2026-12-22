@@ -252,6 +252,50 @@ try {
           globalThis.fetch = realFetch;
         }
       }
+      // What is remembered between events outlives the process, and the next one (built while the first still works) reads it
+      // at its first use, not at construction: else it misses the last writes and undoes them with its own.
+      {
+        const { keepIn } = await import("../../src/durable/kept.ts");
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const { ElicitGate } = await import("../../src/mcp/elicit.ts");
+        const { createTokenUsageObserver } = await import("../../src/observers/token-usage.ts");
+        const dir = join(tmp, "kept");
+        const next = keepIn(dir)<number>("m", 2);
+        const old = keepIn(dir)<number>("m", 2);
+        old.set("a", 1).set("b", 2).set("c", 3);
+        assert.deepEqual(next.entries(), [["b", 2], ["c", 3]]);
+        next.prune((v) => v === 2);
+        assert.deepEqual(keepIn(dir)<number>("m").entries(), [["c", 3]]);
+        // The channel question's 👀 still becomes ✅ when the answer is written by the process after the restart.
+        const standby = createSlack({ botToken: "t", appToken: "a", keep: keepIn(dir), log: () => {} });
+        keepIn(dir)<string[]>("slack-picked").set("guest:C1:1.0", ["1.2"]);
+        const realFetch = globalThis.fetch;
+        const reacted: string[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          if (String(url).includes("reactions.")) reacted.push(new URLSearchParams(String(init?.body)).get("timestamp") ?? "");
+          return new Response(JSON.stringify({ ok: true, ts: "2.0" }));
+        }) as typeof fetch;
+        try {
+          await standby.iface.deliver({ type: "message", payload: { text: "답" } } as never, { address: "guest:C1:1.0" } as never);
+          await new Promise((r) => setTimeout(r, 10));
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+        assert.deepEqual(reacted, ["1.2", "1.2"]);
+        // An MCP confirmation asked, answered and used in three different processes.
+        const gate = () => new ElicitGate({ keep: keepIn(dir) });
+        const request = { server: "s", message: "copy?", schema: {} };
+        assert.equal(gate().handle(request).action, "decline");
+        const pending = gate().pendingFor("s");
+        assert.ok(pending !== undefined);
+        gate().stage("r1", pending);
+        assert.equal(gate().resolve("r1", "허용"), true);
+        assert.deepEqual([gate().handle(request).action, gate().handle(request).action], ["accept", "decline"]);
+        // One usage.threshold per session, restarts or not.
+        const raised: unknown[] = [];
+        for (let i = 0; i < 2; i++) createTokenUsageObserver({ threshold: 0.5, keep: keepIn(dir), submit: (_s, e) => raised.push(e), log: () => {} }).report({ threadId: "t1", sessionId: "s1", usedTokens: 9, contextWindow: 10 });
+        assert.equal(raised.length, 1);
+      }
       // A sent file is uploaded into the question's thread with its caption; before, only the caption or "[파일 name]" showed.
       {
         const { createSlack } = await import("../../src/interfaces/slack.ts");
