@@ -218,6 +218,30 @@ try {
           globalThis.fetch = realFetch;
         }
       }
+      // Right after a restart nothing remembers the talk's thread: a deploy result still goes into the one the owner last wrote
+      // in, not under the DM's newest message (the bot's own stray post) or outside any thread.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const { iface } = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
+        const history = [
+          { ts: "50.0", user: "B1", bot_id: "B" },
+          { ts: "30.0", user: "U1", reply_users: ["B1"], latest_reply: "31.0" },
+          { ts: "10.0", user: "B1", reply_users: ["U1", "B1"], latest_reply: "40.0" }, // an agent DM's thread has the bot's own root
+        ];
+        const realFetch = globalThis.fetch;
+        const sent: { method: string; thread: string | null }[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          sent.push({ method: String(url).split("/").pop() ?? "", thread: new URLSearchParams(String(init?.body)).get("thread_ts") });
+          return new Response(JSON.stringify({ ok: true, ts: "60.0", messages: history }));
+        }) as typeof fetch;
+        try {
+          for (const text of ["배포됐어", "하나 더"]) await iface.deliver({ type: "message", payload: { text } } as never, { address: "dm:D1" } as never);
+          assert.deepEqual(sent.filter((s) => s.method === "chat.postMessage").map((s) => s.thread), ["10.0", "10.0"]);
+          assert.equal(sent.filter((s) => s.method === "conversations.history").length, 1);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+      }
       // A sent file is uploaded into the question's thread with its caption; before, only the caption or "[파일 name]" showed.
       {
         const { createSlack } = await import("../../src/interfaces/slack.ts");
