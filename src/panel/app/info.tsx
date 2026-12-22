@@ -287,7 +287,7 @@ function WatchList(props: { list: Source[] }) {
               <For each={g().rows} keyed={(x: Source) => x.target}>
                 {(x) => (
                   <li class={x().lastError === undefined ? "" : "err"}>
-                    <a href={x().target} target="_blank" rel="noreferrer" title={[x().target, `last poll ${kst(x().lastPollAt)}`, x().lastError].filter(Boolean).join("\n")}>
+                    <a href={x().target} target="_blank" rel="noreferrer" title={[x().target, `last poll when page was read: ${kst(x().lastPollAt)}`, x().lastError].filter(Boolean).join("\n")}>
                       {name(x())}<Show when={x().title}><span class="meta"> {watchLabel(x().target)}</span></Show>
                     </a>
                   </li>
@@ -328,7 +328,8 @@ function Settings(props: { data: SettingsPage }) {
       </section>
       <section class="panel-card">
         <h2>Sources</h2>
-        <Table head={["Source", "Target", "Last poll (KST)", "Last error"]} rows={props.data.sources.filter((x) => x.source !== "Watch")} empty="None.">
+        {/* The stream leaves poll times out of the page's stamp, so they stand as of the last read: the heading says so. */}
+        <Table head={["Source", "Target", "Last poll when page was read (KST)", "Last error"]} rows={props.data.sources.filter((x) => x.source !== "Watch")} empty="None.">
           {(x) => <><td>{x().source}</td><td>{x().target}</td><td>{kst(x().lastPollAt)}</td><td>{x().lastError ?? ""}</td></>}
         </Table>
       </section>
