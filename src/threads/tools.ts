@@ -1219,7 +1219,7 @@ function driveTools(drive: NonNullable<ToolDeps["drive"]>, threadId: string): Ne
     def("initiative_feedback", `How the user took an initiative: ${OUTCOMES.join(" | ")} (stop: "그만"/"이런 건 하지 마" — mutes the category for 7 days). missed: the user had to ask for something rhobot could have raised first, or kept doing by hand what rhobot could have taken over; give category, what and situation (what the user was doing before they asked) instead of id. Unanswered initiatives count as ignored after 48h on their own. Returns the category's new trust.`, { id: STR.optional(), outcome: z.enum(OUTCOMES), category: STR.optional(), what: STR.optional(), situation: STR.optional() }, (a) =>
       drive.feedback({ threadId, outcome: a.outcome, ...(a.id === undefined ? {} : { id: a.id }), ...(a.category === undefined ? {} : { category: a.category }), ...(a.what === undefined ? {} : { what: a.what }), ...(a.situation === undefined ? {} : { situation: a.situation }) }),
     ),
-    def("drive_status", "The initiative state: open agenda (every thread), trust per category, muted categories, unsolicited count today against the daily cap, whether it is quiet hours, and the recent initiatives with outcomes.", {}, () => drive.status()),
+    def("drive_status", "The initiative state: the top of the open agenda (every thread; agenda_list has the rest), trust per category, muted categories, unsolicited count today against the daily cap, whether it is quiet hours, and the recent initiatives with outcomes.", {}, () => drive.status()),
   ];
 }
 

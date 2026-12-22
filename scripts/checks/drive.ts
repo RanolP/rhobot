@@ -71,7 +71,7 @@ try {
 
     // Regression caught: agenda items sit unscored and implementable rhobot changes are parked instead of built.
     assert.throws(() => p2.agendaAdd("t4", { drive: "competence", what: "x", why: "y", urgency: 2 }), /between 0 and 1/);
-    const low = p2.agendaAdd("t4", { drive: "curiosity", what: "나중", why: "y", urgency: 0.1, impact: 0.2, effort: 0.9 });
+    const low = p2.agendaAdd("t4", { drive: "competence", what: "나중", why: "y", urgency: 0.1, impact: 0.2, effort: 0.9 });
     const high = p2.agendaAdd("t4", { drive: "competence", what: "지금 고칠 것", why: "y", urgency: 0.9, impact: 0.9, effort: 0.2, implementable: true });
     assert.ok(high.hint !== undefined && /build it this turn/.test(high.hint) && low.hint === undefined, JSON.stringify(high));
     const dg = p2.status();
@@ -83,6 +83,48 @@ try {
     const relow = p3.agendaOpen("t4").find((i) => i.id === low.id);
     assert.ok(relow?.implementable === true && relow.urgency === 1 && relow.deferrals === 1, "scores and deferrals survive a restart");
     p3.stop();
+
+    // Regression caught: the digest carries the whole agenda, so a tick spends its context reading hundreds of items (mostly about
+    // rhobot itself) and hands off or ends before it looks at the user's day.
+    {
+      const big = new Drive({ file: join(tmp, "drive", "big.jsonl"), config, now: () => clock, due: () => {}, log: (m) => logs.push(m) });
+      const long = "가".repeat(600);
+      for (let n = 0; n < 240; n++) big.agendaAdd("t", { drive: "competence", what: long, why: long, condition: long, evidence: [long], urgency: 1, impact: 1, implementable: true });
+      const mine = big.agendaAdd("t", { drive: "anticipation", what: "공연 전날 이동 시간", why: "y", urgency: 0.1, impact: 0.1 });
+      const ready = big.agendaAdd("t", { drive: "competence", what: "준비된 것", why: "y", urgency: 0, impact: 0, evidence: ["e1", "prepared/a.md"] });
+      const st = big.status();
+      assert.ok(JSON.stringify(st).length < 30_000, `digest is ${JSON.stringify(st).length} characters`);
+      assert.deepEqual(st.agenda.slice(0, 2).map((i) => i.id), [ready.id, mine.id], "prepared work, then the user's items, before rhobot's own");
+      assert.deepEqual(st.agenda[0]?.evidence, ["prepared/a.md"]);
+      assert.match(st.agendaLeftOut ?? "", /^212 more open items \(242 in all/);
+      big.stop();
+    }
+
+    // Forgetting and sudden recall. Regression caught: an item left alone keeps its place forever, a deferral keeps it fresh, or
+    // the user's words bring back something by one everyday word, something just worked on, or the same thing every message.
+    {
+      const file = join(tmp, "drive", "mind.jsonl");
+      const mk = () => new Drive({ file, config, now: () => clock, due: () => {}, log: () => {} }); // a recall is logged on purpose
+      const m1 = mk();
+      const old = m1.agendaAdd("t", { drive: "curiosity", what: "젓가락 손잡이 재질 비교", why: "y", urgency: 0.6, impact: 0.6 });
+      const kept = m1.agendaAdd("t", { drive: "curiosity", what: "배포 기록 화면 정리", why: "y", urgency: 0.6, impact: 0.6 });
+      for (let n = 0; n < 6; n++) m1.agendaAdd("t", { drive: "competence", what: `배포 뒤 확인 ${"나다라마바사"[n]}항목`, why: "y" });
+      assert.equal(m1.comesToMind("젓가락 재질 뭐가 좋아?"), undefined, "nothing just added comes to mind");
+      clock += 14 * 86_400_000;
+      m1.agendaAssess(old.id, "wait");
+      m1.agendaAssess(kept.id, "observe");
+      const recent = m1.agendaAdd("t", { drive: "curiosity", what: "새로 생긴 일", why: "y", urgency: 0.4, impact: 0.4 });
+      assert.deepEqual(m1.status().agenda.slice(0, 3).map((i) => i.id), [kept.id, recent.id, old.id], "an item left alone fades behind a newer, lesser one, and a wait does not refresh it");
+      clock += 2 * 86_400_000;
+      assert.equal(m1.comesToMind("배포 된 거 맞아?"), undefined, "an everyday word cues nothing");
+      assert.equal(m1.comesToMind("젓가락 샀어"), undefined, "one shared word is chance");
+      assert.equal(m1.comesToMind("젓가락은 재질이 중요하지")?.id, old.id, "endings do not hide a word");
+      m1.stop();
+      const m2 = mk();
+      assert.equal(m2.comesToMind("젓가락 재질 뭐가 좋아?"), undefined, "not again within the gap, across a restart");
+      assert.equal(m2.agendaOpen().length, 9, "forgetting deletes nothing");
+      m2.stop();
+    }
 
     // Trust: a rejection costs twice what an acceptance earns; a stop mutes the category for 7 days.
     clock = Date.parse("2026-12-14T10:00:00+09:00");
