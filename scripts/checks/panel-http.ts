@@ -9,7 +9,7 @@ import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { type Message } from "../../src/threads/gemini-app-backend.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
-import { callGroups, describeCall, editKind, exploreSteps, FILE_MARK, groupCalls, guestTalk, IMAGE_MARK, logItems, resultView, saveBlob, saveUpload, type SettingsPage, startPanel, statusPage, type StatusPage, threadForest } from "../../src/panel/panel.ts";
+import { callGroups, describeCall, editKind, exploreSteps, FILE_MARK, groupCalls, guestTalk, IMAGE_MARK, logItems, resultView, saveBlob, saveUpload, type SettingsPage, startPanel, statusPage, type StatusPage, threadForest, titleOf } from "../../src/panel/panel.ts";
 import { byFrequency, cadence, dayTime, frequency, monthOf, occurrences, scheduleHeadline, until as untilWords, weekOf } from "../../src/panel/schedules.ts";
 import type { Item, ItemOf } from "../../src/panel/log-types.ts";
 import { formatText } from "../../src/panel/format.ts";
@@ -464,7 +464,10 @@ try {
       assert.deepEqual([...asked.live, ...asked.ended].filter((r) => r.node.temp === true).map((r) => r.node.id), ["now", "answered"]);
       const said = (direction: "in" | "out", type: string, payload: unknown) => ({ direction, event: { id: "e", type, source: "Slack", createdAt: "2026-12-14T11:00:00Z", payload } as unknown as Event });
       const chatter = said("in", "slack.mention", { text: "잡담", chatter: true });
-      assert.deepEqual([guestTalk([said("in", "slack.mention", { text: "질문" })]), guestTalk([chatter]), guestTalk([chatter, said("out", "message", { text: "한마디" })])], [true, false, true]);
+      const visit = said("in", "slack.mention", { text: "들를 차례", loungeNews: true });
+      const spoke = said("out", "message", { text: "한마디" });
+      assert.deepEqual([[said("in", "slack.mention", { text: "질문" })], [chatter], [chatter, spoke], [visit, spoke], [chatter, spoke, said("in", "slack.mention", { text: "답장" })]].map(guestTalk), [true, false, false, false, true]);
+      assert.equal(titleOf([said("in", "slack.mention", { text: "<@U0AB12> 하루 최대 <@U0CD34> 기록은?" })]), "하루 최대 기록은?");
     }
     const schedNow = Date.parse("2026-12-10T12:00:00+09:00");
     const sched = byFrequency([

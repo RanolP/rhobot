@@ -193,8 +193,9 @@ export function titleOf(log: { direction: "in" | "out"; event: Event; importedFr
   const incoming = log.filter((e) => e.direction === "in" && e.importedFrom === undefined);
   for (const { event } of incoming) {
     const text = (event.payload as { text?: unknown } | undefined)?.text;
-    if (typeof text === "string" && text.trim() !== "") {
-      const line = text.trim().replace(/\s+/g, " ");
+    // A mention of someone else stays in the text as <@id>, which names nobody in a title.
+    const line = typeof text === "string" ? text.replace(/<@!?\w+>/g, "").trim().replace(/\s+/g, " ") : "";
+    if (line !== "") {
       return line.length > 40 ? `${line.slice(0, 40)}…` : line;
     }
   }
@@ -221,12 +222,11 @@ const withTitle = <T extends { id: string }>(deps: PanelDeps, t: T): T & { title
   return { ...t, ...(title === undefined ? {} : { title }), ...(topic === undefined ? {} : { topic }) };
 };
 
-/** Whether a Slack guest thread is a conversation to list: someone spoke to the bot, or it said something on its own (joining a chatter it read, its lounge visit). */
+/** Whether a Slack guest thread is a conversation to list: someone spoke to the bot. The bot's own lounge turns (chatter it joined, its visit) are not, even when it spoke. */
 export const guestTalk = (log: readonly { direction: "in" | "out"; event: Event }[]): boolean =>
   log.some((e) => {
-    if (e.direction === "out") return readable(e);
     const p = e.event.payload as { chatter?: unknown; loungeNews?: unknown } | null;
-    return e.event.type === "slack.mention" && p?.chatter !== true && p?.loungeNews !== true;
+    return e.direction === "in" && e.event.type === "slack.mention" && p?.chatter !== true && p?.loungeNews !== true;
   });
 
 /** Everything the panel shows as one read-only object (/api/state). */
