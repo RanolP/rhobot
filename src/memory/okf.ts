@@ -148,6 +148,14 @@ export class OkfMemory {
     return text;
   }
 
+  /** One concept with its frontmatter fields and body apart; undefined when there is none at path. */
+  concept(path: string): (MemoryConcept & { path: string; edited?: string; body: string }) | undefined {
+    const file = this.#file(path);
+    if (!existsSync(file)) return undefined;
+    const text = readFileSync(file, "utf8");
+    return { path, ...frontmatter(text), ...editedAge(text, new Date()), body: body(text) };
+  }
+
   /** Agent searches and opens, append-only at the bundle root (MEMORY_ACCESS); a failed append never breaks the call. */
   #access(entry: Record<string, unknown>): void {
     try {

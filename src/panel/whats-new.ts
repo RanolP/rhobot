@@ -62,6 +62,18 @@ export function markdown(src: string): string {
       out.push(/^```\s*flow\s*$/.test(line) ? flow(body) : `<pre>${esc(body.join("\n"))}</pre>`);
       continue;
     }
+    // A table: a row of cells over a |---|---| line, down to the first line that is no row.
+    if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|(?:\s*:?-+:?\s*\|)+\s*$/.test(lines[i + 1] ?? "")) {
+      flushPara();
+      closeList();
+      const cells = (l: string, tag: string) => `<tr>${l.trim().slice(1, -1).split(/(?<!\\)\|/).map((c) => `<${tag}>${inline(c.trim().replace(/\\\|/g, "|"))}</${tag}>`).join("")}</tr>`;
+      const rows: string[] = [];
+      let j = i + 2;
+      for (; j < lines.length && /^\s*\|.*\|\s*$/.test(lines[j] as string); j++) rows.push(cells(lines[j] as string, "td"));
+      out.push(`<div class="table"><table><thead>${cells(line, "th")}</thead><tbody>${rows.join("")}</tbody></table></div>`);
+      i = j - 1;
+      continue;
+    }
     const h = /^(#{1,4})\s+(.*)$/.exec(line);
     const ul = /^\s*[-*]\s+(.*)$/.exec(line);
     const ol = /^\s*\d+[.)]\s+(.*)$/.exec(line);
@@ -79,7 +91,9 @@ export function markdown(src: string): string {
         out.push(`<${kind}>`);
         list = kind;
       }
-      out.push(`<li>${inline(((ul ?? ol) as RegExpExecArray)[1] as string)}</li>`);
+      // An indented item keeps its place in the one list and is drawn further in.
+      const depth = Math.min(2, Math.floor((/^\s*/.exec(line)?.[0].replace(/\t/g, "  ").length ?? 0) / 2));
+      out.push(`<li${depth > 0 ? ` class="in${depth}"` : ""}>${inline(((ul ?? ol) as RegExpExecArray)[1] as string)}</li>`);
     } else if (q) {
       flushPara();
       closeList();

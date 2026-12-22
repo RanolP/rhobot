@@ -13,6 +13,7 @@ import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { storybook, type ToolEntry } from "./storybook.ts";
+import type { Note, NoteRow } from "./notes.ts";
 import { CC_ID, ccHeader, ccLog, ccRows } from "./claude-cloud.ts";
 import type { RemoteSession } from "../relay/remote.ts";
 import { AMP_ID, ampHeader, ampLog, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle } from "./amp.ts";
@@ -177,6 +178,8 @@ export type PanelDeps = {
   bookmarks?: (page: { offset: number; query: string; sort: string }) => unknown;
   /** The mail inbox, one page (src/sources/fastmail.ts inbox), beside the bookmarks in the Inbox widget; undefined: no mail source. */
   mail?: () => Promise<unknown[] | undefined>;
+  /** The shared memory's wiki and notes for the 노트 page: rows for a query ("" for all), and one note; absent: no such page. */
+  notes?: { list: (query: string) => NoteRow[]; read: (path: string) => Note | undefined };
 };
 
 /** A thread's title from its journaled log: the first incoming message's text cut to one line, else the first event's type. */
@@ -263,7 +266,7 @@ export function statusPage(deps: PanelDeps) {
   };
 }
 /** The pages /api/stream?page= follows: the info pages, and an outside agent's conversation. */
-const PAGE_NAME = /^(?:status|settings|journal|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
+const PAGE_NAME = /^(?:status|settings|journal|news|notes\/.{1,300}\.md|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
 export type StatusPage = ReturnType<typeof statusPage>;
 export type SettingsPage = Awaited<ReturnType<typeof connections>>;
 
@@ -1281,6 +1284,13 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 .xb-quote{border:1px solid var(--border,#8884);border-radius:12px;padding:.6rem .75rem;margin:0 0 1.1rem}.xb-quote .qt{white-space:pre-wrap;word-break:break-word;margin:.25rem 0 .6rem}.xb-quote .xb-media{margin:0}
 .xb .go{display:inline-block;padding:.5rem 1rem;border:0;border-radius:8px;background:var(--accent,#2563eb);color:#fff;text-decoration:none;font:inherit;cursor:pointer}
 .xb-acts{display:flex;gap:.5rem;flex-wrap:wrap}
+main.xb.notes{grid-template-columns:minmax(0,1fr)}.notes .xb-side{border-right:0}.notes .nm{flex:1;min-width:0;max-width:none}
+.note-top{position:sticky;top:0;z-index:1;background:var(--bg);padding:.5rem 1rem;border-bottom:1px solid var(--border)}
+.notes article{max-width:760px;overflow-wrap:anywhere}.notes article h1{font-size:22px;line-height:1.35;margin:0 0 .25rem}.notes .news-body{line-height:1.65}.notes .news-body ul{list-style:disc;padding-left:1.25rem}.notes .news-body li{border:0}
+.notes .note-link{all:unset;cursor:pointer;color:var(--accent);overflow-wrap:anywhere}.notes .note-link:hover{text-decoration:underline}.notes .note-link:focus-visible{outline:2px solid var(--accent)}
+.notes .note-src{margin-top:2rem;padding-top:.75rem;border-top:1px solid var(--border)}
+.news-body .table{overflow-x:auto;margin:.6rem 0}.news-body table{border-collapse:collapse}.news-body th,.news-body td{padding:.35rem .6rem;border:1px solid var(--border);text-align:left;vertical-align:top;min-width:5rem}
+.news-body li.in1{margin-left:1.25rem}.news-body li.in2{margin-left:2.5rem}
 .more-log{display:block;margin:.5rem auto 1rem;padding:.35rem .9rem;border:1px solid var(--line,#8884);border-radius:999px;background:none;color:inherit;font:inherit;font-size:.85em;opacity:.75;cursor:pointer}.more-log:hover{opacity:1}
 .day-rule{display:flex;align-items:center;gap:.6rem;margin:1rem 0 .5rem;font-size:11px;color:var(--muted,#888)}
 .day-rule::before,.day-rule::after{content:"";flex:1;border-top:1px solid var(--muted,#8884);opacity:.4}
@@ -1409,6 +1419,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       return s === undefined ? "none" : stamp([s, ccHeader(s), options.deps.remote?.transcript(id)]);
     }
     if (kind === "cc") return stamp(ccRows(options.deps.remote?.sessions() ?? []));
+    if (kind === "notes") return stamp(options.deps.notes?.read(name.slice("notes/".length)) ?? "none");
     if (kind === "news") return stamp(options.deps.whatsNew?.() ?? []);
     if (kind === "status") return stamp(statusPage(options.deps));
     if (kind === "journal") return stamp(options.deps.journal(100));
@@ -1478,7 +1489,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
       if (!authorized(req)) return void send(res, 401, "text/plain", "unauthorized");
       // The Solid app: one page for every view; it draws the view from the path and fetches its data from /api.
-      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks)?$/.test(url.pathname)) {
+      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks|notes)?$/.test(url.pathname)) {
         if (url.pathname === "/threads/new") return void res.writeHead(302, { Location: "/", "Cache-Control": "no-store" }).end();
         return void send(res, 200, "text/html", appPage());
       }
@@ -1620,6 +1631,14 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/api/bookmarks/media") {
         if (!options.deps.bookmarks) return void send(res, 404, "text/plain", "no bookmark copy");
         return void xMedia(url.searchParams.get("id") ?? "").then((m) => send(res, 200, "application/json", JSON.stringify(m)));
+      }
+      // The 노트 page: the list (or a search's hits) and one note's text.
+      if (req.method === "GET" && (url.pathname === "/api/notes" || url.pathname === "/api/note")) {
+        const notes = options.deps.notes;
+        if (!notes) return void send(res, 404, "text/plain", "no notes");
+        if (url.pathname === "/api/notes") return void sendPolled(req, res, JSON.stringify({ rows: notes.list((url.searchParams.get("q") ?? "").trim()) }));
+        const note = notes.read(url.searchParams.get("path") ?? "");
+        return void (note === undefined ? send(res, 404, "text/plain", "no such note") : sendPolled(req, res, JSON.stringify(note)));
       }
       // The Inbox widget's mail tab: the inbox read through the mail source's search when the tab opens.
       if (req.method === "GET" && url.pathname === "/api/inbox/mail") {

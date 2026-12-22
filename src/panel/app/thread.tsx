@@ -566,7 +566,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
           {(b) => (
             <p class="topic">
               <span title={b().text}>
-                {b().kind === "card" ? "↳ 카드: " : b().kind === "mail" ? `↳ 메일: ${b().author ?? "?"} ` : `↳ X 북마크: @${b().author ?? "?"} `}
+                {b().kind === "note" ? "↳ 노트: " : b().kind === "card" ? "↳ 카드: " : b().kind === "mail" ? `↳ 메일: ${b().author ?? "?"} ` : `↳ X 북마크: @${b().author ?? "?"} `}
                 {b().quote ? `“${b().quote!.slice(0, 60)}${b().quote!.length > 60 ? "…" : ""}”` : b().text.slice(0, 50)}
               </span>
               <button type="button" aria-label="떼기" title="떼기" onClick={() => setBookmarkTopic(undefined)}>✕</button>

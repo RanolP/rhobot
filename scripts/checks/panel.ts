@@ -16,6 +16,19 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.equal(node?.topic, "스크럼");
 }
 
+// The 노트 page: prompt blocks, skills, to-dos, the private word list and dot folders stay out; a memory path in a note's text
+// opens that note only when it exists, and never inside a link; tables and nested items of a wiki are drawn as such.
+{
+  const { linkNotes, noteVisible } = await import("../../src/panel/notes.ts");
+  const { markdown } = await import("../../src/panel/whats-new.ts");
+  assert.deepEqual(["wiki/a.md", "news/2026-01-01/b.md", "blocks/human.md", "skills/x.md", "todo/x.md", "private/terms.md", ".history/a.md", "wiki/../private/terms.md", "wiki/a.txt", "a.md"].filter(noteVisible), ["wiki/a.md", "news/2026-01-01/b.md"]);
+  const html = markdown("see `wiki/a.md`, wiki/none.md, [wiki/a.md](https://x.test/wiki/a.md)\n\n| k | v |\n|---|---|\n| a \\| b | <i>1</i> |\n\n- one\n  - two");
+  assert.ok(html.includes("<th>k</th>") && html.includes("<td>a | b</td><td>&lt;i&gt;1&lt;/i&gt;</td>") && html.includes('<li class="in1">two</li>'), html);
+  const linked = linkNotes(html, (p) => p === "wiki/a.md");
+  assert.equal(linked.match(/data-note="wiki\/a\.md"/g)?.length, 1, linked);
+  assert.ok(!linked.includes('data-note="wiki/none.md"'), linked);
+}
+
 // Amp threads read in the panel: the list (`amp threads list --json`) leniently, newest first, each opening in-panel;
 // one thread (`amp threads markdown`) split at its role headings into user/assistant bubbles, raw HTML escaped.
 {

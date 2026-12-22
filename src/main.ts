@@ -8,6 +8,7 @@ import { DispatchLog } from "./threads/dispatches.ts";
 import { CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, CONTINUE_EVENT, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, transcriptStamp, type AgentTools, type IdleCompaction, type TaskControl, type ToolCallRecord } from "./threads/agent-thread.ts";
 import { toolCatalog } from "./threads/tools.ts";
 import { toolEntry } from "./panel/storybook.ts";
+import { noteVisible } from "./panel/notes.ts";
 import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
 import { createDiscordDm, discordMainRule } from "./interfaces/discord-dm.ts";
 import { createSlack, slackRule, type SlackSearchOptions } from "./interfaces/slack.ts";
@@ -104,7 +105,7 @@ import { Transcript } from "./memory/transcript.ts";
 import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
 import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
 import { geminiAppBackend } from "./threads/gemini-app-backend.ts";
-import { existsSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
 import { keepIn } from "./durable/kept.ts";
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
@@ -1299,6 +1300,24 @@ const activate = async () => {
             ...(page.offset === 0 ? { flow: bookmarkFlow(`${dataDir}/x-bookmarks.jsonl`, 30) } : {}),
           }),
           mail: () => fastmailWatch.inbox(),
+          // 노트: the shared memory's wiki and notes, last edited first; a search keeps the memory's own ranking.
+          notes: {
+            list: (query) => {
+              const row = (c: { path: string; title?: string; description?: string; edited?: string }) => ({ path: c.path, title: c.title ?? c.path, ...(c.description === undefined ? {} : { description: c.description.slice(0, 200) }), ...(c.edited === undefined ? {} : { edited: c.edited.slice(0, 10) }) });
+              if (query !== "") return memory.search(query, 200).filter((c) => noteVisible(c.path)).map(row);
+              return readdirSync(memory.root, { withFileTypes: true })
+                .filter((d) => d.isDirectory() && noteVisible(`${d.name}/x.md`))
+                .flatMap((d) => memory.list(`${d.name}/`))
+                .filter((c) => noteVisible(c.path))
+                .map((c) => ({ row: row(c), at: statSync(`${memory.root}/${c.path}`).mtimeMs }))
+                .sort((a, b) => (b.row.edited ?? "").localeCompare(a.row.edited ?? "") || b.at - a.at)
+                .map((c) => c.row);
+            },
+            read: (path) => {
+              const c = noteVisible(path) ? memory.concept(path) : undefined;
+              return c === undefined ? undefined : { path, title: c.title ?? path, body: c.body, ...(c.edited === undefined ? {} : { edited: c.edited.slice(0, 10) }), ...(c.source === undefined ? {} : { source: c.source }) };
+            },
+          },
           whatsNew: () => {
             const dir = `${dataDir}/memory/whats-new`;
             if (!existsSync(dir)) return [];
