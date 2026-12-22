@@ -404,7 +404,9 @@ try {
     await mkdir(join(agDir, "broken"), { recursive: true });
     await writeFile(join(agDir, "broken", "AGENT.md"), "---\ntools: [nope]\n---\n");
     await writeFile(agBase, "BASE");
-    assert.deepEqual(catalog.list().map((a) => a.id).sort(), ["astra", "gemini-app", "gemini-hydrogen", "haiku", "jira-triage", "luna", "opus", "sol", "sonnet"]);
+    // Regression caught: OpenAI (Codex) built-ins stay offered after the subscription they run on is cancelled, so the router
+    // picks them and the turn fails (astra was refused, sol ended scheduled runs with no output).
+    assert.deepEqual(catalog.list().map((a) => a.id).sort(), ["gemini-app", "gemini-hydrogen", "haiku", "jira-triage", "opus", "sonnet"]);
     assert.equal(catalog.default, "opus");
     assert.deepEqual(catalog.get("jira-triage"), { id: "jira-triage", model: "sonnet", description: "Jira 정리", prompt: "Jira 카드만 다룬다.", tools: ["jira", "web"], builtin: false });
     assert.deepEqual([catalog.get("haiku")?.model, catalog.get("haiku")?.tools, catalog.get("haiku")?.description], ["haiku", ["hub"], "짧은 일"]);
@@ -428,7 +430,7 @@ try {
       if (p.need !== undefined) return p.need === "가벼운 일" ? "haiku" : "made-up";
       // A frontier pick that is not the default: the split must still open on the default (it went to a Codex frontier model
       // that ended its first turn without a tool call).
-      if (p.event?.payload === "split") return "astra";
+      if (p.event?.payload === "split") return "gemini-app";
       return p.event?.payload === "jira" ? "jira-triage" : "made-up";
     });
     const quiet: ThreadHandler = { name: "threads", receive() {} };
