@@ -179,6 +179,7 @@ try {
     const { parseHints, hintRanges, claudeFeedforward } = await import("../../src/panel/feedforward.ts");
     const { hintField, marksOf, setHints } = await import("../../src/panel/app/hints.ts");
     const { EditorState } = await import("@codemirror/state");
+    const { EditorView } = await import("@codemirror/view");
     const text = "다음 주에 애들이랑 갈 데 찾아 줘";
     const answer = JSON.stringify([
       { quote: "애들", ask: "몇 살이야?", ui: "scale", options: [3, "", 6, 9], guess: 2, impact: 5 },
@@ -199,6 +200,8 @@ try {
     state = state.update({ effects: setHints.of(hintRanges(text, hints)) }).state;
     state = state.update({ changes: { from: 0, insert: "혹시 " } }).state;
     assert.deepEqual(quotes(), ["다음 주", "애들"]);
+    // Regression caught: the underline is a decoration inside the text, which the editor does not draw while an IME is composing there (every Korean message at rest).
+    assert.equal(state.facet(EditorView.decorations).length, 0);
     state = state.update({ changes: { from: state.doc.toString().indexOf("들"), to: state.doc.toString().indexOf("들") + 1 } }).state;
     assert.deepEqual(quotes(), ["다음 주"]);
   }

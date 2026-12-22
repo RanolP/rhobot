@@ -1667,6 +1667,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           options.log?.(`feedforward failed: ${error instanceof Error ? error.message : String(error)}`);
           return [];
         });
+        // Counts only, the text is unsent: tells "nothing was marked" from "the marks did not show".
+        options.log?.(`feedforward: ${text.length} chars, ${hints.length} marks`);
         return void send(res, 200, "application/json", JSON.stringify({ hints }));
       }
       if (req.method === "GET" && url.pathname === "/api/composer") {

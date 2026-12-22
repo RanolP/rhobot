@@ -2,8 +2,8 @@
 // underline; pointing at one (or Mod-. from the keyboard) opens a small control, and the answer is written into the message
 // right after the words, in parentheses. Everything the assistant will read is in the text; an ignored underline sends nothing.
 
-import { type Extension, Prec, StateEffect, StateField } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, keymap, showTooltip, type Tooltip, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { EditorSelection, type Extension, Prec, StateEffect, StateField } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, keymap, layer, RectangleMarker, showTooltip, type Tooltip, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { type Hint, hintRanges } from "../feedforward.ts";
 
 /** How long the typing rests before the text is read. */
@@ -34,7 +34,7 @@ export const hintField = StateField.define<Shown>({
     }
     for (const e of tr.effects) {
       if (e.is(setHints)) {
-        deco = Decoration.set(e.value.map((m) => Decoration.mark({ class: "cm-hint", hint: m.hint }).range(m.from, m.to)), true);
+        deco = Decoration.set(e.value.map((m) => Decoration.mark({ hint: m.hint }).range(m.from, m.to)), true);
       } else if (e.is(openHint)) {
         const mark = e.value === undefined ? undefined : marksOf(deco).find((m) => m.from === e.value?.from);
         open = mark && { pos: mark.from, above: true, create: (view) => card(view, mark, e.value?.focus === true) };
@@ -42,8 +42,24 @@ export const hintField = StateField.define<Shown>({
     }
     return deco === value.deco && open === value.open ? value : { deco, ...(open ? { open } : {}) };
   },
-  provide: (f) => [EditorView.decorations.from(f, (v) => v.deco), showTooltip.from(f, (v) => v.open ?? null)],
+  provide: (f) => showTooltip.from(f, (v) => v.open ?? null),
 });
+
+// The underlines are drawn over the text, not as decorations in it: the editor leaves the text node an IME is composing in
+// alone, and a Korean message stays in composition on its last syllable for as long as the typing rests, so none would show.
+const underlines = layer({
+  above: true,
+  class: "cm-hints",
+  update: (u) => u.docChanged || u.startState.field(hintField).deco !== u.state.field(hintField).deco,
+  markers: (view) => marksOf(view.state.field(hintField).deco).flatMap((m) => RectangleMarker.forRange(view, `cm-hint cm-hint-at-${m.from}`, EditorSelection.range(m.from, m.to))),
+});
+/** The mark whose underlined words are under the pointer. */
+const markAt = (view: EditorView, { clientX: x, clientY: y }: MouseEvent): Mark | undefined =>
+  marksOf(view.state.field(hintField).deco).find((m) =>
+    [...view.dom.querySelectorAll(`.cm-hint-at-${m.from}`)].some((e) => {
+      const r = e.getBoundingClientRect();
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    }));
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -158,7 +174,8 @@ function card(view: EditorView, mark: Mark, focus: boolean) {
 }
 
 const hintTheme = EditorView.theme({
-  ".cm-hint": { textDecoration: "underline dotted var(--muted)", textDecorationThickness: "2px", textUnderlineOffset: "4px", cursor: "pointer" },
+  ".cm-hints": { pointerEvents: "none" },
+  ".cm-hint": { boxSizing: "border-box", borderBottom: "2px dotted var(--muted)" },
   ".cm-tooltip.cm-hint-card": { border: "1px solid var(--border-strong)", borderRadius: "var(--radius)", background: "var(--surface)", color: "var(--text)", boxShadow: "var(--shadow)" },
   ".cm-hint-card": { padding: ".5rem .6rem", maxWidth: "min(22rem, calc(100vw - 2rem))", fontSize: "13px", boxSizing: "border-box" },
   ".cm-hint-top": { display: "flex", justifyContent: "space-between", alignItems: "center", gap: ".5rem", marginBottom: ".35rem", color: "var(--muted)" },
@@ -183,7 +200,6 @@ export function feedforward(ask: (text: string) => Promise<Hint[]>): Extension {
       hover: ReturnType<typeof setTimeout> | undefined;
       /** Moves with every edit: an answer about an older text is dropped. */
       rev = 0;
-      latest: Hint[] = [];
       constructor(view: EditorView) {
         this.view = view;
         settled.set(view, this.settled);
@@ -191,7 +207,6 @@ export function feedforward(ask: (text: string) => Promise<Hint[]>): Extension {
       update(u: ViewUpdate) {
         if (!u.docChanged) return;
         this.rev++;
-        this.latest = [];
         clearTimeout(this.timer);
         clearTimeout(this.hover);
         if (u.state.doc.toString().trim() === "") return this.settled.clear();
@@ -205,16 +220,7 @@ export function feedforward(ask: (text: string) => Promise<Hint[]>): Extension {
         const rev = this.rev;
         const hints = await ask(text).catch(() => []);
         if (rev !== this.rev) return;
-        this.latest = hints;
-        this.place();
-      }
-      place() {
-        const { state } = this.view;
-        const { head } = state.selection.main;
-        // A Korean word at the caret is still being composed after a pause: marking it would redraw it under the IME, so it waits for the end.
-        const busy = (m: Mark) => this.view.composing && m.from <= head && m.to >= head;
-        const marks = hintRanges(state.doc.toString(), this.latest).filter((m) => !this.settled.has(m.hint.quote) && !busy(m));
-        this.view.dispatch({ effects: setHints.of(marks) });
+        this.view.dispatch({ effects: setHints.of(hintRanges(text, hints).filter((m) => !this.settled.has(m.hint.quote))) });
       }
       /** Opens (or with undefined closes) a control after a moment, so passing over a word does nothing. */
       soon(from: number | undefined) {
@@ -231,50 +237,40 @@ export function feedforward(ask: (text: string) => Promise<Hint[]>): Extension {
       }
     },
   );
-  /** The mark a pointer event is on. */
-  const markAt = (view: EditorView, target: EventTarget | null): Mark | undefined => {
-    const word = target instanceof Element ? target.closest(".cm-hint") : null;
-    if (word === null) return undefined;
-    const pos = view.posAtDOM(word);
-    return marksOf(view.state.field(hintField).deco).find((m) => m.from <= pos && pos < m.to);
-  };
   const inCard = (target: EventTarget | null) => target instanceof Element && target.closest(".cm-hint-card") !== null;
   const isOpen = (view: EditorView, from: number) => view.state.field(hintField).open?.pos === from;
   return [
     hintField,
     plugin,
+    underlines,
     hintTheme,
     // On the whole editor, not its text alone: the control is a sibling of the text.
     ViewPlugin.define((view) => {
-      const over = (e: MouseEvent) => {
+      /** What the pointer is on: a mark (its start), the card, or neither. Only a change of it starts a timer. */
+      let on: number | "card" | undefined;
+      const go = (next: typeof on) => {
+        if (next === on) return;
+        on = next;
         const p = view.plugin(plugin);
-        if (inCard(e.target)) return clearTimeout(p?.hover);
-        const mark = markAt(view, e.target);
-        if (mark) isOpen(view, mark.from) ? clearTimeout(p?.hover) : p?.soon(mark.from);
+        if (next === "card" || (next !== undefined && isOpen(view, next))) clearTimeout(p?.hover);
+        else p?.soon(next);
       };
-      const out = (e: MouseEvent) => {
-        if ((inCard(e.target) || markAt(view, e.target)) && !inCard(e.relatedTarget)) view.plugin(plugin)?.soon(undefined);
-      };
+      const move = (e: MouseEvent) => go(inCard(e.target) ? "card" : markAt(view, e)?.from);
+      const leave = () => go(undefined);
       const click = (e: MouseEvent) => {
         if (inCard(e.target)) return;
-        const mark = markAt(view, e.target);
+        const mark = markAt(view, e);
         clearTimeout(view.plugin(plugin)?.hover);
         if (mark ? !isOpen(view, mark.from) : view.state.field(hintField).open) view.dispatch({ effects: openHint.of(mark && { from: mark.from }) });
       };
-      const composed = () => setTimeout(() => {
-        const p = view.plugin(plugin);
-        if (p && p.latest.length > 0) p.place();
-      }, 0);
-      view.dom.addEventListener("mouseover", over);
-      view.dom.addEventListener("mouseout", out);
+      view.dom.addEventListener("mousemove", move);
+      view.dom.addEventListener("mouseleave", leave);
       view.dom.addEventListener("click", click);
-      view.dom.addEventListener("compositionend", composed);
       return {
         destroy() {
-          view.dom.removeEventListener("mouseover", over);
-          view.dom.removeEventListener("mouseout", out);
+          view.dom.removeEventListener("mousemove", move);
+          view.dom.removeEventListener("mouseleave", leave);
           view.dom.removeEventListener("click", click);
-          view.dom.removeEventListener("compositionend", composed);
         },
       };
     }),
