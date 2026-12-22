@@ -637,6 +637,80 @@ try {
       const outHtml = formatText(`<b>배포</b>됐어 <code>a&amp;b</code> &lt;b&gt; <script>x</script> <a href="https://x.io/?a=1&amp;b=2">l</a> <i>open`, "telegram");
       assert.ok(outHtml.includes("<b>배포</b>됐어 <code>a&amp;b</code> &lt;b&gt; &lt;script&gt;x&lt;/script&gt; <a href=\"https://x.io/?a=1&amp;b=2\" target=\"_blank\" rel=\"noreferrer\">l</a> <i>open</i>"), outHtml);
     }
+    // Card news: each recent news note becomes one card, a failed copy shows the note's own words and is tried again, a
+    // changed note is written again without losing its read mark, and an unchanged one costs no second request.
+    {
+      const { NewsCards, parseCopy } = await import("../../src/news/cards.ts");
+      const { mkdirSync: mk, writeFileSync: put } = await import("node:fs");
+      const news = join(dir, "cards", "news");
+      mk(join(news, "2026-01-02"), { recursive: true });
+      mk(join(news, "ai-desk"), { recursive: true });
+      const note = (path: string, title: string, body: string, day: string, type = "news") => put(join(news, path), `---\ntype: "${type}"\ntitle: ${JSON.stringify(title)}\ndescription: "d"\nsource: "https://a.example/x (read)"\ntimestamp: ${day}T01:00:00.000Z\n---\n\n${body}\n`);
+      note("2026-01-02/a.md", "A", "one", "2026-01-02");
+      note("2026-01-02/b.md", "B", "two", "2026-01-02");
+      note("2026-01-02/old.md", "Old", "three", "2025-12-01");
+      note("ai-desk/coverage.md", "Desk", "x", "2026-01-02");
+      const asked: string[] = [];
+      let fail = true;
+      const file = join(dir, "cards", "news-cards.json");
+      const make = () => new NewsCards({ newsDir: news, file, now: () => Date.parse("2026-01-02T05:00:00Z"), write: async (n) => {
+        asked.push(n.path);
+        if (n.title === "B" && fail) throw new Error("busy");
+        return { head: `${n.title}:${n.body}`, points: ["p"] };
+      } });
+      const cards = make();
+      await cards.run();
+      assert.deepEqual(cards.list().map((c) => [c.path, c.head, c.url, c.read]), [["news/2026-01-02/a.md", "A:one", "https://a.example/x", false], ["news/2026-01-02/b.md", "B", "https://a.example/x", false]]);
+      fail = false;
+      asked.length = 0;
+      await cards.run();
+      assert.deepEqual(asked, ["news/2026-01-02/b.md"]);
+      const pn = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), cards }, log: (m) => logs.push(m) });
+      const count = async () => ((await (await get(pn, "/api/sidebar")).json()) as { cards: number }).cards;
+      assert.equal(await count(), 2);
+      assert.equal((await post(pn, "/api/cards/read", { id: "news/2026-01-02/a.md", read: true })).status, 200);
+      assert.equal((await post(pn, "/api/cards/read", { id: "__proto__", read: true })).status, 409);
+      assert.equal(await count(), 1);
+      await pn.close();
+      note("2026-01-02/a.md", "A", "fixed", "2026-01-02");
+      const again = make();
+      await again.run();
+      assert.deepEqual(again.list().map((c) => [c.head, c.read]), [["A:fixed", true], ["B:two", false]]);
+      assert.deepEqual(parseCopy('ok {"head":"h","points":["p",3],"why":null,"caveat":"c"}'), { head: "h", points: ["p"], caveat: "c" });
+      assert.equal(parseCopy('{"head":"h","points":[]}'), undefined);
+    }
+    // Read marks: history from before the store is read, what rhobot says after the mark is unread (its reactions, progress and
+    // the user's own words are not), reading only moves forward, and "안 읽음으로" takes that message and the later ones back.
+    {
+      const { ReadMarks } = await import("../../src/panel/read-marks.ts");
+      const at = (m: number) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
+      const ev = (id: string, m: number, type = "message", payload: unknown = { text: id }) => ({ id, type, source: "AgentThread", createdAt: at(m), payload }) as unknown as Event;
+      const log = [
+        { direction: "out" as const, event: ev("old", 1) },
+        { direction: "out" as const, event: ev("n1", 5) },
+        { direction: "in" as const, event: ev("me", 6, "webchat.message") },
+        { direction: "out" as const, event: ev("p", 7, "message", { text: "p", progress: {} }) },
+        { direction: "out" as const, event: ev("n2", 8) },
+      ];
+      const file = join(dir, "panel-read.json");
+      const pr = await startPanel({ port: 0, token: "tok", readMarks: new ReadMarks(file, () => {}, new Date(at(3))), deps: { ...depsOf(p2), threads: () => [{ id: "w1", origin: { interface: "WebChat" } }, { id: "t1", origin: { interface: "TelegramDM" } }], conversation: () => ({ open: true, log, ui: [] }) }, log: (m) => logs.push(m) });
+      const unread = async () => ((await (await get(pr, "/api/sidebar")).json()) as { unread: Record<string, number> }).unread;
+      const read = async () => ((await (await get(pr, "/api/threads/w1/view")).json()) as { read?: { at: string; back: number }; log: Item[] });
+      assert.deepEqual(await unread(), { w1: 2 });
+      const v = await read();
+      assert.deepEqual(v.read, { at: at(3), back: 4 });
+      assert.deepEqual(v.log.filter((x) => x.kind === "msg" && x.said).map((x) => x.id), ["old", "n1", "n2"]);
+      assert.ok(!(await (await get(pr, "/api/threads/t1/view")).text()).includes('"said"'));
+      assert.equal((await post(pr, "/api/threads/read", { id: "w1", upTo: at(8) })).status, 200);
+      assert.equal((await post(pr, "/api/threads/read", { id: "w1", upTo: at(5) })).status, 200);
+      assert.deepEqual(await unread(), {});
+      assert.equal((await post(pr, "/api/threads/read", { id: "w1", from: at(8) })).status, 200);
+      assert.deepEqual(await unread(), { w1: 1 });
+      assert.equal((await post(pr, "/api/threads/read", { id: "w1" })).status, 400);
+      assert.equal((await post(pr, "/api/threads/read", { id: "nope", upTo: at(8) })).status, 409);
+      assert.ok(new ReadMarks(file).at("w1") < at(8) && new ReadMarks(file).at("other") === at(3)); // kept across a restart
+      await pr.close();
+    }
     // A thread's view carries its own requests, not other threads'; the sidebar counts them.
     const pChat = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), requests: () => [{ id: "rq1", threadId: target.id, kind: "decision" as const, question: "ship it?", options: ["yes", "no"] }, { id: "rq2", threadId: "other", kind: "input" as const, question: "elsewhere?" }] }, log: (m) => logs.push(m) });
     assert.deepEqual((await viewOf(pChat, target.id)).requests.map((r) => r.id), ["rq1"]);

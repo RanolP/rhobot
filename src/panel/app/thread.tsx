@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { bookmarkLines, bookmarkTopic, debug, every, getJson, live, navigate, on, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
-import type { HeadPart, Item, Log } from "../log-types.ts";
+import type { HeadPart, Item, ItemOf, Log } from "../log-types.ts";
 import { type Composer, createComposer } from "./composer.ts";
 import { Head, reuse, Rows, Working } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
@@ -12,7 +12,7 @@ export type Req = { id: string; threadId?: string; threadTitle?: string; kind: "
 type Limit = { type: string; percent: number; resetsAt?: string; status?: string; at?: string };
 /** agents: set on an ended thread, the agents it may reopen on (its own resumes the session, another continues from a compacted handoff). */
 type ComposerInfo = { agent?: string; model?: string; limits: Limit[]; agents?: { id: string; model: string }[] };
-type View = Log & { id: string; stamp?: string; title: string; open: boolean; header: HeadPart[]; requests: Req[]; kind?: "dispatch"; composer?: ComposerInfo };
+type View = Log & { id: string; stamp?: string; title: string; open: boolean; header: HeadPart[]; requests: Req[]; kind?: "dispatch"; composer?: ComposerInfo; read?: { at: string; back: number } };
 
 const LIMIT_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d", seven_day_opus: "7d opus", seven_day_sonnet: "7d sonnet" };
 const limitOrder = (type: string) => { const i = Object.keys(LIMIT_LABELS).indexOf(type); return i < 0 ? 99 : i; };
@@ -180,6 +180,56 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     document.title = `${v.title} · rhobot`;
     settleOutbox();
   };
+  // Reading position (threads the server keeps a mark for): the time read up to, the message the "새 메시지" line sits above,
+  // and whether the user put messages back to unread (then this visit no longer marks anything read by itself).
+  let readAt: string | undefined;
+  let line: string | undefined;
+  const [newFrom, setNewFrom] = createSignal<string | undefined>(undefined);
+  const drawLine = (at: string | undefined) => setNewFrom((line = at));
+  let hold = false;
+  // Whether this visit has read the thread from the server yet (until then it shows the last view it had).
+  let first = true;
+  // Since when the user has been looking: a message from before that arrived while they were away.
+  let backAt = Date.now();
+  const atEnd = () => logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
+  const looking = () => !document.hidden && document.hasFocus();
+  const said = () => items.filter((x): x is ItemOf<"msg"> & { at: string } => x.kind === "msg" && x.said === true && x.at !== undefined);
+  /** Marks everything shown as read once the user is looking at the end of the log. */
+  const seen = () => {
+    if (gone || hold || first || readAt === undefined || !looking() || !atEnd()) return;
+    const last = said().reduce((m, x) => (x.at > m ? x.at : m), readAt);
+    if (last === readAt) return;
+    readAt = last;
+    void post("/api/threads/read", { id: id(), upTo: last }).catch(() => {});
+  };
+  const markUnread = async (item: ItemOf<"msg">) => {
+    if (item.at === undefined) return;
+    const was = { readAt, line, hold };
+    readAt = new Date(Date.parse(item.at) - 1).toISOString();
+    hold = true;
+    drawLine(item.id);
+    const why = await post("/api/threads/read", { id: id(), from: item.at }).then(async (r) => (r.ok ? undefined : await r.text()), (e: unknown) => String(e));
+    if (why === undefined || gone) return;
+    ({ readAt, hold } = was);
+    drawLine(was.line);
+    toast(why);
+  };
+  /** A view just read from the server: shows it, with the line above the first message that came while the user was not looking. */
+  const arrive = (v: View) => {
+    const watched = !first && atEnd() && looking();
+    first = false;
+    show(v);
+    if (hold || v.read === undefined) return;
+    // A read sent a moment ago may not be in this view yet: the mark only moves forward here.
+    if (readAt === undefined || v.read.at > readAt) readAt = v.read.at;
+    const unread = said().find((x) => x.at > (readAt as string));
+    if (unread && unread.id !== line && !(watched && Date.parse(unread.at) >= backAt)) {
+      follow?.fromLine();
+      drawLine(unread.id);
+    }
+    // Once the rows are drawn and the log has scrolled to its place.
+    requestAnimationFrame(() => setTimeout(seen, 0));
+  };
   // The earlier part of a long thread: a page more, with the place being read kept where it was.
   const [older, setOlder] = createSignal(false);
   const loadOlder = async () => {
@@ -188,7 +238,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     await load(() => follow?.hold());
     setOlder(false);
   };
-  const load = async (before?: () => void) => {
+  const load = async (before?: () => void): Promise<void> => {
     if (!id()) {
       // A new chat has no view: its footer shows the default agent's model, read once per visit (it does not move while you type).
       if (composerRead) return;
@@ -206,8 +256,13 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     pending = undefined;
     if (moved) kick?.();
     if (!v || gone) return;
+    // The first unread message may sit further back than one page (a news channel's log is mostly events): read that far.
+    if (first && v.read && v.read.back > (tails.get(id()) ?? PAGE)) {
+      tails.set(id(), v.read.back + 10);
+      return load(before);
+    }
     before?.();
-    show(v);
+    arrive(v);
   };
 
   onSettled(() => {
@@ -239,9 +294,23 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
       if (stamp !== undefined && loading) return void (pending = stamp);
       run();
     })));
+    let away = !looking();
+    const look = () => {
+      if (!looking()) return void (away = true);
+      if (away) backAt = Date.now();
+      away = false;
+      seen();
+    };
+    logEl.addEventListener("scroll", seen, { passive: true });
+    addEventListener("focus", look);
+    addEventListener("blur", look);
+    document.addEventListener("visibilitychange", look);
     return () => {
       gone = true;
       stop();
+      removeEventListener("focus", look);
+      removeEventListener("blur", look);
+      document.removeEventListener("visibilitychange", look);
       follow?.stop();
       composer?.dispose();
     };
@@ -350,6 +419,9 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     const from = id();
     const agent = from && info()?.agents !== undefined && pick() !== undefined && pick() !== info()?.agent ? pick() : undefined;
     setPick(undefined);
+    // Answering means the messages were read: the line goes, and reading counts again.
+    hold = false;
+    drawLine(undefined);
     const key = ++outKey;
     const set = (change: Partial<Out>) => setOutbox(outbox.map((o) => (o.key === key ? { ...o, ...change } : o)));
     setOutbox([...outbox, { key, text, atts: pics, thread: from, seen: sentCount(text), state: "sending", note: "보내는 중" }]);
@@ -419,7 +491,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
             <Show when={mySends().length === 0 && (id() === "" || view()?.log.length === 0) && !view()?.busy}>
               <p class="meta blank">{id() ? "아직 메시지가 없어." : "메시지를 보내면 새 대화가 시작돼."}</p>
             </Show>
-            <Rows items={view()?.log ?? []} />
+            <Rows items={view()?.log ?? []} newFrom={newFrom()} onUnread={(item) => void markUnread(item)} />
             <For each={mySends()} keyed={(o: Out) => o.key}>{(o) => <Pending out={o()} />}</For>
             <Working draft={view()?.draft} now={view()?.now} busy={view()?.busy ?? false} />
           </div>
@@ -479,7 +551,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
           {(b) => (
             <p class="topic">
               <span title={b().text}>
-                {b().kind === "mail" ? `↳ 메일: ${b().author ?? "?"} ` : `↳ X 북마크: @${b().author ?? "?"} `}
+                {b().kind === "card" ? "↳ 카드: " : b().kind === "mail" ? `↳ 메일: ${b().author ?? "?"} ` : `↳ X 북마크: @${b().author ?? "?"} `}
                 {b().quote ? `“${b().quote!.slice(0, 60)}${b().quote!.length > 60 ? "…" : ""}”` : b().text.slice(0, 50)}
               </span>
               <button type="button" aria-label="떼기" title="떼기" onClick={() => setBookmarkTopic(undefined)}>✕</button>

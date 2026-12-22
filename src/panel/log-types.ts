@@ -23,8 +23,8 @@ export type ThreadRef ={ id: string; title: string };
 
 export type Item = { id: string } & (
   | { kind: "day"; at: string }
-  /** format: telegram = the thread's own HTML subset, user = typed text with mentions, markdown = an outside agent's words. */
-  | { kind: "msg"; side: "in" | "out"; at?: string; type?: string; text?: string; format: "telegram" | "user" | "markdown"; images: string[]; files: string[]; reacts: string[]; origin?: ThreadRef & { moved: boolean }; deploy?: DeployCard; event?: EventCard }
+  /** format: telegram = the thread's own HTML subset, user = typed text with mentions, markdown = an outside agent's words. said: rhobot's own message in a thread with a read mark, so it can be unread. */
+  | { kind: "msg"; side: "in" | "out"; said?: true; at?: string; type?: string; text?: string; format: "telegram" | "user" | "markdown"; images: string[]; files: string[]; reacts: string[]; origin?: ThreadRef & { moved: boolean }; deploy?: DeployCard; event?: EventCard }
   | { kind: "sys"; at: string; type: string; parts: Part[]; tone?: "ok" | "bad" | "warn"; moved?: ThreadRef; from?: ThreadRef; text?: string; detail?: SysDetail; event?: EventCard }
   | { kind: "usage"; at: string; ratio: number }
   | { kind: "calls"; count: number; failed: number; groups: CallGroup[] }

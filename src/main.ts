@@ -66,6 +66,8 @@ import { claudeAutoMode } from "./mcp/auto-mode.ts";
 import { AgentCatalog, NEXUS_SECRET, PromptStore, accountSecret } from "./agents/agents.ts";
 import { JiraAuth } from "./jira/auth.ts";
 import { fileLinkPreviewStore, startPanel, titleOf, topicOf } from "./panel/panel.ts";
+import { ReadMarks } from "./panel/read-marks.ts";
+import { claudeCards, NewsCards } from "./news/cards.ts";
 
 /** Sidebar titles of threads, read once from each thread's journal (a thread's first message does not change). */
 const threadTitles = new Map<string, string>();
@@ -969,6 +971,15 @@ const activate = async () => {
     logFile: `${dataDir}/feedback-classified.jsonl`,
   });
   const classifyTimer = setInterval(() => void feedbackClassifier.run(), 60 * 60_000);
+  // Card news: new and changed news notes become cards every ten minutes, with no agent turn (src/news/cards.ts).
+  const newsCards = new NewsCards({
+    newsDir: `${dataDir}/memory/news`,
+    file: `${dataDir}/news-cards.json`,
+    write: claudeCards({ oauthToken, model: () => "claude-opus-5-6", onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "news.cards", ...stats }) }),
+    log: (message) => console.error(message),
+  });
+  if (settings.panel.enabled) void newsCards.run();
+  const cardsTimer = setInterval(() => { if (settings.panel.enabled) void newsCards.run(); }, 10 * 60_000);
   // A daily snapshot of the data directory off this machine (the relay's R2 account, or RHOBOT_BACKUP_DIR), so a dead disk is recoverable.
   const relayDir = fileURLToPath(new URL("../relay", import.meta.url));
   const stopBackups = startBackups({
@@ -1108,6 +1119,7 @@ const activate = async () => {
   const panel = settings.panel.enabled
     ? await startPanel({
         uploadDir: `${dataDir}/uploads`,
+        readMarks: new ReadMarks(`${dataDir}/panel-read.json`, (message) => console.error(message)),
         // Tweets linked in chat show in Korean; each translation is one small Haiku call, kept on disk by URL.
         linkPreviews: fileLinkPreviewStore(`${dataDir}/link-previews.json`, (() => {
           const translate = claudeTranslate({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "link.translate", ...stats }) });
@@ -1200,6 +1212,7 @@ const activate = async () => {
           remote: { sessions: () => remoteTasks.sessions(), transcript: (id) => remoteTasks.transcript(id), send: (id, text) => remoteTasks.send(id, text) },
           bookmarks: (page) => inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { offset: page.offset, query: page.query, sort: (["new", "old", "author"] as const).find((s) => s === page.sort) ?? "saved", limit: 50 }),
           mail: () => fastmailWatch.inbox(),
+          cards: newsCards,
           whatsNew: () => {
             const dir = `${dataDir}/memory/whats-new`;
             if (!existsSync(dir)) return [];
@@ -1350,6 +1363,7 @@ const activate = async () => {
     clearInterval(outbox);
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
+    clearInterval(cardsTimer);
     stopBackups();
     lines.close();
     telegram?.stop();
@@ -1380,6 +1394,7 @@ const activate = async () => {
     clearInterval(outbox);
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
+    clearInterval(cardsTimer);
     stopBackups();
     lines.close();
     telegram?.stop();
