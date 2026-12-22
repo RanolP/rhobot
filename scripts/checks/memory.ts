@@ -76,7 +76,7 @@ try {
       "memory/wiki/기술/b.md": "---\ntitle: B\ntags: [x, y]\n---\n본문 --- 그대로\n",
       "memory/wiki/기술/key.md": `---\ntitle: K\n---\nghp_${"a".repeat(36)}\n`,
     };
-    const tool = memoryImportTool(mem, { file: async (_repo, path) => files[path] ?? Promise.reject(new Error(`404 ${path}`)) });
+    const tool = memoryImportTool(mem, { file: async (_repo, path) => files[path] ?? Promise.reject(new Error(`404 ${path}`)), paths: async (_repo, folder) => Object.keys(files).filter((p) => p.startsWith(folder)) });
     const run = (names: string[]) => tool.run({ repo: "me/kb", root: "memory/wiki", files: names.map((n) => ({ from: `memory/wiki/기술/${n}.md`, to: `wiki/pl/${n}.md` })) }) as Promise<string>;
     await assert.rejects(run(["a", "gone"]), /404/);
     assert.equal(mem.concept("wiki/pl/a.md"), undefined);
@@ -99,6 +99,13 @@ try {
       await assert.rejects(tool.run({ repo: "me/kb", root: "memory/wiki", files: [{ from: "memory/wiki/기술/c.md", to: "wiki/pl/c.md" }, { from: "memory/wiki/기술/b.md", to }] }) as Promise<string>, /is a (memory block|skill)/);
       assert.equal(mem.concept("wiki/pl/c.md"), undefined);
     }
+    // A folder pair takes its notes along, says what it left, and a link an earlier import could not follow now can.
+    Object.assign(files, { "memory/wiki/없는/글.md": "글\n", "memory/wiki/없는/안/속.md": "속 [[없는/글]]\n", "memory/wiki/없는/따로.md": "따로\n", "memory/wiki/없는/index.md": "목차\n", "memory/wiki/없는/그림.png": "x" });
+    const folder = JSON.parse((await tool.run({ repo: "me/kb", root: "memory/wiki", files: [{ from: "memory/wiki/없는/", to: "wiki/new/" }, { from: "memory/wiki/없는/따로.md", to: "notes/따로.md" }] })) as string);
+    assert.deepEqual(folder.imported.map((i: { path: string }) => i.path).sort(), ["notes/따로.md", "wiki/new/글.md", "wiki/new/안/속.md"]);
+    assert.deepEqual([folder.skipped.sort(), folder.relinked, folder.unresolved], [["memory/wiki/없는/index.md", "memory/wiki/없는/그림.png"], ["wiki/pl/a.md"], []]);
+    assert.match(mem.concept("wiki/pl/a.md")!.body, /옛 논문\(taste\/paper\/old\.md\) wiki\/new\/글\.md/);
+    assert.deepEqual([mem.concept("wiki/pl/a.md")!.title, mem.concept("wiki/new/안/속.md")!.body.trim()], ["A: 제목", "속 wiki/new/글.md"]);
     // read() describes a symlink or a binary in words; file() must not hand those words over as the note.
     const { GithubReads } = await import("../../src/github/reads.ts");
     const reads = (body: unknown) => new GithubReads({ gh: async () => ({ code: 0, stdout: JSON.stringify(body), stderr: "" }) as never });

@@ -14,7 +14,7 @@ import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts"
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
 import { CONFIRM_CHOICES, type ElicitGate } from "../mcp/elicit.ts";
 import { MEMORY_BASES, SKILL_MAX, skillTooBig, type MemoryConcept, type OkfMemory } from "../memory/okf.ts";
-import { importNotes } from "../memory/import.ts";
+import { expandFolders, importNotes, relinkImported } from "../memory/import.ts";
 import { MemoryRepos } from "../memory/repos.ts";
 import { evaluate as evaluateMemoryRanking } from "../memory/rank-eval.ts";
 import type { Transcript } from "../memory/transcript.ts";
@@ -1031,10 +1031,10 @@ export function memoryRepoTool(repos: MemoryRepos, memory: OkfMemory): NeutralTo
 }
 
 /** Notes of a GitHub repository copied into the memory word for word (src/memory/import.ts). */
-export function memoryImportTool(memory: OkfMemory, github: Pick<GithubReads, "file">): NeutralTool {
+export function memoryImportTool(memory: OkfMemory, github: Pick<GithubReads, "file" | "paths">): NeutralTool {
   return def(
     "memory_import",
-    "Copy markdown notes of a GitHub repository the user owns (their other knowledge base) into the shared memory word for word, without you retyping them: use it to move notes in bulk. files: {from: path in the repository, to: memory path}; root: the folder its [[wikilinks]] are relative to (e.g. memory/wiki). Title and tags come from each note's frontmatter, source names the repository file, and wikilinks to notes imported now or before become memory paths. All or nothing when a target exists or a file cannot be read. Returns imported and unresolved (links left as written). The repository must have been read before (github_read).",
+    "Copy markdown notes of a GitHub repository the user owns (their other knowledge base) into the shared memory word for word, without you retyping them: use it to move notes in bulk. files: {from: path in the repository, to: memory path}, both .md files or both folders ending in / (every note under the folder keeps its place in it; its index.md and other files are left out and returned as skipped; a note also named on its own goes where that entry says); root: the folder its [[wikilinks]] are relative to (e.g. memory/wiki). Title and tags come from each note's frontmatter, source names the repository file, and wikilinks to notes imported now or before become memory paths. All or nothing when a target exists or a file cannot be read. Returns imported, unresolved (links left as written; a later import that brings their note points them at it), relinked (earlier notes whose links that changed) and skipped. The repository must have been read before (github_read).",
     { repo: STR, root: z.string().optional(), type: STR.optional(), files: z.array(z.object({ from: STR, to: STR })).min(1).max(200) },
     async ({ repo, root, type, files }) => {
       // The call names only paths, so both gates memory_write passes (forged tags, credentials) are run here on the text
@@ -1046,9 +1046,10 @@ export function memoryImportTool(memory: OkfMemory, github: Pick<GithubReads, "f
         if (offenders.length > 0) throw new Error(`${path}: ${outboundRefusal("memory_import", offenders)}`);
         gate!.run({ path, concept, body });
       };
-      const done = await importNotes(memory, (path) => github.file(repo, path), check, { repo: repoOf(repo), root: root ?? "", type: type ?? "wiki", files });
+      const all = await expandFolders(files, (folder) => github.paths(repo, folder));
+      const done = await importNotes(memory, (path) => github.file(repo, path), check, { repo: repoOf(repo), root: root ?? "", type: type ?? "wiki", files: all.files });
       for (const { path, concept, body } of passed) memory.write(path, concept, body);
-      return JSON.stringify(done);
+      return JSON.stringify({ ...done, relinked: relinkImported(memory, repoOf(repo), root ?? ""), skipped: all.skipped });
     },
   );
 }
