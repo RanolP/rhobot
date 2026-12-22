@@ -105,7 +105,6 @@ import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
 import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
 import { geminiAppBackend } from "./threads/gemini-app-backend.ts";
 import { existsSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
-import { takeOverJson } from "./durable/json-takeover.ts";
 import { keepIn } from "./durable/kept.ts";
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
@@ -267,7 +266,6 @@ const exitAsked = new Promise<void>((resolve) => (exitRequested = resolve));
 // Everything that owns mutable state or a singleton resource lives in activate(): a standby process (--standby, under the
 // supervisor) holds only what is safe twice and waits for the supervisor to hand it the baton.
 const activate = async () => {
-  takeOverJson(dataDir, (message) => console.error(message));
   let annotateConfig = settings.annotate;
   const fileWatcher = new FileWatcher({ emit: (input) => orchestrator.submit(FILE_SOURCE, input), log: (message) => console.error(message) });
   const watcher = new Watch({ keep, stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, itemLogFile: `${dataDir}/rss-items.jsonl`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });

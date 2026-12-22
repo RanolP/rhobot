@@ -13,7 +13,7 @@ const SCHEMA = `
 
 const open = new Map<string, DatabaseSync>();
 /** One connection per file and process. The wait covers the other process of a handover writing at the same moment. */
-export function database(file: string): DatabaseSync {
+function database(file: string): DatabaseSync {
   const had = open.get(file);
   if (had !== undefined) return had;
   mkdirSync(dirname(file), { recursive: true });
