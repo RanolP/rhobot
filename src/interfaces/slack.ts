@@ -236,14 +236,6 @@ export function slackDecision(payload: Json): { user: string; requestId: string;
 /** A few emoji the agent reacts with, as Slack's reaction names; anything else is skipped (Slack takes names, not characters). */
 const REACTIONS: Record<string, string> = { "👌": "ok_hand", "👍": "+1", "👀": "eyes", "✅": "white_check_mark", "🙏": "pray", "❤️": "heart", "🎉": "tada", "🤔": "thinking_face", "😂": "joy", "🔥": "fire", "👏": "clap", "🫡": "saluting_face" };
 
-/** The one line of a progress text Slack's loading line can hold (50 characters): the step under way, else the first line. */
-export function slackStatus(text: string): string {
-  const lines = text.replace(/<[^>]+>/g, "").split("\n").map((l) => l.trim()).filter((l) => l !== "");
-  const line = (lines.find((l) => l.startsWith("⏳")) ?? lines[0] ?? "").replace(/^⏳\s*/, "");
-  const chars = [...line];
-  return chars.length > 48 ? `${chars.slice(0, 47).join("")}…` : line;
-}
-
 /** 👀 → ✅, the ✅ first: with the 👀 gone before it, the message's reaction row vanishes and comes back, and the channel jumps twice. */
 export async function seenToDone(call: (method: string, body: Json) => Promise<unknown>, channel: string, timestamp: string): Promise<void> {
   await call("reactions.add", { channel, timestamp, name: "white_check_mark" }).catch(() => {});
@@ -436,12 +428,6 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   };
   /** Per DM channel: the thread the owner's last message is in (or starts, when it was top-level), where the answers go. */
   const dmThread = new Map<string, string>();
-  /** Per DM channel: the thread showing Slack's own "working" line (progress), until the turn ends. */
-  const working = new Map<string, string>();
-  /** Slack's loading line under a thread; chat:write is enough, the app need not be declared an agent. "" takes it down. A refusal is only logged: the line is not the answer. */
-  const setStatus = (channel: string, thread: string, line: string): Promise<void> =>
-    call("assistant.threads.setStatus", { channel_id: channel, thread_ts: thread, status: line, ...(line === "" ? {} : { loading_messages: [line], username: SLACK_BOT_NAME }) })
-      .then(() => {}, (e: unknown) => options.log(`slack: status not shown: ${e instanceof Error ? e.message : String(e)}`));
   const iface: Interface = {
     name: SLACK,
     addressedOnly: true,
@@ -461,11 +447,6 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       if (state !== "stop" || typeof address !== "string") return;
       const m = /^dm:([^:]+)$/.exec(address);
       const channel = m?.[1];
-      const thread = channel === undefined ? undefined : working.get(channel);
-      if (channel !== undefined && thread !== undefined) {
-        working.delete(channel);
-        void setStatus(channel, thread, "");
-      }
       const pending = channel === undefined ? undefined : seen.get(channel);
       if (channel === undefined || pending === undefined) return;
       seen.delete(channel);
@@ -487,15 +468,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
         await call("reactions.add", { channel, timestamp: ts, name }).catch((e: unknown) => options.log(`slack: reaction failed: ${e instanceof Error ? e.message : String(e)}`));
         return { where: `slack ${channel}` };
       }
-      if (isRecord(p) && isRecord(p["progress"])) {
-        const thread = guest ? undefined : dmThread.get(channel);
-        if (thread === undefined) return { where: "slack: progress not shown" };
-        const line = p["progress"]["done"] === true ? "" : slackStatus(String(p["text"] ?? ""));
-        if (line === "") working.delete(channel);
-        else working.set(channel, thread);
-        await setStatus(channel, thread, line);
-        return { where: `slack DM ${channel}` };
-      }
+      // Slack's own loading line (assistant.threads.setStatus) shifts the thread each time it comes and goes; the 👀 already says "working on it".
+      if (isRecord(p) && isRecord(p["progress"])) return { where: "slack: progress not shown" };
       let text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
       let file = event.type === "file" && isRecord(p) ? slackFile(p) : undefined;
       if (file !== undefined) text = file.caption;
