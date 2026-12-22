@@ -6,12 +6,13 @@
 import { cuaCall } from "./desktop.ts";
 
 export type ChannelSpec = { query: string; match?: string; after?: string };
-export type ChannelRead = { query: string; title?: string; messages: { key: string; text: string }[]; last?: string; more?: boolean; error?: string };
+export type ChannelRead = { query: string; title?: string; messages: { key: string; text: string }[]; last?: string; more?: boolean; rest?: boolean; error?: string };
 export type ScanResult = { locked: true; reason: string } | { locked: false; channels: ChannelRead[]; restored: boolean; notes: string[] };
 
 type Call = (tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError: boolean }>;
 
 const BODY_MAX = 600;
+const MAX_PAGES = 40;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const defaultCall: Call = async (tool, args) => {
@@ -91,6 +92,12 @@ export function sinceKey(messages: { key: string; text: string }[], after: strin
   return i < 0 ? { messages, more: messages.length > 0 } : { messages: messages.slice(i + 1), more: false };
 }
 
+/** Pure: append the next page's messages; pages overlap, and the label (author, body, time) tells the ones already read. */
+export function mergePage(all: { key: string; text: string }[], page: { key: string; text: string }[]): { key: string; text: string }[] {
+  const seen = new Set(all.map((m) => m.text));
+  return [...all, ...page.filter((m) => !seen.has(m.text))];
+}
+
 export async function discordScan(channels: ChannelSpec[], call: Call = defaultCall): Promise<ScanResult> {
   const notes: string[] = [];
   const list = await call("list_windows", { app: "Discord" });
@@ -157,8 +164,18 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
           reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages: [], error: "no messages could be read on screen" });
           continue;
         }
+        // Discord opens a channel at its first unread message, not at the newest: page down until nothing new shows.
+        let still = 0;
+        for (let page = 0; page < MAX_PAGES && still < 2; page++) {
+          await call("scroll", { ...w, direction: "down", by: "page", amount: 1 });
+          await sleep(still > 0 ? 1200 : 500);
+          const tree = await call("get_window_state", { ...w, max_elements: 2000, include_screenshot: false });
+          const merged = mergePage(all, parseMessages(tree.text));
+          still = merged.length === all.length ? still + 1 : 0;
+          all = merged;
+        }
         const { messages, more } = sinceKey(all, spec.after);
-        reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages, last: all[all.length - 1]!.key, ...(more ? { more } : {}) });
+        reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages, last: all[all.length - 1]!.key, ...(more ? { more } : {}), ...(still < 2 ? { rest: true } : {}) });
       } catch (error) {
         reads.push({ query: spec.query, messages: [], error: error instanceof Error ? error.message : String(error) });
       }
