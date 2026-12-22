@@ -535,7 +535,7 @@ const activate = async () => {
         return result;
       },
       markRemoved: (ids: string[]) => markRemoved(`${dataDir}/x-bookmarks.jsonl`, ids),
-      classifyBookmarks: (request: ClassifyRequest) => classifyBookmarks(`${dataDir}/x-bookmarks.jsonl`, request, { key: nexusKey }),
+      classifyBookmarks: (request: ClassifyRequest) => classifyBookmarks(`${dataDir}/x-bookmarks.jsonl`, request, { key: nexusKey, saved: `${dataDir}/x-bookmarks-sorted.json` }),
       importBookmarks: (pages: number) => importBookmarks(`${dataDir}/x-bookmarks.jsonl`, async (next, waitMs) => (await xSearch.bookmarks({ max: 50, waitMs, ...(next ? { next } : {}) })) as BookmarkPage, { pages }),
       localBookmarks: (options: { offset?: number; limit?: number; query?: string; chars?: number }) => localBookmarks(`${dataDir}/x-bookmarks.jsonl`, options),
     },
