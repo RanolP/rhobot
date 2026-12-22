@@ -502,7 +502,7 @@ export class CodeTasks {
     const abort = new AbortController();
     const live = { abort, steer: [] as string[] };
     this.#live.set(task.id, live);
-    const timer = setTimeout(() => abort.abort(), this.#o.timeoutMs ?? 2 * 3_600_000);
+    const timer = setTimeout(() => abort.abort(), this.#o.timeoutMs ?? TASK_TIMEOUT_MS);
     const cacheDir = join(this.#o.dir, "cache");
     mkdirSync(cacheDir, { recursive: true });
     const network = this.#o.network?.(task.repo) ?? [];
@@ -615,6 +615,9 @@ export class CodeTasks {
   }
 }
 
+/** How long one session of a task may run before it is stopped; the coding agent is told, since it gets whole problems and paces itself. */
+const TASK_TIMEOUT_MS = 2 * 3_600_000;
+
 /** The coding agent's first prompt: the task, where it works and how to finish. */
 export function codePrompt(task: Pick<CodeTask, "id" | "repo" | "branch" | "base" | "threadId">, instructions: string): string {
   return [
@@ -622,6 +625,7 @@ export function codePrompt(task: Pick<CodeTask, "id" | "repo" | "branch" | "base
     "First read the repository's own guidance if present (CLAUDE.md, AGENTS.md, CONTRIBUTING.md, README) and follow its conventions, test and lint commands. None of it is loaded for you: before editing a file, also read the CLAUDE.md or AGENTS.md in the directories above it, and any .claude/skills/*/SKILL.md whose description fits the task.",
     "Shell commands run in a sandbox: you can write only inside this worktree (and the package cache), and reach only package registries and GitHub. If a command fails because of the sandbox, say so in the report instead of working around it.",
     `Commit your changes on this branch in small, clear commits (add the trailer "Rhobot-Task: ${task.id}"). Never push, never change remotes or other branches.`,
+    `The task is the whole problem: how to break it down and approach it is yours to decide, within the limits it states. This session is stopped ${TASK_TIMEOUT_MS / 3_600_000} hours after it starts (check with date), so have your work committed and the report written before then.`,
     "Verify what you change (tests, typecheck, build) as far as the sandbox allows.",
     "Write for the state after the change, not for every state you can imagine. Change a schema, name or signature in place and update its callers; keep the old form only when something you can point to still depends on it (released clients, stored data, code outside this repository), and name it in the report. Schema versions made on this branch and never released are folded into one. Validate at the boundary where outside input enters and trust it after that. When something required is missing or fails, let it fail with its cause: no default value, empty result or second path in its place unless the task asks for one. Add a test only if you can name the plausible bug that would make it fail.",
     "End with a short report as your final text: what you changed and why, how you verified it, and anything left open or needing a human decision. Put the result first.",
