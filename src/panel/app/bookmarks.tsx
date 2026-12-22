@@ -192,7 +192,6 @@ export function BookmarksView() {
           <p class="meta">
             {failed() ? "북마크 사본을 못 읽었어." : info() === undefined ? "불러오는 중..." : query() ? `검색 결과 ${info()!.matched}개 · 남은 북마크 ${info()!.left}개` : `정리 안 된 북마크 ${info()!.left}개`}
           </p>
-          <Show when={flow()}>{(f) => <FlowGraph flow={f()} />}</Show>
           <div class="xb-bar">
             <input
               type="search"
@@ -243,6 +242,7 @@ export function BookmarksView() {
         <p class="meta xb-st">{busy() ? "불러오는 중..." : info() !== undefined && rows().length >= info()!.matched ? (info()!.matched === 0 ? "맞는 북마크가 없어." : "끝이야.") : ""}</p>
       </section>
       <section class="xb-read">
+        <Show when={flow()}>{(f) => <FlowGraph flow={f()} />}</Show>
         <Show when={cur()} keyed fallback={<p class="meta xb-empty">왼쪽에서 북마크를 골라 줘.</p>}>
           {(b: Bookmark) => (
             <article
