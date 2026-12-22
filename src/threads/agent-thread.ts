@@ -1191,6 +1191,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       .run({
         threadId,
         ...request,
+        // Dispatches read and report, re-reading the thread's context on every call: they were a third of all spend. Low effort makes
+        // fewer calls, and Opus 5.6 at low scores above the Opus 5.5 that ran them before (Artificial Analysis Index 59 vs 55 at max).
+        effort: "low",
         textIsReport: true,
         tools: taskTools,
         onSession: (sessionId) => t.session?.(id, sessionId),
