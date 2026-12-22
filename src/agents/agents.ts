@@ -115,6 +115,17 @@ export function modelNote(model: string, notes: Readonly<Record<string, string>>
   return family === undefined ? undefined : notes[family];
 }
 
+/**
+ * What one model family is told on top of the common prompt: config/models/<family>.md, or undefined when it has no file.
+ * The common prompt was tuned on Claude; a rule only one family needs goes in that family's file, so it does not bend the others.
+ */
+export function modelGuide(model: string): string | undefined {
+  const family = ["opus", "sonnet", "haiku", "gemini"].find((f) => model.toLowerCase().includes(f));
+  if (family === undefined) return undefined;
+  const file = new URL(`../../config/models/${family}.md`, import.meta.url);
+  return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+}
+
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 /** The small YAML subset agent frontmatter uses: `key: value`, `key: [a, b]`, and `key:` followed by `- item` lines. */
@@ -264,7 +275,9 @@ export class AgentCatalog {
   /** The definition of id (the default when id is gone) with the base prompt read now. */
   resolve(id: string, basePromptFile: string): ResolvedAgent {
     const def = this.get(id) ?? (this.get(this.default) as AgentDefinition);
-    const base = readFileSync(basePromptFile, "utf8");
+    const guide = modelGuide(def.model);
+    const common = readFileSync(basePromptFile, "utf8");
+    const base = guide === undefined ? common : `${common.trimEnd()}\n\n${guide.trimEnd()}\n`;
     const systemPrompt = def.prompt === "" ? base : `${base.trimEnd()}\n\n# Agent: ${def.id}\n\n${def.prompt}\n`;
     return { id: def.id, model: def.model, ...(def.tools === undefined ? {} : { tools: def.tools }), ...(def.account === undefined ? {} : { account: def.account }), systemPrompt };
   }

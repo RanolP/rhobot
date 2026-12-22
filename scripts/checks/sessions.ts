@@ -442,6 +442,9 @@ try {
     assert.match(agLogs[0] ?? "", /broken.*unknown tool group "nope"/);
     assert.equal(catalog.resolve("opus", agBase).systemPrompt, "BASE");
     assert.match(catalog.resolve("jira-triage", agBase).systemPrompt, /^BASE\n\n# Agent: jira-triage\n\nJira 카드만 다룬다\.\n$/);
+    // Regression caught: every model gets the same prompt, so Gemini's own rules never reach it, or they leak into Claude's.
+    for (const id of ["gemini-app", "gemini-hydrogen"]) assert.match(catalog.resolve(id, agBase).systemPrompt, /^BASE\n\n# 모델 지침: Gemini\n/);
+    assert.doesNotMatch(catalog.resolve("sonnet", agBase).systemPrompt, /Gemini/);
     assert.equal(catalog.resolve("gone", agBase).id, "opus");
     assert.throws(() => parseAgent("x", "---\nmodel: inherit\n---\n"), /model/);
   }
