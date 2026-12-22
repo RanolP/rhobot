@@ -184,8 +184,35 @@ try {
       const { htmlToSlack, slackRichText,slackToPlain, slackRule, slackButtons, slackDecision, loungeCron, seoulClock, missingScopes } = await import("../../src/interfaces/slack.ts");
       // A restart names every missing scope at once: the token seen on the day the lounge could not join lacked these two.
       const seenScopes = "app_mentions:read,chat:write,im:write,reactions:write,im:history,im:read,channels:history,groups:history,users:read";
-      assert.deepEqual(missingScopes(seenScopes, true), ["chat:write.customize", "channels:join", "channels:read"]);
-      assert.deepEqual(missingScopes(seenScopes, false), ["chat:write.customize"]);
+      assert.deepEqual(missingScopes(seenScopes, true), ["chat:write.customize", "files:write", "channels:join", "channels:read"]);
+      assert.deepEqual(missingScopes(seenScopes, false), ["chat:write.customize", "files:write"]);
+      // A sent file is uploaded into the question's thread with its caption; before, only the caption or "[파일 name]" showed.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const { iface } = createSlack({ botToken: "t", appToken: "a", log: () => {} });
+        const file = { type: "file", payload: { content: "a,b", fileName: "x.csv", caption: "<b>표</b>", text: "[파일 x.csv]" } };
+        const realFetch = globalThis.fetch;
+        let denied = false;
+        const sent: { url: string; body: string }[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          sent.push({ url: String(url), body: init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : String(init?.body) });
+          return new Response(JSON.stringify(denied && String(url).includes("getUploadURL") ? { ok: false, error: "missing_scope" } : { ok: true, upload_url: "https://up.test/1", file_id: "F1" }));
+        }) as typeof fetch;
+        try {
+          await iface.deliver(file as never, { address: "guest:C1:1.2" } as never);
+          assert.deepEqual(sent.map((s) => s.url.split("/").pop()), ["files.getUploadURLExternal", "1", "files.completeUploadExternal"]);
+          assert.equal(sent[1]?.body, "a,b");
+          const done = JSON.parse(sent[2]?.body ?? "{}") as Record<string, unknown>;
+          assert.deepEqual([done["channel_id"], done["thread_ts"], done["initial_comment"], done["files"]], ["C1", "1.2", "*표*", [{ id: "F1", title: "x.csv" }]]);
+          // Without the scope the text still arrives and says the file is missing.
+          denied = true;
+          sent.length = 0;
+          await iface.deliver(file as never, { address: "guest:C1:1.2" } as never);
+          assert.ok(sent.at(-1)?.url.endsWith("chat.postMessage") && new URLSearchParams(sent.at(-1)?.body).get("text")?.includes("a,b"));
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+      }
       // The lounge speaks on its own only on the plain cron: weekdays 15:00 Seoul, the news on Wednesday, nothing otherwise.
       const at = (iso: string) => Date.parse(iso);
       assert.equal(loungeCron(at("2026-12-21T06:00:00Z")), "chatter"); // Mon 15:00 KST

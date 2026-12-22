@@ -127,7 +127,7 @@ export function appTokenMismatch(botApp: string | undefined, socketApp: string |
 }
 
 /** Every bot scope the features use, so a restart names what is missing at once instead of one failure at a time. */
-export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "chat:write.customize","im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history"] as const;
+export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "chat:write.customize","im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history", "files:write"] as const;
 /**
  * The name the bot's messages show. Slack fixes the bot user's display name at install and its manifest refuses non-ASCII
  * there, so a Korean name goes on each message instead (chat.postMessage username, needs chat:write.customize; without
@@ -171,6 +171,18 @@ export function parsePermalink(url: string): { channel: string; ts: string; thre
   if (!m) return undefined;
   const threadTs = /[?&]thread_ts=(\d+\.\d+)/.exec(url)?.[1];
   return { channel: m[1] as string, ts: `${m[2]}.${m[3]}`, ...(threadTs === undefined ? {} : { threadTs }) };
+}
+
+type SlackFile = { name: string; caption: string; data: Uint8Array<ArrayBuffer>; content?: string };
+
+/** What a send_file event carries, read into bytes: a local path or inline text. */
+function slackFile(p: Json): SlackFile {
+  const path = typeof p["path"] === "string" ? p["path"] : undefined;
+  const content = typeof p["content"] === "string" ? p["content"] : undefined;
+  if (path === undefined && content === undefined) throw new Error("slack: a file without content or path");
+  const name = typeof p["fileName"] === "string" ? p["fileName"] : (path?.split("/").pop() ?? "file");
+  const data = new Uint8Array(content !== undefined ? Buffer.from(content, "utf8") : readFileSync(path as string));
+  return { name, caption: typeof p["caption"] === "string" ? p["caption"] : "", data, ...(content === undefined ? {} : { content }) };
 }
 
 function chunks(text: string): string[] {
@@ -315,6 +327,17 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     }
     return json;
   };
+  /** Slack's three-step upload (needs files:write): ask for a URL, send the bytes there, then share the file with its comment. */
+  const uploadFile = async (file: SlackFile, where: { channel: string; thread_ts: string | undefined }, comment: string): Promise<void> => {
+    const ticket = await call("files.getUploadURLExternal", { filename: file.name, length: file.data.byteLength });
+    const sent = await fetch(String(ticket["upload_url"]), { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file.data });
+    if (!sent.ok) throw new Error(`slack file upload: HTTP ${sent.status}`);
+    await call("files.completeUploadExternal", {
+      files: [{ id: String(ticket["file_id"]), title: file.name }], channel_id: where.channel, username: SLACK_BOT_NAME,
+      ...(where.thread_ts === undefined ? {} : { thread_ts: where.thread_ts }),
+      ...(comment.trim() === "" ? {} : { initial_comment: comment.replace(/​/g, "").slice(0, MAX_LEN) }),
+    });
+  };
   let botId: string | undefined;
   let botAppId: string | undefined;
   /** The app a bot user belongs to (bots.info takes query args, not JSON). Needs users:read; without it, undefined. */
@@ -413,10 +436,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       }
       if (isRecord(p) && isRecord(p["progress"])) return { where: "slack: progress not shown" };
       let text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
-      if (event.type === "file" && isRecord(p)) {
-        const body = typeof p["content"] === "string" ? `\n\`\`\`${p["content"].slice(0, MAX_LEN * 2)}\`\`\`` : "";
-        text = `${typeof p["caption"] === "string" ? p["caption"] : ""}${body}` || text;
-      }
+      let file = event.type === "file" && isRecord(p) ? slackFile(p) : undefined;
+      if (file !== undefined) text = file.caption;
       const request = isRecord(p) && isRecord(p["request"]) && typeof p["request"]["id"] === "string" ? p["request"] : undefined;
       const opts = request && Array.isArray(request["options"]) ? request["options"].map(String) : [];
       const button = isRecord(p) && isRecord(p["button"]) && typeof p["button"]["url"] === "string" && /^https?:\/\//.test(p["button"]["url"]) ? p["button"] : undefined;
@@ -427,10 +448,23 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       if (guest && opts.length > 0) body += `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}`;
       // Read by the whole channel: a credential never lands there, whatever the answer says.
       if (guest) {
-        const leak = publicLeak(body, []);
+        const leak = publicLeak(file?.content === undefined ? body : `${body}\n${file.content}`, []);
         if (leak !== undefined) {
           options.log(`slack: guest answer in ${channel} held back (${leak})`);
           body = "답에 공개하면 안 되는 정보가 섞여서 보내지 않았어.";
+          file = undefined;
+        }
+      }
+      if (file !== undefined) {
+        try {
+          await uploadFile(file, where, body);
+          body = "";
+        } catch (e) {
+          // Only a token without files:write falls back to words (an inline text file still shows); any other failure is the delivery's.
+          if (!(e instanceof Error && e.message.includes("missing_scope"))) throw e;
+          options.log(`slack: file not uploaded: ${e.message}`);
+          const inline = file.content === undefined ? "" : `\n\`\`\`${file.content.slice(0, MAX_LEN * 2)}\`\`\``;
+          body = `${body}${inline}\n(파일 올리기 권한이 없어서 ${file.name}은 붙이지 못했어요)`.trim();
         }
       }
       const parts = chunks(body);
