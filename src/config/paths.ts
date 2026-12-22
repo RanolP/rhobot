@@ -74,10 +74,14 @@ export function miseBin(): string | undefined {
   return undefined;
 }
 
+/** mise's shims directory: each shim runs the version the current directory's mise.toml pins. */
+export function miseShimsDir(): string {
+  return join(process.env["MISE_DATA_DIR"] ?? join(homedir(), ".local", "share", "mise"), "shims");
+}
+
 /** A mise shim for `tool` (~/.local/share/mise/shims/<tool>), present when mise installed it even if the mise binary itself is off the known paths. */
 export function miseShim(tool: string): string | undefined {
-  const data = process.env["MISE_DATA_DIR"] ?? join(homedir(), ".local", "share", "mise");
-  const p = join(data, "shims", tool);
+  const p = join(miseShimsDir(), tool);
   return existsSync(p) ? p : undefined;
 }
 

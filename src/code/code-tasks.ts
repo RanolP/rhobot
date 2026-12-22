@@ -6,6 +6,7 @@ import { query, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/c
 import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 import type { Runner } from "../supervisor/releases.ts";
 import { insideDir } from "../supervisor/self.ts";
+import { miseShimsDir } from "../config/paths.ts";
 
 /**
  * Code tasks: a coding agent on one of the user's GitHub repositories, on this machine, in the background (Amp's orb, local).
@@ -800,6 +801,11 @@ export function coderEnv(env: Record<string, string | undefined>): Record<string
   return Object.fromEntries(Object.entries(env).filter(([name]) => (CODER_ENV_KEEP.has(name) || CODER_ENV_KEEP_PREFIX.test(name)) && !secret.has(name)));
 }
 
+/** PATH with mise's shims first, so a repo's pinned node, pnpm and the like are found: the user's rc files, which normally put them there, are kept out of a code task. */
+export function withShims(path: string | undefined, shims: string): string {
+  return [shims, ...(path ?? "").split(":").filter((d) => d !== "" && d !== shims)].join(":");
+}
+
 /** zsh startup that drops exported secret-looking variables the user's own files were kept from setting but system files (/etc/zprofile and the like) still can; run at .zshenv and again at .zshrc, the last file read. */
 const ZSH_SECRET_UNSET = `() {
   setopt localoptions extendedglob
@@ -899,6 +905,7 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
         },
         env: {
           ...coderEnv(options.env),
+          PATH: withShims(options.env["PATH"], miseShimsDir()),
           // Caches inside the sandbox's writable cache dir; commits unsigned (no signing agent in the sandbox).
           XDG_CACHE_HOME: cacheDir,
           // The CLI snapshots the user's shell startup files into every Bash call, re-exporting secrets the env filter dropped: an empty ZDOTDIR (and no BASH_ENV/ENV) keeps the user's rc files out.
