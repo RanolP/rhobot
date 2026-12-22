@@ -60,6 +60,22 @@ try {
   site["/page"] = { type: "text/html", body: "<p>stock ok</p><p>price 9</p><p>12</p><p>476 Followers</p><p>2,430 posts</p><p>15h</p>" };
   await w.poll(page);
   assert.equal(watchEvents.length, 2);
+  // bi4. Regression caught: a popularity field inside a one-line JSON page ticking emits a change every poll, or masking it hides a real change (another number, or text past the excerpt cut).
+  const jsonPage = (upvotes: number, price: number, tail: string) => ({ type: "text/html", body: `<p>[{"upvotes":${upvotes},"price":${price},"summary":"${"x".repeat(2500)}","title":"${tail}"}]</p>` });
+  site["/page"] = jsonPage(7, 10, "A");
+  await w.poll(page);
+  watchEvents.length = 2;
+  site["/page"] = jsonPage(8, 10, "A");
+  await w.poll(page);
+  assert.equal(watchEvents.length, 2);
+  site["/page"] = jsonPage(8, 11, "A");
+  await w.poll(page);
+  assert.equal(watchEvents.length, 3);
+  site["/page"] = jsonPage(9, 11, "B");
+  await w.poll(page);
+  assert.equal(watchEvents.length, 4);
+  site["/page"] = { type: "text/html", body: "<p>stock ok</p><p>price 9</p>" };
+  await w.poll(page);
   watchEvents.length = 1;
   // bj. Regression caught: a failed fetch is treated as an empty page (a false change when it recovers) or its failure goes unlogged.
   siteStatus = 503;
