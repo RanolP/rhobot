@@ -7,7 +7,7 @@ const NAMES: Record<string, string> = {
   wiki: "위키", notes: "노트", news: "소식", research: "조사", taste: "취향", bookmarks: "북마크", games: "게임", design: "디자인", discord: "디스코드", prepared: "준비해 둔 초안", mail: "메일", stats: "통계", tumblbug: "텀블벅", accounts: "계정", hobby: "취미", testflight: "TestFlight", decisions: "결정", projects: "프로젝트", "whats-new": "What's New", people: "사람", work: "업무", personal: "개인",shopping: "쇼핑", donations: "후원", memos: "메모", reviews: "회고", ideas: "아이디어", gear: "장비", drive: "드라이브", newsletters: "뉴스레터", "skill-cases": "스킬 사례", watch: "지켜보기", insights: "통찰", experiments: "실험", stickers: "스티커",
 };
 /** The folders that come before the others, which go by name. */
-const FIRST = ["work", "personal", "wiki", "notes"];
+const FIRST = ["work", "personal", "rhobot", "wiki", "notes"];
 
 /** Every id taken here may be a document's uuid, its place in the tree, or a place it had. */
 export type NoteTree = {

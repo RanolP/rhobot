@@ -384,7 +384,17 @@ export class OkfMemory {
       if (inPersonalFolder(f.from) && !inPersonalFolder(f.to)) throw new Error(`${f.from} is personal by its folder: moving it to ${f.to} would open it to the work chat`);
       if (existsSync(this.#plain(f.to))) throw new Error(`${f.to} already exists`);
     }
+    const whole = moves.filter((m) => m.from.endsWith("/") && !moves.some((o) => o.to.startsWith(m.from)) && !existsSync(join(this.#root, m.to)));
+    for (const { from } of moves) {
+      if (from.endsWith("/") && existsSync(join(this.#root, from, ".git")) && !whole.some((m) => m.from === from)) throw new Error(`${from} is its own repository: it moves only as a whole, to a folder that does not exist yet`);
+    }
+    // A folder goes as it is, with what is not a concept in it (a linked repository's .git), and leaves nothing behind.
+    for (const { from, to } of whole) {
+      mkdirSync(dirname(join(this.#root, to)), { recursive: true });
+      if (!existsSync(join(this.#root, to))) renameSync(join(this.#root, from), join(this.#root, to));
+    }
     for (const f of files) {
+      if (!existsSync(this.#plain(f.from))) continue;
       mkdirSync(dirname(this.#plain(f.to)), { recursive: true });
       renameSync(this.#plain(f.from), this.#plain(f.to));
     }

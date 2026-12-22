@@ -166,7 +166,7 @@ export type PanelDeps = {
   tools?: () => ToolEntry[];
   /** The Claude Code cloud sessions remote_task started (src/relay/remote.ts) and the transcript lines their hooks pushed; absent: no Claude section. */
   remote?: { sessions: () => RemoteSession[]; transcript: (id: string) => unknown[]; send: (id: string, text: string) => Promise<unknown> };
-  /** Weekly "What's New" issues (memory whats-new/*.md), raw file text, newest first; absent: none. */
+  /** Weekly "What's New" issues (memory rhobot/whats-new/*.md), raw file text, newest first; absent: none. */
   whatsNew?: () => WhatsNewIssue[];
   /** The daily scrum board (src/scrum/store.ts) the 스크럼 page draws and edits; absent: no such page. */
   scrum?: Pick<ScrumStore, "build" | "panes" | "command" | "stamp" | "hasToday" | "carryover">;
