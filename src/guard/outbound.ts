@@ -9,7 +9,7 @@ import { SECRETS, privateTerms } from "../supervisor/tree-guard.ts";
  */
 export const OUTBOUND_GATED: ReadonlySet<string> = new Set([
   // the chat
-  "send_message", "send_file", "send_widget", "show_ui", "show_widget", "request_input", "request_decision", "progress", "topic_manage",
+  "send_message", "send_file", "send_chart", "send_widget", "show_ui", "show_widget", "request_input", "request_decision", "progress", "topic_manage",
   // places other people or services read
   "jira_comment_add", "jira_edit_queue", "code_ship", "code_task", "code_send", "code_review", "remote_task", "remote_send", "watch_add", "delegate_task", "x_search",
   // memory, which every thread recalls and shows

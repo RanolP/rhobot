@@ -296,6 +296,16 @@ try {
       const names = guestTools.map((t) => t.name);
       assert.ok(names.length > 0 && names.every((n) => GUEST_TOOLS.has(n)), `guest tools: ${names.join(",")}`);
       assert.ok(!names.includes("schedule") && !names.includes("mail_unsubscribe") && names.includes("send_message"));
+      // A guest draws from numbers only: no file path reaches it, and its words are escaped in the picture.
+      assert.ok(names.includes("send_chart") && !names.includes("send_file"));
+      {
+        const { chartSvg, ticks } = await import("../../src/media/chart.ts");        assert.deepEqual(ticks(54, 65), [52.5, 55, 57.5, 60, 62.5, 65]);
+        assert.deepEqual(ticks(5, 5).length > 1, true);
+        const { svg } = chartSvg({ kind: "scatter", title: "<script>", series: [{ name: "a", points: [{ x: 1.4, y: 59, label: "low" }, { x: 11.5, y: 65, label: "max" }] }] });
+        assert.ok(svg.includes("&lt;script&gt;") && !svg.includes("<script>") && svg.includes(">low<") && !svg.includes("NaN"));
+        assert.throws(() => chartSvg({ kind: "scatter", title: "t", series: [{ name: "a", points: [{ x: "월", y: 1 }] }] }), /number/);
+        for (const kind of ["bar", "line"] as const) assert.ok(!chartSvg({ kind, title: "t", series: [{ name: "a", points: [{ x: "월", y: 0 }] }] }).svg.includes("NaN"), kind);
+      }
       // A guest reads Slack only in its own channel, and a wish to improve rhobot becomes an agenda item the owner decides on.
       {
         const added: { implementable?: boolean }[] = [];

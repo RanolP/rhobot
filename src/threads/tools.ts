@@ -24,6 +24,7 @@ import { GUARDED_TOOLS, intentRefusal, type IntentGuard } from "../guard/intent.
 import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
 import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
+import { CHART_SHAPE, renderChart } from "../media/chart.ts";
 import { inputPreview } from "../observers/tool-calls.ts";
 import { OUTBOUND_GATED, OUTSIDE_WORK, currentPrivateTerms, outboundOffenders, outboundRefusal, outsideWorkOffenders, outsideWorkRefusal } from "../guard/outbound.ts";
 import { untrustedInputs } from "../supervisor/tier.ts";
@@ -235,6 +236,17 @@ function guestCatalog(run: ToolRun): NeutralTool[] {
             },
           },
     );
+  // Data in, picture out: a guest never names a path, so send_file (which reads any file) stays out of its reach.
+  tools.push(def(
+    "send_chart",
+    "Draw a chart from numbers and send it here as a picture. kind: bar (compare one value across names; x is the name), scatter (two numbers per item, e.g. price against score; x and y are numbers, label names the point), line (a trend; x is a number or a date/version name). series: one per group (its name is the legend), points {x, y, label?}; on a bar, label replaces the printed value (e.g. \"$1.42\"). x_label/y_label name the axes with their unit. caption: the conclusion in Slack formatting with its footnotes; it is posted with the picture, so do not send_message the same words again.",
+    { ...CHART_SHAPE, caption: STR },
+    async ({ caption, ...chart }) => {
+      const path = await renderChart(chart);
+      const sent = await run.tools.sendFile({ path, fileName: "chart.png", caption, asPhoto: true });
+      return `Chart sent.${idsNote(sent)}`;
+    },
+  ));
   const drive = run.deps.drive, threadId = run.threadId;
   if (drive === undefined || threadId === undefined) return tools;
   const owner = run.tools.guestIsOwner === true;
