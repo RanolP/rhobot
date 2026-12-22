@@ -8,7 +8,7 @@ import type { Interface } from "../../src/interfaces/interface.ts";
 import { createWebChat } from "../../src/interfaces/web-chat.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { BACKEND, createAgentThread, REDELIVERY_NOTE, transcriptStamp, type AgentBackend } from "../../src/threads/agent-thread.ts";
+import { BACKEND, createAgentThread, REDELIVERY_NOTE, transcriptStamp, turnFinished, type AgentBackend } from "../../src/threads/agent-thread.ts";
 import { tmp, unspecifiedFile, logs, until, readAll, routed, router, orchestrator, finish } from "./fixture.ts";
 
 let passed = false;
@@ -142,6 +142,53 @@ try {
   assert.equal(redeliveryPrompts.length, 2);
   assert.ok(redeliveryPrompts[0]!.includes(REDELIVERY_NOTE));
   assert.ok(!redeliveryPrompts[1]!.includes(REDELIVERY_NOTE));
+
+  // s3. Regression caught: text written between tool calls counts as the turn's end, so a turn cut mid-work by a restart is
+  // taken for answered and never resumed; or an earlier cut attempt hides that the redelivered one finished.
+  {
+    const user = (...content: unknown[]) => ({ type: "user", message: { role: "user", content } });
+    const reply = (stop_reason: string | null, ...content: unknown[]) => ({ type: "assistant", message: { role: "assistant", stop_reason, content } });
+    const ask = user({ type: "text", text: "[event ev-3] webchat.message\nmeasure it" });
+    const said = { type: "text", text: "measuring now" };
+    const call = { type: "tool_use", id: "c1", name: "x", input: {} };
+    const result = user({ type: "tool_result", tool_use_id: "c1", content: "[event ev-3]" });
+    const done = reply("end_turn", { type: "text", text: "done" });
+    const cases: [string, { type: string; message: unknown }[], boolean][] = [
+      ["cut while a call runs", [ask, reply(null, said), reply("tool_use", call)], false],
+      ["cut after a result", [ask, reply("tool_use", said, call), result], false],
+      ["cut between a text and its call", [ask, reply("tool_use", said)], false],
+      ["finished", [ask, reply("tool_use", said, call), result, done], true],
+      ["finished, then another prompt was cut", [ask, done, user({ type: "text", text: "[event ev-4] x" }), reply("tool_use", call)], true],
+      ["cut once, finished when redelivered", [ask, reply("tool_use", call), ask, done], true],
+      ["finished prompt absent", [done], false],
+    ];
+    for (const [name, messages, want] of cases) assert.equal(turnFinished(messages, "[event ev-3]"), want, name);
+  }
+
+  // s4. Regression caught: a new session is recorded only when its first turn returns, so a restart during that turn starts
+  // over from the handoff document and what the turn had found is lost.
+  {
+    type Session = NonNullable<ReturnType<Parameters<ReturnType<typeof createAgentThread>["receive"]>[1]["thread"]["session"]>>;
+    let stored: Session | undefined = { backend: BACKEND, handoff: "DOC" };
+    const resumedWith: (string | undefined)[] = [];
+    let cut = true;
+    const restarting = createAgentThread({
+      async run({ sessionId, onResumable }) {
+        resumedWith.push(sessionId);
+        if (cut) { onResumable?.("s11"); throw new Error("process died"); }
+        return { sessionId: "s11", text: "ok", usage: {} };
+      },
+      async finishedTurn() { return false; },
+    });
+    const deliver = (attempt: number) => restarting.receive(
+      { id: "ev-5", type: "thread-follow", source: "check", payload: "x", threadId: "t2", createdAt: "" },
+      { attempt, emit() {}, composing() {}, endThread() {}, thread: { origin: { interface: "Orchestrator" }, session: () => stored, recordSession(s) { stored = s; }, recordUi() {} } },
+    );
+    await assert.rejects(async () => deliver(1), /process died/);
+    cut = false;
+    await deliver(2);
+    assert.deepEqual(resumedWith, [undefined, "s11"]);
+  }
 
   // t. Regression caught: an incoming event is offered an interface (or a message a new thread), so the router can bypass the origin rule.
   for (const request of agentRouter.requests) {

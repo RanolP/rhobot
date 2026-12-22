@@ -301,6 +301,32 @@ try {
     await o.stop();
   }
 
+  // bv2v2. Regression caught: after a restart cut a worker's turn, the main session answered the redelivered message again,
+  // and could settle it there, so the cut work was dropped.
+  {
+    const dir = await mkdtemp(join(tmp, "front-redelivery-"));
+    const attempts: number[] = [];
+    let fronts = 0;
+    const mkF = () => new Orchestrator({
+      router: new ScriptedRouter(({ state }) => (state.type === "telegram.message" ? "새 스레드" : "Null")),
+      interfaces: () => [],
+      threadHandler: { name: "threads", async receive(_e, ctx) { attempts.push(ctx.attempt); if (ctx.attempt === 1) await new Promise(() => {}); } },
+      front: async () => ({ reply: "", react: "", forward: ++fronts === 1, stop: false }),
+      unspecifiedFile: join(dir, "u.jsonl"),
+      dataDir: dir,
+      log: (m) => logs.push(m),
+    });
+    const cutOff = mkF();
+    cutOff.start();
+    cutOff.submit("TelegramDM", { type: "telegram.message", payload: { text: "일 해 줘" } });
+    for (let i = 0; i < 500 && attempts.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const again = mkF();
+    again.start();
+    await again.idle();
+    assert.deepEqual([attempts, fronts], [[1, 2], 1], "the redelivered message goes straight to the worker");
+    await again.stop();
+  }
+
   // bv2w. Regression caught: a side question (btw) the main session could not answer alone was steered into the running
   // turn, interrupting the work; it must be answered beside the turn, and still reach the turn when no aside answers it.
   for (const answered of [true, false]) {

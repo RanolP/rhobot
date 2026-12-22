@@ -198,6 +198,8 @@ export interface AgentBackend {
     effort?: "low" | "medium" | "high";
     /** Called once the run's session id is known (a fork's new id included), so a process that dies mid-run can resume it. */
     onSession?(sessionId: string): void;
+    /** Called once the run's first tool results are in its session: from here on a run cut by a restart has work to resume. */
+    onResumable?(sessionId: string): void;
     /**
      * Hands over a suspend function while the run is live (undefined when it ends): it stops the run at its next suspension
      * point, once no tool call is in flight, and the run returns like an interrupted one (empty text, the session resumable).
@@ -587,7 +589,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const sessionId = running.get(threadId);
       return sessionId === undefined ? undefined : { sessionId, backend: BACKEND };
     },
-    async run({ prompt, sessionId, tools, agent, threadId, fork, textIsReport, effort, onSession, suspendable }) {
+    async run({ prompt, sessionId, tools, agent, threadId, fork, textIsReport, effort, onSession, onResumable, suspendable }) {
       more ??= serveRunRoutes("rhobot").catch((error: unknown) => {
         console.warn(`deferred tool server failed to start: ${error instanceof Error ? error.message : String(error)}`);
         return undefined;
@@ -792,6 +794,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       let compacted: number | undefined; // context size right after a compaction in this run
       let firstCall: unknown; // usage of the run's first model call: whether the session prefix came from the cache
       let seenSession: string | undefined = fork === true ? undefined : sessionId;
+      let resumable = false;
       let toolsHash: string | undefined;
       const sampler = new CallSampler();
       const interrupted = (): AgentRun | undefined => {
@@ -817,7 +820,10 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         if (message.type === "assistant" && message.parent_tool_use_id === null) { lastCall = message.message.usage; compacted = undefined; firstCall ??= message.message.usage; sampler.add(message.message); }
         // Per-call timing (TTFT, tok/s): the stream events of top-level calls, and tool results as the moment the next request goes out.
         if (message.type === "stream_event" && message.parent_tool_use_id === null) sampler.stream(message.event);
-        if (message.type === "user" && message.parent_tool_use_id === null) sampler.sent();
+        if (message.type === "user" && message.parent_tool_use_id === null) {
+          sampler.sent();
+          if (!resumable && seenSession !== undefined) { resumable = true; onResumable?.(seenSession); }
+        }
         // A suspension point: the tool results are in the session and no call is running.
         if (suspendAsked && message.type === "user" && message.parent_tool_use_id === null && toolsInFlight === 0) abort.abort();
         if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; }
@@ -877,18 +883,33 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
     },
     toolCalls: (sessionId) => sessionToolCalls(sessionId, options.cwd),
     async finishedTurn(sessionId, marker) {
-      const messages = await getSessionMessages(sessionId, { dir: options.cwd });
-      const start = messages.findIndex((m) => m.type === "user" && JSON.stringify(m.message).includes(marker));
-      if (start < 0) return false;
-      let finished = false;
-      for (const m of messages.slice(start + 1)) {
-        const blocks = contentBlocks(m.message);
-        if (m.type === "user" && blocks.some((b) => b.type === "text")) break; // the next prompt; tool_result "user" messages continue the turn
-        if (m.type === "assistant" && blocks.some((b) => b.type === "text" && typeof b.text === "string" && b.text !== "")) finished = true; // the turn ended with assistant text
-      }
-      return finished;
+      return turnFinished(await getSessionMessages(sessionId, { dir: options.cwd }), marker);
     },
   };
+}
+
+/**
+ * Whether the latest turn whose prompt carries marker ran to its end: nothing but the closing assistant text is last in it.
+ * Text the agent writes between tool calls is not an end: taken for one, a turn cut mid-work was silently never resumed.
+ */
+export function turnFinished(messages: readonly { type: string; message: unknown }[], marker: string): boolean {
+  // The latest: each redelivery adds a prompt with the same marker. A tool result that quotes the marker is not a prompt.
+  const start = messages.findLastIndex((m) => m.type === "user" && contentBlocks(m.message).some((b) => b.type === "text" && typeof b.text === "string" && b.text.includes(marker)));
+  if (start < 0) return false;
+  let finished = false;
+  for (const m of messages.slice(start + 1)) {
+    const blocks = contentBlocks(m.message);
+    if (m.type === "user") {
+      if (blocks.some((b) => b.type === "text")) break; // the next prompt
+      finished = false; // tool results: the model still has to answer them
+    } else if (m.type === "assistant") {
+      // One reply may be stored as several entries (text, then its tool call), so stop_reason tells a text before a call apart.
+      const calls = (m.message as { stop_reason?: unknown } | undefined)?.stop_reason === "tool_use" || blocks.some((b) => b.type === "tool_use");
+      if (calls) finished = false;
+      else if (blocks.some((b) => b.type === "text" && typeof b.text === "string" && b.text !== "")) finished = true;
+    }
+  }
+  return finished;
 }
 
 /** Rides on an event redelivered after its earlier attempt was cut mid-turn. */
@@ -1483,6 +1504,14 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         composing = true;
         ctx.composing("start");
       }
+      // A new session is recorded while its first turn runs, not when it returns: a restart in between resumes that session
+      // instead of starting over from the handoff document (or from nothing) and losing what the turn had found.
+      let recorded = live?.sessionId;
+      const recordNew = (sessionId: string, backendTag: string) => {
+        if (sessionId === recorded) return;
+        recorded = sessionId;
+        thread.recordSession({ backend: backendTag, sessionId, ...(live?.sessionId === undefined && live?.handoff !== undefined ? { handoff: live.handoff } : {}), ...(wantedSnap === undefined ? {} : { agent: wantedSnap }) });
+      };
       let run: AgentRun;
       try {
         const tools: AgentTools = {
@@ -1639,6 +1668,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
           ...(effort === undefined ? {} : { effort }),
           ...(live?.sessionId === undefined ? {} : { sessionId: live.sessionId }),
           ...(settings === undefined ? {} : { agent: settings }),
+          onResumable: (sessionId) => recordNew(sessionId, BACKEND),
           tools,
         });
         // The judgement said the thread goes on: compact the same session, still warm in the cache.
@@ -1662,9 +1692,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         thread.recordSession({ backend: BACKEND, handoff, reason: retiring ? "idle" : "agent", at: new Date().toISOString(), ...(live?.sessionId === undefined ? {} : { from: live.sessionId }) });
         // An agent's handoff is a transition mid-work, not a sleep: the new session starts now. An idle handoff is a sleep.
         if (!retiring && !exit) options.continueAfterHandoff?.(threadId);
-      } else if (run.sessionId !== live?.sessionId) {
-        thread.recordSession({ backend: run.backend ?? BACKEND, sessionId: run.sessionId, ...(live?.sessionId === undefined && live?.handoff !== undefined ? { handoff: live.handoff } : {}), ...(wantedSnap === undefined ? {} : { agent: wantedSnap }) });
-      }
+      } else recordNew(run.sessionId, run.backend ?? BACKEND);
       // Every `every`-th user turn of a Claude session that goes on, a fork reviews it in the background.
       if (options.review && !idleWake && !exit && handoff === undefined && (USER_TURN_EVENTS as readonly string[]).includes(event.type) && (run.backend ?? BACKEND) === BACKEND) {
         const n = (userTurns.get(threadId) ?? 0) + 1;
