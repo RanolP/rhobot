@@ -17,9 +17,10 @@ const typing = (e: KeyboardEvent) => (e.target as Element | null)?.closest?.("in
 /**
  * 카드 뉴스: the news notes as a deck, one item per card (src/news/cards.ts writes them). Moving past a card reads it;
  * "안 읽음으로 두기" moves on and leaves it for later. The deck is fixed while it is flipped through, so a card does not
- * vanish the moment it is read; new ones join at its end. The card on screen is the context of the chat beside it.
+ * vanish the moment it is read; new ones join at its end. The card on screen is the context of the chat it is in.
+ * inline: drawn as the last thing in a conversation's log instead of as a page. onFill: the first cards are about to be drawn.
  */
-export function CardsView() {
+export function CardsView(props: { inline?: boolean; onFill?: () => void }) {
   const [cards, setCards] = createSignal<Card[] | undefined>();
   const [failed, setFailed] = createSignal(false);
   const [filter, setFilter] = createSignal<Filter>("unread");
@@ -42,6 +43,7 @@ export function CardsView() {
     const r = await getJson<{ cards: Card[] }>("/api/cards");
     setFailed(r === undefined);
     if (!r) return;
+    if (!dealt) props.onFill?.();
     setCards(r.cards);
     if (!dealt) {
       dealt = true;
@@ -104,10 +106,10 @@ export function CardsView() {
   });
   onCleanup(() => setBookmarkTopic(undefined));
 
-  return (
-    <main id="main" class="cards">
+  const body = () => (
+    <>
       <header>
-        <h1>카드 뉴스</h1>
+        {props.inline ? <h2>카드 뉴스</h2> : <h1>카드 뉴스</h1>}
         <div class="cards-tabs" role="group" aria-label="보여 줄 카드">
           <button type="button" aria-pressed={filter() === "unread" ? "true" : "false"} onClick={() => deal(cards() ?? [], "unread")}>안 읽음 {left()}</button>
           <button type="button" aria-pressed={filter() === "all" ? "true" : "false"} onClick={() => deal(cards() ?? [], "all")}>전체 {cards()?.length ?? 0}</button>
@@ -160,6 +162,7 @@ export function CardsView() {
           </div>
         </Show>
       </Show>
-    </main>
+    </>
   );
+  return props.inline ? <section class="cards inline" aria-label="카드 뉴스">{body()}</section> : <main id="main" class="cards">{body()}</main>;
 }

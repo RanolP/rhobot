@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { bookmarkLines, bookmarkTopic, debug, every, getJson, live, navigate, on, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
 import type { HeadPart, Item, ItemOf, Log } from "../log-types.ts";
-import { type Composer, createComposer } from "./composer.ts";
+import { CardsView } from "./cards.tsx";
+import { type Composer,createComposer } from "./composer.ts";
 import { Head, reuse, Rows, Working } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
 import { Sketch } from "./sketch.tsx";
@@ -134,8 +135,8 @@ function Pending(props: { out: Out }) {
   );
 }
 
-/** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. */
-export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
+/** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. cards: the card news deck ends its log. */
+export function ThreadView(props: { id?: string; amp?: string; cc?: string; cards?: boolean }) {
   // An Amp thread (amp: its T-… id) or a Claude cloud session (cc: its rt_… remote task id) shows in this same view: its log is
   // read from and its messages sent through that agent.
   const amp: Ext | undefined = props.amp ? { kind: "amp", id: props.amp } : props.cc ? { kind: "cc", id: props.cc } : undefined;
@@ -494,6 +495,10 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
             <Rows items={view()?.log ?? []} newFrom={newFrom()} onUnread={(item) => void markUnread(item)} />
             <For each={mySends()} keyed={(o: Out) => o.key}>{(o) => <Pending out={o()} />}</For>
             <Working draft={view()?.draft} now={view()?.now} busy={view()?.busy ?? false} />
+            {/* The deck fills in after the messages: the "새 메시지" line must not be pushed out of sight by it. */}
+            <Show when={props.cards && view() !== undefined}>
+              <CardsView inline onFill={() => { if (line !== undefined) follow?.fromLine(); }} />
+            </Show>
           </div>
         </div>
         <Show when={away()}>

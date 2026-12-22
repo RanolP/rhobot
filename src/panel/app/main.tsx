@@ -93,12 +93,13 @@ function App() {
 
 /**
  * A topic channel: its chat, with the custom view (widget) the channel declared for itself drawn beside it. The scrum board
- * lays out its own chat pane; the other widgets take the left and the chat the right.
+ * lays out its own chat pane, the card news goes inside the conversation; the other widgets take the left and the chat the right.
  */
 function Channel(props: { id: string }) {
-  const widget = createMemo(() => widgetOf(props.id));
+  const declared = createMemo(() => widgetOf(props.id));
+  const widget = createMemo(() => (declared() === "cards" ? undefined : declared()));
   return (
-    <Switch fallback={<ThreadView id={props.id} />}>
+    <Switch fallback={<ThreadView id={props.id} cards={declared() === "cards"} />}>
       <Match when={widget() === "scrum"}>
         <ScrumView thread={props.id} />
       </Match>
@@ -109,7 +110,6 @@ function Channel(props: { id: string }) {
               <Switch>
                 <Match when={w === "todo"}><TodoView /></Match>
                 <Match when={w === "bookmarks"}><BookmarksView /></Match>
-                <Match when={w === "cards"}><CardsView /></Match>
                 <Match when={w === "storybook"}><StorybookView /></Match>
                 <Match when={w === "news" || w === "amp"}><InfoView page={w} /></Match>
               </Switch>
