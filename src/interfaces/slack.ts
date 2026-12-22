@@ -2,7 +2,7 @@ import type { Event } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
 import { publicLeak } from "./discord-dm.ts";
-import { SLACK } from "../threads/guest.ts";
+import { SLACK, slackLink } from "../threads/guest.ts";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { Addressed, ChatLine } from "./slack-addressed.ts";
 
@@ -167,10 +167,8 @@ export function slackBody(body: Record<string, unknown>): { body: string; header
 
 /** A Slack permalink's channel and message ts (p1797394048410839 → 1797394048.410839), and the thread it sits in when the link says so. */
 export function parsePermalink(url: string): { channel: string; ts: string; threadTs?: string } | undefined {
-  const m = /\/archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})/.exec(url);
-  if (!m) return undefined;
-  const threadTs = /[?&]thread_ts=(\d+\.\d+)/.exec(url)?.[1];
-  return { channel: m[1] as string, ts: `${m[2]}.${m[3]}`, ...(threadTs === undefined ? {} : { threadTs }) };
+  const at = slackLink(url);
+  return at?.ts === undefined ? undefined : { ...at, ts: at.ts };
 }
 
 type SlackFile = { name: string; caption: string; data: Uint8Array<ArrayBuffer>; content?: string };
@@ -892,7 +890,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     search,
     async read(permalink, query) {
       // A link to the channel itself: its latest messages, each with the ts that opens its thread.
-      const whole = /\/archives\/([A-Z0-9]+)\/?(?:[?#]|$)/.exec(permalink)?.[1];
+      const link = slackLink(permalink);
+      const whole = link !== undefined && link.ts === undefined ? link.channel : undefined;
       const at = whole === undefined ? parsePermalink(permalink) : { channel: whole, ts: "", threadTs: undefined };
       if (!at) throw new Error("not a Slack message permalink (…/archives/<channel>/p<ts>) or channel link (…/archives/<channel>)");
       const root = at.threadTs ?? at.ts;

@@ -32,6 +32,18 @@ export const PERSONAL_PREFIXES: readonly string[] = [
   "wiki/.haccess/",
 ];
 
+/**
+ * What a Slack link names, read from its path alone: a channel, or a message in it (ts) and its thread. The guest gate and
+ * the reader both use this one, so a link cannot pass the gate as one channel and be read as another (a second /archives/ in the query).
+ */
+export function slackLink(url: string): { channel: string; ts?: string; threadTs?: string } | undefined {
+  const at = URL.parse(url.trim());
+  const m = at === null ? null : /^\/archives\/([A-Z0-9]+)(?:\/p(\d{10})(\d{6}))?\/?$/.exec(at.pathname);
+  if (at === null || m === null) return undefined;
+  const threadTs = at.searchParams.get("thread_ts");
+  return { channel: m[1] as string, ...(m[2] === undefined ? {} : { ts: `${m[2]}.${m[3]}`, ...(threadTs !== null && /^\d+\.\d+$/.test(threadTs) ? { threadTs } : {}) }) };
+}
+
 const normal = (path: string): string => path.trim().replace(/^\.?\/+/, "");
 
 /** One piece of personal memory the user allowed into the work chat (from another chat, through work_share); cleared on restart. */

@@ -1,7 +1,7 @@
 import { z, type ZodRawShape } from "zod";
 import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
 import type { AgentTools } from "./agent-thread.ts";
-import { GUEST_TOOLS, isPersonalPath, shareWithWork, WORK_DROPPED } from "./guest.ts";
+import { GUEST_TOOLS, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
 import { nextCron } from "../scheduler/scheduler.ts";
 import type { ToolGroup } from "../agents/agents.ts";
@@ -211,8 +211,11 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
 const IMPROVE_LIMIT = 3;
 const improveRequests = new Map<string, number>();
 
-/** A Slack permalink's channel id, or undefined when the text is not one. */
-export const permalinkChannel = (url: string): string | undefined => /\/archives\/([A-Z0-9]+)\/p\d+/.exec(url)?.[1];
+/** The channel of a link to one Slack message; undefined for anything else, a link to a whole channel included (the owner's only). */
+export const permalinkChannel = (url: string): string | undefined => {
+  const at = slackLink(url);
+  return at?.ts === undefined ? undefined : at.channel;
+};
 
 /**
  * A guest thread's tools: the read tools, slack_read held to the channel it was asked in (the answer lands there, so it
