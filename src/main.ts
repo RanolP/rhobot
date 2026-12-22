@@ -1317,13 +1317,13 @@ const activate = async () => {
           mail: () => fastmailWatch.inbox(),
           notes: noteTree(memory),
           whatsNew: () => {
-            const dir = `${dataDir}/memory/whats-new`;
+            const dir = `${dataDir}/memory/rhobot/whats-new`;
             if (!existsSync(dir)) return [];
             return readdirSync(dir)
               .filter((n) => n.endsWith(".md"))
               .sort()
               .reverse()
-              .map((n) => ({ path: `whats-new/${n}`, text: readFileSync(`${dir}/${n}`, "utf8") }));
+              .map((n) => ({ path: `rhobot/whats-new/${n}`, text: readFileSync(`${dir}/${n}`, "utf8") }));
           },
           threadTitle: (id) => {
             if (threadTitles.has(id)) return threadTitles.get(id);

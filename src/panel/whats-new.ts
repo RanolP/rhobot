@@ -1,4 +1,4 @@
-/** One weekly "What's New" issue as stored in the shared memory (whats-new/<YYYY-Www>.md): its path and raw file text. */
+/** One weekly "What's New" issue as stored in the shared memory (rhobot/whats-new/<YYYY-Www>.md): its path and raw file text. */
 export type WhatsNewIssue = { path: string; text: string };
 
 const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
