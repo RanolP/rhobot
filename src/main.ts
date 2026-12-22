@@ -25,7 +25,7 @@ import { JevRouter } from "./router/jev.ts";
 import { evaluate as evaluateRouting, RecordingRouter, RouteLog, replay, type ChooseRecord } from "./router/recording.ts";
 import { backupEnv, defaultPaths, discordViaSupervisor, unquoteGitPaths } from "./config/paths.ts";
 import { addMcpServer, loadSettings, readAnnotate, readDrive, readMcpServers, readPanelPublicHost, readSources } from "./config/settings.ts";
-import { claudeAnnotatorRun, createAnnotator, prefetchAnnotatorRun, summarizeAnnotations } from "./annotator/annotator.ts";
+import { createAnnotator, prefetchAnnotatorRun, summarizeAnnotations } from "./annotator/annotator.ts";
 import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
 import { createIntentGuard } from "./guard/intent.ts";
 import { stackLog, statusBoard, type RunningTask } from "./observers/status.ts";
@@ -439,9 +439,7 @@ const activate = async () => {
   const annotatorDeps = { memory, transcript, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit } };
   const annotator = createAnnotator({
     config: () => annotateConfig,
-    run: claudeAnnotatorRun({ oauthToken, model: () => annotateConfig.model, cwd: `${dataDir}/annotator-cwd`, deps: annotatorDeps, onStats: (stats, threadId) => usageLedger.record({ kind: "annotator", threadId, ...stats }) }),
-    // Compared beside the agent loop for a week: parallel lookups from the message's clues, then one tool-less call (inject needs <8s).
-    shadowAlso: [{ variant: "prefetch", run: prefetchAnnotatorRun({ oauthToken, model: () => annotateConfig.model, cwd: `${dataDir}/annotator-cwd`, deps: annotatorDeps, onStats: (stats, threadId) => usageLedger.record({ kind: "annotator", threadId, ...stats }) }) }],
+    run: prefetchAnnotatorRun({ oauthToken, model: () => annotateConfig.model, cwd: `${dataDir}/annotator-cwd`, deps: annotatorDeps, onStats: (stats, threadId) => usageLedger.record({ kind: "annotator", threadId, ...stats }) }),
     recent: (threadId, exclude) => transcript.search({ threadId, limit: 13 }).filter((e) => e.eventId !== exclude).slice(0, 12).reverse(),
     logFile: `${dataDir}/annotations.jsonl`,
     log: (message) => console.error(message),

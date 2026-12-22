@@ -149,7 +149,7 @@ export function summarizeClassified(logFile: string, sinceMs: number) {
   const variants = [...new Set(all.map(variantOf))];
   return {
     initiatives: { total: initiatives.length, applied: initiatives.filter((r) => r.applied).length, choice: count(initiatives.map((r) => r.choice)) },
-    annotations: { ...grade(all.filter((r) => variantOf(r) === "loop")), byVariant: Object.fromEntries(variants.map((v) => [v, grade(all.filter((r) => variantOf(r) === v))])) },
+    annotations: { ...grade(all), byVariant: Object.fromEntries(variants.map((v) => [v, grade(all.filter((r) => variantOf(r) === v))])) },
   };
 }
 
