@@ -76,6 +76,8 @@ try {
   site["/page"] = propsPage([["B", 9], ["New", 1], ["A", 8], ["C", 1]]);
   await w.poll(page);
   assert.deepEqual(watchEvents[2]?.payload, { url: page.url, after: "New" });
+  // bi5. Regression caught: a formula's hidden MathML annotation (generated speech text) is read as page text, so its rewording emits a change.
+  assert.equal(htmlToText('<p>down to <math><semantics><mrow><mn>3</mn><mtext>%</mtext></mrow><annotation encoding="text/plain">the 3 percent</annotation></semantics></math> for</p>'), "down to 3% for");
   // A text saved by an older extraction is replaced without an event, and the next real change still emits.
   {
     const stateFile = join(tmp, "durable-watch", "old-text.json");

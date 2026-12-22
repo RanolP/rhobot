@@ -30,7 +30,7 @@ const KEEP_SEEN = 1000;
 /** Last-seen state per url, in the durable state dir so a restart does not re-emit. A page keeps its text for the line diff; a feed keeps item ids. */
 type State = { [url: string]: { hash: string; text: string; v?: number } | { seen: string[] } };
 /** Raised when htmlToText changes what it keeps: a text saved by an older version is replaced quietly, not reported as a page change. */
-const TEXT_VERSION = 2;
+const TEXT_VERSION = 3;
 
 /** One tag, a ">" inside a quoted attribute value included (JSON in data-props, a class like "[&>svg]"). */
 const TAG = /<\/?([a-z][a-z0-9-]*)(?:[^>=]|=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["']))*>/gi;
@@ -42,11 +42,12 @@ const ENTITIES: { [name: string]: string } = { amp: "&", lt: "<", gt: ">", quot:
  * HTML to lines of text: scripts, styles and comments go, block tags break lines, entities decode, blank lines vanish.
  * <noscript> content stays: the watcher fetches without JavaScript, and a JS-rendered page often puts its real list
  * (events, posts) there for such clients, so dropping it leaves only the page chrome to diff.
+ * MathML <annotation> goes: browsers never show it, and its generated wording can change while the formula does not.
  */
 export function htmlToText(html: string): string {
   return html
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style|template)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style|template|annotation|annotation-xml)(?=[\s>])[\s\S]*?<\/\1>/gi, "")
     .replace(TAG, (_, name: string) => (BLOCK.test(name) ? "\n" : ""))
     .replace(/<[^>]+>/g, "")
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
