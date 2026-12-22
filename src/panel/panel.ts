@@ -1654,7 +1654,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const message = typeof body["message"] === "string" ? body["message"] : "";
         if (!options.quickReplies || quote.trim() === "") return void send(res, 200, "application/json", JSON.stringify({ replies: [] }));
         const replies = await options.quickReplies(quote, message).catch((error: unknown) => {
-          options.log?.(`quick replies failed: ${error instanceof Error ? error.message : String(error)}`);
+          log(`quick replies failed: ${error instanceof Error ? error.message : String(error)}`);
           return [];
         });
         return void send(res, 200, "application/json", JSON.stringify({ replies }));
@@ -1663,12 +1663,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const body = await readJson(req);
         const text = typeof body["text"] === "string" ? body["text"].slice(0, 4000) : "";
         const context = typeof body["context"] === "string" ? body["context"] : "";
+        const started = Date.now();
         const hints = !options.feedforward || text.trim() === "" ? [] : await options.feedforward(text, context).catch((error: unknown) => {
-          options.log?.(`feedforward failed: ${error instanceof Error ? error.message : String(error)}`);
+          log(`feedforward failed: ${error instanceof Error ? error.message : String(error)}`);
           return [];
         });
         // Counts only, the text is unsent: tells "nothing was marked" from "the marks did not show".
-        options.log?.(`feedforward: ${text.length} chars, ${hints.length} marks`);
+        log(`feedforward: ${text.length} chars, ${hints.length} marks (${hints.map((h) => h.ui).join(", ")}) in ${Date.now() - started}ms`);
         return void send(res, 200, "application/json", JSON.stringify({ hints }));
       }
       if (req.method === "GET" && url.pathname === "/api/composer") {

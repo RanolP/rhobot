@@ -5,6 +5,7 @@
 import { EditorSelection, type Extension, Prec, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, layer, RectangleMarker, showTooltip, type Tooltip, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { type Hint, hintRanges } from "../feedforward.ts";
+import { HINT_CARD_THEME, hintCard } from "./hint-card.ts";
 
 /** How long the typing rests before the text is read. */
 const PAUSE = 600;
@@ -61,21 +62,6 @@ const markAt = (view: EditorView, { clientX: x, clientY: y }: MouseEvent): Mark 
       return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
     }));
 
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text) e.textContent = text;
-  return e;
-};
-const button = (text: string, run: () => void, cls = "") => {
-  const b = el("button", cls, text);
-  b.type = "button";
-  // The caret stays in the text.
-  b.addEventListener("mousedown", (e) => e.preventDefault());
-  b.addEventListener("click", run);
-  return b;
-};
-
 /** The words the user settled or waved off in this message: they are not marked again. */
 const settled = new WeakMap<EditorView, Set<string>>();
 const settle = (view: EditorView, { from, to, hint }: Mark, value?: string) => {
@@ -94,100 +80,21 @@ const settle = (view: EditorView, { from, to, hint }: Mark, value?: string) => {
 
 /** The control under a marked word. */
 function card(view: EditorView, mark: Mark, focus: boolean) {
-  const { hint } = mark;
-  const dom = el("div", "cm-hint-card");
-  dom.setAttribute("role", "dialog");
-  dom.setAttribute("aria-label", hint.ask);
-  const top = el("div", "cm-hint-top");
-  const leave = button("✕", () => settle(view, mark), "cm-hint-x");
-  leave.title = "표시 지우기";
-  leave.setAttribute("aria-label", "표시 지우기");
-  top.append(el("span", "", hint.ask), leave);
-  const body = el("div", "cm-hint-body");
-  let apply: (() => void) | undefined;
-  const guessTag = () => el("small", "", "짐작");
-  if (hint.ui === "choice") {
-    hint.options.forEach((o, i) => {
-      const b = button(o, () => settle(view, mark, o));
-      if (i === hint.guess) b.append(guessTag());
-      body.append(b);
-    });
-  } else if (hint.ui === "many") {
-    const picked = new Set<string>();
-    const done = button("넣기", () => apply?.(), "cm-hint-done");
-    done.disabled = true;
-    apply = () => {
-      if (picked.size > 0) settle(view, mark, hint.options.filter((o) => picked.has(o)).join(", "));
-    };
-    hint.options.forEach((o, i) => {
-      const b = button(o, () => {
-        if (!picked.delete(o)) picked.add(o);
-        b.setAttribute("aria-pressed", String(picked.has(o)));
-        done.disabled = picked.size === 0;
-      });
-      b.setAttribute("aria-pressed", "false");
-      if (i === hint.guess) b.append(guessTag());
-      body.append(b);
-    });
-    body.append(done);
-  } else {
-    const input = el("input");
-    input.setAttribute("aria-label", hint.ask);
-    if (hint.ui === "scale") {
-      const value = () => hint.options[Number(input.value)] ?? "";
-      const now = el("output");
-      input.type = "range";
-      input.min = "0";
-      input.max = String(hint.options.length - 1);
-      input.value = String(hint.guess ?? Math.floor(hint.options.length / 2));
-      const show = () => {
-        now.textContent = value();
-        input.setAttribute("aria-valuetext", value());
-      };
-      input.addEventListener("input", show);
-      show();
-      apply = () => settle(view, mark, value());
-      body.append(input, now);
-    } else {
-      input.type = "date";
-      apply = () => {
-        if (input.value) settle(view, mark, input.value);
-      };
-      body.append(input);
-    }
-    body.append(button("넣기", () => apply?.(), "cm-hint-done"));
-  }
-  dom.append(top, body);
-  dom.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
+  const dom = hintCard(mark.hint, {
+    pick: (value) => settle(view, mark, value),
+    dismiss: () => settle(view, mark),
+    close: () => {
       view.dispatch({ effects: openHint.of(undefined) });
       view.focus();
-    } else if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
-      // The card sits inside the send form: Enter here answers the card, it must not send the message.
-      e.preventDefault();
-      apply?.();
-    }
+    },
   });
-  return { dom, mount: () => void (focus && dom.querySelector<HTMLElement>(".cm-hint-body button,.cm-hint-body input")?.focus()) };
+  return { dom, mount: () => void (focus && dom.querySelector<HTMLElement>(".hc-body [tabindex='0'], .hc-body button, .hc-body input")?.focus()) };
 }
 
 const hintTheme = EditorView.theme({
   ".cm-hints": { pointerEvents: "none" },
   ".cm-hint": { boxSizing: "border-box", borderBottom: "2px dotted var(--muted)" },
-  ".cm-tooltip.cm-hint-card": { border: "1px solid var(--border-strong)", borderRadius: "var(--radius)", background: "var(--surface)", color: "var(--text)", boxShadow: "var(--shadow)" },
-  ".cm-hint-card": { padding: ".5rem .6rem", maxWidth: "min(22rem, calc(100vw - 2rem))", fontSize: "13px", boxSizing: "border-box" },
-  ".cm-hint-top": { display: "flex", justifyContent: "space-between", alignItems: "center", gap: ".5rem", marginBottom: ".35rem", color: "var(--muted)" },
-  ".cm-hint-body": { display: "flex", flexWrap: "wrap", alignItems: "center", gap: ".35rem" },
-  ".cm-hint-card button": { minWidth: "0", padding: ".2rem .6rem", font: "inherit", border: "1px solid var(--border-strong)", borderRadius: "var(--radius-sm)", background: "transparent", color: "var(--text)", cursor: "pointer" },
-  ".cm-hint-card button:hover, .cm-hint-card button:focus-visible": { borderColor: "var(--accent)" },
-  ".cm-hint-card button[aria-pressed=true], .cm-hint-card button.cm-hint-done:not(:disabled)": { background: "var(--accent)", borderColor: "var(--accent)", color: "#fff" },
-  ".cm-hint-card button:disabled": { opacity: ".5", cursor: "default" },
-  ".cm-hint-card button.cm-hint-x": { border: "0", padding: "0 .25rem", color: "var(--muted)" },
-  ".cm-hint-card small": { marginLeft: ".35rem", fontSize: "11px", opacity: ".65" },
-  ".cm-hint-card input": { font: "inherit" },
-  ".cm-hint-card input[type=range]": { flex: "1", minWidth: "8rem", padding: "0" },
+  ...HINT_CARD_THEME,
 });
 
 /** ask: reads the text typed so far and says which of its words are open; it must not throw for a text with none. */
@@ -226,7 +133,9 @@ export function feedforward(ask: (text: string) => Promise<Hint[]>): Extension {
       soon(from: number | undefined) {
         clearTimeout(this.hover);
         this.hover = setTimeout(() => {
-          if (from === undefined && this.view.dom.querySelector(".cm-hint-card")?.contains(document.activeElement)) return;
+          // A half-filled card stays: a click elsewhere, Escape or typing closes it.
+          const card = this.view.dom.querySelector<HTMLElement>(".cm-hint-card");
+          if (card && (card.dataset["touched"] !== undefined || card.contains(document.activeElement))) return;
           this.view.dispatch({ effects: openHint.of(from === undefined ? undefined : { from }) });
         }, from === undefined ? 300 : 120);
       }

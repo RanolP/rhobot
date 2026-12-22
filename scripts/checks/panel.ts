@@ -183,13 +183,29 @@ try {
     const text = "다음 주에 애들이랑 갈 데 찾아 줘";
     const answer = JSON.stringify([
       { quote: "애들", ask: "몇 살이야?", ui: "scale", options: [3, "", 6, 9], guess: 2, impact: 5 },
-      { quote: "다음 주", ask: "언제?", ui: "date", options: [], impact: 4 },
+      { quote: "다음 주", ask: "언제?", ui: "dates", options: [{ label: "주말", from: "2027-01-02", to: "2027-01-03" }, { label: "없는 날", from: "2027-02-30" }], guess: 0, impact: 4 },
       { quote: "갈 데", ask: "어떤 데?", ui: "choice", options: ["공원", "박물관"], guess: 0, impact: 2 },
       { quote: "없는 말", ask: "?", ui: "choice", options: ["a", "b"], impact: 5 },
       { quote: "찾아", ask: "?", ui: "choice", options: ["하나"], impact: 5 },
     ]);
     const hints = parseHints(`네.\n${answer}`, text);
-    assert.deepEqual(hints, [{ quote: "애들", ask: "몇 살이야?", ui: "scale", options: ["3", "6", "9"], guess: 1 }, { quote: "다음 주", ask: "언제?", ui: "date", options: [] }]);
+    assert.deepEqual(hints, [
+      { quote: "애들", ask: "몇 살이야?", ui: "scale", options: [{ label: "3" }, { label: "6" }, { label: "9" }], guess: 1 },
+      { quote: "다음 주", ask: "언제?", ui: "dates", options: [{ label: "주말", from: "2027-01-02", to: "2027-01-03" }], guess: 0 },
+    ]);
+    // A shape missing its data on any option falls back to the list; with it, the data is kept.
+    const one = (h: object) => parseHints(JSON.stringify([{ quote: "애들", ask: "?", impact: 5, ...h }]), text)[0];
+    const points = [{ label: "담백", x: -1, y: 3, note: "안녕하세요." }, { label: "발랄", x: 1, y: 0 }];
+    assert.equal(one({ ui: "pad", options: points })?.ui, "choice");
+    assert.deepEqual(one({ ui: "pad", options: points, axes: { x: ["차분", "신남"], y: ["짧게", "길게"] } })?.options[0], { label: "담백", x: -1, y: 1, note: "안녕하세요." });
+    assert.equal(one({ ui: "colors", options: [{ label: "남색", color: "#112233" }, { label: "빨강", color: "red;x" }] })?.ui, "choice");
+    assert.deepEqual(one({ ui: "choice", options: [{ label: "야외", emoji: "🌳", note: "공원" }, { label: "실내", emoji: "in" }] })?.options, [{ label: "야외", emoji: "🌳", note: "공원" }, { label: "실내" }]);
+    const { feedforwardPrompt } = await import("../../src/panel/feedforward.ts");
+    assert.ok(feedforwardPrompt(text, "", new Date(2026, 11, 22)).includes("2026-12-22 Tue, 2026-12-23 Wed"));
+    const { rangeText } = await import("../../src/panel/app/hint-card.ts");
+    assert.equal(rangeText("2026-12-28", "2027-01-03", "2026-12-22"), "12월 28일(월)~1월 3일(일)");
+    assert.equal(rangeText("2026-12-26", "2026-12-26", "2026-12-22"), "12월 26일(토)");
+    assert.equal(rangeText("2028-05-01", "2028-05-02", "2026-12-22"), "2028년 5월 1일(월)~2일(화)");
     assert.deepEqual(parseHints("no json", text), []);
     const fake = (async () => new Response(JSON.stringify({ content: [{ type: "text", text: answer }] }))) as unknown as typeof fetch;
     assert.equal((await claudeFeedforward({ oauthToken: "t", fetchImpl: fake })(text, "")).length, 2);
