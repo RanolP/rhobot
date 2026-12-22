@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
 /** The concept fields this memory writes: OKF v0.1 frontmatter (type is the only required field, the rest optional). */
@@ -263,6 +263,48 @@ export class OkfMemory {
     writeFileSync(join(dir, `${now.toISOString().replace(/[:.]/g, "-")}.deleted`), `why: ${why}\n\n${readFileSync(file, "utf8")}`);
     unlinkSync(file);
     return `Deleted ${path}.`;
+  }
+
+  /**
+   * Moves concepts to other paths, texts untouched, and points the notes that name the old path at the new one. from and to
+   * are both .md files or both folders ending in "/". Everything is checked before the first file moves. Blocks and skills
+   * steer every turn and have guarded edit tools, so those that name an old path are only returned (stale), not rewritten.
+   */
+  move(moves: { from: string; to: string }[]): { moved: number; relinked: string[]; stale: string[] } {
+    const files: { from: string; to: string }[] = [];
+    for (const { from, to } of moves) {
+      for (const p of [from, to]) {
+        if (p.split("/").some((s) => s.startsWith(".")) || p.startsWith("/") || p.includes("//") || /^(?:blocks|skills|private)\//.test(p)) throw new Error(`cannot move from or to ${p}`);
+      }
+      if (from.endsWith("/") !== to.endsWith("/")) throw new Error(`give two .md files or two folders ending in "/": ${from} -> ${to}`);
+      const found = from.endsWith("/") ? this.list(from).map((c) => c.path) : existsSync(this.#file(from)) ? [from] : [];
+      if (found.length === 0) throw new Error(`no memory concept at ${from}`);
+      for (const f of found) files.push({ from: f, to: to + f.slice(from.length) });
+    }
+    if (new Set(files.map((f) => f.from)).size !== files.length) throw new Error("a concept is moved twice");
+    if (new Set(files.map((f) => f.to)).size !== files.length) throw new Error("two concepts would land on one path");
+    for (const f of files) if (existsSync(this.#file(f.to))) throw new Error(`${f.to} already exists`);
+    for (const f of files) {
+      mkdirSync(dirname(this.#file(f.to)), { recursive: true });
+      renameSync(this.#file(f.from), this.#file(f.to));
+    }
+    // One pass over all old paths, the longest first, so a new path is never taken for another move's old one.
+    const target = new Map(moves.map((m) => [m.from, m.to]));
+    const names = [...target.keys()].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const old = new RegExp(`(?<![\\w/.-])(?:${names.join("|")})`, "g");
+    const relinked: string[] = [];
+    const stale: string[] = [];
+    for (const path of this.#all()) {
+      const text = readFileSync(join(this.#root, path), "utf8");
+      const next = text.replace(old, (n) => target.get(n) ?? n);
+      if (next === text) continue;
+      if (isBlockPath(path) || isSkillPath(path)) stale.push(path);
+      else {
+        writeFileSync(join(this.#root, path), next);
+        relinked.push(path);
+      }
+    }
+    return { moved: files.length, relinked, stale };
   }
 
   #put(path: string, concept: MemoryConcept, body: string, extra: Record<string, unknown>, now: Date = new Date()): void {
