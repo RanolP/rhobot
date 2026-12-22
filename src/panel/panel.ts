@@ -13,7 +13,7 @@ import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { Event } from "../orchestrator/event.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 import { storybook, type ToolEntry } from "./storybook.ts";
-import type { Note, NoteRow } from "./notes.ts";
+import type { NoteTree } from "./note-tree.ts";
 import { CC_ID, ccHeader, ccLog, ccRows } from "./claude-cloud.ts";
 import type { RemoteSession } from "../relay/remote.ts";
 import { AMP_ID, ampHeader, ampLog, ampMeta, ampModelId, ampSend, ampThread, ampThreads, ampTitle } from "./amp.ts";
@@ -178,8 +178,8 @@ export type PanelDeps = {
   bookmarks?: (page: { offset: number; query: string; sort: string }) => unknown;
   /** The mail inbox, one page (src/sources/fastmail.ts inbox), beside the bookmarks in the Inbox widget; undefined: no mail source. */
   mail?: () => Promise<unknown[] | undefined>;
-  /** The shared memory's wiki and notes for the 노트 page: rows for a query ("" for all), and one note; absent: no such page. */
-  notes?: { list: (query: string) => NoteRow[]; read: (path: string) => Note | undefined };
+  /** The shared memory's wiki and notes as the 노트 page's document tree; absent: no such page. */
+  notes?: NoteTree;
 };
 
 /** A thread's title from its journaled log: the first incoming message's text cut to one line, else the first event's type. */
@@ -266,7 +266,7 @@ export function statusPage(deps: PanelDeps) {
   };
 }
 /** The pages /api/stream?page= follows: the info pages, and an outside agent's conversation. */
-const PAGE_NAME = /^(?:status|settings|journal|news|notes\/.{1,300}\.md|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
+const PAGE_NAME = /^(?:status|settings|journal|news|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
 export type StatusPage = ReturnType<typeof statusPage>;
 export type SettingsPage = Awaited<ReturnType<typeof connections>>;
 
@@ -1284,11 +1284,34 @@ main.xb{display:grid;grid-template-columns:minmax(300px,38%) 1fr;padding:0;overf
 .xb-quote{border:1px solid var(--border,#8884);border-radius:12px;padding:.6rem .75rem;margin:0 0 1.1rem}.xb-quote .qt{white-space:pre-wrap;word-break:break-word;margin:.25rem 0 .6rem}.xb-quote .xb-media{margin:0}
 .xb .go{display:inline-block;padding:.5rem 1rem;border:0;border-radius:8px;background:var(--accent,#2563eb);color:#fff;text-decoration:none;font:inherit;cursor:pointer}
 .xb-acts{display:flex;gap:.5rem;flex-wrap:wrap}
-main.xb.notes{grid-template-columns:minmax(0,1fr)}.notes .xb-side{border-right:0}.notes .nm{flex:1;min-width:0;max-width:none}
-.note-top{position:sticky;top:0;z-index:1;background:var(--bg);padding:.5rem 1rem;border-bottom:1px solid var(--border)}
-.notes article{max-width:760px;overflow-wrap:anywhere}.notes article h1{font-size:22px;line-height:1.35;margin:0 0 .25rem}.notes .news-body{line-height:1.65}.notes .news-body ul{list-style:disc;padding-left:1.25rem}.notes .news-body li{border:0}
-.notes .note-link{all:unset;cursor:pointer;color:var(--accent);overflow-wrap:anywhere}.notes .note-link:hover{text-decoration:underline}.notes .note-link:focus-visible{outline:2px solid var(--accent)}
-.notes .note-src{margin-top:2rem;padding-top:.75rem;border-top:1px solid var(--border)}
+@media (min-width:1100px){.widget-chat.wide{grid-template-columns:minmax(0,1fr) minmax(340px,28rem)}}
+main.nt{position:relative;display:flex;padding:0;overflow:hidden;height:100%;min-width:0;container-type:inline-size;background:var(--surface)}
+.nt ul{list-style:none;margin:0;padding:0}.nt li{display:block;margin:0;padding:0;border:0}.nt a{text-decoration:none}.nt :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.nt-side{flex:none;box-sizing:border-box;width:248px;overflow-y:auto;padding:.5rem .4rem 2rem;background:var(--bg);border-right:1px solid var(--border)}.nt.no-side .nt-side{display:none}
+.nt-side>input{box-sizing:border-box;width:100%;margin:0 0 .5rem;padding:.3rem .6rem;font:inherit;font-size:14px}.nt-side .meta{padding:.25rem .6rem}
+.nt-row{display:flex;align-items:center;border-radius:6px;color:var(--muted)}.nt-row:hover{background:#8881}.nt-row.on{background:#8883;color:var(--text);font-weight:600}
+.nt-row a{flex:1;min-width:0;padding:.3rem .5rem .3rem .25rem;font-size:14px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:inherit;border-radius:6px}
+.nt-ic{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:24px;height:24px;border-radius:5px;color:var(--muted)}button.nt-ic{cursor:pointer}button.nt-ic:hover{background:#8883}
+.nt-chev svg{transition:transform .12s}.nt-chev.open svg{transform:rotate(90deg)}
+.nt-more{all:unset;box-sizing:border-box;cursor:pointer;display:block;width:100%;padding:.3rem .5rem;font-size:13px;color:var(--muted);border-radius:6px}.nt-more:hover{background:#8881}
+.nt-hits a{display:block;padding:.35rem .6rem;border-radius:6px;color:var(--text);font-size:14px;line-height:20px}.nt-hits a:hover{background:#8881}.nt-hits a.on{background:#8883}.nt-hits span,.nt-hits small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nt-hits small{color:var(--muted);font-size:12px}
+.nt-page{position:relative;flex:1;min-width:0;display:flex;flex-direction:column}
+.nt-bar{flex:none;display:flex;align-items:center;gap:.4rem;height:44px;padding:0 .75rem;font-size:14px}
+.nt-crumbs{flex:1;min-width:0;display:flex;align-items:center;white-space:nowrap;overflow:hidden}.nt-crumbs a,.nt-crumbs span{padding:.15rem .35rem;border-radius:5px;overflow:hidden;text-overflow:ellipsis;color:var(--text)}.nt-crumbs a{flex:0 1 auto;color:var(--muted)}.nt-crumbs span{flex:0 1 auto}.nt-crumbs a:hover{background:#8882}.nt-crumbs i{flex:none;color:var(--muted);opacity:.5;font-style:normal}
+.nt-at{flex:none;font-size:12px;color:var(--muted)}
+.nt-scroll{flex:1;min-height:0;overflow-y:auto;scroll-padding-top:1rem}.nt-none{text-align:center;padding:4rem 1rem;color:var(--muted)}
+.nt article{box-sizing:border-box;max-width:820px;margin:0 auto;padding:2rem clamp(1.25rem,6cqw,3.5rem) 30vh;overflow-wrap:anywhere}.nt article>h1{font-size:32px;font-weight:700;line-height:1.25;letter-spacing:-.01em;margin:0 0 1.25rem}.nt article>h1 small{display:block;margin-top:.4rem;font-size:15px;font-weight:400;line-height:1.5;letter-spacing:0;color:var(--muted)}
+.nt-body{font-size:16px;line-height:1.65}.nb{padding:3px 0}.nb>*{margin:0}.nt-body h2,.nt-body h3,.nt-body h4{color:var(--text);line-height:1.35;font-weight:650;margin:0}.nt-body h2{font-size:24px;padding-top:1.5rem}.nt-body h3{font-size:20px;padding-top:1.1rem}.nt-body h4{font-size:17px;padding-top:.75rem}.nt-body .nb:first-child :is(h2,h3,h4){padding-top:0}
+.nb.li{display:grid;grid-template-columns:1.6rem minmax(0,1fr);padding-left:calc(var(--depth)*1.6rem)}.nb .mk{user-select:none;color:var(--text);opacity:.75;padding-left:.2rem;white-space:nowrap}.nb.done>div{color:var(--muted);text-decoration:line-through}
+.nt-body code{font-size:.86em;padding:.1em .3em;border-radius:4px;background:#8882}.nt-body pre{padding:.9rem 1rem;border-radius:6px;background:var(--sunken);font-size:14px;line-height:1.5}.nt-body .nb blockquote{margin:0;padding:.1rem 0 .1rem .9rem;border-left:3px solid var(--text);color:inherit}.nt-body hr{border:0;border-top:1px solid var(--border);margin:.75rem 0}.nt-body .table{margin:.4rem 0}.nt-body table{font-size:15px}.nt-body th{background:var(--sunken);font-weight:600}
+.nt-body a{color:inherit;text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:3px}.nt-body a:hover{text-decoration-color:currentColor}.nt-body a.note-link{font-weight:550}
+.nt-sub{margin-top:.5rem!important}.nt-sub a{display:flex;align-items:center;gap:.5rem;padding:.3rem .3rem;border-radius:6px;color:var(--text);font-size:16px}.nt-sub a:hover{background:#8881}.nt-sub svg{flex:none;color:var(--muted)}.nt-sub a span{min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nt-src{margin-top:3rem;padding-top:.75rem;border-top:1px solid var(--border)}
+.nt-toc{position:absolute;top:84px;right:6px;z-index:2}.nt-toc .lines{display:grid;justify-items:end;gap:8px;padding:8px 6px}.nt-toc .lines i{height:2px;border-radius:2px;background:var(--border-strong)}.nt-toc .lines i.on{background:var(--text)}
+.nt-toc .list{position:absolute;top:0;right:0;width:260px;max-height:60vh;overflow-y:auto;padding:.4rem;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:0 4px 16px #0002;opacity:0;visibility:hidden;transition:opacity .12s}.nt-toc:hover .list,.nt-toc:focus-within .list{opacity:1;visibility:visible}
+.nt-toc .list button{all:unset;box-sizing:border-box;display:block;width:100%;padding:.25rem .5rem;border-radius:5px;font-size:13px;line-height:18px;color:var(--muted);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nt-toc .list button:hover{background:#8881}.nt-toc .list button.on{color:var(--text);font-weight:600}
+@container (max-width:619px){.nt-side{position:absolute;inset:44px auto 0 0;z-index:3;width:min(300px,86cqw);box-shadow:4px 0 16px #0002}.nt article>h1{font-size:26px}.nt-at,.nt-toc{display:none}}
+@media (prefers-reduced-motion:reduce){.nt *{transition:none!important}}
 .news-body .table{overflow-x:auto;margin:.6rem 0}.news-body table{border-collapse:collapse}.news-body th,.news-body td{padding:.35rem .6rem;border:1px solid var(--border);text-align:left;vertical-align:top;min-width:5rem}
 .news-body li.in1{margin-left:1.25rem}.news-body li.in2{margin-left:2.5rem}
 .more-log{display:block;margin:.5rem auto 1rem;padding:.35rem .9rem;border:1px solid var(--line,#8884);border-radius:999px;background:none;color:inherit;font:inherit;font-size:.85em;opacity:.75;cursor:pointer}.more-log:hover{opacity:1}
@@ -1419,7 +1442,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       return s === undefined ? "none" : stamp([s, ccHeader(s), options.deps.remote?.transcript(id)]);
     }
     if (kind === "cc") return stamp(ccRows(options.deps.remote?.sessions() ?? []));
-    if (kind === "notes") return stamp(options.deps.notes?.read(name.slice("notes/".length)) ?? "none");
+    if (kind === "notes") return stamp(options.deps.notes?.stamp(name.slice("notes/".length)));
     if (kind === "news") return stamp(options.deps.whatsNew?.() ?? []);
     if (kind === "status") return stamp(statusPage(options.deps));
     if (kind === "journal") return stamp(options.deps.journal(100));
@@ -1632,12 +1655,18 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         if (!options.deps.bookmarks) return void send(res, 404, "text/plain", "no bookmark copy");
         return void xMedia(url.searchParams.get("id") ?? "").then((m) => send(res, 200, "application/json", JSON.stringify(m)));
       }
-      // The 노트 page: the list (or a search's hits) and one note's text.
+      // The 노트 page: the documents right under one (or a search's hits), and one document.
       if (req.method === "GET" && (url.pathname === "/api/notes" || url.pathname === "/api/note")) {
         const notes = options.deps.notes;
         if (!notes) return void send(res, 404, "text/plain", "no notes");
-        if (url.pathname === "/api/notes") return void sendPolled(req, res, JSON.stringify({ rows: notes.list((url.searchParams.get("q") ?? "").trim()) }));
-        const note = notes.read(url.searchParams.get("path") ?? "");
+        const q = (url.searchParams.get("q") ?? "").trim();
+        if (url.pathname === "/api/notes" && q !== "") return void sendPolled(req, res, JSON.stringify({ hits: notes.search(q) }));
+        const id = url.searchParams.get("id") ?? "";
+        if (url.pathname === "/api/notes") {
+          if (id !== "" && notes.page(id) === undefined) return void send(res, 404, "text/plain", "no such note");
+          return void sendPolled(req, res, JSON.stringify({ nodes: notes.children(id) }));
+        }
+        const note = notes.page(id);
         return void (note === undefined ? send(res, 404, "text/plain", "no such note") : sendPolled(req, res, JSON.stringify(note)));
       }
       // The Inbox widget's mail tab: the inbox read through the mail source's search when the tab opens.

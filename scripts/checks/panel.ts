@@ -24,9 +24,53 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   assert.deepEqual(["wiki/a.md", "news/2026-01-01/b.md", "blocks/human.md", "skills/x.md", "todo/x.md", "private/terms.md", ".history/a.md", "wiki/../private/terms.md", "wiki/a.txt", "a.md"].filter(noteVisible), ["wiki/a.md", "news/2026-01-01/b.md"]);
   const html = markdown("see `wiki/a.md`, wiki/none.md, [wiki/a.md](https://x.test/wiki/a.md)\n\n| k | v |\n|---|---|\n| a \\| b | <i>1</i> |\n\n- one\n  - two");
   assert.ok(html.includes("<th>k</th>") && html.includes("<td>a | b</td><td>&lt;i&gt;1&lt;/i&gt;</td>") && html.includes('<li class="in1">two</li>'), html);
-  const linked = linkNotes(html, (p) => p === "wiki/a.md");
-  assert.equal(linked.match(/data-note="wiki\/a\.md"/g)?.length, 1, linked);
-  assert.ok(!linked.includes('data-note="wiki/none.md"'), linked);
+  const linked = linkNotes(html, { "wiki/a.md": { id: "wiki/a", title: "에이 <1> (설명)" } });
+  assert.equal(linked.match(/<a class="note-link" href="#wiki\/a" title="wiki\/a\.md">에이 &lt;1&gt;<\/a>/g)?.length, 1, linked);
+  assert.ok(!linked.includes("<code>에이") && linked.includes("wiki/none.md"), linked);
+}
+
+// The document tree: a folder is a document whose text is its index.md, a file beside a folder of its name holds that
+// folder's documents, empty and hidden folders are no documents, dated names come latest first, and a path out of the memory
+// or into a hidden folder opens nothing. The stamp moves when a document is made elsewhere in the tree.
+{
+  const { OkfMemory } = await import("../../src/memory/okf.ts");
+  const { noteTree } = await import("../../src/panel/note-tree.ts");
+  const { mkdirSync } = await import("node:fs");
+  const memory = new OkfMemory(join(tmp, "note-tree"));
+  const put = (path: string, title: string, body = "x") => memory.write(path, { type: "note", title }, body);
+  put("wiki/index.md", "위키 목차", "`wiki/art/index.md` and wiki/none.md");
+  put("wiki/art/index.md", "그림");
+  put("wiki/art/3d.md", "3D");
+  put("wiki/pl.md", "언어");
+  put("wiki/pl/design.md", "설계");
+  put("news/2026-12-01/a.md", "가");
+  put("news/2026-12-02/b.md", "나");
+  put("private/terms.md", "비밀");
+  mkdirSync(join(memory.root, "wiki/empty"));
+  const tree = noteTree(memory);
+  assert.deepEqual(tree.children("").map((n) => [n.id, n.title]), [["wiki", "위키"], ["news", "소식"]]);
+  assert.deepEqual(tree.children("wiki").map((n) => [n.id, n.title, n.kids]), [["wiki/art", "그림", true], ["wiki/pl", "언어", true]]);
+  assert.deepEqual(tree.children("news").map((n) => n.id), ["news/2026-12-02", "news/2026-12-01"]);
+  const page = tree.page("wiki/pl/design");
+  assert.deepEqual([page?.file, page?.crumbs.map((c) => c.title)], ["wiki/pl/design.md", ["위키", "언어"]]);
+  assert.deepEqual(tree.page("wiki")?.links, { "wiki/art/index.md": { id: "wiki/art", title: "그림" } });
+  assert.deepEqual([tree.page("news")?.file, tree.page("news")?.body], [undefined, ""]);
+  for (const id of ["private", "private/terms", "wiki/../private/terms", "../note-tree/wiki", "", "none"]) assert.equal(tree.page(id), undefined, id);
+  assert.deepEqual(tree.search("설계").map((h) => [h.id, h.where]), [["wiki/pl/design", "위키 / 언어"]]);
+  const before = JSON.stringify(tree.stamp("wiki"));
+  assert.equal(JSON.stringify(tree.stamp("wiki")), before);
+  put("news/2026-12-02/c.md", "다");
+  assert.notEqual(JSON.stringify(tree.stamp("wiki")), before);
+}
+
+// A note's text in blocks: each block's place gives its own source back, list items nest by indent, and a fence or a table
+// stays one block.
+{
+  const { noteBlocks } = await import("../../src/panel/notes.ts");
+  const body = "# 제목\n첫 줄\n둘째 줄\n\n- 하나\n    이어짐\n  - [x] 둘\n- 셋\n3. 넷\n\n```\n- 코드\n\n끝\n```\n| a |\n|---|\n| b |\n> 인용\n> 둘\n---";
+  const blocks = noteBlocks(body);
+  assert.deepEqual(blocks.map((b) => body.slice(b.from, b.to)), ["# 제목", "첫 줄\n둘째 줄", "- 하나\n    이어짐", "  - [x] 둘", "- 셋", "3. 넷", "```\n- 코드\n\n끝\n```", "| a |\n|---|\n| b |", "> 인용\n> 둘", "---"]);
+  assert.deepEqual(blocks.filter((b) => b.kind === "item").map((b) => [b.text, b.depth, b.mark, b.done]), [["하나 이어짐", 0, "-", undefined], ["둘", 1, "-", true], ["셋", 0, "-", undefined], ["넷", 0, "3.", undefined]]);
 }
 
 // Amp threads read in the panel: the list (`amp threads list --json`) leniently, newest first, each opening in-panel;

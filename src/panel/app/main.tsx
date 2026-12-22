@@ -18,7 +18,8 @@ document.addEventListener("click", (e) => {
   const a = (e.target as Element | null)?.closest?.("a[href]");
   if (!(a instanceof HTMLAnchorElement) || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target === "_blank") return;
   const url = new URL(a.href);
-  if (url.origin !== location.origin) return;
+  // A place inside a view (a document of the 노트 tree) is the browser's to go to.
+  if (url.origin !== location.origin || url.hash !== "") return;
   const view = viewOf(url);
   if (!VIEW.test(view)) return;
   e.preventDefault();
@@ -105,7 +106,7 @@ function Channel(props: { id: string }) {
       </Match>
       <Match when={widget()} keyed>
         {(w: string) => (
-          <div class="widget-chat">
+          <div class={{ "widget-chat": true, wide: w === "notes" }}>
             <div style={{ "min-width": "0", "min-height": "0", overflow: "auto", display: "grid" }}>
               <Switch>
                 <Match when={w === "todo"}><TodoView /></Match>

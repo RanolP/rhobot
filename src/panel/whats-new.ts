@@ -4,7 +4,7 @@ export type WhatsNewIssue = { path: string; text: string };
 const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** Inline markdown on escaped text: `code`, **bold**, *italic*, [text](http link). */
-function inline(src: string): string {
+export function inline(src: string): string {
   const codes: string[] = [];
   let s = esc(src).replace(/`([^`]+)`/g, (_, c: string) => `\u0000${codes.push(c) - 1}\u0000`);
   s = s

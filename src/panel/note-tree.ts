@@ -1,0 +1,75 @@
+import { existsSync, readdirSync, statSync } from "node:fs";
+import type { OkfMemory } from "../memory/okf.ts";
+import { type NoteHit, noteId, type NoteNode, type NotePage, notePaths, noteVisible } from "./notes.ts";
+
+/** What the top folders are called for the user; a folder with an index.md is called by that document's title. */
+const NAMES: Record<string, string> = {
+  wiki: "위키", notes: "노트", news: "소식", research: "조사", taste: "취향", bookmarks: "북마크", games: "게임", design: "디자인", discord: "디스코드", prepared: "준비해 둔 초안", mail: "메일", stats: "통계", tumblbug: "텀블벅", accounts: "계정", hobby: "취미", testflight: "TestFlight", decisions: "결정", projects: "프로젝트", "whats-new": "What's New", people: "사람", work: "업무", shopping: "쇼핑", donations: "후원", memos: "메모", reviews: "회고", ideas: "아이디어", gear: "장비", drive: "드라이브", newsletters: "뉴스레터", "skill-cases": "스킬 사례", watch: "지켜보기", insights: "통찰", experiments: "실험", stickers: "스티커",
+};
+/** The folders that come before the others, which go by name. */
+const FIRST = ["wiki", "notes"];
+
+export type NoteTree = {
+  /** The documents right under one ("" for the top). */
+  children: (id: string) => NoteNode[];
+  page: (id: string) => NotePage | undefined;
+  search: (query: string) => NoteHit[];
+  /** Moves when a document is made or removed anywhere, or the text of this one changes. */
+  stamp: (id: string) => unknown;
+};
+
+/** The shared memory as a tree of documents: folders and files read where they are, one level at a time. */
+export function noteTree(memory: OkfMemory): NoteTree {
+  const shown = (id: string) => noteVisible(id.includes("/") ? `${id}.md` : `${id}/x.md`);
+  const isDir = (id: string) => existsSync(`${memory.root}/${id}`) && statSync(`${memory.root}/${id}`).isDirectory();
+  const fileOf = (id: string) => [`${id}.md`, `${id}/index.md`].find((p) => noteVisible(p) && existsSync(`${memory.root}/${p}`));
+  /** Names under a folder: its folders, and its files other than its own text. */
+  const names = (id: string): string[] => {
+    if (id !== "" && !isDir(id)) return [];
+    const found = readdirSync(id === "" ? memory.root : `${memory.root}/${id}`, { withFileTypes: true })
+      .filter((e) => e.isDirectory() || (id !== "" && e.name.endsWith(".md") && e.name !== "index.md"))
+      .map((e) => (e.isDirectory() ? e.name : e.name.slice(0, -3)));
+    return [...new Set(found)].filter((n) => shown(id === "" ? n : `${id}/${n}`));
+  };
+  const titleOf = (id: string): string => {
+    const file = fileOf(id);
+    const name = id.split("/").at(-1) as string;
+    const title = file === undefined ? undefined : memory.concept(file)?.title;
+    // A folder's own text is often titled as its list of contents: in the tree it is the folder.
+    return title?.replace(/(?<=\S)\s+(?:목차|색인)$/, "") ?? NAMES[id] ?? name;
+  };
+  const node = (id: string): NoteNode => ({ id, title: titleOf(id), kids: names(id).length > 0 });
+  const rank = (id: string) => (FIRST.includes(id) ? FIRST.indexOf(id) : FIRST.length);
+  const dated = (id: string) => /(?:^|\/)\d{4}-[^/]*$/.test(id);
+  const children = (id: string): NoteNode[] =>
+    names(id)
+      .map((n) => node(id === "" ? n : `${id}/${n}`))
+      // An empty folder is no document.
+      .filter((n) => n.kids || fileOf(n.id) !== undefined)
+      // Named by date: the latest first. The rest by title.
+      .sort((a, b) => rank(a.id) - rank(b.id) || (dated(a.id) && dated(b.id) ? b.id.localeCompare(a.id) : a.title.localeCompare(b.title, "ko", { numeric: true })));
+  const above = (id: string) => {
+    const parts = id.split("/");
+    return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join("/")).map((p) => ({ id: p, title: titleOf(p) }));
+  };
+  const page = (id: string): NotePage | undefined => {
+    if (!shown(id)) return undefined;
+    const file = fileOf(id);
+    if (file === undefined && !isDir(id)) return undefined;
+    const c = file === undefined ? undefined : memory.concept(file);
+    const body = c?.body ?? "";
+    const links = Object.fromEntries(notePaths(body).filter((p) => noteVisible(p) && existsSync(`${memory.root}/${p}`)).map((p) => [p, { id: noteId(p), title: memory.concept(p)?.title ?? p }]));
+    return { ...node(id), ...(file === undefined ? {} : { file }), body, ...(c?.edited === undefined ? {} : { edited: c.edited.slice(0, 10) }), ...(c?.source === undefined ? {} : { source: c.source }), crumbs: above(id), children: children(id), links };
+  };
+  const folders = (id: string): string[] =>
+    readdirSync(`${memory.root}/${id}`, { withFileTypes: true }).filter((e) => e.isDirectory() && shown(`${id}${e.name}`)).flatMap((e) => [`${id}${e.name}`, ...folders(`${id}${e.name}/`)]);
+  return {
+    children,
+    page,
+    search: (query) => memory.search(query, 200).filter((c) => noteVisible(c.path)).slice(0, 50).map((c) => {
+      const id = noteId(c.path);
+      return { id, title: c.title ?? c.path, where: above(id).map((x) => x.title).join(" / ") };
+    }),
+    stamp: (id) => [id === "" ? undefined : page(id), folders("").map((f) => statSync(`${memory.root}/${f}`).mtimeMs)],
+  };
+}
