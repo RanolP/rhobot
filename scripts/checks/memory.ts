@@ -222,22 +222,32 @@ try {
       // in, not under the DM's newest message (the bot's own stray post) or outside any thread.
       {
         const { createSlack } = await import("../../src/interfaces/slack.ts");
-        const { iface } = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
-        const history = [
-          { ts: "50.0", user: "B1", bot_id: "B" },
-          { ts: "30.0", user: "U1", reply_users: ["B1"], latest_reply: "31.0" },
-          { ts: "10.0", user: "B1", reply_users: ["U1", "B1"], latest_reply: "40.0" }, // an agent DM's thread has the bot's own root
-        ];
+        const bot = (ts: string) => ({ ts, user: "B1", bot_id: "B" });
+        const owner = (ts: string) => ({ ts, user: "U1" });
         const realFetch = globalThis.fetch;
-        const sent: { method: string; thread: string | null }[] = [];
-        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
-          sent.push({ method: String(url).split("/").pop() ?? "", thread: new URLSearchParams(String(init?.body)).get("thread_ts") });
-          return new Response(JSON.stringify({ ok: true, ts: "60.0", messages: history }));
-        }) as typeof fetch;
-        try {
-          for (const text of ["배포됐어", "하나 더"]) await iface.deliver({ type: "message", payload: { text } } as never, { address: "dm:D1" } as never);
-          assert.deepEqual(sent.filter((s) => s.method === "chat.postMessage").map((s) => s.thread), ["10.0", "10.0"]);
+        /** Where two answers land after a restart, given the channel's threads (each its root and replies). */
+        const landing = async (address: string, talks: { ts: string }[][]) => {
+          const { iface } = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
+          const sent: { method: string; thread: string | null }[] = [];
+          globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+            const method = String(url).split("/").pop() ?? "";
+            const body = new URLSearchParams(String(init?.body));
+            sent.push({ method, thread: body.get("thread_ts") });
+            const messages = method === "conversations.replies" ? talks.find((t) => t[0]?.ts === body.get("ts")) : talks.map((t) => ({ ...t[0], ...(t.length > 1 ? { latest_reply: t.at(-1)?.ts } : {}) }));
+            return new Response(JSON.stringify({ ok: true, ts: "60.0", messages }));
+          }) as typeof fetch;
+          for (const text of ["배포됐어", "하나 더"]) await iface.deliver({ type: "message", payload: { text } } as never, { address } as never);
           assert.equal(sent.filter((s) => s.method === "conversations.history").length, 1);
+          return sent.filter((s) => s.method === "chat.postMessage").map((s) => s.thread);
+        };
+        try {
+          // An agent DM's thread has the bot's own root.
+          assert.deepEqual(await landing("dm:D1", [[bot("50.0")], [owner("30.0"), bot("31.0")], [bot("10.0"), owner("39.0"), bot("40.0")]]), ["10.0", "10.0"]);
+          // The bot's later reply in an old thread does not outrank what the owner wrote since.
+          assert.deepEqual(await landing("dm:D1", [[owner("35.0")], [bot("10.0"), owner("20.0"), bot("40.0")]]), ["35.0", "35.0"]);
+          // A code channel follows a person's reply into its thread, and answers a top-level message in the channel itself.
+          assert.deepEqual(await landing("code:C9", [[owner("30.0")], [owner("10.0"), bot("11.0"), owner("40.0")]]), ["10.0", "10.0"]);
+          assert.deepEqual(await landing("code:C9", [[owner("30.0"), bot("31.0")], [owner("10.0"), owner("20.0")]]), [null, null]);
         } finally {
           globalThis.fetch = realFetch;
         }

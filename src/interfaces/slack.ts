@@ -324,14 +324,25 @@ export function missedMentions(msgs: Json[], thread: (m: Json) => Json[], botId:
 }
 
 /**
- * Where people last talked in a channel, read from its history (top-level messages, each with its latest reply): the root
- * of that talk and whether it has a thread. What only the bot wrote does not count.
+ * Where a person last wrote in a channel: the root of that message's thread (itself when top-level) and whether it was a
+ * reply. `msgs` is the channel's history (top-level messages); its latest_reply counts the bot's replies too, so it only
+ * bounds which threads are worth reading, newest first.
  */
-export function lastTalk(msgs: Json[], person: (user: string) => boolean): { ts: string; threaded: boolean } | undefined {
-  const at = (m: Json) => Number(m["latest_reply"] ?? m["ts"]);
-  const talks = msgs.filter((m) => [m["user"], ...(Array.isArray(m["reply_users"]) ? m["reply_users"] : [])].some((u) => typeof u === "string" && person(u)));
-  const last = talks.reduce<Json | undefined>((a, m) => (a === undefined || at(m) > at(a) ? m : a), undefined);
-  return last === undefined ? undefined : { ts: String(last["ts"]), threaded: last["latest_reply"] !== undefined };
+export async function lastTalk(msgs: Json[], replies: (root: string) => Promise<Json[]>, person: (user: string) => boolean): Promise<{ root: string; threaded: boolean } | undefined> {
+  const said = (m: Json) => typeof m["user"] === "string" && m["bot_id"] === undefined && m["subtype"] === undefined && person(m["user"]);
+  let last: { at: number; root: string; threaded: boolean } | undefined;
+  const see = (m: Json, root: string, threaded: boolean) => {
+    const at = Number(m["ts"]);
+    if (said(m) && (last === undefined || at > last.at)) last = { at, root, threaded };
+  };
+  for (const m of msgs) see(m, String(m["ts"]), false);
+  const threads = msgs.filter((m) => m["latest_reply"] !== undefined).sort((a, b) => Number(b["latest_reply"]) - Number(a["latest_reply"]));
+  for (const t of threads) {
+    if (last !== undefined && Number(t["latest_reply"]) <= last.at) break;
+    const root = String(t["ts"]);
+    for (const r of await replies(root)) if (String(r["ts"]) !== root) see(r, root, true);
+  }
+  return last;
 }
 
 /**
@@ -447,10 +458,14 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     const known = kind === "dm" ? dmThread : codeReply;
     if (known.has(channel)) return known.get(channel);
     try {
-      const h = await call("conversations.history", { channel, limit: 100 });
-      const last = lastTalk((Array.isArray(h["messages"]) ? h["messages"] : []).filter(isRecord), (u) => (kind === "dm" ? u === options.ownerId : u !== botId));
+      const messages = async (method: string, body: Json) => {
+        const r = await call(method, { channel, ...body });
+        return (Array.isArray(r["messages"]) ? r["messages"] : []).filter(isRecord);
+      };
+      const last = await lastTalk(await messages("conversations.history", { limit: 100 }), (ts) => messages("conversations.replies", { ts, limit: 1000 }), (u) => (kind === "dm" ? u === options.ownerId : u !== botId));
+      // As when the message comes in live: a DM always answers in a thread, a code channel only when the message was in one.
       // A message that came in meanwhile knows better.
-      if (!known.has(channel)) known.set(channel, kind === "dm" || last?.threaded === true ? last?.ts : undefined);
+      if (!known.has(channel)) known.set(channel, kind === "dm" || last?.threaded === true ? last?.root : undefined);
     } catch (e) {
       options.log(`slack: reply thread not found: ${e instanceof Error ? e.message : String(e)}`);
     }
