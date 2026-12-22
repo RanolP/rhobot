@@ -105,6 +105,8 @@ export type AgendaItem = {
   effort?: number;
   /** A rhobot change (code, config, skill) that waits on nothing outside: a drive.tick builds it instead of keeping it. */
   implementable?: boolean;
+  /** When a user's words last brought it to mind (Drive.comesToMind). */
+  recalledAt?: number;
 };
 
 export type AgendaScores = Partial<Pick<AgendaItem, "urgency" | "impact" | "effort" | "implementable">>;
@@ -116,6 +118,25 @@ export function agendaPriority(i: Pick<AgendaItem, "urgency" | "impact" | "effor
   const e = i.effort ?? 0.5;
   return Math.round(((u + m) / 2) * (1 - 0.4 * e) * 100) / 100;
 }
+
+/**
+ * Forgetting: an item left alone fades from the digest, halving every FADE_HALF_MS since it was last worked on. It lowers how
+ * easily the item comes up, never deletes it (Oblivion, EMNLP 2026). A wait is a deferral, not work, so it does not refresh.
+ */
+export const FADE_HALF_MS = 7 * 86_400_000;
+const touchedAt = (i: AgendaItem): number => (i.lastVerdict === undefined || i.lastVerdict.verdict === "wait" ? i.createdAt : i.lastVerdict.at);
+const vividness = (i: AgendaItem, now: number): number => agendaPriority(i) * 0.5 ** (Math.max(0, now - touchedAt(i)) / FADE_HALF_MS);
+
+/** Sudden recall (Drive.comesToMind): only an item left alone this long can come back, and the same one not again within the gap. */
+export const RECALL_IDLE_MS = 86_400_000;
+export const RECALL_GAP_MS = 3 * 86_400_000;
+/** A cue needs this many rare words in common: one shared word is mostly chance, and a wrong thought costs more than none. */
+const RECALL_WORDS = 2;
+const RECALL_TEXT_MAX = 600;
+const FILLER = /^(이거|그거|저거|이게|그게|저게|이런|그런|저런|이렇|그렇|저렇|지금|그냥|근데|그리고|다시|하나|어떻|어떤|있|없|하는|하면|해줘|되는|같은|내가|네가|우리|the|and|for|https?|www|com)/;
+const cueWords = (text: string): string[] => [...words(text.replace(/https?:\/\/\S+/g, " "))].filter((w) => !FILLER.test(w) && !/^\d+$/.test(w));
+/** Korean words carry endings (배포 / 배포하면), so one may begin the other; the rest must be equal. */
+const sameWord = (a: string, b: string): boolean => a === b || (/^[가-힣]+$/.test(a + b) && (a.startsWith(b) || b.startsWith(a)));
 
 export const VERDICTS = ["act", "observe", "wait", "satisfied", "invalidated"] as const;
 export type Verdict = (typeof VERDICTS)[number];
@@ -132,6 +153,11 @@ export type Precedent = { id: string; category: string; mode: Mode; what: string
 /** The tick digest's reported list covers initiatives sent to the user in this many days, at most REPORTED_MAX lines. */
 export const REPORTED_DAYS = 7;
 export const REPORTED_MAX = 20;
+/** The digest shows at most this many agenda items and implementable ones, each text clipped to DIGEST_TEXT_MAX characters. */
+export const DIGEST_AGENDA_MAX = 30;
+export const DIGEST_IMPLEMENTABLE_MAX = 5;
+export const DIGEST_TEXT_MAX = 160;
+const clip = (text: string): string => (text.length > DIGEST_TEXT_MAX ? `${text.slice(0, DIGEST_TEXT_MAX - 1)}…` : text);
 /** Word overlap (Jaccard) at or above this makes a past initiative a precedent. */
 export const PRECEDENT_MIN = 0.2;
 /** Situated trust needs at least this many precedents before it moves the gate. */
@@ -150,6 +176,7 @@ type Record =
   | { kind: "agenda.fired"; id: string; at: number }
   | { kind: "agenda.closed"; id: string; status: "done" | "dropped"; note?: string; at: number }
   | { kind: "agenda.assessed"; id: string; verdict: Verdict; note?: string; evidence?: string[]; at: number; scores?: AgendaScores }
+  | { kind: "agenda.recalled"; id: string; words: string[]; at: number }
   | { kind: "initiative"; initiative: Initiative }
   | { kind: "outcome"; id: string; outcome: Outcome; at: number }
   | { kind: "dial"; level: number; note?: string; at: number }
@@ -305,6 +332,9 @@ export class Drive {
       else if (r.kind === "agenda.fired" && r.id !== undefined) {
         const item = this.#agenda.get(r.id);
         if (item) item.fired = true;
+      } else if (r.kind === "agenda.recalled" && r.id !== undefined && typeof r.at === "number") {
+        const item = this.#agenda.get(r.id);
+        if (item) item.recalledAt = r.at;
       } else if (r.kind === "agenda.closed" && r.id !== undefined) {
         const item = this.#agenda.get(r.id);
         if (item && (r.status === "done" || r.status === "dropped")) {
@@ -423,6 +453,37 @@ export class Drive {
     return [...this.#agenda.values()]
       .filter((i) => i.status === "open" && (threadId === undefined || i.threadId === threadId))
       .sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity) || a.createdAt - b.createdAt);
+  }
+
+  /**
+   * Sudden recall: the one faded item (of any thread) the user's words bring back, or undefined, which is the usual case.
+   * A word counts when few open items hold it, so everyday words cue nothing. Matching is by words alone: a link that shares
+   * none (an anniversary and a restaurant) is left to the tick's random draw.
+   */
+  comesToMind(text: string): { id: string; what: string; condition?: string; ageDays: number } | undefined {
+    const now = this.#now();
+    const open = this.agendaOpen().map((item) => ({ item, own: cueWords(`${item.what} ${item.condition ?? ""}`) }));
+    const rare = Math.max(3, Math.floor(open.length * 0.03));
+    const scores = new Map<AgendaItem, { score: number; words: string[] }>();
+    for (const word of cueWords(text.slice(0, RECALL_TEXT_MAX))) {
+      const holders = open.filter(({ own }) => own.some((w) => sameWord(w, word)));
+      if (holders.length > rare) continue;
+      for (const { item } of holders) {
+        const s = scores.get(item) ?? { score: 0, words: [] };
+        s.score += Math.log((open.length + 1) / holders.length);
+        s.words.push(word);
+        scores.set(item, s);
+      }
+    }
+    const best = [...scores]
+      .filter(([i, s]) => s.words.length >= RECALL_WORDS && now - Math.max(touchedAt(i), i.lastVerdict?.at ?? 0) >= RECALL_IDLE_MS && now - (i.recalledAt ?? 0) >= RECALL_GAP_MS)
+      .sort((a, b) => b[1].score - a[1].score)[0];
+    if (best === undefined) return undefined;
+    const [item, { words: cue }] = best;
+    this.#file.append({ kind: "agenda.recalled", id: item.id, words: cue, at: now } satisfies Record);
+    item.recalledAt = now;
+    this.#log(`agenda ${item.id} came to mind: ${cue.join(", ")}`);
+    return { id: item.id, what: clip(item.what), ...(item.condition === undefined ? {} : { condition: clip(item.condition) }), ageDays: Math.floor((now - item.createdAt) / 86_400_000) };
   }
 
   // ---- ledger
@@ -570,6 +631,14 @@ export class Drive {
     const now = this.#now();
     const categories = [...new Set([...this.#initiatives.values()].map((i) => i.category))].sort();
     const recent = [...this.#initiatives.values()].sort((a, b) => b.at - a.at).slice(0, 10);
+    const open = this.agendaOpen().sort((a, b) => agendaPriority(b) - agendaPriority(a));
+    const implementable = open.filter((i) => i.implementable === true);
+    // The list rides on every tick, so it is capped: whole, it grew with the agenda until reading it left the turn no room to
+    // look at the user's day. Prepared work and items due within a day always show; the user's items come before rhobot's own.
+    const must = (i: AgendaItem) => i.evidence?.some((e) => e.includes("prepared/")) === true || (i.due !== undefined && i.due - now < 86_400_000);
+    const rank = (i: AgendaItem) => (must(i) ? 0 : i.drive === "competence" ? 2 : 1);
+    const shown = [...open].sort((a, b) => rank(a) - rank(b) || vividness(b, now) - vividness(a, now)).slice(0, DIGEST_AGENDA_MAX);
+    const left = open.length - shown.length;
     return {
       now: kst(now),
       quietHours: inQuietHours(this.#config.quietHours, now),
@@ -577,8 +646,10 @@ export class Drive {
       dailyCap: this.dailyCap(),
       dial: this.#dial,
       // Highest priority first (urgent and important, then cheap); the tick builds the top implementable one.
-      implementable: this.agendaOpen().filter((i) => i.implementable === true).sort((a, b) => agendaPriority(b) - agendaPriority(a)).map((i) => ({ id: i.id, what: i.what, priority: agendaPriority(i) })),
-      agenda: [...this.agendaOpen()].sort((a, b) => agendaPriority(b) - agendaPriority(a)).map((i) => ({ id: i.id, threadId: i.threadId, drive: i.drive, what: i.what, why: i.why, ageHours: Math.round((now - i.createdAt) / 3_600_000), priority: agendaPriority(i), ...(i.urgency === undefined && i.impact === undefined && i.effort === undefined ? {} : { scores: `u${i.urgency ?? "?"} i${i.impact ?? "?"} e${i.effort ?? "?"}` }), ...(i.implementable === true ? { implementable: true } : {}), ...(i.deferrals === undefined ? {} : { deferrals: i.deferrals }), ...(i.condition === undefined ? {} : { condition: i.condition }), ...(i.notifyIf === undefined ? {} : { notifyIf: i.notifyIf }), ...(i.occurrence === undefined ? {} : { occurrence: i.occurrence }), ...(i.evidence === undefined ? {} : { evidence: i.evidence }), ...(i.lastVerdict === undefined ? {} : { lastVerdict: `${i.lastVerdict.verdict} @${kst(i.lastVerdict.at)}${i.lastVerdict.note === undefined ? "" : `: ${i.lastVerdict.note}`}` }), ...(i.due === undefined ? {} : { due: kst(i.due) }), ...(i.expires === undefined ? {} : { expires: kst(i.expires) }) })),
+      implementable: implementable.slice(0, DIGEST_IMPLEMENTABLE_MAX).map((i) => ({ id: i.id, what: clip(i.what), priority: agendaPriority(i) })),
+      agenda: shown.map((i) => ({ id: i.id, threadId: i.threadId, drive: i.drive, what: clip(i.what), why: clip(i.why), ageHours: Math.round((now - i.createdAt) / 3_600_000), priority: agendaPriority(i), ...(i.implementable === true ? { implementable: true } : {}), ...(i.deferrals === undefined ? {} : { deferrals: i.deferrals }), ...(i.condition === undefined ? {} : { condition: clip(i.condition) }), ...(i.notifyIf === undefined ? {} : { notifyIf: clip(i.notifyIf) }), ...(i.occurrence === undefined ? {} : { occurrence: i.occurrence }), ...(must(i) && i.evidence !== undefined ? { evidence: i.evidence.filter((e) => e.includes("prepared/")) } : {}), ...(i.lastVerdict === undefined ? {} : { lastVerdict: `${i.lastVerdict.verdict} @${kst(i.lastVerdict.at)}` }), ...(i.due === undefined ? {} : { due: kst(i.due) }), ...(i.expires === undefined ? {} : { expires: kst(i.expires) }) })),
+      // Nothing is dropped silently: what was left out, and how to reach it.
+      ...(left === 0 ? {} : { agendaLeftOut: `${left} more open items (${open.length} in all, ${implementable.length} implementable). Texts here are clipped: agenda_list with id gives one in full, with all_threads and query finds the rest by topic` }),
       trust: Object.fromEntries(categories.map((c) => [c, this.trust(c)])),
       muted: Object.fromEntries(categories.flatMap((c) => { const m = this.mutedUntil(c); return m === undefined ? [] : [[c, kst(m)]]; })),
       recent: recent.map((i) => ({ id: i.id, category: i.category, mode: i.mode, what: i.what, at: kst(i.at), outcome: this.#outcomeOf(i, now) ?? "pending" })),

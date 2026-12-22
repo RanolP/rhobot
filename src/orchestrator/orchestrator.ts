@@ -92,7 +92,7 @@ export type OrchestratorOptions = {
    * Agent definitions a new thread can run with. With them the router picks one (agent.choose) whenever a thread opens
    * without a given agent; without them every thread gets the fallback agent and the router is not asked.
    */
-  agents?: { list(): readonly { id: string; model: string; description: string; account?: string }[]; readonly default: string; get?(id: string): unknown; modelNote?(model: string): string | undefined };
+  agents?: { list(): readonly { id: string; model: string; description: string; account?: string }[]; readonly default: string; get?(id: string): unknown; gone?(id: string): boolean; modelNote?(model: string): string | undefined };
   /** Picks the agent (agent.choose) instead of router, e.g. a stronger model for this weightier call. router when absent. */
   agentRouter?: Router;
   /** The subscription's usage windows as last reported, put in agent.choose's payload (limits) so the pick weighs the quota. */
@@ -694,7 +694,7 @@ export class Orchestrator {
   #dropGoneAgent(threadId: string): void {
     const agents = this.#agents;
     const current = this.threads.agent(threadId);
-    if (agents?.get === undefined || current === undefined || agents.get(current) !== undefined) return;
+    if (agents?.gone === undefined || current === undefined || !agents.gone(current)) return;
     this.threads.setAgent(threadId, agents.default, true);
     this.#log(`thread ${threadId}: agent ${current} no longer exists; moved to ${agents.default}`);
   }

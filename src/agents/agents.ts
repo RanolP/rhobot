@@ -256,6 +256,11 @@ export class AgentCatalog {
     return this.#all().find((a) => a.id === id);
   }
 
+  /** Whether id is gone for good: no definition and no AGENT.md. A file that does not parse is only broken until it is fixed. */
+  gone(id: string): boolean {
+    return this.get(id) === undefined && !(ID.test(id) && existsSync(join(this.#dir, id, "AGENT.md")));
+  }
+
   /** The definition of id (the default when id is gone) with the base prompt read now. */
   resolve(id: string, basePromptFile: string): ResolvedAgent {
     const def = this.get(id) ?? (this.get(this.default) as AgentDefinition);

@@ -1,7 +1,7 @@
 import { z, type ZodRawShape } from "zod";
 import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
 import type { AgentTools } from "./agent-thread.ts";
-import { GUEST_TOOLS, isPersonalPath, shareWithWork, WORK_DROPPED } from "./guest.ts";
+import { GUEST_TOOLS, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
 import { nextCron } from "../scheduler/scheduler.ts";
 import type { ToolGroup } from "../agents/agents.ts";
@@ -211,8 +211,11 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
 const IMPROVE_LIMIT = 3;
 const improveRequests = new Map<string, number>();
 
-/** A Slack permalink's channel id, or undefined when the text is not one. */
-export const permalinkChannel = (url: string): string | undefined => /\/archives\/([A-Z0-9]+)\/p\d+/.exec(url)?.[1];
+/** The channel of a link to one Slack message; undefined for anything else, a link to a whole channel included (the owner's only). */
+export const permalinkChannel = (url: string): string | undefined => {
+  const at = slackLink(url);
+  return at?.ts === undefined ? undefined : at.channel;
+};
 
 /**
  * A guest thread's tools: the read tools, slack_read held to the channel it was asked in (the answer lands there, so it
@@ -1216,7 +1219,7 @@ function driveTools(drive: NonNullable<ToolDeps["drive"]>, threadId: string): Ne
     def("initiative_feedback", `How the user took an initiative: ${OUTCOMES.join(" | ")} (stop: "그만"/"이런 건 하지 마" — mutes the category for 7 days). missed: the user had to ask for something rhobot could have raised first, or kept doing by hand what rhobot could have taken over; give category, what and situation (what the user was doing before they asked) instead of id. Unanswered initiatives count as ignored after 48h on their own. Returns the category's new trust.`, { id: STR.optional(), outcome: z.enum(OUTCOMES), category: STR.optional(), what: STR.optional(), situation: STR.optional() }, (a) =>
       drive.feedback({ threadId, outcome: a.outcome, ...(a.id === undefined ? {} : { id: a.id }), ...(a.category === undefined ? {} : { category: a.category }), ...(a.what === undefined ? {} : { what: a.what }), ...(a.situation === undefined ? {} : { situation: a.situation }) }),
     ),
-    def("drive_status", "The initiative state: open agenda (every thread), trust per category, muted categories, unsolicited count today against the daily cap, whether it is quiet hours, and the recent initiatives with outcomes.", {}, () => drive.status()),
+    def("drive_status", "The initiative state: the top of the open agenda (every thread; agenda_list has the rest), trust per category, muted categories, unsolicited count today against the daily cap, whether it is quiet hours, and the recent initiatives with outcomes.", {}, () => drive.status()),
   ];
 }
 
