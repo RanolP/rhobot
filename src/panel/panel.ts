@@ -516,7 +516,7 @@ export function describeCall(name: string, input: unknown): CallView {
     case "jira_info": case "jira_show": case "jira_comments": return { icon: "🎫", title: "Jira 카드 읽기", target: s("key") };
     case "jira_comment_add": return { icon: "💬", title: "Jira 댓글 달기", target: s("key"), preview: s("text") && lines(s("text")!, 3) };
     case "jira_move": return { icon: "🎫", title: "Jira 상태 옮기기", target: [s("key"), s("target")].filter(Boolean).join(" → ") };
-    case "github_read": case "github_tree": case "github_search": return { icon: "🐙", title: tool === "github_search" ? "GitHub 검색" : "GitHub 읽기", target: [s("repo"), s("path") ?? s("query") ?? s("prefix")].filter(Boolean).join(" · ") };
+    case "github_read": case "github_tree": case "github_search": case "github_runs": return { icon: "🐙", title: tool === "github_search" ? "GitHub 검색" : tool === "github_runs" ? "GitHub Actions 확인" : "GitHub 읽기", target: [s("repo"), s("path") ?? s("query") ?? s("prefix")].filter(Boolean).join(" · ") };
     case "code_task": return { icon: "🛠️", title: "코딩 맡기기", target: s("title"), preview: s("repo") };
     case "code_review": return { icon: "🔬", title: "코드 리뷰 맡기기", target: s("repo") ? `${s("repo")}#${o["pr"] ?? ""}` : s("id") };
     case "delegate_task": return { icon: "🚩", title: "파견", target: s("title") };

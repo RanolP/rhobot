@@ -257,6 +257,21 @@ try {
     assert.equal(await reads.read("o/r", "/docs/frev.md"), "헬로 frev");
     assert.match(await reads.read("o/r", "docs", "dev"), /directory, 2 entries\)\nfrev.md {2}\(5 B\)\nimg\//);
     assert.match(await reads.read("o/r", "bin"), /binary/);
+    // A failed run answers with the step and the error itself, not the cleanup lines GitHub writes after it.
+    const runReads = new GithubReads({
+      gh: async (args) => {
+        const e = args[3] ?? "";
+        const run = { id: 7, name: "Preview", head_branch: "feat", head_sha: "1234567890", conclusion: "failure", created_at: "2026-01-01T00:00:00Z", display_title: "t" };
+        const text = e === "repos/o/r/actions/runs/7" ? JSON.stringify(run)
+          : e === "repos/o/r/actions/runs/7/jobs" ? JSON.stringify({ jobs: [{ id: 1, name: "lint", conclusion: "success" }, { id: 2, name: "build", conclusion: "failure", steps: [{ name: "Install", conclusion: "success" }, { name: "Build", conclusion: "failure" }] }, { id: 3, name: "old", conclusion: "cancelled" }] })
+          : e === "repos/o/r/actions/jobs/2/logs" ? "2026-01-01T00:00:00.123Z \u001b[31mTS2322 bad type\u001b[0m\n2026-01-01T00:00:01.123Z ##[error]Process completed with exit code 1.\n2026-01-01T00:00:02.123Z Cleaning up orphan processes"
+          : undefined;
+        return text === undefined ? { code: 1, stdout: "", stderr: "HTTP 410: Gone" } : { code: 0, stdout: text, stderr: "" };
+      },
+    });
+    const failed = await runReads.runs("o/r", 7);
+    assert.ok(failed.includes("- lint: success") && failed.includes("stopped at: Build") && failed.includes("  | TS2322 bad type\n  | ##[error]Process completed"), failed);
+    assert.ok(!failed.includes("Cleaning up") && failed.includes("no log: ") && failed.includes("410"), failed);
     assert.match(await reads.search("frev", "o/r"), /1 result\(s\) for frev repo:o\/r\no\/r {2}docs\/frev.md/);
     assert.ok(!(await reads.search("frev", "o/r")).includes("incomplete"));
     // A search GitHub cut short (incomplete_results) must not read as the whole answer: "not found" there is not "absent".

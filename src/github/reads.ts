@@ -23,6 +23,14 @@ function clip(text: string): string {
   return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}\n… (truncated at ${MAX_TEXT} of ${text.length} characters)` : text;
 }
 
+/** The part of a job log that explains its failure: the lines up to the last ##[error] (cleanup follows it), or the tail when none; timestamps and colors dropped. */
+export function errorLog(log: string): string {
+  const lines = log.split(/\r?\n/).map((l) => l.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\u001b\[[\d;]*m/g, ""));
+  const last = lines.findLastIndex((l) => l.startsWith("##[error]"));
+  const end = last === -1 ? lines.length : last + 1;
+  return lines.slice(Math.max(0, end - 60), end).map((l) => `  | ${l.slice(0, 500)}`).join("\n");
+}
+
 /** Thrown before any request when the repo has not been allowed; the tool turns it into a grant request to the user. */
 export class GithubGrantNeeded extends Error {
   readonly repo: string;
@@ -52,16 +60,45 @@ export class GithubReads {
     return repo;
   }
 
-  async #get(endpoint: string, fields: Record<string, string> = {}): Promise<unknown> {
+  async #text(endpoint: string, fields: Record<string, string> = {}): Promise<string> {
     const args = ["api", "--method", "GET", endpoint, ...Object.entries(fields).flatMap(([k, v]) => ["-f", `${k}=${v}`])];
     const result = await this.#gh(args);
     if (result.missing) throw new Error("gh is not installed; install it and run gh auth login");
     if (result.code !== 0) throw new Error(`gh api GET ${endpoint} exited ${result.code}: ${(result.stderr || result.stdout).slice(0, 500)}`);
+    return result.stdout;
+  }
+
+  async #get(endpoint: string, fields: Record<string, string> = {}): Promise<unknown> {
+    const text = await this.#text(endpoint, fields);
     try {
-      return JSON.parse(result.stdout) as unknown;
+      return JSON.parse(text) as unknown;
     } catch {
-      throw new Error(`gh api GET ${endpoint} returned non-JSON: ${result.stdout.slice(0, 200)}`);
+      throw new Error(`gh api GET ${endpoint} returned non-JSON: ${text.slice(0, 200)}`);
     }
+  }
+
+  /** Without run: the latest Actions runs, newest first (branch narrows them). With run: its jobs, and for each job that did not succeed the failed steps and the log around its errors. */
+  async runs(repoInput: string, run?: number, branch?: string): Promise<string> {
+    const repo = this.#repo(repoInput);
+    type Run = { id?: unknown; name?: unknown; display_title?: unknown; head_branch?: unknown; head_sha?: unknown; status?: unknown; conclusion?: unknown; created_at?: unknown };
+    const row = (r: Run) => [r.id, r.conclusion ?? r.status, r.name, r.head_branch, String(r.head_sha).slice(0, 7), r.created_at, r.display_title].map(String).join("  ");
+    if (run === undefined) {
+      const body = (await this.#get(`repos/${repo}/actions/runs`, { per_page: "30", ...(branch === undefined ? {} : { branch }) })) as { workflow_runs?: Run[] };
+      const rows = (body.workflow_runs ?? []).map(row);
+      return [`${repo}: ${rows.length} latest run(s)${branch === undefined ? "" : ` on ${branch}`}`, ...rows].join("\n");
+    }
+    const info = (await this.#get(`repos/${repo}/actions/runs/${run}`)) as Run;
+    const body = (await this.#get(`repos/${repo}/actions/runs/${run}/jobs`, { per_page: "100" })) as { jobs?: { id?: unknown; name?: unknown; status?: unknown; conclusion?: unknown; steps?: { name?: unknown; conclusion?: unknown }[] }[] };
+    const out = [row(info)];
+    for (const job of body.jobs ?? []) {
+      out.push(`- ${String(job.name)}: ${String(job.conclusion ?? job.status)}`);
+      if (job.conclusion !== "failure" && job.conclusion !== "cancelled" && job.conclusion !== "timed_out") continue;
+      const steps = (job.steps ?? []).filter((s) => s.conclusion === "failure" || s.conclusion === "cancelled" || s.conclusion === "timed_out").map((s) => String(s.name));
+      if (steps.length > 0) out.push(`  stopped at: ${steps.join(", ")}`);
+      // GitHub drops old logs, and a job that never started has none: say so and keep the rest of the answer.
+      out.push(await this.#text(`repos/${repo}/actions/jobs/${String(job.id)}/logs`).then(errorLog, (error: unknown) => `  no log: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    return clip(out.join("\n"));
   }
 
   async #defaultRef(repo: string): Promise<string> {
