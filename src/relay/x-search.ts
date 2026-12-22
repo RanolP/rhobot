@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { SecretStore } from "../config/secrets.ts";
 import type { RelayReply } from "./client.ts";
-import type { GrokBotUsage, Run, RunKind } from "./grokbot-usage.ts";
+import type { GrokBotUsage, Run } from "./grokbot-usage.ts";
 
 /**
  * X (Twitter) search through the user's own Grok Bot. Grok Bot has no API for its X connector: only the Bot's model can call it,
@@ -19,9 +19,12 @@ import type { GrokBotUsage, Run, RunKind } from "./grokbot-usage.ts";
 export const X_SEARCH_SECRETS = { url: "grok-routine-url", key: "grok-routine-key" } as const;
 
 const EXPIRES_MS = 5 * 60_000;
-// Wait almost as long as the request stays valid (a shorter wait drops late answers as "unknown request"), but end before
-// the 5-minute MCP tool idle timeout: past it the tool call is aborted and the caller never sees why the Bot stayed silent.
-const WAIT_MS = EXPIRES_MS - 30_000;
+/** How long a tool call stays for its answer: most runs take 20-40 seconds, and a slower one is not worth holding a turn. */
+const WAIT_MS = 100_000;
+/** Bookmarks to a page. Above 50, X's endpoint drops next_token, so a page that looks complete silently ends the walk. */
+const PAGE = 50;
+/** An answer whose caller had left, for the thread that asked: {kind, ...readAnswer} or {kind, error}. */
+export const X_RESULT_EVENT = "x.result";
 const MAX_PER_HOUR = 60;
 /** A run that started just before the request expired may still answer; after this a request counts as unanswered. */
 const GIVE_UP_MS = EXPIRES_MS + 60_000;
@@ -43,8 +46,6 @@ export type XSearchOptions = {
   onAnswer?: (run: Run, result: unknown) => void;
 };
 
-const KINDS: Record<string, RunKind> = { x_search: "search", x_bookmarks: "read" };
-
 export class XSearch {
   readonly #o: XSearchOptions;
   readonly #waiting = new Map<string, (result: unknown) => void>();
@@ -63,35 +64,33 @@ export class XSearch {
   }
 
   /**
-   * One X search (X API v2 query syntax: from:user, "phrase", lang:ko, -is:retweet, has:links, ...). sort: recency or relevancy.
-   * Since/until are ISO dates or times. Waits for the routine's answer.
+   * 1-10 X searches in one Bot run (X API v2 query syntax: from:user, "phrase", lang:ko, -is:retweet, has:links, ...). sort:
+   * recency or relevancy. Since/until are ISO dates or times. Resolves as readAnswer, or as pending when the Bot takes longer.
    */
-  async search(query: string, options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string } = {}): Promise<{ posts: XPost[]; next?: string }> {
-    const q: Record<string, unknown> = { q: query, max_results: Math.max(10, Math.min(25, options.max ?? 20)), sort_order: options.sort ?? "recency" };
+  async search(threadId: string, queries: string[], options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string } = {}): Promise<unknown> {
+    if (queries.length === 0 || queries.length > 10) throw new Error("a search takes 1-10 queries");
+    const shared: Record<string, unknown> = { max_results: Math.max(10, Math.min(25, options.max ?? 20)), sort_order: options.sort ?? "recency" };
     // Without start_time the routine searches only the last month and an older post comes back as an empty result.
-    q.start_time = options.since ? toTime(options.since) : "2006-03-21T20:00:00Z";
-    if (options.until) q.end_time = toTime(options.until);
-    return parseResult(await this.#call({ type: "x_search", queries: [q] }));
+    shared.start_time = options.since ? toTime(options.since) : "2006-03-21T20:00:00Z";
+    if (options.until) shared.end_time = toTime(options.until);
+    return this.#ask({ type: "x_search", queries: queries.map((q) => ({ q, ...shared })) }, { kind: "search", threadId, queries });
   }
 
   /**
    * The user's own bookmarks (the Bot's logged-in user-X connector): all of them, or one folder's.
    * folders: true lists the bookmark folders instead ({folders: [{id, name}]}).
    */
-  async bookmarks(options: { folderId?: string; next?: string; max?: number; folders?: boolean; waitMs?: number } = {}): Promise<{ posts: XPost[]; next?: string } | { folders: { id?: string; name?: string }[]; next?: string }> {
-    // Above 50, X's bookmarks endpoint drops next_token, so a page that looks complete silently ends the walk.
-    const body: Record<string, unknown> = { type: "x_bookmarks", max_results: Math.max(1, Math.min(50, options.max ?? 50)) };
+  async bookmarks(threadId: string, options: { folderId?: string; next?: string; max?: number; folders?: boolean } = {}): Promise<unknown> {
+    const body: Record<string, unknown> = { type: "x_bookmarks", max_results: Math.max(1, Math.min(PAGE, options.max ?? PAGE)) };
     if (options.folders) body.list_folders = true;
     else if (options.folderId) body.folder_id = options.folderId;
     if (options.next) body.pagination_token = options.next;
-    const result = await this.#call(body, options.waitMs);
-    if (options.folders) {
-      const r = (result ?? {}) as { ok?: boolean; error?: string; detail?: string; results?: { ok?: boolean; error?: string; detail?: string; data?: { id?: string; name?: string }[]; meta?: { next_token?: string } }[] };
-      const first = r.results?.[0];
-      if (r.ok !== true || first?.ok !== true) throw new Error(`X bookmark folders failed: ${[first?.error ?? r.error ?? "unknown error", first?.detail ?? r.detail].filter(Boolean).join(": ")}`);
-      return { folders: (first.data ?? []).map((f) => ({ id: f.id, name: f.name })), ...(first.meta?.next_token ? { next: first.meta.next_token } : {}) };
-    }
-    return parseResult(result);
+    return this.#ask(body, { kind: "read", threadId, ...(options.folders ? { folders: true } : {}) });
+  }
+
+  /** Asks for one page of a pull of new bookmarks and returns once the request is out: the page goes to onAnswer (bookPull). */
+  async requestPage(run: Pick<Run, "threadId" | "pull">): Promise<void> {
+    await this.#send({ type: "x_bookmarks", max_results: PAGE, ...(run.pull?.next === undefined ? {} : { pagination_token: run.pull.next }) }, { kind: "read", ...run });
   }
 
   /**
@@ -108,7 +107,7 @@ export class XSearch {
    * Change the user's bookmarks: add (tweet ids, optional folder), create a folder, or move (remove, then add to the folder:
    * X has no move). Returns the routine's per-step results as they are.
    */
-  async editBookmarks(edit: { action: "add"; tweetIds: string[]; folderId?: string } | { action: "create_folder"; name: string } | { action: "move"; tweetId: string; folderId: string }): Promise<unknown> {
+  async editBookmarks(threadId: string, edit: { action: "add"; tweetIds: string[]; folderId?: string } | { action: "create_folder"; name: string } | { action: "move"; tweetId: string; folderId: string }): Promise<unknown> {
     const body: Record<string, unknown> = { type: "x_bookmarks_edit", action: edit.action };
     if (edit.action === "add") {
       if (edit.tweetIds.length === 0 || edit.tweetIds.length > 25) throw new Error("add takes 1-25 tweet ids");
@@ -121,13 +120,11 @@ export class XSearch {
       body.tweet_id = edit.tweetId;
       body.folder_id = edit.folderId;
     }
-    const result = (await this.#call(body)) as { ok?: boolean; error?: string; detail?: string };
-    if (result?.ok !== true) throw new Error(`X bookmark edit failed: ${[result?.error ?? "unknown error", result?.detail].filter(Boolean).join(": ")}`);
-    return result;
+    return this.#ask(body, { kind: "edit", threadId });
   }
 
   /** Sends a request to the routine; resolves once the webhook took it. The answer comes later, through receive(). onId: the request's id, before it goes out. */
-  async #send(request: Record<string, unknown>, run: { kind: RunKind; ids?: string[] }, onId?: (id: string) => void): Promise<void> {
+  async #send(request: Record<string, unknown>, run: Omit<Run, "at" | "state" | "tokenHash">, onId?: (id: string) => void): Promise<void> {
     const base = this.#o.relayUrl();
     if (base === undefined) throw new Error("the relay is not set up: the user runs node scripts/relay-deploy.ts on the host");
     const [url, key] = await Promise.all([this.#o.store.get(X_SEARCH_SECRETS.url), this.#o.store.get(X_SEARCH_SECRETS.key)]);
@@ -165,24 +162,23 @@ export class XSearch {
     }
   }
 
-  /** A request whose caller waits for the answer. waitMs: a caller with its own deadline (a tool call inside the 5-minute MCP timeout) waits less than the request lives. */
-  async #call(request: Record<string, unknown>, waitMs?: number): Promise<unknown> {
-    const wait = Math.min(waitMs ?? this.#o.waitMs ?? WAIT_MS, this.#o.waitMs ?? WAIT_MS);
+  /** A request an agent asked for: a usual answer comes back at once, a slower one later as an event in its thread. */
+  async #ask(request: Record<string, unknown>, run: Omit<Run, "at" | "state" | "tokenHash">): Promise<unknown> {
     let resolve!: (result: unknown) => void;
     const promise = new Promise<unknown>((r) => { resolve = r; });
     let id = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
     let result: unknown;
     try {
-      await this.#send(request, { kind: KINDS[String(request.type)] ?? "edit" }, (sent) => { id = sent; this.#waiting.set(id, resolve); });
-      timer = setTimeout(() => resolve(undefined), wait);
+      await this.#send(request, run, (sent) => { id = sent; this.#waiting.set(id, resolve); });
+      timer = setTimeout(() => resolve(undefined), this.#o.waitMs ?? WAIT_MS);
       result = await promise;
     } finally {
       clearTimeout(timer);
       this.#waiting.delete(id);
     }
-    if (result === undefined) throw new Error(`Grok Bot did not answer within ${Math.round(wait / 1000)} seconds (check the routine's runs in the Grok Bot app${request.type !== "x_search" ? "; an older setup only knows x_search: call grokbot_setup and have the user paste the new prompt" : ""})`);
-    return result;
+    if (result === undefined) return { pending: `Grok Bot is still working; the answer arrives in this thread as an ${X_RESULT_EVENT} event. Do not ask again: do other work or end the turn` };
+    return readAnswer(run, result);
   }
 
   /** The routine's POST to the relay's /x/done: query req and token, body the x_search_result. */
@@ -208,11 +204,36 @@ function toTime(s: string): string {
 type V2Post = { id?: string; author_id?: string; created_at?: string; text?: string; public_metrics?: Record<string, number> };
 type V2User = { id?: string; username?: string; name?: string };
 
-/** The x_search_result as flat posts; a failed search throws with the routine's error. */
-export function parseResult(result: unknown): { posts: XPost[]; next?: string } {
-  const r = (result ?? {}) as { ok?: boolean; error?: string; detail?: string; results?: { ok?: boolean; error?: string; detail?: string; data?: V2Post[]; includes?: { users?: V2User[] }; meta?: { next_token?: string } }[] };
+type Part = { q?: string; ok?: boolean; error?: string; detail?: string; data?: V2Post[]; includes?: { users?: V2User[] }; meta?: { next_token?: string } };
+type BotResult = { ok?: boolean; error?: string; detail?: string; results?: Part[] };
+
+const reason = (...from: ({ error?: string; detail?: string } | undefined)[]) =>
+  [from.find((f) => f?.error)?.error ?? "unknown error", from.find((f) => f?.detail)?.detail].filter(Boolean).join(": ");
+
+/** A run's answer as its asker reads it: {results} per query, {posts, next?}, {folders, next?}, or an edit's steps as they are. A failed run throws. */
+export function readAnswer(run: Pick<Run, "kind" | "queries" | "folders">, result: unknown): unknown {
+  if (result === undefined) throw new Error("Grok Bot did not answer (check the routine's runs in the Grok Bot app; after an update of the bridge it may still have the old skill: call grokbot_setup and have the user paste the new prompt)");
+  const r = (result ?? {}) as BotResult;
+  if (run.kind === "search") {
+    const queries = run.queries ?? [];
+    const parts = r.results ?? [];
+    if (parts.length === 0) throw new Error(`X search failed: ${reason(r)}`);
+    return { results: queries.map((query, n) => {
+      const part = parts.find((p) => p.q === query) ?? (parts.length === queries.length ? parts[n] : undefined);
+      return part?.ok === true ? { query, ...toPosts(part) } : { query, error: reason(part, r) };
+    }) };
+  }
+  if (run.kind === "edit") {
+    if (r.ok !== true) throw new Error(`X bookmark edit failed: ${reason(r)}`);
+    return result;
+  }
   const first = r.results?.[0];
-  if (r.ok !== true || first?.ok !== true) throw new Error(`X search failed: ${[first?.error ?? r.error ?? "unknown error", first?.detail ?? r.detail].filter(Boolean).join(": ")}`);
+  if (r.ok !== true || first?.ok !== true) throw new Error(`reading X bookmarks failed: ${reason(first, r)}`);
+  if (run.folders) return { folders: ((first.data ?? []) as { id?: string; name?: string }[]).map((f) => ({ id: f.id, name: f.name })), ...(first.meta?.next_token ? { next: first.meta.next_token } : {}) };
+  return toPosts(first);
+}
+
+function toPosts(first: Part): { posts: XPost[]; next?: string } {
   const users = first.includes?.users ?? [];
   const posts = (Array.isArray(first.data) ? first.data : []).map((p): XPost => {
     const u = users.find((x) => x.id === p.author_id) ?? {};

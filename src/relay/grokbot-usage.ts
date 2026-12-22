@@ -21,6 +21,14 @@ export type Run = {
   doneAt?: number;
   /** remove: the bookmarks asked to come off. */
   ids?: string[];
+  /** The thread that asked: an answer it no longer waits for reaches it as an x.result event. */
+  threadId?: string;
+  /** search: the queries, in the order asked. */
+  queries?: string[];
+  /** read: the bookmark folders were asked for, not posts. */
+  folders?: boolean;
+  /** read: a page of a pull of new bookmarks (bookPull): the token it asked with, pages it may still take, what it did so far. */
+  pull?: { next?: string; left: number; pages: number; added: number };
 };
 /** What the user read in the Bot's app; without a percent, the allowance is spent until resetsAt. */
 type Report = { at: number; percent?: number; resetsAt?: number };
@@ -75,6 +83,11 @@ export class GrokBotUsage {
 
   inFlight(kind: RunKind): boolean {
     return this.#runs.values().some((r) => r.kind === kind && r.state === "sent");
+  }
+
+  /** Whether a pull of new bookmarks waits for a page. */
+  pulling(): boolean {
+    return this.#runs.values().some((r) => r.pull !== undefined && r.state === "sent");
   }
 
   /** When a request of this kind was last sent, taken or not (0: never), so a paced job keeps its pace over a restart. */

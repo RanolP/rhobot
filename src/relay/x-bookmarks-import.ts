@@ -1,23 +1,21 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { KeptMap, STATE_DB } from "../durable/kept.ts";
-import type { GrokBotUsage } from "./grokbot-usage.ts";
-import type { XPost } from "./x-search.ts";
+import type { GrokBotUsage, Run } from "./grokbot-usage.ts";
+import { readAnswer, type XPost } from "./x-search.ts";
 
 /**
  * The local copy of the user's X bookmarks, pulled page by page through the Grok Bot bridge so the full list never passes
- * through an agent's context while it is sorted. importBookmarks walks the backlog once, pullNewBookmarks then keeps the top
- * current; triaged rows stay, marked removed. Side state files keep the next page token so both resume across calls (each
- * page is one 20-40 second Bot run).
+ * through an agent's context while it is sorted. A pull puts new ones on top (bookPull; on an empty copy it walks them all);
+ * triaged rows stay, marked removed. Each page is one Bot run whose answer comes later, so the walk's place is in the database.
  */
 export type BookmarkPage = { posts: XPost[]; next?: string };
-type ImportState = { next?: string; done?: boolean; updatedAt?: string };
 
 const idOf = (url: string) => /status\/(\d+)/.exec(url)?.[1];
 
 /**
  * A row of the copy; removedAt: when it was taken off X (triaged), so the copy stays as the record but leaves the inbox.
- * savedAt: when a pull of new bookmarks first saw it (absent on the first import).
+ * savedAt: when a pull first saw it (absent on rows older than that record).
  */
 type Saved = XPost & { id: string; savedAt?: string; removedAt?: string; ko?: string };
 
@@ -221,107 +219,56 @@ export function bookmarkFlow(file: string, days = 7, now: number = Date.now()): 
 }
 
 /**
- * Puts the bookmarks made since the last pull on top of the copy, walking from the newest until a page holds one the copy
- * already had. A walk cut short (pages, time, a Bot failure) saves its token and place, and the next call finishes it before
- * looking at the top again: starting over would meet the rows just added and leave a hole below them.
+ * A pull walks from the newest bookmark until a page holds one the copy already had. A walk cut short (pages, a Bot failure)
+ * leaves its token and place here, and the next pull finishes it before looking at the top again: starting over would meet the
+ * rows just added and leave a hole below them.
  */
-export async function pullNewBookmarks(
-  file: string,
-  fetchPage: (next: string | undefined, waitMs: number) => Promise<BookmarkPage>,
-  options: { pages: number; now?: () => number; budgetMs?: number },
-): Promise<{ added: number; pages: number; caughtUp: boolean; stopped?: string }> {
-  const now = options.now ?? Date.now;
-  const deadline = now() + (options.budgetMs ?? 240_000);
-  const walkFile = `${file}.new.json`;
-  let walk = existsSync(walkFile) ? (JSON.parse(readFileSync(walkFile, "utf8")) as { next?: string; placed: number }) : { placed: 0 };
-  let added = 0;
-  let pages = 0;
-  while (pages < options.pages) {
-    const left = deadline - now();
-    if (left < 45_000) return { added, pages, caughtUp: false, stopped: "time budget used up; call again to continue" };
-    let page: BookmarkPage;
-    try {
-      page = await fetchPage(walk.next, left);
-    } catch (error) {
-      if (pages === 0) throw error;
-      return { added, pages, caughtUp: false, stopped: error instanceof Error ? error.message : String(error) };
-    }
-    pages++;
-    // Read after the wait: a removal recorded meanwhile must not be written over.
-    const all = readBookmarks(file);
-    const have = new Set(all.map((b) => b.id));
-    // Only rows still on X mark the end: one taken off and bookmarked again would end the walk early.
-    const before = new Set(all.slice(walk.placed).filter((b) => b.removedAt === undefined).map((b) => b.id));
-    const ids = page.posts.map((post) => idOf(post.url));
-    const savedAt = new Date(now()).toISOString();
-    const fresh: Saved[] = [];
-    page.posts.forEach((post, n) => {
-      const id = ids[n];
-      if (id === undefined || have.has(id)) return;
-      have.add(id);
-      fresh.push({ ...post, id, savedAt });
-    });
-    if (fresh.length > 0) writeAtomic(file, [...all.slice(0, walk.placed), ...fresh, ...all.slice(walk.placed)].map((b) => JSON.stringify(b)).join("\n") + "\n");
-    added += fresh.length;
-    const caughtUp = !page.next || ids.some((id) => id !== undefined && before.has(id));
-    walk = caughtUp ? { placed: 0 } : { next: page.next!, placed: walk.placed + fresh.length };
-    writeAtomic(walkFile, JSON.stringify(walk));
-    if (caughtUp) return { added, pages, caughtUp: true };
-  }
-  return { added, pages, caughtUp: false };
+const walkOf = (file: string) => new KeptMap<{ next?: string; placed: number }>(`bookmark-walk:${basename(file)}`, { file: join(dirname(file), STATE_DB), max: 1 });
+
+/** Puts one page's new bookmarks in their place; next: the token of the page to ask for now (absent: caught up). undefined: the walk has moved on since this page was asked for. */
+function placeNewPage(file: string, asked: string | undefined, page: BookmarkPage, now: number): { added: number; next?: string } | undefined {
+  const walk = walkOf(file).get("walk") ?? { placed: 0 };
+  if (walk.next !== asked) return undefined;
+  const all = readBookmarks(file);
+  const have = new Set(all.map((b) => b.id));
+  // Only rows still on X mark the end: one taken off and bookmarked again would end the walk early.
+  const before = new Set(all.slice(walk.placed).filter((b) => b.removedAt === undefined).map((b) => b.id));
+  const ids = page.posts.map((post) => idOf(post.url));
+  const savedAt = new Date(now).toISOString();
+  const fresh: Saved[] = [];
+  page.posts.forEach((post, n) => {
+    const id = ids[n];
+    if (id === undefined || have.has(id)) return;
+    have.add(id);
+    fresh.push({ ...post, id, savedAt });
+  });
+  if (fresh.length > 0) writeAtomic(file, [...all.slice(0, walk.placed), ...fresh, ...all.slice(walk.placed)].map((b) => JSON.stringify(b)).join("\n") + "\n");
+  const next = ids.some((id) => id !== undefined && before.has(id)) ? undefined : page.next || undefined;
+  walkOf(file).set("walk", next === undefined ? { placed: 0 } : { next, placed: walk.placed + fresh.length });
+  return { added: fresh.length, ...(next === undefined ? {} : { next }) };
 }
 
-/** Pulls up to `pages` more pages, resuming from the saved token until X has no more. Returns progress, never the posts. */
-export async function importBookmarks(
-  file: string,
-  fetchPage: (next: string | undefined, waitMs: number) => Promise<BookmarkPage>,
-  options: { pages: number; now?: () => number; budgetMs?: number },
-): Promise<{ added: number; total: number; pages: number; finished: boolean; oldest?: string; stopped?: string }> {
-  const now = options.now ?? Date.now;
-  // The whole call must end inside the 5-minute MCP tool timeout: one slow Bot run used to outlast it and the call died with
-  // no result. Each page waits only for what is left of the budget, and no page starts with less than a typical run left.
-  const deadline = now() + (options.budgetMs ?? 240_000);
-  const stateFile = `${file}.state.json`;
-  const state: ImportState = existsSync(stateFile) ? (JSON.parse(readFileSync(stateFile, "utf8")) as ImportState) : {};
-  const all = readBookmarks(file);
-  if (state.done) return { added: 0, total: all.length, pages: 0, finished: true, oldest: all.at(-1)?.date };
-  const known = new Set(all.map((b) => b.id));
-  const older: (XPost & { id: string })[] = [];
-  let next = state.next;
-  let pages = 0;
-  let finished = false;
-  let stopped: string | undefined;
-  while (pages < options.pages) {
-    const left = deadline - now();
-    if (left < 45_000) {
-      if (pages === 0) throw new Error("no time budget left for a page");
-      stopped = "time budget used up; call again to continue";
-      break;
-    }
-    let page: BookmarkPage;
-    try {
-      page = await fetchPage(next, left);
-    } catch (error) {
-      // Earlier pages are already saved: report them with the reason instead of losing the call's result.
-      if (pages === 0) throw error;
-      stopped = error instanceof Error ? error.message : String(error);
-      break;
-    }
+export type PullDone = { added: number; pages: number; caughtUp: boolean; stopped?: string };
+
+/** Starts a pull of up to `pages` pages where the last one stopped; resolves once the first request is out. */
+export async function startPull(file: string, threadId: string, pages: number, request: (run: Pick<Run, "threadId" | "pull">) => Promise<void>): Promise<void> {
+  const next = walkOf(file).get("walk")?.next;
+  await request({ threadId, pull: { ...(next === undefined ? {} : { next }), left: pages, pages: 0, added: 0 } });
+}
+
+/** Books one page's answer (undefined: none came) and asks for the next. Returns the pull's outcome once it ended, undefined while it goes on. */
+export async function bookPull(file: string, run: Run, result: unknown, request: (run: Pick<Run, "threadId" | "pull">) => Promise<void>, now: number = Date.now()): Promise<PullDone | undefined> {
+  const pull = run.pull!;
+  let { added, pages } = pull;
+  try {
+    const placed = placeNewPage(file, pull.next, readAnswer({ kind: "read" }, result) as BookmarkPage, now);
+    if (placed === undefined) return undefined;
+    added += placed.added;
     pages++;
-    for (const post of page.posts) {
-      const id = idOf(post.url);
-      if (id === undefined || known.has(id)) continue;
-      known.add(id);
-      older.push({ ...post, id });
-    }
-    next = page.next;
-    finished = !next;
-    // Saved after every page: a caller that gives up on a long call (tool timeout) keeps what was already pulled.
-    const sofar = [...all, ...older];
-    writeAtomic(file, sofar.map((b) => JSON.stringify(b)).join("\n") + (sofar.length ? "\n" : ""));
-    writeAtomic(stateFile, JSON.stringify({ next, done: finished, updatedAt: new Date(now()).toISOString() }));
-    if (finished) break;
+    if (placed.next === undefined || pull.left <= 1) return { added, pages, caughtUp: placed.next === undefined };
+    await request({ ...(run.threadId === undefined ? {} : { threadId: run.threadId }), pull: { next: placed.next, left: pull.left - 1, pages, added } });
+    return undefined;
+  } catch (error) {
+    return { added, pages, caughtUp: false, stopped: error instanceof Error ? error.message : String(error) };
   }
-  const merged = [...all, ...older];
-  return { added: older.length, total: merged.length, pages, finished, oldest: merged.at(-1)?.date, ...(stopped ? { stopped } : {}) };
 }

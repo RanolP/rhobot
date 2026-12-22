@@ -84,13 +84,13 @@ import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
 import { syncAll } from "./scrum/sync.ts";
 import { submittedReader } from "./scrum/submitted.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
-import { adoptQueueFile, bookmarkFlow, type BookmarkPage, importBookmarks, inboxBookmarks, localBookmarks, markRemoved, pullNewBookmarks, queueRemoval, removalDue, settleRemoval, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
+import { adoptQueueFile, bookmarkFlow, bookPull, inboxBookmarks, localBookmarks, markRemoved, queueRemoval, removalDue, settleRemoval, startPull, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
 import { GrokBotUsage } from "./relay/grokbot-usage.ts";
 import { classifyBookmarks, type ClassifyRequest } from "./relay/x-bookmarks-classify.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
 import { claudeFeedforward } from "./panel/feedforward.ts";
 import { claudeQuickReplies } from "./panel/quick-replies.ts";
-import { XSearch } from "./relay/x-search.ts";
+import { readAnswer, X_RESULT_EVENT, XSearch } from "./relay/x-search.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
 import { NETWORK_CHOICES, RepoNetwork } from "./code/network.ts";
@@ -476,9 +476,24 @@ const activate = async () => {
   // X search through the user's Grok Bot (src/relay/x-search.ts): a routine webhook out, its result back through the relay's /x/done.
   const grokBotUsage = new GrokBotUsage({ keep });
   const xSearch = new XSearch({ store: keyringStore(), relayUrl: () => relay.url(), usage: grokBotUsage, onAnswer: (run, result) => {
-    if (run.kind !== "remove") return;
-    const { error } = settleRemoval(`${dataDir}/x-bookmarks.jsonl`, run.ids ?? [], result);
-    if (error !== undefined) console.error(`bookmark removal: none came off, all stay queued: ${error}`);
+    const file = `${dataDir}/x-bookmarks.jsonl`;
+    const tell = (payload: object) => { if (run.threadId !== undefined) toThread(run.threadId, X_RESULT_EVENT, { kind: run.pull === undefined ? run.kind : "import", ...payload }); };
+    if (run.kind === "remove") {
+      const { error } = settleRemoval(file, run.ids ?? [], result);
+      if (error !== undefined) console.error(`bookmark removal: none came off, all stay queued: ${error}`);
+    } else if (run.pull !== undefined) {
+      void bookPull(file, run, result, (next) => xSearch.requestPage(next)).then((done) => {
+        if (done === undefined) return;
+        tell({ ...done, flow: bookmarkFlow(file) });
+        draftKorean();
+      }).catch((error: unknown) => console.error(`bookmark pull: ${error instanceof Error ? error.message : String(error)}`));
+    } else {
+      try {
+        tell(readAnswer(run, result) as object);
+      } catch (error) {
+        tell({ error: error instanceof Error ? error.message : String(error) });
+      }
+    }
   } });
   const secretIntake = new SecretIntake({ store: keyringStore(), relayUrl: () => relay.url(), onStored: (threadId, name) => {
     // The Slack socket was opened with the token read at startup; a replaced app-level token takes effect now, not at the next restart.
@@ -541,25 +556,22 @@ const activate = async () => {
         if (report !== undefined) grokBotUsage.report(report.percent, report.resetsAt);
         return grokBotUsage.summary(days);
       },
-      search: (query: string, options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }) => xSearch.search(query, options),
-      bookmarks: (options: { folderId?: string; next?: string; max?: number; folders?: boolean }) => xSearch.bookmarks(options),
-      editBookmarks: async (edit: Parameters<XSearch["editBookmarks"]>[0]) => {
+      search: (threadId: string, queries: string[], options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }) => xSearch.search(threadId, queries, options),
+      bookmarks: (threadId: string, options: { folderId?: string; next?: string; max?: number; folders?: boolean }) => xSearch.bookmarks(threadId, options),
+      editBookmarks: async (threadId: string, edit: Parameters<XSearch["editBookmarks"]>[1]) => {
         // Bookmarking or filing a post again withdraws a removal still waiting.
         if (edit.action === "add") unqueueRemoval(`${dataDir}/x-bookmarks.jsonl`, edit.tweetIds);
         if (edit.action === "move") unqueueRemoval(`${dataDir}/x-bookmarks.jsonl`, [edit.tweetId]);
-        return xSearch.editBookmarks(edit);
+        return xSearch.editBookmarks(threadId, edit);
       },
       queueRemoval: (ids: string[]) => queueRemoval(`${dataDir}/x-bookmarks.jsonl`, ids),
       markRemoved: (ids: string[]) => markRemoved(`${dataDir}/x-bookmarks.jsonl`, ids),
       classifyBookmarks: (request: ClassifyRequest) => classifyBookmarks(`${dataDir}/x-bookmarks.jsonl`, request, { key: nexusKey, saved: `${dataDir}/x-bookmarks-sorted.json` }),
-      importBookmarks: async (pages: number) => {
+      importBookmarks: async (threadId: string, pages: number) => {
         const file = `${dataDir}/x-bookmarks.jsonl`;
-        const fetchPage = async (next: string | undefined, waitMs: number) => (await xSearch.bookmarks({ max: 50, waitMs, ...(next ? { next } : {}) })) as BookmarkPage;
-        const backlog = await importBookmarks(file, fetchPage, { pages });
-        if (!backlog.finished || backlog.pages > 0) return backlog;
-        const pulled = pages === 0 ? {} : await pullNewBookmarks(file, fetchPage, { pages });
-        if (pages > 0) draftKorean();
-        return { ...pulled, flow: bookmarkFlow(file) };
+        if (pages > 0 && grokBotUsage.pulling()) throw new Error("a pull is already running; its result goes to the thread that started it");
+        if (pages > 0) await startPull(file, threadId, pages, (run) => xSearch.requestPage(run));
+        return { ...(pages > 0 ? { pending: `the pull runs on its own; its result arrives in this thread as an ${X_RESULT_EVENT} event` } : {}), flow: bookmarkFlow(file) };
       },
       localBookmarks: (options: { offset?: number; limit?: number; query?: string; chars?: number }) => localBookmarks(`${dataDir}/x-bookmarks.jsonl`, options),
     },

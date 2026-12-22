@@ -784,30 +784,14 @@ try {
     assert.equal((await assertPublicUrl("https://example.com/a?b=1", pub)).hostname, "example.com");
   }
 
-  // Regression caught: one slow Grok Bot page waited its full 5 minutes, outlasting the MCP tool timeout, so an import
-  // call died with no result. A page waits only for what is left of the call's budget, and saved pages are reported.
   {
-    const { importBookmarks } = await import("../../src/relay/x-bookmarks-import.ts");
     const dir = await mkdtemp(join(tmpdir(), "rhobot-xbm-"));
-    let clock = 0;
-    const waits: number[] = [];
-    let n = 0;
-    const r = await importBookmarks(join(dir, "b.jsonl"), async (_next, waitMs) => {
-      waits.push(waitMs);
-      n++;
-      if (n === 1) { clock += 30_000; return { posts: [{ url: "https://x.com/a/status/1" }], next: "t" }; }
-      clock += waitMs; // the Bot never answers: the page gives up at the budget, not at 5 minutes
-      throw new Error("Grok Bot did not answer");
-    }, { pages: 4, now: () => clock, budgetMs: 240_000 });
-    assert.ok(waits[1]! <= 210_000, `second page waited ${waits[1]} ms past the call budget`);
-    assert.ok(clock <= 240_000);
-    assert.equal(r.pages, 1);
-    assert.equal(r.total, 1);
-    assert.match(r.stopped ?? "", /did not answer/);
+    /** A copy that already holds these posts. */
+    const seed = (file: string, posts: { url: string; text: string }[]) => writeFileSync(file, posts.map((p) => `${JSON.stringify({ ...p, id: p.url.split("/").at(-1) })}\n`).join(""));
     // Regression caught: the local copy could not be searched by tweet id, so removals could not be checked first.
     const { localBookmarks } = await import("../../src/relay/x-bookmarks-import.ts");
     const f2 = join(dir, "c.jsonl");
-    await importBookmarks(f2, async () => ({ posts: [{ url: "https://x.com/a/status/2130937311437484291", text: "hello" }, { url: "https://x.com/b/status/2118893726189945216", text: "bye" }] }), { pages: 1 });
+    seed(f2, [{ url: "https://x.com/a/status/2130937311437484291", text: "hello" }, { url: "https://x.com/b/status/2118893726189945216", text: "bye" }]);
     const byId = localBookmarks(f2, { query: "2130937311437484291" });
     assert.equal(byId.matched, 1);
     assert.equal(byId.rows[0]!.id, "2130937311437484291");
@@ -821,19 +805,27 @@ try {
     assert.equal(markRemoved(f2, ["2130937311437484291"]).marked, 0);
     // New bookmarks land on top in X's order. A walk cut short goes on from its token, so no hole is left under the rows
     // already added; a removed row met again does not end the walk. The flow counts them per KST day.
-    const { bookmarkFlow, pullNewBookmarks } = await import("../../src/relay/x-bookmarks-import.ts");
+    const { bookmarkFlow, bookPull, startPull } = await import("../../src/relay/x-bookmarks-import.ts");
     const post = (id: number) => ({ url: `https://x.com/a/status/${id}`, text: `t${id}` });
     const fNew = join(dir, "new.jsonl");
-    await importBookmarks(fNew, async () => ({ posts: [post(2), post(1)] }), { pages: 1 });
+    seed(fNew, [post(2), post(1)]);
     markRemoved(fNew, ["2"], "2026-12-21T15:30:00.000Z");
-    const pagesByToken: Record<string, { posts: { url: string; text: string }[]; next?: string }> = {
-      top: { posts: [post(6), post(2), post(5)], next: "b" }, b: { posts: [post(4), post(3)], next: "c" }, c: { posts: [post(1)], next: "d" },
-    };
-    const seen: string[] = [];
-    const pull = (pages: number) => pullNewBookmarks(fNew, async (next) => { seen.push(next ?? "top"); return pagesByToken[next ?? "top"]!; }, { pages, now: () => Date.parse("2026-12-22T01:00:00Z") });
-    assert.deepEqual(await pull(1), { added: 2, pages: 1, caughtUp: false });
-    assert.deepEqual(await pull(5), { added: 2, pages: 2, caughtUp: true });
-    assert.deepEqual(seen, ["top", "b", "c"]);
+    const pageOf = (ids: number[], next: string) => ({ ok: true, results: [{ ok: true, data: ids.map((id) => ({ id: String(id), author_id: "9", text: `t${id}` })), includes: { users: [{ id: "9", username: "a" }] }, meta: { next_token: next } }] });
+    const pagesByToken: Record<string, object> = { top: pageOf([6, 2, 5], "b"), b: pageOf([4, 3], "c"), c: pageOf([1], "d") };
+    // Each page's answer comes on its own, long after the request: the pull lives in the requests and the database, not in a call.
+    type Asked = Parameters<Parameters<typeof startPull>[3]>[0];
+    const asks: Asked[] = [];
+    const ask = async (run: Asked) => { asks.push(run); };
+    const book = (n: number, result: unknown) => bookPull(fNew, { at: 0, kind: "read", state: "sent", tokenHash: "", ...asks[n]! }, result, ask, Date.parse("2026-12-22T01:00:00Z"));
+    await startPull(fNew, "t1", 1, ask);
+    assert.deepEqual(await book(0, pagesByToken.top), { added: 2, pages: 1, caughtUp: false });
+    await startPull(fNew, "t1", 5, ask);
+    assert.match((await book(1, undefined))?.stopped ?? "", /did not answer/);
+    // That page came after all: it still counts, and the pull goes on from it; the same page again changes nothing.
+    assert.equal(await book(1, pagesByToken.b), undefined);
+    assert.equal(await book(1, pagesByToken.b), undefined);
+    assert.deepEqual(await book(2, pagesByToken.c), { added: 2, pages: 2, caughtUp: true });
+    assert.deepEqual(asks.map((a) => [a.threadId, a.pull?.next ?? "top"]), [["t1", "top"], ["t1", "b"], ["t1", "c"]]);
     assert.deepEqual(localBookmarks(fNew, {}).rows.map((r) => r.id), ["6", "5", "4", "3", "2", "1"]);
     assert.deepEqual(bookmarkFlow(fNew, 2, Date.parse("2026-12-22T01:00:00Z")), { left: 5, waiting: 0, addedSince: "2026-12-22", days: [{ day: "2026-12-22", added: 4, removed: 1 }, { day: "2026-12-21", added: 0, removed: 0 }] });
     // Regression caught: triaged posts stayed in the inbox until X had dropped them. Queued ones leave it at once (also an id
@@ -908,7 +900,7 @@ try {
       // that merely left early does not, and a reset time the user reports pauses them until then; all of it survives a restart.
       t += 30 * MIN;
       await second.x.removeBookmarks(second.due());
-      await assert.rejects(second.x.search("q"), /did not answer/);
+      assert.match(JSON.stringify(await second.x.search("t1", ["q"])), /pending.*x\.result/);
       second.x.expire();
       assert.equal(second.usage.blocked(), undefined, "a caller that left early");
       t += 7 * MIN;
@@ -917,7 +909,7 @@ try {
       const third = boot();
       assert.match(third.usage.blocked() ?? "", /unanswered/);
       const before = sent.length;
-      await assert.rejects(third.x.search("q"), /unanswered/);
+      await assert.rejects(third.x.search("t1", ["q"]), /unanswered/);
       assert.equal(sent.length, before, "a paused request reaches the Bot");
       assert.equal(answer(third, 2, { ok: true, steps: [off("12")] }), true, "a late answer still counts");
       assert.equal(removalQueue(fR).includes("12"), false);
@@ -930,11 +922,20 @@ try {
       assert.equal(third.usage.blocked(), undefined, "open again after the reset");
       third.usage.report(40, t + 60 * MIN);
       assert.equal(third.usage.blocked(), undefined, "40% used is not spent");
+      // Regression caught: the bridge took ten searches to a run, but the tool sent one. Queries share a run, and one failing keeps the others.
+      const { readAnswer } = await import("../../src/relay/x-search.ts");
+      const calls = sent.length;
+      await third.x.search("t1", ["a", "b", "c"]);
+      assert.deepEqual([sent.length - calls, (sent.at(-1) as unknown as { queries: { q: string }[] }).queries.map((q) => q.q)], [1, ["a", "b", "c"]]);
+      assert.deepEqual(third.usage.get(sent.at(-1)!.req_id)?.queries, ["a", "b", "c"], "an answer after a restart knows what was asked");
+      const found = (q: string, id: string) => ({ q, ok: true, data: [{ id, author_id: "9", text: q }], includes: { users: [{ id: "9", username: "u" }] } });
+      const read = readAnswer({ kind: "search", queries: ["a", "b", "c"] }, { ok: true, results: [found("b", "2"), { q: "a", ok: false, error: "quota" }] }) as { results: { query: string; error?: string; posts?: { url: string }[] }[] };
+      assert.deepEqual(read.results.map((r) => [r.query, r.error ?? r.posts?.[0]?.url]), [["a", "quota"], ["b", "https://x.com/u/status/2"], ["c", "unknown error"]]);
     }
     // Korean drafts: Korean posts are skipped, a post the model leaves out is not asked again in the same run (no endless loop).
     const { translateBookmarks } = await import("../../src/relay/x-bookmarks-translate.ts");
     const f3 = join(dir, "t.jsonl");
-    await importBookmarks(f3, async () => ({ posts: [{ url: "https://x.com/a/status/1", text: "hello world" }, { url: "https://x.com/b/status/2", text: "안녕 세상" }, { url: "https://x.com/c/status/3", text: "skip me" }] }), { pages: 1 });
+    seed(f3, [{ url: "https://x.com/a/status/1", text: "hello world" }, { url: "https://x.com/b/status/2", text: "안녕 세상" }, { url: "https://x.com/c/status/3", text: "skip me" }]);
     let calls = 0;
     const tr = await translateBookmarks(f3, async (items) => { calls++; return Object.fromEntries(items.filter((i) => i.id !== "3").map((i) => [i.id, `KO:${i.text}`])); });
     assert.deepEqual([tr.done, calls], [2, 1]);
