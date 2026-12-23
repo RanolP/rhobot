@@ -1,5 +1,5 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import { getJson, setBookmarkTopic } from "./api.ts";
+import { getJson, onPage, setBookmarkTopic } from "./api.ts";
 
 /** One untriaged bookmark from the local copy (inboxBookmarks): ko is rhobot's Korean draft of a foreign post. */
 type Bookmark = { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string };
@@ -67,7 +67,7 @@ function FlowGraph(props: { flow: Flow }) {
     <figure class="xb-flow">
       <figcaption class="meta">
         오늘 <b class="add">+{today() && known(today()!.day) ? today()!.added : "?"}</b> <b class="del">−{today()?.removed ?? 0}</b>
-        {props.flow.waiting > 0 ? ` · X에서 빠지는 중 ${props.flow.waiting}개` : ""}
+        {props.flow.waiting > 0 ? ` · X에서 빼기 대기 ${props.flow.waiting}개` : ""}
       </figcaption>
       <svg viewBox={`0 0 ${days().length * 10} 58`} preserveAspectRatio="none" role="img" aria-label={`최근 ${days().length}일 동안 날마다 들어온 북마크와 뺀 북마크`}>
         <For each={days()}>
@@ -208,9 +208,23 @@ export function BookmarksView() {
     if (page.grokBot) setGrokBot(page.grokBot);
     setRows(reset ? page.rows : [...rows(), ...page.rows]);
   };
+  /** The copy or the queue changed: new counts and graphs; the list too, unless the user has scrolled past its first page. */
+  const renew = async () => {
+    if (busy() || info() === undefined) return;
+    const mine = gen;
+    const page = await getJson<Page>(`/api/bookmarks?offset=0&q=${encodeURIComponent(query())}&sort=${encodeURIComponent(sort())}`);
+    if (page === undefined || mine !== gen) return;
+    setInfo({ left: page.left, matched: page.matched });
+    if (page.flow) setFlow(page.flow);
+    if (page.grokBot) setGrokBot(page.grokBot);
+    if (rows().length <= 50) setRows(page.rows);
+  };
+  let unfollow: (() => void) | undefined;
+  onCleanup(() => unfollow?.());
   onSettled(() => {
     void load(true);
     if (tab() === "mail") void loadMail();
+    unfollow = onPage("bookmarks", () => void renew());
   });
   // The open post (and the part dragged over, if any) is the context of the chat beside it: the composer shows it and
   // every message sent while it is open carries its link, id and quote, with nothing to press.

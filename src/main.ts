@@ -84,7 +84,7 @@ import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
 import { syncAll } from "./scrum/sync.ts";
 import { submittedReader } from "./scrum/submitted.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
-import { bookmarkFlow, bookPull, inboxBookmarks, localBookmarks, markRemoved, queueRemoval, removalDue, settleRemoval, startPull, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
+import { bookmarkFlow, bookmarkStamp, bookPull, inboxBookmarks, localBookmarks, markRemoved, queueRemoval, removalDue, settleRemoval, startPull, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
 import { GrokBotUsage } from "./relay/grokbot-usage.ts";
 import { classifyBookmarks, type ClassifyRequest } from "./relay/x-bookmarks-classify.ts";
 import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmarks-translate.ts";
@@ -1316,6 +1316,7 @@ const activate = async () => {
             ...inboxBookmarks(`${dataDir}/x-bookmarks.jsonl`, { offset: page.offset, query: page.query, sort: (["new", "old", "author"] as const).find((s) => s === page.sort) ?? "saved", limit: 50 }),
             ...(page.offset === 0 ? { flow: bookmarkFlow(`${dataDir}/x-bookmarks.jsonl`, 30), grokBot: grokBotUsage.summary(30) } : {}),
           }),
+          bookmarkStamp: () => [bookmarkStamp(`${dataDir}/x-bookmarks.jsonl`), grokBotUsage.summary(30)],
           mail: () => fastmailWatch.inbox(),
           notes: noteTree(memory),
           whatsNew: () => {

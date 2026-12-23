@@ -1130,7 +1130,7 @@ try {
     const post = (id: number) => ({ url: `https://x.com/a/status/${id}`, text: `t${id}` });
     const fNew = join(dir, "new.jsonl");
     seed(fNew, [post(2), post(1)]);
-    markRemoved(fNew, ["2"], "2026-12-21T15:30:00.000Z");
+    markRemoved(fNew, ["2"], () => "2026-12-21T15:30:00.000Z");
     const pageOf = (ids: number[], next: string) => ({ ok: true, results: [{ ok: true, data: ids.map((id) => ({ id: String(id), author_id: "9", text: `t${id}` })), includes: { users: [{ id: "9", username: "a" }] }, meta: { next_token: next } }] });
     const pagesByToken: Record<string, object> = { top: pageOf([6, 2, 5], "b"), b: pageOf([4, 3], "c"), c: pageOf([1], "d") };
     // Each page's answer comes on its own, long after the request: the pull lives in the requests and the database, not in a call.
@@ -1166,6 +1166,22 @@ try {
     unqueueRemoval(fNew, ["6"]);
     settleRemoval(fNew, ["6"], undefined); // withdrawn while its run was out: it does not come back
     assert.deepEqual([removalQueue(fNew), inboxBookmarks(fNew, {}).rows.map((r) => r.id), localBookmarks(fNew, { query: "5" }).rows[0]!.removed], [["77", "4"], ["6", "3", "1"], true]);
+    // Regression caught: the graph counted only what the Bot had taken off X, so it stood still while the Bot was out. A triaged
+    // bookmark counts on the day it was queued, and stays on that day once it is off X; the page's stamp moves with the queue.
+    {
+      const { bookmarkStamp } = await import("../../src/relay/x-bookmarks-import.ts");
+      const fG = join(dir, "graph.jsonl");
+      seed(fG, [post(31), post(32)]);
+      const [day1, day2] = [Date.parse("2026-01-05T03:00:00Z"), Date.parse("2026-01-06T03:00:00Z")];
+      const outs = () => bookmarkFlow(fG, 2, day2).days.map((d) => d.removed);
+      const stampBefore = JSON.stringify(bookmarkStamp(fG));
+      queueRemoval(fG, ["31"], day1);
+      assert.notEqual(JSON.stringify(bookmarkStamp(fG)), stampBefore);
+      queueRemoval(fG, ["32"], day2);
+      assert.deepEqual(outs(), [1, 1]);
+      settleRemoval(fG, ["31"], { steps: [off("31")] });
+      assert.deepEqual([outs(), removalQueue(fG)], [[1, 1], ["32"]]);
+    }
     // Regression caught: each bookmark cost a Bot run of its own, which helped drain the user's weekly allowance. One run takes many
     // off; ids whose step failed stay queued, unnamed steps among several are not guessed at.
     queueRemoval(fNew, ["6", "3"]);

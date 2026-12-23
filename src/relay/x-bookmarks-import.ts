@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { KeptMap, STATE_DB } from "../durable/kept.ts";
 import type { GrokBotUsage, Run } from "./grokbot-usage.ts";
@@ -14,7 +14,7 @@ export type BookmarkPage = { posts: XPost[]; next?: string };
 const idOf = (url: string) => /status\/(\d+)/.exec(url)?.[1];
 
 /**
- * A row of the copy; removedAt: when it was taken off X (triaged), so the copy stays as the record but leaves the inbox.
+ * A row of the copy; removedAt: when it was triaged (queued to come off X), set once it is off, so the copy stays as the record but leaves the inbox.
  * savedAt: when a pull first saw it (absent on rows older than that record).
  */
 type Saved = XPost & { id: string; savedAt?: string; removedAt?: string; ko?: string };
@@ -34,14 +34,14 @@ export function readBookmarks(file: string): Saved[] {
 }
 
 /** Records that these bookmarks are no longer on X (removed through x_bookmark_edit, or earlier by hand); unknown ids come back. */
-export function markRemoved(file: string, ids: string[], at: string = new Date().toISOString()): { marked: number; unknown: string[] } {
+export function markRemoved(file: string, ids: string[], at: (id: string) => string = () => new Date().toISOString()): { marked: number; unknown: string[] } {
   const all = readBookmarks(file);
   const want = new Set(ids);
   let marked = 0;
   for (const b of all) {
     if (!want.has(b.id)) continue;
     want.delete(b.id);
-    if (b.removedAt === undefined) { b.removedAt = at; marked++; }
+    if (b.removedAt === undefined) { b.removedAt = at(b.id); marked++; }
   }
   if (marked > 0) writeAtomic(file, all.map((b) => JSON.stringify(b)).join("\n") + "\n");
   return { marked, unknown: [...want] };
@@ -106,8 +106,9 @@ function removedIds(result: unknown, ids: string[]): string[] {
  */
 export function settleRemoval(file: string, ids: string[], result: unknown): { removed: string[]; error?: string } {
   const removed = removedIds(result, ids);
-  if (removed.length > 0) markRemoved(file, removed);
   const queue = queueOf(file);
+  // Dated by when it was triaged, not by when the Bot got to it: the day it counts for (bookmarkFlow) must not move.
+  if (removed.length > 0) markRemoved(file, removed, (id) => new Date(queue.get(id)?.at ?? Date.now()).toISOString());
   for (const id of ids) {
     const row = queue.get(id);
     if (row === undefined) continue; // withdrawn meanwhile
@@ -184,7 +185,7 @@ function writeAtomic(file: string, text: string): void {
 
 /**
  * Bookmarks in and out per KST day, newest day first; left: still untriaged (what the inbox lists), waiting: triaged and
- * queued to come off X. added counts rows a pull of new ones saw first that day; addedSince: the first day with such a
+ * queued to come off X. removed counts what was triaged that day, off X already or still waiting. added counts rows a pull of new ones saw first that day; addedSince: the first day with such a
  * pull, absent before any (0 added on an earlier day means not measured, not none).
  */
 export type BookmarkFlow = { left: number; waiting: number; addedSince?: string; days: { day: string; added: number; removed: number }[] };
@@ -197,7 +198,13 @@ export function bookmarkFlow(file: string, days = 7, now: number = Date.now()): 
     const day = dayOf(Date.parse(at));
     into.set(day, (into.get(day) ?? 0) + 1);
   };
-  for (const b of readBookmarks(file)) { count(added, b.savedAt); count(removed, b.removedAt); }
+  const queued = new Map(queueOf(file).entries());
+  for (const b of readBookmarks(file)) {
+    count(added, b.savedAt);
+    count(removed, b.removedAt);
+    if (b.removedAt !== undefined) queued.delete(b.id);
+  }
+  for (const row of queued.values()) count(removed, new Date(row.at).toISOString());
   const addedSince = [...added.keys()].sort()[0];
   return {
     left: inboxBookmarks(file, {}).left,
@@ -205,6 +212,11 @@ export function bookmarkFlow(file: string, days = 7, now: number = Date.now()): 
     ...(addedSince === undefined ? {} : { addedSince }),
     days: Array.from({ length: days }, (_, n) => dayOf(now - n * 86_400_000)).map((day) => ({ day, added: added.get(day) ?? 0, removed: removed.get(day) ?? 0 })),
   };
+}
+
+/** Moves when the inbox or its graph would look different; cheap enough to ask every few seconds (the copy is not read). */
+export function bookmarkStamp(file: string): unknown[] {
+  return [existsSync(file) ? statSync(file).mtimeMs : 0, removalQueue(file)];
 }
 
 /**

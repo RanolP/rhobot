@@ -176,6 +176,8 @@ export type PanelDeps = {
   scrumSubmitted?: (date: string) => Promise<string | undefined>;
   /** The X bookmarks not yet triaged (src/relay/x-bookmarks-import.ts inboxBookmarks), one page; absent: no such page. */
   bookmarks?: (page: { offset: number; query: string; sort: string }) => unknown;
+  /** What moves when that page would look different. */
+  bookmarkStamp?: () => unknown;
   /** The mail inbox, one page (src/sources/fastmail.ts inbox), beside the bookmarks in the Inbox widget; undefined: no mail source. */
   mail?: () => Promise<unknown[] | undefined>;
   /** The shared memory's wiki and notes as the 노트 page's document tree; absent: no such page. */
@@ -266,7 +268,7 @@ export function statusPage(deps: PanelDeps) {
   };
 }
 /** The pages /api/stream?page= follows: the info pages, and an outside agent's conversation. */
-const PAGE_NAME = /^(?:status|settings|journal|news|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
+const PAGE_NAME = /^(?:status|bookmarks|settings|journal|news|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
 export type StatusPage = ReturnType<typeof statusPage>;
 export type SettingsPage = Awaited<ReturnType<typeof connections>>;
 
@@ -1465,6 +1467,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     }
     if (kind === "cc") return stamp(ccRows(options.deps.remote?.sessions() ?? []));
     if (kind === "notes") return stamp(options.deps.notes?.stamp(name.slice("notes/".length)));
+    if (kind === "bookmarks") return stamp(options.deps.bookmarkStamp?.());
     if (kind === "news") return stamp(options.deps.whatsNew?.() ?? []);
     if (kind === "status") return stamp(statusPage(options.deps));
     if (kind === "journal") return stamp(options.deps.journal(100));
