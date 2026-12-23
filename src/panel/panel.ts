@@ -34,7 +34,7 @@ import type { DeployQueueItem, DeployRecord, DeployState } from "../supervisor/s
 import type { Dispatch } from "../threads/dispatches.ts";
 import { isGuestOrigin } from "../threads/guest.ts";
 import type { GitStatus } from "./git.ts";
-import { workEntries, type WorkLog, type WorkSource } from "./work.ts";
+import { slip, workEntries, type WorkLog, type WorkSource } from "./work.ts";
 import { xMedia } from "../relay/x-media.ts";
 
 export const COOKIE = "rhobot_panel";
@@ -1557,9 +1557,14 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       .filter((s, i) => s.running || i < WORK_SOURCES || asked.includes(s.id))
       .map(({ at: _at, ...s }) => s);
   };
-  /** Moves when a source's calls do. */
+  /** The user's last words in a conversation. */
+  const heardIn = (threadId: string): WorkLog["heard"] => {
+    const said = options.deps.conversation(threadId)?.log.findLast((x) => x.direction === "in" && USER_TYPES.has(x.event.type) && textOf(x.event.payload) !== undefined)?.event;
+    return said === undefined ? undefined : { id: said.id, at: new Date(said.createdAt).toISOString(), text: slip(textOf(said.payload) ?? "") };
+  };
+  /** Moves when a source's calls do, or when the user says something in its conversation. */
   const workStamp = async (s: WorkSource): Promise<string> => {
-    if (s.kind === "task") return `${s.running}:${options.deps.codeTaskStamp?.(s.id) ?? ""}`;
+    if (s.kind === "task") return `${s.running}:${options.deps.codeTaskStamp?.(s.id) ?? ""}:${heardIn(s.threadId)?.id ?? ""}`;
     const last = options.deps.conversation(s.id)?.log.at(-1)?.event.id ?? "";
     return `${s.running}:${last}:${s.running ? countCalls(await options.deps.toolCalls(s.id).catch(() => new Map<string, ToolCall[]>())) : ""}`;
   };
@@ -1757,7 +1762,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         // Read before the calls, so a call made meanwhile leaves a newer stamp that reads again.
         const stamp = await workStamp(s);
         const shown = workEntries(await workTurns(s), s.running, { tool: shortTool, describe: describeCall, view: resultView, hidden: HIDDEN_TOOLS, ...(options.deps.notes ? { place: options.deps.notes.place } : {}) }, Number.isFinite(n) && n > 0 ? Math.floor(n) : 120);
-        const view: WorkLog = { id: s.id, stamp, running: s.running, ...shown };
+        const heard = heardIn(s.threadId);
+        const view: WorkLog = { id: s.id, stamp, running: s.running, ...shown, ...(heard === undefined ? {} : { heard }) };
         return void sendPolled(req, res, JSON.stringify(view));
       }
       const shotPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/shot$/.exec(url.pathname);

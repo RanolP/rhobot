@@ -281,13 +281,15 @@ export function WorkPane() {
     return { x: r.x + r.w * 0.72, y: r.y + r.h - 44 };
   };
   const turn = () => { const t = log()?.entries.findLast((e) => e.kind === "turn"); return t?.kind === "turn" ? t : undefined; };
-  /** The conversation this desk belongs to: a thread not listed yet is its own. */
-  const talk = () => source()?.threadId ?? current();
-  /** Said from the canvas just now: on the note at once, until the log shows a newer turn than the one it had (after). */
+  /** The conversation this desk belongs to; none for a desk that is not listed (a dispatch's page: words sent there would open a new chat). */
+  const talk = () => source()?.threadId;
+  /** Said from the canvas just now: on the note at once, until the server has heard it (after: the last words it had heard before). */
   const [said, setSaid] = createSignal<{ thread: string; after: string | undefined; at: string; text: string } | undefined>(undefined);
+  /** What the note says: the latest of what started the last turn and what the user said last, which may start none. */
   const ask = () => {
-    const [s, t] = [said(), turn()];
-    return s !== undefined && s.thread === talk() && s.after === t?.id ? s : t;
+    const [s, t, h] = [said(), turn(), log()?.heard];
+    if (s !== undefined && s.thread === talk() && s.after === h?.id) return s;
+    return h !== undefined && (t === undefined || h.at > t.at) ? h : t;
   };
   /** The address of the last page opened, the file last touched: what the window's title says after its name. */
   const about = (app: WorkApp) => feeds().get(app)?.findLast((c) => c.target !== undefined && (app === "editor" || (app === "browser" && /^https?:/.test(c.target))))?.target;
@@ -518,7 +520,7 @@ export function WorkPane() {
       </div>
       {/* Beside the desk, not in it: the canvas moves and zooms under it, and typing never drags the canvas. */}
       <Show when={talk()} keyed>
-        {(t: string) => <WorkAsk thread={t} onSay={(text) => setSaid({ thread: t, after: turn()?.id, at: new Date().toISOString(), text })} onFail={() => setSaid(undefined)} />}
+        {(t: string) => <WorkAsk thread={t} onSay={(text) => setSaid({ thread: t, after: log()?.heard?.id, at: new Date().toISOString(), text })} onFail={() => setSaid(undefined)} />}
       </Show>
       </div>
       <div class="wk-dock">

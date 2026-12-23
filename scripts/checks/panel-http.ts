@@ -682,6 +682,12 @@ try {
         busy.clear();
         assert.ok(!JSON.stringify(await read("th")).includes("pending"));
         assert.equal((await get(pw, "/api/work?id=nope")).status, 404);
+        // A coding task's desk hears its conversation, which its own log never shows: what the user says moves its stamp too.
+        assert.deepEqual([task.heard?.id, task.heard?.text], ["m1", "고쳐 줘"]);
+        log.push({ direction: "in", event: { id: "m2", type: "webchat.message", source: "s", createdAt: "2026-12-20T10:05:00+09:00", payload: { text: "그건 빼" } } as unknown as Event });
+        const heard = await read("ct_1");
+        assert.ok(heard.heard?.text === "그건 빼" && heard.stamp !== task.stamp, JSON.stringify(heard.heard));
+        log.pop();
         // The stream carries the sources only to an open pane, and pushes again when the shown work moves.
         const r = ((await get(pw, "/api/stream?work=ct_1")).body as ReadableStream<Uint8Array>).getReader();
         let text = "";

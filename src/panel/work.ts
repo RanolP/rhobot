@@ -80,12 +80,14 @@ export type WorkEntry = { id: string } & (
    */
   | { kind: "call"; app: WorkApp; verb: string; target?: string; doc?: string; find?: string; wrote?: true; cmd?: string; diff?: string; out?: string; rest?: string; cut?: true; failed?: true; shot?: string; pending?: true }
 );
-export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number };
+/** heard: the user's last words in the conversation the source belongs to; they may start no turn (sent into a running one) and never show in a coding task's own log. */
+export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number; heard?: Words };
+export type Words = { id: string; at: string; text: string };
 
 type Call = { name: string; input: unknown; result?: { text?: string; image?: string; error?: true } };
 type Turn = { key: string; at?: string; text?: string; calls: readonly Call[]; shot?: (index: number) => string };
 /** The panel's own wording of a call (panel.ts): describe names it, view says what of its result the chat shows, hidden ones are the conversation itself. */
-type Words = {
+type Wording = {
   tool: (name: string) => string;
   describe: (name: string, input: unknown) => { title: string; target?: string; preview?: string };
   view: (call: Call) => { result?: string; mark?: string };
@@ -148,7 +150,10 @@ const OUT_LINES = 10;
 const CMD_MAX = 700;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
-function callEntry(id: string, c: Call, w: Words, pending: boolean, shot: string | undefined): WorkEntry {
+/** Someone's words on one short slip of the desk. */
+export const slip = (text: string): string => clip(tidy(text).replace(/\s+/g, " ").trim(), 160);
+
+function callEntry(id: string, c: Call, w: Wording, pending: boolean, shot: string | undefined): WorkEntry {
   const tool = w.tool(c.name);
   const input = (typeof c.input === "object" && c.input !== null ? c.input : {}) as Record<string, unknown>;
   const said = w.describe(c.name, deep(c.input));
@@ -197,7 +202,7 @@ function callEntry(id: string, c: Call, w: Words, pending: boolean, shot: string
 }
 
 /** A source's calls as entries, oldest first; only the last turn of a running source can have calls still out. */
-export function workEntries(turns: readonly Turn[], running: boolean, w: Words, n: number): { entries: WorkEntry[]; more: number } {
+export function workEntries(turns: readonly Turn[], running: boolean, w: Wording, n: number): { entries: WorkEntry[]; more: number } {
   const total = turns.reduce((sum, t) => sum + t.calls.filter((c) => !w.hidden.has(w.tool(c.name))).length, 0);
   let skip = Math.max(0, total - n);
   const more = skip;
@@ -210,7 +215,7 @@ export function workEntries(turns: readonly Turn[], running: boolean, w: Words, 
       shown.push(callEntry(`${t.key}:${i}`, c, w, last, c.result?.image === undefined ? undefined : t.shot?.(i)));
     });
     if (shown.length === 0 && !last) return;
-    if (t.text !== undefined && t.at !== undefined) entries.push({ id: `${t.key}:turn`, kind: "turn", at: t.at, text: clip(tidy(t.text).replace(/\s+/g, " ").trim(), 160) });
+    if (t.text !== undefined && t.at !== undefined) entries.push({ id: `${t.key}:turn`, kind: "turn", at: t.at, text: slip(t.text) });
     entries.push(...shown);
   });
   return { entries, more };
