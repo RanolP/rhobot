@@ -351,6 +351,13 @@ try {
     assert.match(await reads.info("P-2"), /^key\s+P-2\nsummary\s+S\nstatus\s+Done\n/);
     assert.equal(await reads.comments("P-1"), `${"─".repeat(72)}\n#0  Ann  2026-11-01 09:30  (edited)  id=9\nhi\n\n1 comments`);
 
+    // Regression caught: overlapping requests share a JSON-RPC id, which the real server answers with one request's result for both (jira_show read a card's fields and description at once and lost the fields).
+    const before = sent.length;
+    await Promise.all([reads.info("P-2"), reads.show("P-1")]);
+    const ids = sent.slice(before).map((s) => (JSON.parse(s.body) as { id: number }).id);
+    assert.equal(ids.length, 2);
+    assert.notEqual(ids[0], ids[1]);
+
     // bo. Regression caught: the description views lose the pointer attribute or the markdown read, or a comment post is not markdown through addOrEditJiraIssueComment.
     assert.equal(fieldValue(null), "-");
     assert.equal(fieldValue([{ name: "a" }, { value: "b" }]), "a,b");

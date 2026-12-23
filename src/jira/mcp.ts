@@ -16,6 +16,8 @@ export class JiraMcp {
   readonly #fetch: Fetch;
   #session: string | undefined;
   #ready = false;
+  /** Each request has its own JSON-RPC id: the server gives two overlapping requests of one session with the same id the same answer. */
+  #lastId = 0;
   #cloudId: string | undefined;
 
   constructor(options: { auth: JiraAuth; mcpUrl?: string; fetch?: Fetch }) {
@@ -25,7 +27,7 @@ export class JiraMcp {
   }
 
   async #rpc(method: string, params: unknown, notify = false, retry = true): Promise<Json> {
-    const payload: Json = { jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }), ...(notify ? {} : { id: 1 }) };
+    const payload: Json = { jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }), ...(notify ? {} : { id: ++this.#lastId }) };
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",

@@ -305,7 +305,18 @@ export async function readWeb(args: WebReadArgs, readers: Readers = {}): Promise
   }
   if (readers.youtube !== undefined && !ofPdf) {
     const { isYouTubeUrl } = await import("../research/youtube.ts");
-    if (isYouTubeUrl(url)) return cut({ head: `url: ${url}`, text: await readers.youtube(url, question) });
+    if (isYouTubeUrl(url)) {
+      let why: string;
+      try {
+        return cut({ head: `url: ${url}`, text: await readers.youtube(url, question) });
+      } catch (e) {
+        why = (e instanceof Error ? e.message : String(e)).split("\n")[0]!;
+      }
+      // The video's page still carries its description and, mostly, its captions.
+      const page = await readUrl(url, readers).catch((e: unknown) => { throw new WebReadError(`The video could not be watched (${why}). ${e instanceof Error ? e.message : String(e)}`); });
+      if (!("text" in page)) throw new WebReadError(`The video could not be watched (${why}).`);
+      return cut({ head: `[NOT WATCHED (${why}): below is only the video page's text, its description and the captions when it has them, nothing of what is shown. A question was not answered: answer it from this text.]\n${page.head}`, text: page.text });
+    }
   }
   const got = await readUrl(url, readers);
   if ("text" in got) {

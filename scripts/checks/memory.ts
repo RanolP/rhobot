@@ -1232,6 +1232,10 @@ try {
     assert.equal(await readWeb({ url }, { fetch: json }), '{"a":12345}');
     assert.match(String(await readWeb({ url, offset: 2, max_chars: 3 }, { fetch: json })), /^a":\n\n\[truncated: 6 more chars; call again with offset 5\]$/);
     assert.match(String(await readWeb({ url: "https://youtu.be/dQw4w9WgXcQ", question: "몇 분?" }, { fetch: no, youtube: async (_u, q) => `답: ${q}` })), /답: 몇 분\?/);
+    // Regression caught: with the Gemini app refusing, a video gave nothing at all, though its page has the captions.
+    const refusing = async () => { throw new Error("Gemini app 502: X"); };
+    assert.match(String(await readWeb({ url: "https://youtu.be/dQw4w9WgXcQ" }, { fetch: async () => html(article("caption")), render: no, youtube: refusing })), /^\[NOT WATCHED \(Gemini app 502: X\)[\s\S]*caption caption/);
+    await assert.rejects(readWeb({ url: "https://youtu.be/dQw4w9WgXcQ" }, { fetch: async () => refused(403), render: shown("", "", 403), youtube: refusing }), /Gemini app 502: X.*Could not read/);
     await assert.rejects(readWeb({ url, pages: "2" }, { fetch: json }), /not a PDF/);
     assert.deepEqual(await readWeb({ url }, { fetch: async () => ({ kind: "image" as const, data: "AQID", mimeType: "image/png" }) }), { data: "AQID", mimeType: "image/png" });
     for (const p of ["2401.12345", "arXiv:2401.12345v2", "hep-th/9901001", "10.1145/3292500.3330701", "https://arxiv.org/abs/2401.12345", "https://huggingface.co/papers/2401.12345", "https://doi.org/10.1145/1"]) assert.equal(paperRef(p), p);
@@ -1242,11 +1246,13 @@ try {
     let spent = 0;
     const deps = { geminiFetch: async () => { spent++; return undefined; }, hub: { serverNames: () => ["parallel-search"], listTools: async () => [], callTool: async () => { spent++; return {}; } } } as never;
     const reader = (tools: object) => toolCatalog({ tools: tools as AgentTools, deps }).find((t) => t.name === "web_read")!;
-    await assert.rejects(async () => reader({}).run({ url: "https://youtu.be/dQw4w9WgXcQ" }), /logged out/);
-    assert.equal(spent, 1);
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
-    try { await assert.rejects(async () => reader({ guest: true }).run({ url: "https://youtu.be/dQw4w9WgXcQ" })); } finally { globalThis.fetch = realFetch; }
+    try {
+      await assert.rejects(async () => reader({}).run({ url: "https://youtu.be/dQw4w9WgXcQ" }), /logged out/);
+      assert.equal(spent, 1);
+      await assert.rejects(async () => reader({ guest: true }).run({ url: "https://youtu.be/dQw4w9WgXcQ" }));
+    } finally { globalThis.fetch = realFetch; }
     assert.equal(spent, 1, "a guest's video link is read as a page");
   }
 
