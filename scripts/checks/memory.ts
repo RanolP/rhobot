@@ -464,6 +464,37 @@ try {
           globalThis.fetch = realFetch;
         }
       }
+      // Block Kit blocks go out as one message, a refusal names the wrong field, and what is pressed comes back as words.
+      {
+        const { createSlack, slackPress } = await import("../../src/interfaces/slack.ts");
+        const { blocksRefusal } = await import("../../src/threads/tools.ts");
+        const { iface } = createSlack({ botToken: "t", appToken: "a", log: () => {} });
+        const realFetch = globalThis.fetch;
+        const sent: Record<string, unknown>[] = [];
+        let bad = false;
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          if (String(url).endsWith("chat.postMessage")) sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return new Response(JSON.stringify(bad ? { ok: false, error: "invalid_blocks", response_metadata: { messages: ["[ERROR] missing title"] } } : { ok: true }));
+        }) as typeof fetch;
+        try {
+          const chart = [{ type: "data_visualization", title: "t", chart: { type: "pie", segments: [{ label: "a", value: 1 }] } }];
+          const message = { type: "message", payload: { text: "요약", blocks: chart } };
+          await iface.deliver(message as never, { address: "guest:C1:1.2" } as never);
+          assert.deepEqual(sent.map((s) => [s["thread_ts"], s["text"], s["blocks"]]), [["1.2", "요약", chart]]);
+          bad = true;
+          await assert.rejects(async () => { await iface.deliver(message as never, { address: "guest:C1:1.2" } as never); }, /missing title/);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+        assert.ok(blocksRefusal([{ type: "layout", rows: [{ items: [{ block: { type: "alert" } }] }] }])?.includes("alert"));
+        assert.ok(blocksRefusal([{ type: "actions", block_id: "decision:r1", elements: [] }]) !== undefined);
+        assert.equal(blocksRefusal([{ type: "section", text: { type: "mrkdwn", text: "a" } }]), undefined);
+        const press = (action: Record<string, unknown>, blocks: unknown[] = []) => slackPress({ type: "block_actions", user: { id: "U1" }, channel: { id: "C1" }, message: { ts: "2.0", thread_ts: "1.0", blocks }, actions: [{ action_ts: "3.0", ...action }] });
+        assert.deepEqual(press({ action_id: "ask_user_question_submit", value: '{"어디?":"Staging","왜?":""}' }), { user: "U1", channel: "C1", ts: "2.0", threadTs: "1.0", at: "3.0", text: "[질문 답]\n- 어디?: Staging\n- 왜?: (건너뜀)" });
+        assert.ok(press({ action_id: "pick", value: "row-3", text: { type: "plain_text", text: "고르기" } })?.text.includes("row-3"));
+        assert.equal(press({ action_id: "decision:0", block_id: "decision:r1", value: "deploy" }), undefined);
+        assert.equal(press({ action_id: "open" }, [{ type: "actions", elements: [{ type: "button", action_id: "open", url: "https://a.test" }] }]), undefined);
+      }
       // An answered question never stands without a reaction: ✅ has landed before 👀 comes off, even when Slack is slow with it.
       {
         const { seenToDone } = await import("../../src/interfaces/slack.ts");
@@ -628,7 +659,12 @@ try {
       assert.ok(names.length > 0 && names.every((n) => GUEST_TOOLS.has(n)), `guest tools: ${names.join(",")}`);
       assert.ok(!names.includes("schedule") && !names.includes("mail_unsubscribe") && names.includes("send_message"));
       // A guest draws from numbers only: no file path reaches it, and its words are escaped in the picture.
-      assert.ok(names.includes("send_chart") && !names.includes("send_file"));
+      assert.ok(names.includes("send_chart") && !names.includes("send_file") && !names.includes("send_blocks"));
+      // The owner's DM draws too, not only a channel mention; blocks only where the chat is Slack.
+      const drawing = (extra: object) => toolCatalog({ tools: { ...extra, handoff: noop, sendFile: noop, sendMessage: noop, requestDecision: noop } as never, threadId: "d1", deps: {} }).map((t) => t.name).filter((n) => n === "send_chart" || n === "send_blocks");
+      assert.deepEqual(drawing({ work: true, sendBlocks: noop }), ["send_chart", "send_blocks"]);
+      assert.deepEqual(drawing({ guest: true, sendBlocks: noop }), ["send_chart", "send_blocks"]);
+      assert.deepEqual(drawing({ work: true }), ["send_chart"]);
       {
         const { chartSvg, ticks } = await import("../../src/media/chart.ts");        assert.deepEqual(ticks(54, 65), [52.5, 55, 57.5, 60, 62.5, 65]);
         assert.deepEqual(ticks(5, 5).length > 1, true);

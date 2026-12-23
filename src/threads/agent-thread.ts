@@ -86,6 +86,8 @@ export type AgentTools = {
   sendSticker(fileId: string, emoji?: string, replyTo?: number): Sent;
   /** Sends a Telegram widget (Bot API 10.4: a sandboxed HTML block inside the message); caption is the fallback text. Other interfaces show the caption. */
   sendWidget?(html: string, caption: string, replyTo?: number): Sent;
+  /** Sends Slack Block Kit blocks as one message; text is the notification and fallback. Present only on a Slack thread. */
+  sendBlocks?(blocks: Record<string, unknown>[], text: string): Sent;
   /** Exactly one of at / in / cron; fires a schedule.fired event to this thread. */
   schedule(spec: ScheduleSpec): { id: string };
   /** This thread's schedules, or another thread's when thread is given (to find one to pause). */
@@ -294,7 +296,7 @@ const toolPath = (input: unknown): string | undefined => {
   return typeof path === "string" ? path : undefined;
 };
 /** Tools whose call counts as reaching the user (or ending/transferring the thread) in a turn. */
-export const USER_FACING_TOOLS = ["send_message", "react", "send_sticker", "send_file", "show_ui", "request_input", "request_decision", "handoff", "exit"] as const;
+export const USER_FACING_TOOLS = ["send_message", "react", "send_sticker", "send_file", "send_chart", "send_blocks", "show_ui", "request_input", "request_decision", "handoff", "exit"] as const;
 
 /** The Stop hook's verdict: a turn that ends in text the user cannot see, without a user-facing tool call, is sent back once per turn.
  * stop_hook_active alone does not bound it: the SDK nags an empty final answer ("no visible output"), which starts a fresh stop
@@ -382,7 +384,7 @@ const DOMAINS: readonly [string, RegExp][] = [
   ["browser", /^(browser_|device_run$|ego_browser$)/],
   ["code", /^code_(?!run$)/],
   ["github", /^github_/],
-  ["chat", /^(send_file|send_sticker|send_widget|show_ui|pin_message|topic_manage|telegram_)/],
+  ["chat", /^(send_file|send_chart|send_blocks|send_sticker|send_widget|show_ui|pin_message|topic_manage|telegram_)/],
   ["research", /^(paper_|pdf_|web_read$|youtube_read$|watch_)/],
   ["re", /^revng(_file)?$/],
   ["routing", /^(route_|inbox_)/],
@@ -1543,6 +1545,14 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               composing = false;
               return send({ type: "widget", threadId, target: thread.origin, payload: { html, caption, text: caption, ...(replyTo === undefined ? {} : { replyTo }) } });
             },
+            ...(thread.origin.interface === SLACK && !idleWake
+              ? {
+                  sendBlocks: (blocks: Record<string, unknown>[], text: string) => {
+                    composing = false;
+                    return send({ type: "message", threadId, target: thread.origin, payload: { text, blocks } });
+                  },
+                }
+              : {}),
             // With a button, payload.text carries the link too (for interfaces without buttons); Telegram sends payload.body with the button.
             markdown: thread.origin.interface === "DiscordDM" || thread.origin.interface === SLACK,
             sendMessage: (text, replyTo, button, initiative, pin, topic) => {

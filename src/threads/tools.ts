@@ -245,17 +245,6 @@ function guestCatalog(run: ToolRun): NeutralTool[] {
             },
           },
     );
-  // Data in, picture out: a guest never names a path, so send_file (which reads any file) stays out of its reach.
-  tools.push(def(
-    "send_chart",
-    "Draw a chart from numbers and send it here as a picture. kind: bar (compare one value across names; x is the name), scatter (two numbers per item, e.g. price against score; x and y are numbers, label names the point), line (a trend; x is a number or a date/version name). series: one per group (its name is the legend), points {x, y, label?}; on a bar, label replaces the printed value (e.g. \"$1.42\"). x_label/y_label name the axes with their unit. caption: the conclusion in Slack formatting with its footnotes; it is posted with the picture, so do not send_message the same words again.",
-    { ...CHART_SHAPE, caption: STR },
-    async ({ caption, ...chart }) => {
-      const path = await renderChart(chart);
-      const sent = await run.tools.sendFile({ path, fileName: "chart.png", caption, asPhoto: true });
-      return `Chart sent.${idsNote(sent)}`;
-    },
-  ));
   const open = run.tools.openCodeChannel;
   if (open !== undefined) {
     tools.push(def(
@@ -404,10 +393,63 @@ const guarded = (t: NeutralTool, guard: IntentGuard, threadId: string, detailOf?
 
 /** Tools that act outside rhobot (the chat, Jira, a deploy, a login): a read-only turn (AgentTools.readOnly) keeps them listed but refuses them. */
 export const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
-  "start_message", "send_message", "pin_message", "topic_manage", "progress", "send_file", "react", "send_sticker", "send_widget",
+  "start_message", "send_message", "pin_message", "topic_manage", "progress", "send_file", "send_chart", "send_blocks", "react", "send_sticker", "send_widget",
   "request_input", "request_decision", "show_ui", "mcp_login", "mcp_server_add", "mcp_confirm", "secret_request", "remote_task", "remote_send", "code_task", "code_send", "code_ship",
   "jira_comment_add", "jira_move", "jira_edit_apply", "self_deploy", "self_deploy_withdraw", "inbox_resolve", "revng", "revng_file", "mail_unsubscribe",
 ]);
+
+/** Blocks a Slack message cannot carry from here, each with what to do instead (docs.slack.dev/reference/block-kit/blocks). */
+const NOT_IN_MESSAGES: Record<string, string> = {
+  alert: "alert works only in modals and Home tabs; use a section with an emoji",
+  auth_provider: "auth_provider works only in modals and Home tabs",
+  file: "file cannot be posted by hand; send the file itself",
+  video: "video needs a scope and unfurl domains the app does not have; send the link",
+};
+
+/** Why these blocks cannot go, or undefined: an unsupported type at any depth, or an id that would pass for a request_decision button. */
+export function blocksRefusal(blocks: unknown): string | undefined {
+  if (Array.isArray(blocks)) return blocks.map(blocksRefusal).find((r) => r !== undefined);
+  if (typeof blocks !== "object" || blocks === null) return undefined;
+  const b = blocks as Record<string, unknown>;
+  const type = typeof b["type"] === "string" ? b["type"] : "";
+  if (Object.hasOwn(NOT_IN_MESSAGES, type)) return NOT_IN_MESSAGES[type];
+  if ([b["block_id"], b["action_id"]].some((id) => typeof id === "string" && id.startsWith("decision:"))) return "ids starting with decision: belong to request_decision; use another id";
+  return blocksRefusal(Object.values(b));
+}
+
+/** The visual sends a guest may use too: data in, message out, never a file path (send_file reads any file). */
+function visualTools(tools: AgentTools): NeutralTool[] {
+  const sendBlocks = tools.sendBlocks?.bind(tools);
+  return [
+    def(
+      "send_chart",
+      "Draw a chart from numbers and send it here as a picture. On Slack prefer send_blocks' data_visualization (hover shows values); use this for what it cannot draw: a scatter, more than 20 x values, unevenly spaced x, printed point labels. kind: bar (compare one value across names; x is the name), scatter (two numbers per item, e.g. price against score; x and y are numbers, label names the point), line (a trend; x is a number or a date/version name). series: one per group (its name is the legend), points {x, y, label?}; on a bar, label replaces the printed value (e.g. \"$1.42\"). x_label/y_label name the axes with their unit. caption: the conclusion in this chat's formatting with its footnotes; it is posted with the picture, so do not send_message the same words again.",
+      { ...CHART_SHAPE, caption: STR },
+      async ({ caption, ...chart }) => {
+        const path = await renderChart(chart);
+        return `Chart sent.${idsNote(await tools.sendFile({ path, fileName: "chart.png", caption, asPhoto: true }))}`;
+      },
+    ),
+    ...(sendBlocks === undefined ? [] : [def(
+      "send_blocks",
+      `Send a Slack message built from Block Kit blocks, for an answer whose shape is not prose. text: the same answer in one or two lines (the notification, and what old clients show); do not send_message it again. Slack checks the blocks and an error names the wrong field: fix it and resend. Up to 50 blocks. Pick by the data:
+- numbers with a shape: {type:"data_visualization", title(≤50), chart:{type:"line"|"bar"|"area", series:[{name(≤20), data:[{label, value}]}], axis_config:{categories:[≤20 labels, ≤20 chars], x_label, y_label}}}; every series has exactly one point per category. Share of a whole: chart {type:"pie", segments:[{label, value}]} (≤12). At most 2 charts a message.
+- rows to compare: {type:"table", rows:[[cell]], column_settings:[{align, is_wrapped}]} (≤100 rows, first is the header). Rows to sort or page through: {type:"data_table", caption, rows, page_size} (≤200 rows; also {type:"action_cell", element: button}). cell: {type:"raw_text", text} or {type:"raw_number", value, text} or rich_text.
+- one item: {type:"card", title, subtitle, body(≤200), subtext, hero_image, icon, actions:[≤3 buttons]} (texts are text objects); several to choose from: {type:"carousel", elements:[≤10 cards]}.
+- steps and their state: {type:"plan", title, tasks:[{task_id, title, status:"in_progress"|"complete"|"error", details, output}]} (details/output are rich_text blocks; title is a plain string); a single one: {type:"task_card", ...the same, sources:[{type:"url", url, text}]}.
+- long detail to fold away: {type:"container", title:{type:"plain_text", text}, is_collapsible:true, default_collapsed:true, child_blocks:[≤10]}. Side by side: {type:"layout", label, rows:[{items:[{block, width:"narrow"|"standard"|"wide"}]}]} (≤5 rows of ≤3; no markdown inside; a chart, data_table or carousel never shares a row with another of them, and a chart needs more than half the row).
+- text: {type:"markdown", text} (standard Markdown with tables, task lists and highlighted code), header, section (text, fields, accessory), context (small print: source, as-of time), divider, image (public image_url, alt_text), rich_text.
+- asking: {type:"question", questions:[{question, header(≤30), options:[2-10 {label, description, preview}], multi_select}]}; actions (buttons, selects, date pickers), input beside a button, context_actions (feedback_buttons). What is pressed comes back as a new message in this conversation ("[질문 답]", "[블록 누름]" with action_id and value), so put what you need to know in value. For the owner's approval use request_decision.
+A text object is {type:"mrkdwn"|"plain_text", text}.`,
+      { blocks: z.array(z.record(z.string(), z.unknown())).min(1).max(50), text: STR },
+      async ({ blocks, text }) => {
+        const refusal = blocksRefusal(blocks);
+        if (refusal !== undefined) throw new Error(refusal);
+        return `Blocks sent.${idsNote(await sendBlocks(blocks, text))}`;
+      },
+    )]),
+  ];
+}
 
 const refuse = (t: NeutralTool, reason: string): NeutralTool => ({ ...t, run: () => { throw new Error(`${t.name} refused: ${reason}`); } });
 
@@ -439,6 +481,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
   const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
   return [
     ...coreTools(tools, deps.memory, threadId),
+    ...visualTools(tools),
     ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic, () => threadId !== undefined && deps.transcript?.incomingTypes !== undefined && [...deps.transcript.incomingTypes(threadId)].some((t) => USER_CONVERSATION_TYPES.has(t)), deps.supersede) : []),
     ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root), deps.memory)] : []),
     ...(allow("github") && deps.memory && deps.github ? [memoryImportTool(deps.memory, deps.github.reads)] : []),

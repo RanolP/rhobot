@@ -234,6 +234,40 @@ export function slackDecision(payload: Json): { user: string; requestId: string;
   return { user, requestId, index: Number(id), channel, ts, text: typeof message["text"] === "string" ? message["text"] : "", choice };
 }
 
+/**
+ * What someone did in a block the agent sent (send_blocks), in words the agent reads: a question block's answers, or the
+ * element with what was picked and any input values beside it. undefined for a decision button (slackDecision) or a plain link.
+ */
+export function slackPress(payload: Json): { user: string; channel: string; ts: string; threadTs?: string; at: string; text: string } | undefined {
+  if (payload["type"] !== "block_actions" || !Array.isArray(payload["actions"])) return undefined;
+  const action = payload["actions"].find(isRecord);
+  const user = isRecord(payload["user"]) ? payload["user"]["id"] : undefined;
+  const container = isRecord(payload["container"]) ? payload["container"] : {};
+  const channel = isRecord(payload["channel"]) ? payload["channel"]["id"] : container["channel_id"];
+  const message = isRecord(payload["message"]) ? payload["message"] : {};
+  const ts = message["ts"] ?? container["message_ts"];
+  const id = String(action?.["action_id"] ?? "");
+  if (action === undefined || typeof user !== "string" || typeof channel !== "string" || typeof ts !== "string" || id === "link" || id.startsWith("decision:")) return undefined;
+  /** A link button opens its page by itself; Slack still reports the click, and its url is only in the message's blocks. */
+  const isLink = (v: unknown): boolean => (Array.isArray(v) ? v.some(isLink) : isRecord(v) && ((v["action_id"] === id && typeof v["url"] === "string") || Object.values(v).some(isLink)));
+  if (typeof action["url"] === "string" || isLink(message["blocks"])) return undefined;
+  const threadTs = message["thread_ts"] ?? container["thread_ts"];
+  const where = { user, channel, ts, ...(typeof threadTs === "string" ? { threadTs } : {}), at: String(action["action_ts"] ?? ts) };
+  if (id === "ask_user_question_submit") {
+    let answers: unknown;
+    try {
+      answers = JSON.parse(String(action["value"]));
+    } catch {
+      answers = undefined;
+    }
+    if (isRecord(answers)) return { ...where, text: `[질문 답]\n${Object.entries(answers).map(([q, a]) => `- ${q}: ${String(a) || "(건너뜀)"}`).join("\n")}` };
+  }
+  const label = isRecord(action["text"]) ? String(action["text"]["text"] ?? "") : "";
+  const picked = Object.fromEntries(Object.entries(action).filter(([k]) => k === "value" || k.startsWith("selected_") || k === "rich_text_value"));
+  const form = isRecord(payload["state"]) && isRecord(payload["state"]["values"]) && Object.keys(payload["state"]["values"]).length > 0 ? `\n입력값: ${JSON.stringify(payload["state"]["values"])}` : "";
+  return { ...where, text: `[블록 누름] ${label || id} ${JSON.stringify({ action_id: id, ...picked })}${form}`.slice(0, 4000) };
+}
+
 /** A few emoji the agent reacts with, as Slack's reaction names; anything else is skipped (Slack takes names, not characters). */
 const REACTIONS: Record<string, string> = { "👌": "ok_hand", "👍": "+1", "👀": "eyes", "✅": "white_check_mark", "🙏": "pray", "❤️": "heart", "🎉": "tada", "🤔": "thinking_face", "😂": "joy", "🔥": "fire", "👏": "clap", "🫡": "saluting_face" };
 
@@ -385,7 +419,9 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     if (json["ok"] !== true) {
       // missing_scope carries which scope was needed and which the token holds: without them the log cannot tell a missing reinstall from a scope added in the wrong place.
       const scopes = json["error"] === "missing_scope" ? ` (needed ${String(json["needed"] ?? "?")}; token has ${String(json["provided"] ?? "?")})` : "";
-      throw new Error(`slack ${method}: ${String(json["error"] ?? res.status)}${scopes}`);
+      // invalid_blocks says which field is wrong only here.
+      const meta = isRecord(json["response_metadata"]) && Array.isArray(json["response_metadata"]["messages"]) ? ` (${json["response_metadata"]["messages"].map(String).join("; ").slice(0, 1000)})` : "";
+      throw new Error(`slack ${method}: ${String(json["error"] ?? res.status)}${scopes}${meta}`);
     }
     return json;
   };
@@ -527,13 +563,20 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       if (guest && button !== undefined) body += `\n<${button["url"] as string}|${String(button["text"] ?? "열기").replace(/[|>]/g, "")}>`;
       if (guest && opts.length > 0) body += `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}`;
       // Read by the whole channel: a credential never lands there, whatever the answer says.
+      let blocks = isRecord(p) && Array.isArray(p["blocks"]) ? p["blocks"].filter(isRecord) : undefined;
       if (guest) {
-        const leak = publicLeak(file?.content === undefined ? body : `${body}\n${file.content}`, []);
+        const leak = publicLeak([body, file?.content, blocks && JSON.stringify(blocks)].filter((t) => t !== undefined).join("\n"), []);
         if (leak !== undefined) {
           options.log(`slack: guest answer in ${channel} held back (${leak})`);
           body = "답에 공개하면 안 되는 정보가 섞여서 보내지 않았어.";
           file = undefined;
+          blocks = undefined;
         }
+      }
+      // The agent's own Block Kit message: the text is only its notification and fallback. A block Slack refuses throws, so the agent fixes it.
+      if (blocks !== undefined) {
+        await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: body.slice(0, MAX_LEN), blocks, unfurl_links: false, unfurl_media: false });
+        body = "";
       }
       if (file !== undefined) {
         try {
@@ -787,10 +830,32 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     if (found > 0) options.log(`slack: caught up ${found} mention(s) missed while disconnected`);
   };
 
+  /** A press in the agent's own blocks goes on as words said where the message is: the owner's DM, or that channel thread (as a guest's). */
+  const onPress = async (submit: Submit, press: NonNullable<ReturnType<typeof slackPress>>) => {
+    const { user, channel, ts, text } = press;
+    if (!take(channel, `press:${press.at}`)) return;
+    const owner = user === options.ownerId;
+    const root = press.threadTs ?? ts;
+    if (channel.startsWith("D")) {
+      if (!owner) return;
+      dmThread.set(channel, root);
+      submit(SLACK, { type: "slack.message", payload: { channel, userId: user, messageId: ts, text } });
+      return;
+    }
+    const code = await inCodeChannel(channel);
+    if (code) codeReply.set(channel, press.threadTs);
+    const context = await threadContext(channel, root, "");
+    submit(SLACK, { type: "slack.mention", payload: { channel, ...(code ? { codeChannel: true } : { threadTs: root, replyToBot: true }), messageId: ts, asker: await nameOf(user), ...(owner ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
+  };
+
   /** A decision button in the owner's DM: answers its request, then the message shows the pick and loses its buttons (a link button needs nothing). */
   const onAction = async (submit: Submit, payload: Json) => {
     const d = slackDecision(payload);
-    if (d === undefined) return;
+    if (d === undefined) {
+      const press = slackPress(payload);
+      if (press !== undefined) await onPress(submit, press);
+      return;
+    }
     // The new blocks replace the old ones, so the buttons go; the section keeps the question readable.
     const shown = (note: string) => {
       const text = `${d.text}\n${note}`.slice(0, SECTION_MAX);
