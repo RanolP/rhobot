@@ -9,6 +9,35 @@ export type Spot = { x: number; y: number };
 export type Rect = Spot & Size;
 export type Cam = Spot & { k: number };
 
+/** How the user left one desk: the windows they moved, and the camera while they hold it (none: it follows the work). */
+export type Desk = { spots: Partial<Record<WorkApp, Spot>>; cam?: Cam };
+const DESKS_MAX = 100;
+const isSpot = (v: unknown): v is Spot => typeof v === "object" && v !== null && Number.isFinite((v as Spot).x) && Number.isFinite((v as Spot).y);
+
+/** The desks a browser kept, by source id, least recently touched first; what does not read as a desk is left out. */
+export function readDesks(raw: string | null): [string, Desk][] {
+  try {
+    const v = JSON.parse(raw ?? "[]") as unknown;
+    return (Array.isArray(v) ? v : []).flatMap((e: unknown): [string, Desk][] => {
+      if (!Array.isArray(e) || typeof e[0] !== "string" || typeof e[1] !== "object" || e[1] === null) return [];
+      const { spots, cam } = e[1] as { spots?: unknown; cam?: unknown };
+      return [[e[0], {
+        spots: Object.fromEntries(Object.entries(spots ?? {}).filter(([, s]) => isSpot(s))),
+        ...(isSpot(cam) && (cam as Cam).k >= ZOOM.min && (cam as Cam).k <= ZOOM.max ? { cam: cam as Cam } : {}),
+      }]];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** The desks with this one as it is now; one left just as it came takes no room. */
+export function writeDesk(raw: string | null, id: string, desk: Desk): string {
+  const others = readDesks(raw).filter(([k]) => k !== id);
+  const touched = desk.cam !== undefined || Object.keys(desk.spots).length > 0;
+  return JSON.stringify([...others, ...(touched ? [[id, desk] as const] : [])].slice(-DESKS_MAX));
+}
+
 /** Room kept above a window for rhobot, who sits on its top edge. */
 export const SEAT = 76;
 export const ZOOM = { min: 0.25, max: 2 };

@@ -1541,8 +1541,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     const asked = askedHere(thread.log, id);
     return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)]), composerInfo(options.deps, thread), marks.cards(id), (options.deps.codeTasks?.() ?? []).filter((t) => t.threadId === id).map((t) => (t.running ? [t.id, options.deps.codeTaskStamp?.(t.id)] : t.id))]);
   };
-  /** What the work pane can show: everything running, then the latest to have worked, up to WORK_SOURCES. */
-  const workSources = (): WorkSource[] => {
+  /** What the work pane can show: everything running, then the latest to have worked, up to WORK_SOURCES; asked: listed however old (the chat on screen, the desk shown). */
+  const workSources = (...asked: (string | undefined)[]): WorkSource[] => {
     const busy = options.deps.busy();
     const threads = [
       ...options.deps.threads().map((t) => ({ id: t.id, at: t.lastActivity ?? t.createdAt ?? "", running: busy.has(t.id) })),
@@ -1551,7 +1551,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     const tasks = (options.deps.codeTasks?.() ?? []).map((t) => ({ id: t.id, at: t.startedAt, running: t.running, kind: "task" as const, threadId: t.threadId, title: t.title }));
     return [...threads, ...tasks]
       .sort((a, b) => Number(b.running) - Number(a.running) || b.at.localeCompare(a.at))
-      .filter((s, i) => s.running || i < WORK_SOURCES)
+      .filter((s, i) => s.running || i < WORK_SOURCES || asked.includes(s.id))
       .map(({ at: _at, ...s }) => s);
   };
   /** Moves when a source's calls do. */
@@ -1705,7 +1705,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             push("tabs", JSON.stringify(browserHub.list()));
             if (options.deps.scrum) push("scrum", JSON.stringify({ stamp: options.deps.scrum.stamp() }));
             if (work !== undefined) {
-              const sources = workSources();
+              const sources = workSources(work, thread);
               const s = sources.find((x) => x.id === work);
               push("work", JSON.stringify({ sources, ...(s === undefined ? {} : { id: s.id, stamp: await workStamp(s) }) }));
             }
@@ -1747,7 +1747,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         return;
       }
       if (req.method === "GET" && url.pathname === "/api/work") {
-        const s = workSources().find((x) => x.id === url.searchParams.get("id"));
+        const id = url.searchParams.get("id") ?? undefined;
+        const s = workSources(id).find((x) => x.id === id);
         if (s === undefined) return void send(res, 404, "text/plain", "no such work");
         const n = Number(url.searchParams.get("n") ?? "120");
         // Read before the calls, so a call made meanwhile leaves a newer stamp that reads again.
