@@ -4,6 +4,7 @@
 // `ls <server>` its tools. No shell exists here, so the commands are parsed on the host:
 //   mcp("ls")                         every tool, one line each (name and first sentence)
 //   mcp("search jira")                tools whose name or description holds the words
+//   mcp("grep -i jira")               the rows of ls, in every directory, that match a pattern
 //   mcp("jira search --help")         one tool's manual: options from its schema
 //   mcp("jira search --jql 'x' --max 5 | grep -i bug | head 3")
 // A tool name may be typed with spaces for its underscores (jira search = jira_search). Options are --name value or
@@ -193,9 +194,12 @@ export function createMcpCli(list: readonly CliTool[], servers?: readonly string
     const w = words(head);
     let out: string;
     if (w.length === 0 || w[0] === "ls" || w[0] === "help" || w[0] === "--help") out = `${ls(w[1]?.replace(/\/$/, ""))}\n\n<tool> --help for a tool's options; | grep, head, tail, wc -l, jq .path filter the output.`;
-    else if (w[0] === "search") {
+    else if (w[0] === "grep" || w[0] === "search") {
+      // grep PATTERN alone reads every tool's row, as `grep -r` would over the directories; search matches whole descriptions.
       const terms = w.slice(1).map((t) => t.toLowerCase());
-      out = rows(list.filter((t) => terms.every((term) => `${t.name} ${t.description}`.toLowerCase().includes(term))));
+      out = w[0] === "grep" ? filter(rows(list), head) : rows(list.filter((t) => terms.every((term) => `${t.name} ${t.description}`.toLowerCase().includes(term))));
+      // Silence reads as a broken command; a pipe still gets the empty text, so wc -l counts 0.
+      if (out === "" && filters.length === 0) out = `no tool matches ${JSON.stringify(w.slice(1).join(" "))}; mcp('ls') lists them`;
     } else if (input === undefined && /^[\w /-]+\{/.test(head) && resolve(tools, words(head.slice(0, head.indexOf("{"))))?.rest.length === 0) {
       // A bare JSON object after the name is taken as written (quote stripping would break it).
       const found = resolve(tools, words(head.slice(0, head.indexOf("{")))) as { tool: CliTool };

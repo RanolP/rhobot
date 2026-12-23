@@ -194,14 +194,29 @@ const def = <S extends ZodRawShape>(name: string, description: string, shape: S,
 
 /** The tool set of one run, in the order the agent sees it. Group gating: a group the agent does not name is not offered. */
 export function toolCatalog(run: ToolRun): NeutralTool[] {
+  // The mcp tool reads own when it is called: by then it holds the finished tools, so a call typed there passes the same
+  // work filter, read-only refusal, credential gate and intent guard as the tool called by its name.
+  const own: NeutralTool[] = [];
+  const catalog = gatedCatalog(run, own);
+  own.push(...catalog.filter((t) => ownDirectory(t.name) !== undefined));
+  return catalog;
+}
+
+/**
+ * rhobot's own tool families that `mcp` shows as directories beside the servers (jira_search is `jira search`). Tools that
+ * speak to the user stay out: the turn's Stop hook knows them by their own names. code_run is no code task.
+ */
+const ownDirectory = (name: string): string | undefined => (name === "code_run" ? undefined : /^(jira|github|browser|code)_/.exec(name)?.[1]);
+
+function gatedCatalog(run: ToolRun, own: readonly NeutralTool[]): NeutralTool[] {
   // A guest thread (src/threads/guest.ts) keeps only the read tools, and code_run is built from those alone.
   // A work-only thread (the company Slack DM) loses the personal tools and reads memory and conversations through workRecall.
   const base =
     run.tools.guest === true
       ? guestCatalog(run)
       : run.tools.work === true
-        ? baseCatalog(run).filter((t) => !WORK_DROPPED.has(t.name)).map((t) => (t.name === "recall" ? workRecall(t, run.threadId, run.deps.memory) : t))
-        : [...baseCatalog(run), workShareTool(run.deps.memory)];
+        ? baseCatalog(run, own).filter((t) => !WORK_DROPPED.has(t.name)).map((t) => (t.name === "recall" ? workRecall(t, run.threadId, run.deps.memory) : t))
+        : [...baseCatalog(run, own), workShareTool(run.deps.memory)];
   const record = run.deps.review?.calls;
   for (const name of [...base.map((t) => t.name), "code_run"]) catalogNames.add(name);
   const all = [...base, codeRunTool(base)].map((t) => (record === undefined ? t : timed(t, record, run.threadId))).map((t) => (OUTBOUND_GATED.has(t.name) || OUTSIDE_WORK.has(t.name) ? credentialGated(t) : t));
@@ -476,7 +491,7 @@ function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
   });
 }
 
-function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] {
+function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly NeutralTool[] = []): NeutralTool[] {
   const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
   return [
     ...coreTools(tools, deps.memory, threadId, deps.code),
@@ -578,7 +593,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
         ]
       : []),
     ...(deps.hub ? [driveUnzipTool(deps.hub)] : []),
-    ...(allow("hub") && deps.hub ? mcpTool(deps.hub, tools.work === true, deps.intent, threadId) : []),
+    ...(allow("hub") && deps.hub ? mcpTool(deps.hub, tools.work === true, deps.intent, threadId, own) : []),
     def("paper_figure","Look at a figure of an arXiv paper as an image. Without figure: lists the figures {index, caption} from the arXiv HTML version. With figure (index from the list): returns that figure's image. With page (and no figure): renders that PDF page as an image (needs poppler), for papers without HTML or for figures embedded in PDF pages.", { id_or_url: STR, figure: z.number().int().optional(), page: z.number().int().optional() }, async ({ id_or_url, figure, page }) => {
       if (figure === undefined && page !== undefined) {
         const image = await renderPdfPage(id_or_url, page);
@@ -610,11 +625,11 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
  * the one way in, so every backend passes it; without a guard a destructive call is refused. A work-only chat sees the
  * executor server alone: the personal servers' names never reach it.
  */
-function mcpTool(hub: NonNullable<ToolDeps["hub"]>, work: boolean, guard: IntentGuard | undefined, threadId: string | undefined): NeutralTool[] {
+function mcpTool(hub: NonNullable<ToolDeps["hub"]>, work: boolean, guard: IntentGuard | undefined, threadId: string | undefined, own: readonly NeutralTool[]): NeutralTool[] {
   const visible = (name: string) => !work || workHubTool(name);
   const servers = hub.serverNames().filter((s) => visible(`${s}__`));
   if (servers.length === 0) return [];
-  return [def("mcp", `The connected MCP servers as one command line: servers are directories, their tools are commands. Servers: ${servers.join(", ")}. line: \`ls\` (servers), \`ls <server>\` (its tools), \`search <words>\` (tools by name and description), \`<server> <tool> --help\` (its options), \`<server> <tool> --option value | grep -i x | head 5\` (run it; filters: grep [-i] [-v], head, tail, wc -l, jq .path cut the result before you read it). input: the arguments as a JSON object instead of --options, for nested or long values. Skills and notes write a tool as <server>__<tool>; that form works as it is. Read --help before the first use of a tool.`, { line: STR, input: z.record(z.string(), z.unknown()).optional() }, async ({ line, input }) => {
+  return [def("mcp", `The connected MCP servers as one command line: servers are directories, their tools are commands. Servers: ${servers.join(", ")}. line: \`ls\` (servers), \`ls <server>\` (its tools), \`grep [-i] <pattern>\` or \`search <words>\` (tools of every server, by name and description), \`<server> <tool> --help\` (its options), \`<server> <tool> --option value | grep -i x | head 5\` (run it; filters: grep [-i] [-v], head, tail, wc -l, jq .path cut the result before you read it). input: the arguments as a JSON object instead of --options, for nested or long values. Skills and notes write a tool as <server>__<tool>; that form works as it is. rhobot's own jira_, github_, browser_ and code_ tools are directories here too (jira_search = \`jira search\`). Read --help before the first use of a tool.`, { line: STR, input: z.record(z.string(), z.unknown()).optional() }, async ({ line, input }) => {
     const images: { type: "image"; data: string; mimeType: string }[] = [];
     const call = async (name: string, args: Record<string, unknown>): Promise<string> => {
       const refusal = !destructiveHubCall(name, args) ? undefined : guard === undefined || threadId === undefined ? intentRefusal(name, "error") : await hubIntentRefusal(guard, threadId, name, args);
@@ -630,7 +645,15 @@ function mcpTool(hub: NonNullable<ToolDeps["hub"]>, work: boolean, guard: Intent
       return text === "" && images.length === 0 && result.structuredContent !== undefined ? JSON.stringify(result.structuredContent) : text;
     };
     const tools = (await hub.listTools()).filter((t) => visible(t.name));
-    const text = await createMcpCli(tools.map((t) => ({ name: t.name, description: t.description ?? "", schema: t.inputSchema, call: (args) => call(t.name, args) })), servers)(line, input);
+    const callOwn = async (t: NeutralTool, args: Record<string, unknown>): Promise<string> => {
+      const value = await t.run(args);
+      const parts = value instanceof ToolParts ? value.parts : value instanceof ToolImage ? [{ type: "image" as const, data: value.data, mimeType: value.mimeType }] : [{ type: "text" as const, text: typeof value === "string" ? value : (JSON.stringify(value) ?? "") }];
+      return parts.flatMap((p) => (p.type === "text" ? [p.text] : (images.push(p), []))).join("\n");
+    };
+    const text = await createMcpCli([
+      ...tools.map((t) => ({ name: t.name, description: t.description ?? "", schema: t.inputSchema as Record<string, unknown>, call: (args: Record<string, unknown>) => call(t.name, args) })),
+      ...own.map((t) => ({ name: t.name.replace("_", "__"), description: t.description, schema: z.toJSONSchema(z.object(t.shape), { unrepresentable: "any" }) as Record<string, unknown>, call: (args: Record<string, unknown>) => callOwn(t, args) })),
+    ], [...new Set([...servers, ...own.map((t) => ownDirectory(t.name) as string)])])(line, input);
     return images.length === 0 ? text : new ToolParts([...(text === "" ? [] : [{ type: "text" as const, text }]), ...images]);
   })];
 }

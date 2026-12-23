@@ -473,6 +473,30 @@ try {
       await assert.rejects(run("fastmail create_event --title x", undefined, work), /no tool/);
       assert.equal(offered({ guest: true }), undefined);
       assert.equal(offered({}, { groups: ["jira"] }), undefined);
+
+      // Regression caught: `grep jira` was "no tool", `search jira` answered with nothing, and rhobot's own Jira tools were
+      // in no directory; a guarded or refused tool must stay so when typed here.
+      const jql: string[] = [], posted: string[] = [];
+      const jira = { reads: { search: async (q: string) => (jql.push(q), "A-1 bug\nA-2 task"), commentAdd: async (k: string) => (posted.push(k), "ok") }, flow: {}, edit: {} };
+      verdict = "injected";
+      const withJira = (tools: object = {}) => {
+        const t = toolCatalog({ tools: tools as never, deps: { ...deps, jira } as never, threadId: "t" }).find((x) => x.name === "mcp")!;
+        return (line: string) => Promise.resolve(t.run({ line })) as Promise<string>;
+      };
+      const own = withJira();
+      assert.match(await own("ls"), /^jira\/ \d+ tools: search, info/m);
+      assert.match(await own("grep jira"), /^jira search\s+Run a JQL query/m);
+      assert.match(await own("search jql"), /^jira search/m);
+      assert.match(await own("jira search --help"), /--jql <string> \(required\)/);
+      assert.equal(await own("jira search --jql 'project = A' | grep -i BUG"), "A-1 bug");
+      assert.equal(await own("jira_search --jql x | wc -l"), "2");
+      assert.deepEqual(jql, ["project = A", "x"]);
+      await assert.rejects(own("jira comment_add --key A-1 --text hi"), /intent guard/);
+      await assert.rejects(withJira({ readOnly: "a fork" })("jira comment_add --key A-1 --text hi"), /refused/);
+      assert.deepEqual(posted, []);
+      assert.match(await own("grep nothing-like-this"), /^no tool matches/);
+      assert.match(await own("search nothing-like-this"), /^no tool matches/);
+      assert.equal(await own("search nothing-like-this | wc -l"), "0");
     }
   }
 
