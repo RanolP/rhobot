@@ -5,11 +5,11 @@ import { JsonlFile } from "../durable/journal.ts";
 export const TIMEZONE = "Asia/Seoul";
 const KST_OFFSET_MS = 9 * 3_600_000;
 
-/** Exactly one of at / in / cron. A zone-less `at` is read as Asia/Seoul. */
-export type ScheduleSpec = { at?: string; in?: string; cron?: string; text: string; skill?: string };
+/** Exactly one of at / in / cron / after. A zone-less `at` is read as Asia/Seoul. */
+export type ScheduleSpec = { at?: string; in?: string; cron?: string; after?: string; text: string; skill?: string };
 
-/** at: absolute due time (ms) of a one-shot; cron: recurring; cursor: the time up to which a cron has been evaluated (created, or last fired); skill: a skill the run follows. */
-export type Schedule = { id: string; threadId: string; text: string; createdAt: number; at?: number; cron?: string; cursor: number; skill?: string; paused?: boolean };
+/** at: absolute due time (ms) of a one-shot; after: a one-shot with no time, fired by threadDone() of that thread; cron: recurring; cursor: the time up to which a cron has been evaluated (created, or last fired); skill: a skill the run follows. */
+export type Schedule = { id: string; threadId: string; text: string; createdAt: number; at?: number; after?: string; cron?: string; cursor: number; skill?: string; paused?: boolean };
 
 /** ran: a run started by hand (run now); it is history only and leaves the cron cursor where it was. paused: paused or resumed at `at` (a resumed cron skips the runs it missed). */
 type Record = { kind: "added"; schedule: Schedule } | { kind: "fired"; id: string; at: number } | { kind: "ran"; id: string; at: number } | { kind: "cancelled"; id: string } | { kind: "paused"; id: string; paused: boolean; at: number } | { kind: "outcome"; id: string; ok: boolean; note?: string } | { kind: "adopted"; id: string; threadId: string };
@@ -48,12 +48,15 @@ export function nextCron(expression: string, after: number): number | undefined 
   return new Cron(expression, { timezone: TIMEZONE, paused: true }).nextRun(new Date(after))?.getTime();
 }
 
+/** What happened in the thread an `after` schedule waits on: its deploy landed or failed, or it ended with no deploy left to wait for. */
+export type ThreadDone = { thread: string; what: "deploy.succeeded" | "deploy.failed" | "ended"; sha?: string };
+
 export type SchedulerOptions = {
   /** JSONL file in the state dir; the schedules are rebuilt from it at construction. */
   file: string;
   now?: () => number;
   /** Called once per due schedule. Called before the fired record, so a crash in between repeats a fire rather than losing it. */
-  fire: (schedule: Schedule) => void;
+  fire: (schedule: Schedule, cause?: ThreadDone) => void;
   log?: (message: string) => void;
 };
 
@@ -64,7 +67,7 @@ export type SchedulerOptions = {
 export class Scheduler {
   readonly #file: JsonlFile;
   readonly #now: () => number;
-  readonly #fire: (schedule: Schedule) => void;
+  readonly #fire: SchedulerOptions["fire"];
   readonly #log: (message: string) => void;
   readonly #active = new Map<string, Schedule>();
   /** The latest runs per schedule id, oldest first: when and whether it fell due or was run by hand. */
@@ -97,8 +100,9 @@ export class Scheduler {
   }
 
   add(threadId: string, spec: ScheduleSpec): { id: string } {
-    const given = [spec.at, spec.in, spec.cron].filter((v) => v !== undefined).length;
-    if (given !== 1) throw new Error("give exactly one of at, in, cron");
+    const given = [spec.at, spec.in, spec.cron, spec.after].filter((v) => v !== undefined).length;
+    if (given !== 1) throw new Error("give exactly one of at, in, cron, after");
+    if (spec.after === threadId) throw new Error("after: this thread's own deploys already come back to it");
     if (spec.text === "") throw new Error("text must not be empty");
     const now = this.#now();
     const schedule: Schedule = { id: randomUUID().slice(0, 8), threadId, text: spec.text, createdAt: now, cursor: now, ...(spec.skill === undefined ? {} : { skill: spec.skill }) };
@@ -107,6 +111,8 @@ export class Scheduler {
       if (schedule.at <= now) throw new Error(`at: ${spec.at} is already past`);
     } else if (spec.in !== undefined) {
       schedule.at = now + parseDuration(spec.in);
+    } else if (spec.after !== undefined) {
+      schedule.after = spec.after;
     } else if (spec.cron !== undefined) {
       try {
         nextCron(spec.cron, now);
@@ -161,13 +167,13 @@ export class Scheduler {
   }
 
   /** The thread's own schedules with their next due time and latest runs (Asia/Seoul). A paused one shows next: null and paused: true. */
-  list(threadId: string): { id: string; text: string; next: string | null; cron?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] }[] {
+  list(threadId: string): { id: string; text: string; next: string | null; cron?: string; after?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] }[] {
     return [...this.#active.values()]
       .filter((s) => s.threadId === threadId)
       .map((s) => {
         const next = this.#due(s);
         const runs = this.history(s.id);
-        return { id: s.id, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.skill === undefined ? {} : { skill: s.skill }), ...(s.paused ? { paused: true as const } : {}), ...(runs.length === 0 ? {} : { runs }) };
+        return { id: s.id, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.after === undefined ? {} : { after: s.after }), ...(s.skill === undefined ? {} : { skill: s.skill }), ...(s.paused ? { paused: true as const } : {}), ...(runs.length === 0 ? {} : { runs }) };
       });
   }
 
@@ -204,11 +210,11 @@ export class Scheduler {
   }
 
   /** Every thread's schedules with their next due time and latest runs (Asia/Seoul), like list. */
-  listAll(): { id: string; threadId: string; text: string; next: string | null; cron?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] }[] {
+  listAll(): { id: string; threadId: string; text: string; next: string | null; cron?: string; after?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] }[] {
     return [...this.#active.values()].map((s) => {
       const next = this.#due(s);
       const runs = this.history(s.id);
-      return { id: s.id, threadId: s.threadId, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.skill === undefined ? {} : { skill: s.skill }), ...(s.paused ? { paused: true as const } : {}), ...(runs.length === 0 ? {} : { runs }) };
+      return { id: s.id, threadId: s.threadId, text: s.text, next: next === undefined ? null : kst(next), ...(s.cron === undefined ? {} : { cron: s.cron }), ...(s.after === undefined ? {} : { after: s.after }), ...(s.skill === undefined ? {} : { skill: s.skill }), ...(s.paused ? { paused: true as const } : {}), ...(runs.length === 0 ? {} : { runs }) };
     });
   }
 
@@ -243,6 +249,22 @@ export class Scheduler {
       else schedule.cursor = now;
     }
     this.#arm();
+  }
+
+  /** Fires, once, every schedule waiting on that thread (after). Paused ones keep waiting. */
+  threadDone(cause: ThreadDone): void {
+    const now = this.#now();
+    for (const schedule of [...this.#active.values()]) {
+      if (schedule.after !== cause.thread || schedule.paused) continue;
+      try {
+        this.#fire(schedule, cause);
+      } catch (error) {
+        this.#log(`schedule ${schedule.id} fire failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      this.#file.append({ kind: "fired", id: schedule.id, at: now } satisfies Record);
+      this.#ran(schedule.id, now, "due");
+      this.#active.delete(schedule.id);
+    }
   }
 
   start(): void {

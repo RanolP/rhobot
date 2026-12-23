@@ -16,7 +16,7 @@ function Row(props: { row: TitledSchedule; now: number }) {
     <div class={`sched-row${soon() ? " soon" : ""}${x().paused ? " paused" : ""}`} title={`${[x().id, x().cron, x().skill && `skill ${x().skill}`].filter(Boolean).join(" · ")}\n\n${x().text}`}>
       <div class="sched-main">
         <div class="sched-title">{scheduleHeadline(x().text)}</div>
-        <div class="sched-sub">{cadence(x().cron)} · <a href={`/threads/${encodeURIComponent(x().threadId)}`}>{thread()}</a></div>
+        <div class="sched-sub">{x().after === undefined ? cadence(x().cron) : <a href={`/threads/${encodeURIComponent(x().after as string)}`}>다른 대화의 배포를 기다림</a>} · <a href={`/threads/${encodeURIComponent(x().threadId)}`}>{thread()}</a></div>
       </div>
       <Show when={(x().runs ?? []).length > 0}>
         <span class="sched-runs">
