@@ -3,20 +3,67 @@
  * window for each kind of tool it used there.
  * Pure functions only: the app bundles this file too, so what needs the server's own code comes in as an argument.
  */
+import { noteId, noteOpens } from "./notes.ts";
 
 /** The windows a desk can have. A call belongs to exactly one. */
 export type WorkApp = "terminal" | "editor" | "browser" | "web" | "memory" | "tools";
 
+/** Looking through code is the editor's search, not something typed in a terminal. */
+const SEARCH = new Set(["Grep", "Glob", "lsp"]);
 const EDITS = new Set(["Read", "Edit", "Write", "NotebookEdit"]);
-const SHELL = new Set(["Bash", "git", "Grep", "Glob", "lsp", "self_check"]);
+const SHELL = new Set(["Bash", "git", "self_check"]);
+/** What a code search looks for; undefined for any other call. */
+export function searchOf(tool: string, input: Record<string, unknown>): string | undefined {
+  if (tool === "Grep" || tool === "Glob") return typeof input["pattern"] === "string" ? input["pattern"] : undefined;
+  if (tool !== "git" || input["command"] !== "grep" || !Array.isArray(input["args"])) return undefined;
+  return input["args"].find((a): a is string => typeof a === "string" && !a.startsWith("-"));
+}
 /** The window a tool (its short name) is used in; what has no window of its own goes to the toolbox. */
-export function appOf(tool: string): WorkApp {
+export function appOf(tool: string, input: Record<string, unknown> = {}): WorkApp {
+  if (SEARCH.has(tool) || EDITS.has(tool) || searchOf(tool, input) !== undefined) return "editor";
   if (SHELL.has(tool)) return "terminal";
-  if (EDITS.has(tool)) return "editor";
   if (tool.startsWith("browser_")) return "browser";
   if (/^(WebSearch|WebFetch|(parallel-search__)?web_\w+|executor__parallel|x_search)$/.test(tool)) return "web";
   if (tool === "recall" || tool.startsWith("memory_") || tool.startsWith("skill_")) return "memory";
   return "tools";
+}
+
+/** The document a memory call opens (its id, as noteId gives it) or the words it looks for; wrote: it changes the document. */
+export function docOf(tool: string, input: Record<string, unknown>): { doc?: string; find?: string; wrote?: true } {
+  const s = (key: string) => (typeof input[key] === "string" && input[key] !== "" ? (input[key] as string) : undefined);
+  const at = (path: string | undefined, wrote: boolean) => (path === undefined ? {} : { doc: noteId(path.replace(/^\/+|\/+$/g, "")), ...(wrote ? { wrote: true as const } : {}) });
+  if (tool === "recall") {
+    if (s("source") !== "memory") return {};
+    const find = s("query");
+    return s("path") !== undefined ? at(s("path"), false) : find === undefined ? {} : { find };
+  }
+  if (tool.startsWith("skill_")) return s("name") === undefined ? {} : at(`skills/${s("name")}.md`, tool !== "skill_read");
+  if (tool.startsWith("memory_block_")) return s("label") === undefined ? {} : at(`blocks/${s("label")}.md`, true);
+  if (tool === "memory_move") {
+    const to = Array.isArray(input["moves"]) ? (input["moves"].at(-1) as { to?: unknown } | undefined)?.to : undefined;
+    return at(typeof to === "string" ? to : undefined, true);
+  }
+  return tool.startsWith("memory_") ? at(s("path"), true) : {};
+}
+
+/** One line of the memory window's tree. doc: it can be opened; folder: others are in it. */
+export type DocRow = { id: string; name: string; depth: number; doc: boolean; folder: boolean };
+/** Documents as the rows of a tree, each folder above what is in it, folders before documents. */
+export function docRows(ids: readonly string[]): DocRow[] {
+  const docs = new Set(ids.filter((id) => id !== ""));
+  const kids = new Map<string, Set<string>>();
+  for (const id of docs) {
+    const parts = id.split("/");
+    parts.forEach((_, i) => {
+      const up = parts.slice(0, i).join("/");
+      kids.set(up, (kids.get(up) ?? new Set()).add(parts.slice(0, i + 1).join("/")));
+    });
+  }
+  const under = (up: string, depth: number): DocRow[] =>
+    [...(kids.get(up) ?? [])]
+      .sort((a, b) => Number(kids.has(b)) - Number(kids.has(a)) || a.localeCompare(b, "ko", { numeric: true }))
+      .flatMap((id) => [{ id, name: id.split("/").at(-1) as string, depth, doc: docs.has(id), folder: kids.has(id) }, ...under(id, depth + 1)]);
+  return under("", 0);
 }
 
 /** Something the pane can show: a thread's session or a coding task. threadId: the chat it belongs to. */
@@ -29,8 +76,9 @@ export type WorkEntry = { id: string } & (
    * One tool call, in the window app. cmd: typed at the prompt (a shell command, git); otherwise verb and target say it.
    * diff: the lines an edit took out and put in, with a little around them. out: what came back, its first lines, with
    * the remaining lines in rest; cut: the stored result itself was cut short. pending: it has not come back.
+   * doc, find, wrote: what a memory call opens, looks for, changes (docOf); find is also a code search's words.
    */
-  | { kind: "call"; app: WorkApp; verb: string; target?: string; cmd?: string; diff?: string; out?: string; rest?: string; cut?: true; failed?: true; shot?: string; pending?: true }
+  | { kind: "call"; app: WorkApp; verb: string; target?: string; doc?: string; find?: string; wrote?: true; cmd?: string; diff?: string; out?: string; rest?: string; cut?: true; failed?: true; shot?: string; pending?: true }
 );
 export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number };
 
@@ -42,6 +90,8 @@ type Words = {
   describe: (name: string, input: unknown) => { title: string; target?: string; preview?: string };
   view: (call: Call) => { result?: string; mark?: string };
   hidden: ReadonlySet<string>;
+  /** Where a document named by a uuid or an old place is now. */
+  place?: (doc: string) => string;
 };
 
 const HIDE = "••••";
@@ -93,7 +143,7 @@ export function editDiff(before: string, after: string): string | undefined {
   return [...side(a.slice(Math.max(0, head - DIFF_AROUND), head), " "), ...side(out, "-"), ...side(put, "+"), ...side(a.slice(a.length - tail, a.length - tail + DIFF_AROUND), " ")].join("\n");
 }
 
-/** Tools whose output is worth watching: the terminal's. The rest (mail, memory, web pages, what a file holds) show the call, never what came back. */
+/** Tools whose output is worth watching: the terminal's and a code search's. The rest (mail, memory, web pages, what a file holds) show the call, never what came back. */
 const OUT_LINES = 10;
 const CMD_MAX = 700;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -102,21 +152,37 @@ function callEntry(id: string, c: Call, w: Words, pending: boolean, shot: string
   const tool = w.tool(c.name);
   const input = (typeof c.input === "object" && c.input !== null ? c.input : {}) as Record<string, unknown>;
   const said = w.describe(c.name, deep(c.input));
-  const app = appOf(tool);
+  const app = appOf(tool, input);
   const entry: WorkEntry = { id, kind: "call", app, verb: said.title };
-  if (tool === "Bash" && typeof input["command"] === "string") entry.cmd = clip(tidy(input["command"]), CMD_MAX);
+  const search = searchOf(tool, input);
+  if (search !== undefined) entry.find = clip(tidy(search), 300);
+  else if (tool === "Bash" && typeof input["command"] === "string") entry.cmd = clip(tidy(input["command"]), CMD_MAX);
   else if (tool === "git") entry.cmd = clip(tidy(["git", input["command"], ...(Array.isArray(input["args"]) ? input["args"] : [])].join(" ")), CMD_MAX);
   else {
     if (said.target) entry.target = clip(tidy(said.target), 300);
     const words = (key: string) => (typeof input[key] === "string" ? tidy(input[key]) : "");
-    const diff = tool === "Edit" ? editDiff(words("old_string"), words("new_string")) : tool === "Write" ? editDiff("", words("content")) : undefined;
+    let diff = tool === "Edit" ? editDiff(words("old_string"), words("new_string")) : tool === "Write" ? editDiff("", words("content")) : undefined;
+    if (app === "memory") {
+      const { doc: named, find, wrote } = docOf(tool, input);
+      const doc = named === undefined ? undefined : (w.place?.(named) ?? named);
+      if (doc !== undefined) entry.doc = doc;
+      // A note may be named by its uuid: said by its place instead.
+      if (doc !== undefined && /^(?:recall|memory_(?!block_))/.test(tool)) entry.target = doc;
+      if (find !== undefined) entry.find = tidy(find);
+      if (wrote) entry.wrote = true;
+      if (doc !== undefined && noteOpens(`${doc}.md`)) {
+        if (tool === "memory_patch" || tool === "skill_patch") diff = editDiff(words("old_text"), words("new_text"));
+        else if (tool === "memory_block_replace") diff = editDiff(words("old_content"), words("new_content"));
+        else if (tool === "memory_block_append") diff = editDiff("", words("content"));
+      }
+    }
     if (diff !== undefined) entry.diff = diff;
   }
   if (c.result === undefined) return pending ? { ...entry, pending: true } : entry;
   if (shot !== undefined) entry.shot = shot;
   const text = c.result.text;
   if (c.result.error) entry.failed = true;
-  if (text !== undefined && SHELL.has(tool)) {
+  if (text !== undefined && (SHELL.has(tool) || SEARCH.has(tool))) {
     // self_check answers in JSON, its log inside one string: the log's own lines are what to read.
     const lines = tidy(tool === "self_check" ? text.replace(/\\n/g, "\n") : text).split("\n");
     entry.out = lines.slice(0, OUT_LINES).join("\n");

@@ -4,6 +4,7 @@ import { pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource
 import { followWork, getJson, live, on, route } from "./api.ts";
 import { Fold, reuse } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
+import { Docs } from "./work-docs.tsx";
 
 const KEY = "rhobot.work";
 const [workOpen, setOpen] = createSignal(localStorage.getItem(KEY) === "1");
@@ -53,7 +54,15 @@ function Entry(props: { entry: CallEntry }) {
     <div class={{ "wk-call": true, failed: c().failed === true }}>
       <Show
         when={c().cmd}
-        fallback={<p class="wk-line"><b>{c().verb}</b> <Show when={c().target}><span>{c().target}</span></Show><Show when={c().pending}><i class="wk-cursor" /></Show></p>}
+        fallback={
+          <Show
+            when={c().app === "editor" && c().find}
+            fallback={<p class="wk-line"><b>{c().verb}</b> <Show when={c().target}><span>{c().target}</span></Show><Show when={c().pending}><i class="wk-cursor" /></Show></p>}
+          >
+            {/* The editor's search box, with what it found below. */}
+            {(find) => <p class="wk-find" title={find()}><Icon d={APPS.web.icon} /><span>{find()}</span><Show when={c().pending}><i class="wk-cursor" /></Show></p>}
+          </Show>
+        }
       >
         {(cmd) => <p class="wk-line" title={c().verb}><b class="ps" aria-hidden="true">❯ </b>{cmd()}<Show when={c().pending}><i class="wk-cursor" /></Show></p>}
       </Show>
@@ -455,7 +464,9 @@ export function WorkPane() {
               >
                 <h2 class="wk-bar"><Icon d={APPS[app].icon} /><b>{APPS[app].name}</b><Show when={about(app)}>{(s) => <span title={s()}>{s()}</span>}</Show></h2>
                 <Show when={app === "browser"}><Screen thread={thread()} shot={feeds().get(app)?.findLast((c) => c.shot !== undefined)?.shot} /></Show>
-                <Feed app={app} entries={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} />
+                <Show when={app === "memory"} fallback={<Feed app={app} entries={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} />}>
+                  <Docs calls={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={() => older(() => {})} say={Entry} />
+                </Show>
               </section>
             )}
           </For>

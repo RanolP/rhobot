@@ -609,8 +609,25 @@ try {
       // The work pane: what runs, each call in its tool's window, with what looks like a credential covered.
       {
         const { appOf, editDiff, maskSecrets, pickSource } = await import("../../src/panel/work.ts");
-        assert.deepEqual(["Bash", "git", "Edit", "browser_read", "web_read", "recall", "memory_write", "jira_show", "schedule"].map(appOf), ["terminal", "terminal", "editor", "browser", "web", "memory", "memory", "tools", "tools"]);
-        assert.equal(editDiff("a\nb\nc\nd\ne\nf", "a\nb\nc\nX\ne\nf"), "  b\n  c\n- d\n+ X\n  e\n  f");
+        assert.deepEqual(["Bash", "git", "Edit", "browser_read", "web_read", "recall", "memory_write", "jira_show", "schedule"].map((t) => appOf(t)), ["terminal", "terminal", "editor", "browser", "web", "memory", "memory", "tools", "tools"]);
+        // A code search belongs to the editor, whichever tool runs it.
+        assert.deepEqual([appOf("Grep"), appOf("Glob"), appOf("lsp"), appOf("git", { command: "grep", args: ["-n", "x", "--", "src"] }), appOf("git", { command: "log" })], ["editor", "editor", "editor", "editor", "terminal"]);
+        // The memory window: which document a call opens, and those documents as a tree.
+        {
+          const { docOf, docRows, workEntries } = await import("../../src/panel/work.ts");
+          assert.deepEqual(docOf("recall", { source: "memory", path: "wiki/ai/index.md" }), { doc: "wiki/ai" });
+          assert.deepEqual(docOf("recall", { source: "memory", path: "news/2026-12-01/" }), { doc: "news/2026-12-01" });
+          assert.deepEqual([docOf("recall", { source: "memory", query: "a b" }), docOf("recall", { query: "a b" })], [{ find: "a b" }, {}]);
+          assert.deepEqual([docOf("skill_read", { name: "x" }), docOf("memory_block_append", { label: "me" })], [{ doc: "skills/x" }, { doc: "blocks/me", wrote: true }]);
+          assert.deepEqual(docOf("memory_move", { moves: [{ from: "a/b.md", to: "c/b.md" }] }), { doc: "c/b", wrote: true });
+          assert.deepEqual(docRows(["wiki", "notes/b", "wiki/a/x", "notes/b"]).map((r) => [r.id, r.depth, r.doc, r.folder]), [["notes", 0, false, true], ["notes/b", 1, true, false], ["wiki", 0, true, true], ["wiki/a", 1, false, true], ["wiki/a/x", 2, true, false]]);
+          // An edit shows what it changed, but never of a document the pane may not open, also when named by its uuid.
+          const patch = (path: string) => ({ name: "memory_patch", input: { path, old_text: "one", new_text: "two" } });
+          const [open, shut, moved] = workEntries([{ key: "k", calls: [patch("notes/a.md"), patch("private/terms.md"), patch("some-id")] }], false, { tool: (n) => n, describe: () => ({ title: "t" }), view: () => ({}), hidden: new Set(), place: (d) => (d === "some-id" ? "private/terms" : d) }, 10).entries;
+          assert.ok(open?.kind === "call" && open.diff === "- one\n+ two" && open.doc === "notes/a", JSON.stringify(open));
+          for (const e of [shut, moved]) assert.ok(e?.kind === "call" && e.diff === undefined && e.doc === "private/terms", JSON.stringify(e));
+        }
+        assert.equal(editDiff("a\nb\nc\nd\ne\nf","a\nb\nc\nX\ne\nf"), "  b\n  c\n- d\n+ X\n  e\n  f");
         assert.equal(editDiff("a\na", "a\na\na"), "  a\n  a\n+ a");
         assert.deepEqual([editDiff("same", "same"), editDiff("", "new")], [undefined, "+ new"]);
         {

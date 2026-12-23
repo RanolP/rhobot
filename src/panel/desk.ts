@@ -23,8 +23,8 @@ const HOME: Record<WorkApp, readonly [number, number, number, number]> = {
   editor: [0, 0, 0, 0],
   terminal: [0, 1, 22, 0],
   browser: [1, 0, 0, 10],
-  web: [2, 0, 0, 0],
-  memory: [-1, 0, 0, 14],
+  web: [-1, 0, 0, 14],
+  memory: [2, 0, 0, 0],
   tools: [-1, 1, -18, 8],
 };
 
@@ -33,7 +33,8 @@ export function windowSize(app: WorkApp, pane: Size): Size {
   const w = Math.round(clamp(pane.w * 0.8, 300, 640));
   const h = Math.round(clamp((pane.h - 2 * SEAT - 2 * EDGE) / 2, 200, 380));
   // A browser is as tall as its page (1280×800) and a few steps under it need.
-  return { w, h: app === "browser" ? Math.round(clamp(w * 0.625 + 200, h, 2 * h + SEAT)) : h };
+  // The memory's documents get the same height to be read in.
+  return { w, h: app === "browser" || app === "memory" ? Math.round(clamp(w * 0.625 + 200, h, 2 * h + SEAT)) : h };
 }
 
 export function windowHome(app: WorkApp, pane: Size): Rect {

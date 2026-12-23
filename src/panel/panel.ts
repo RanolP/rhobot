@@ -509,6 +509,9 @@ export function describeCall(name: string, input: unknown): CallView {
     case "memory_search": return { icon: "🧠", title: "기억 찾기", target: s("query") };
     case "memory_read": return { icon: "🧠", title: "기억 읽기", target: s("path") };
     case "memory_write": return { icon: "💾", title: "기억 남기기", target: s("path"), preview: s("description") ?? s("title") };
+    case "memory_patch": return { icon: "💾", title: "기억 고치기", target: s("path") };
+    case "memory_delete": return { icon: "🧠", title: "기억 지우기", target: s("path"), preview: s("why") };
+    case "memory_move": return { icon: "🧠", title: "기억 옮기기" };
     case "memory_block_append": case "memory_block_replace": case "memory_block_rethink": return { icon: "📌", title: "상시 기억 고치기", target: s("label"), preview: lines(s("content") ?? s("new_content") ?? s("new_value") ?? "", 3) || undefined };
     case "recall": {
       const src = s("source");
@@ -1433,6 +1436,10 @@ body.work-open{grid-template-columns:16rem minmax(0,1fr) minmax(22rem,42%)}
 .wk-bar{flex:none;display:flex;align-items:center;gap:.45rem;height:32px;margin:0;padding:0 6.250rem 0 .7rem;background:var(--sunken);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px;font-weight:400;cursor:move;touch-action:none}.wk-bar svg{flex:none}.wk-bar b{flex:none;font-weight:600;color:var(--text)}.wk-bar span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wk-screen{flex:none;background:var(--sunken)}.wk-screen .shot{display:block;max-width:100%;max-height:var(--wk-screen);margin:0 auto;border:0;border-radius:0;cursor:zoom-in}#work-browser:not(:empty)+.shot{display:none}#work-browser:not(:empty),.wk-screen:has(>.shot){border-bottom:1px solid var(--border)}
 .wk-wrap{position:relative;flex:1;min-height:0;display:flex}.wk-body{flex:1;min-width:0;overflow:auto;overscroll-behavior:contain;padding:.6rem .8rem .9rem;cursor:auto;touch-action:pan-y;user-select:text;font:12.5px/1.6 var(--wk-mono)}#work .to-end{background:var(--surface);color:var(--text)}
+.wk-docs{flex:1;min-height:0;display:flex}.wk-tree{position:relative;flex:0 0 36%;max-width:210px;padding:.4rem;background:var(--sunken);border-right:1px solid var(--border)}.wk-tree,.wk-page{font:12.5px/1.55 inherit;font-family:inherit}
+.wk-find{display:flex;align-items:center;gap:.35rem;margin:0 0 .4rem;padding:.2rem .45rem;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--muted)}.wk-find svg,.wk-row svg{flex:none}.wk-find span,.wk-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#work .wk-row{box-sizing:border-box;display:flex;align-items:center;gap:.35rem;width:100%;margin:0;padding:.2rem .4rem;border-radius:5px;color:var(--muted);font-size:12.5px;line-height:1.4;text-align:left}#work button.wk-row{color:var(--text)}#work .wk-row[aria-current]{background:#8883;font-weight:600}.wk-row i{flex:none;display:flex;color:var(--accent)}.wk-hit small{display:block;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;color:var(--muted)}
+.wk-page{overflow-wrap:anywhere}.wk-did{margin:0 0 .6rem;padding:0 0 .1rem;border-bottom:1px solid var(--border)}.wk-page .wk-diff{font-family:var(--wk-mono)}.wk-title{margin:0 0 .5rem;font-size:17px;line-height:1.35}.wk-page .nb{cursor:auto}.wk-page .nb p{margin:.15rem 0}.wk-page .nb :is(h2,h3,h4){margin:.5rem 0 .1rem;font-size:14px;color:var(--text)}.wk-page pre{overflow:auto;font-size:12px}.wk-none{color:var(--muted)}
 .wk-line{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.wk-line b{font-weight:600;color:var(--accent)}.wk-line b.ps{color:var(--wk-add)}.wk-call{margin:0 0 .5rem}
 .wk-out{color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere;padding-left:1.25rem}.wk-call.failed>.wk-out{color:var(--wk-del)}
 .wk-diff{margin:.25rem 0;padding:.35rem .5rem;border-radius:6px;background:var(--sunken);color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}.wk-diff .add{color:var(--wk-add)}.wk-diff .del{color:var(--wk-del)}
@@ -1745,7 +1752,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const n = Number(url.searchParams.get("n") ?? "120");
         // Read before the calls, so a call made meanwhile leaves a newer stamp that reads again.
         const stamp = await workStamp(s);
-        const shown = workEntries(await workTurns(s), s.running, { tool: shortTool, describe: describeCall, view: resultView, hidden: HIDDEN_TOOLS }, Number.isFinite(n) && n > 0 ? Math.floor(n) : 120);
+        const shown = workEntries(await workTurns(s), s.running, { tool: shortTool, describe: describeCall, view: resultView, hidden: HIDDEN_TOOLS, ...(options.deps.notes ? { place: options.deps.notes.place } : {}) }, Number.isFinite(n) && n > 0 ? Math.floor(n) : 120);
         const view: WorkLog = { id: s.id, stamp, running: s.running, ...shown };
         return void sendPolled(req, res, JSON.stringify(view));
       }
@@ -1839,7 +1846,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           if (id !== "" && notes.page(id) === undefined) return void send(res, 404, "text/plain", "no such note");
           return void sendPolled(req, res, JSON.stringify({ nodes: notes.children(id) }));
         }
-        const note = notes.page(id);
+        const note = url.searchParams.get("peek") === "1" ? notes.peek(id) : notes.page(id);
         return void (note === undefined ? send(res, 404, "text/plain", "no such note") : sendPolled(req, res, JSON.stringify(note)));
       }
       // The Inbox widget's mail tab: the inbox read through the mail source's search when the tab opens.

@@ -22,6 +22,9 @@ export function noteVisible(path: string): boolean {
   return parts.length > 1 && path.endsWith(".md") && !parts.some((p) => p === "" || p.startsWith(".") || p.includes("\\")) && !HIDDEN.has(parts[0] as string);
 }
 
+/** Whether the work pane may open this memory path to read: the 노트 page's documents, and rhobot's blocks and skills. */
+export const noteOpens = (path: string): boolean => noteVisible(path) || /^(?:blocks|skills)\/[^./\\][^/\\]*\.md$/.test(path);
+
 /** The document a memory file is: an index.md is its folder's. */
 export const noteId = (path: string): string => path.replace(/(?:\/index)?\.md$/, "");
 

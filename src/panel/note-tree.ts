@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { type OkfMemory, UUID } from "../memory/okf.ts";
-import { type NoteHit, noteId, type NoteNode, type NotePage, notePaths, type NoteRef, noteVisible } from "./notes.ts";
+import { type NoteHit, noteId, type NoteNode, noteOpens, type NotePage, notePaths, type NoteRef, noteVisible } from "./notes.ts";
 
 /** What the top folders are called for the user; a folder with an index.md is called by that document's title. */
 const NAMES: Record<string, string> = {
@@ -14,6 +14,10 @@ export type NoteTree = {
   /** The documents right under one ("" for the top). */
   children: (id: string) => NoteNode[];
   page: (id: string) => NotePage | undefined;
+  /** page, and rhobot's blocks and skills besides: to look at only, as they have no place in the tree. */
+  peek: (id: string) => NotePage | undefined;
+  /** Where a document is now; an id that leads nowhere comes back as it is. */
+  place: (id: string) => string;
   search: (query: string) => NoteHit[];
   /** Moves when a document is made or removed anywhere, or the text of this one changes. */
   stamp: (id: string) => unknown;
@@ -84,6 +88,10 @@ export function noteTree(memory: OkfMemory): NoteTree {
     }));
     return { ...node(id), ...(file === undefined ? {} : { file }), body, ...(c?.edited === undefined ? {} : { edited: c.edited.slice(0, 10) }), ...(c?.source === undefined ? {} : { source: c.source }), crumbs: above(id), children: children(id), links };
   };
+  const peek = (id: string): NotePage | undefined => {
+    const c = noteVisible(`${id}.md`) || !noteOpens(`${id}.md`) ? undefined : memory.concept(`${id}.md`);
+    return c === undefined ? page(id) : { id, title: c.title ?? (id.split("/").at(-1) as string), kids: false, body: c.body, crumbs: [], children: [], links: {} };
+  };
   const folders = (id: string): string[] =>
     readdirSync(`${memory.root}/${id}`, { withFileTypes: true }).filter((e) => e.isDirectory() && shown(`${id}${e.name}`)).flatMap((e) => [`${id}${e.name}`, ...folders(`${id}${e.name}/`)]);
   /** The file a document's text is written to; a folder with none gets its index.md. */
@@ -97,6 +105,8 @@ export function noteTree(memory: OkfMemory): NoteTree {
   return {
     children: (id) => children(place(id)),
     page: (id) => page(place(id)),
+    peek: (id) => peek(place(id)),
+    place,
     edit: (id, at, old, text) => memory.editAt(writable(place(id)), at, old, text),
     rename: (id, title) => memory.retitle(writable(place(id)), title),
     create: (inside, title) => {

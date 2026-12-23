@@ -65,6 +65,11 @@ import { tmp, logs, until, finish } from "./fixture.ts";
   memory.move([{ from: "wiki/pl/art/", to: "wiki/art/" }]);
   assert.deepEqual([tree.page("news")?.file, tree.page("news")?.body], [undefined, ""]);
   for (const id of ["private", "private/terms", "wiki/../private/terms", "../note-tree/wiki", "", "none"]) assert.equal(tree.page(id), undefined, id);
+  // The work pane also looks into skills and blocks, which the tree and its edits leave out; the word filter stays shut.
+  memory.skillWrite("do-it", "when", "steps");
+  assert.ok(tree.peek("skills/do-it")?.body.includes("steps") && tree.page("skills/do-it") === undefined);
+  assert.equal(tree.peek("wiki/pl/design")?.id, "wiki/pl/design");
+  for (const id of ["private/terms", memory.concept("private/terms.md")?.uuid as string, "skills/../private/terms", "skills/none", "skills", ""]) assert.equal(tree.peek(id), undefined, id);
   assert.deepEqual(tree.search("설계").map((h) => [h.id, h.where]), [["wiki/pl/design", "위키 / 언어"]]);
   const before = JSON.stringify(tree.stamp("wiki"));
   assert.equal(JSON.stringify(tree.stamp("wiki")), before);
