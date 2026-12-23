@@ -587,6 +587,11 @@ try {
         const step = callGroups([{ name: "mcp__r__browser_open", input: { url: "http://x.localhost" }, result: { text: '{"title":"T"}' } }])[0]?.steps[0];
         assert.deepEqual([step?.title, step?.target, step?.result], ["열기", "http://x.localhost", "→ T"]);
       }
+      // Regression caught: web_read showed as its raw name in a card of its own, apart from the web research it belongs to.
+      assert.deepEqual(
+        callGroups([{ name: "WebSearch", input: { query: "q" } }, { name: "mcp__r__web_read", input: { url: "https://x.test" } }]).map((g) => [g.title, g.steps.map((s) => s.title)]),
+        [["웹 조사", ["웹 검색", "웹 페이지 읽기"]]],
+      );
       // Related tools called in a row are one task; a switch to another task starts the next card.
       const seq = ["mcp__r__browser_open", "mcp__r__browser_eval", "mcp__r__browser_screenshot", "Read", "Edit", "mcp__r__browser_screenshot", "mcp__r__react", "mcp__r__react"].map((name) => ({ name }));
       assert.deepEqual(groupCalls(seq).map((g) => g.length), [3, 2, 1, 2]);

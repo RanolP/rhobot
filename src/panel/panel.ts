@@ -476,7 +476,7 @@ export function describeCall(name: string, input: unknown): CallView {
     case "Grep": return { icon: "🔎", title: "코드 검색", target: s("pattern"), preview: [p("path"), s("glob")].filter(Boolean).join(" · ") || undefined };
     case "Bash": return { icon: "⌨️", title: s("description") ?? "셸 명령", target: undefined, preview: s("command") && lines(s("command")!, 3) };
     case "WebSearch": case "web_search_preview": case "parallel-search__web_search_preview": return { icon: "🌐", title: "웹 검색", target: s("query") ?? s("objective"), preview: Array.isArray(o["search_queries"]) ? (o["search_queries"] as unknown[]).join(" · ") : undefined };
-    case "WebFetch": case "web_fetch": case "parallel-search__web_fetch": return { icon: "🌐", title: "웹 페이지 읽기", target: s("url") ?? (Array.isArray(o["urls"]) ? (o["urls"] as unknown[]).join(" ") : undefined), preview: s("prompt") ?? s("objective") };
+    case "WebFetch": case "web_read": case "web_fetch": case "parallel-search__web_fetch": return { icon: "🌐", title: "웹 페이지 읽기", target: s("url") ?? (Array.isArray(o["urls"]) ? (o["urls"] as unknown[]).join(" ") : undefined), preview: s("prompt") ?? s("objective") };
     case "mcp": return { icon: "🔌", title: "연결된 서비스 쓰기", target: s("line"), preview: o["input"] === undefined ? undefined : lines(JSON.stringify(o["input"]), 1) };
     case "send_file": return { icon: "📎", title: "파일 보내기", target: p("path") ?? s("file_name"), preview: s("caption") };
     case "react": return { icon: s("emoji") ?? "👍", title: "메시지에 반응" };
@@ -537,7 +537,7 @@ export function describeCall(name: string, input: unknown): CallView {
 const FAMILIES: { test: (tool: string) => boolean; icon: string; title: string }[] = [
   { test: (t) => t.startsWith("browser_"), icon: "🧭", title: "브라우저로 살펴보기" },
   { test: (t) => ["Read", "Edit", "Write", "Glob", "Grep", "lsp", "git", "Bash", "self_check", "NotebookEdit"].includes(t), icon: "🧑‍💻", title: "코드 작업" },
-  { test: (t) => /^(WebSearch|WebFetch|(parallel-search__)?web_(search_preview|fetch)|executor__parallel)$/.test(t), icon: "🌐", title: "웹 조사" },
+  { test: (t) => /^(WebSearch|WebFetch|(parallel-search__)?web_(search_preview|fetch)|web_read|executor__parallel)$/.test(t), icon: "🌐", title: "웹 조사" },
   { test: (t) => t.startsWith("memory_") || t === "recall" || t.startsWith("skill_"), icon: "🧠", title: "기억 다루기" },
   { test: (t) => t.startsWith("jira_"), icon: "🎫", title: "Jira 작업" },
   { test: (t) => t.startsWith("github_"), icon: "🐙", title: "GitHub 읽기" },
