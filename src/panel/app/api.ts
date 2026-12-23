@@ -23,17 +23,19 @@ export const refresh = () => void dispatchEvent(new Event("rhobot:refresh"));
  * screen (another thread or page reconnects) and closes while the page is hidden. Every connection starts with the
  * current stamps, so a view reads again after a drop and misses nothing.
  */
-type Kind = "sidebar" | "tabs" | "thread" | "page" | "scrum";
-const listeners: Record<Kind, Set<(data: unknown) => void>> = { sidebar: new Set(), tabs: new Set(), thread: new Set(), page: new Set(), scrum: new Set() };
+type Kind = "sidebar" | "tabs" | "thread" | "page" | "scrum" | "work";
+const listeners: Record<Kind, Set<(data: unknown) => void>> = { sidebar: new Set(), tabs: new Set(), thread: new Set(), page: new Set(), scrum: new Set(), work: new Set() };
 const latest: Partial<Record<Kind, unknown>> = {};
 let stream: EventSource | null = null;
 let streamFor: string | undefined;
 /** The page a mounted view follows (onPage); not read from the route, since a channel shows a page beside its chat. */
 let watched: { name: string } | undefined;
+/** The source the open work pane shows ("" while it has none yet); undefined: the pane is closed and the stream leaves it out. */
+let work: string | undefined;
 const threadOf = (view: string) => /^\/threads\/([^/]+)$/.exec(view)?.[1];
 function streamUrl(): string {
   const thread = threadOf(strip(location.pathname));
-  const query = new URLSearchParams({ ...(thread === undefined ? {} : { thread }), ...(watched === undefined ? {} : { page: watched.name }) }).toString();
+  const query = new URLSearchParams({ ...(thread === undefined ? {} : { thread }), ...(watched === undefined ? {} : { page: watched.name }), ...(work === undefined ? {} : { work }) }).toString();
   return `/api/stream${query === "" ? "" : `?${query}`}`;
 }
 function syncStream() {
@@ -129,6 +131,14 @@ export function onPage(name: string, run: () => void): () => void {
     watched = undefined;
     queueMicrotask(syncStream);
   };
+}
+
+/** Has the stream carry the work pane's sources and a stamp of this one; undefined stops it. */
+export function followWork(id: string | undefined) {
+  if (work === id) return;
+  work = id;
+  delete latest.work;
+  queueMicrotask(syncStream);
 }
 
 /**

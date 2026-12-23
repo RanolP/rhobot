@@ -34,6 +34,7 @@ import type { DeployQueueItem, DeployRecord, DeployState } from "../supervisor/s
 import type { Dispatch } from "../threads/dispatches.ts";
 import { isGuestOrigin } from "../threads/guest.ts";
 import type { GitStatus } from "./git.ts";
+import { workEntries, type WorkLog, type WorkSource } from "./work.ts";
 import { xMedia } from "../relay/x-media.ts";
 
 export const COOKIE = "rhobot_panel";
@@ -271,6 +272,14 @@ export function statusPage(deps: PanelDeps) {
     schedules: deps.schedules().map((x) => ({ ...x, title: deps.threadTitle?.(x.threadId) })),
   };
 }
+/** How many sources the work pane lists when fewer are running. */
+const WORK_SOURCES = 6;
+/** A thread's calls as a number that moves when one is made and again when it comes back. */
+const countCalls = (tools: ReadonlyMap<string, ToolCall[]>): number => {
+  let n = 0;
+  for (const list of tools.values()) for (const c of list) n += c.result === undefined ? 1 : 2;
+  return n;
+};
 /** The pages /api/stream?page= follows: the info pages, and an outside agent's conversation. */
 const PAGE_NAME = /^(?:status|bookmarks|settings|journal|news|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
 export type StatusPage = ReturnType<typeof statusPage>;
@@ -1130,16 +1139,19 @@ export const BROWSER_SCRIPT = [
   "function post(b){fetch('/api/browser/input',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}).catch(function(){});}",
   "function pt(e){var r=canvas.getBoundingClientRect();return {x:Math.round((e.clientX-r.left)*size.w/r.width),y:Math.round((e.clientY-r.top)*size.h/r.height)};}",
   "function btn(e){return e.button===2?'right':e.button===1?'middle':'left';}",
+  // dock: the work pane's own place for the window, while that pane shows a thread with a tab open.
+  "var dock=null;",
   "function build(){",
   "win=document.createElement('div');",
-  "win.style.cssText='position:fixed;right:1rem;bottom:6.5rem;width:420px;z-index:50;background:var(--surface);border:1px solid var(--border-strong);border-radius:.6rem;box-shadow:0 8px 30px rgba(0,0,0,.35);resize:horizontal;overflow:hidden;min-width:240px;max-width:90vw';",
+  "win.style.cssText='position:fixed;right:calc(var(--wk-w,0px) + 1rem);bottom:6.5rem;width:420px;z-index:50;background:var(--surface);border:1px solid var(--border-strong);border-radius:.6rem;box-shadow:0 8px 30px rgba(0,0,0,.35);resize:horizontal;overflow:hidden;min-width:240px;max-width:90vw';",
   "var bar=document.createElement('div');bar.style.cssText='display:flex;gap:.4rem;align-items:center;padding:.3rem .5rem;cursor:move;background:var(--sunken);font-size:.8rem';",
   "var title=document.createElement('span');title.style.cssText='flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';title.textContent='browser';",
   "var x=document.createElement('button');x.textContent='×';x.title='Fold';x.setAttribute('aria-label','Fold the browser window');x.onclick=function(){closed[cur]=true;hide();pill(true);};",
   "bar.appendChild(title);bar.appendChild(x);win.appendChild(bar);win._title=title;",
   "canvas=document.createElement('canvas');canvas.width=1280;canvas.height=800;canvas.tabIndex=0;canvas.style.cssText='display:block;width:100%;height:auto;outline:none;background:#fff';",
-  "ctx=canvas.getContext('2d');win.appendChild(canvas);document.body.appendChild(win);",
-  "var drag=null;bar.onmousedown=function(e){var r=win.getBoundingClientRect();drag={dx:e.clientX-r.left,dy:e.clientY-r.top};e.preventDefault();};",
+  "ctx=canvas.getContext('2d');win.appendChild(canvas);",
+  "if(dock){x.remove();win.style.cssText='';bar.style.cursor='default';bar.style.background='none';dock.appendChild(win);}else document.body.appendChild(win);",
+  "var drag=null;if(!dock)bar.onmousedown=function(e){var r=win.getBoundingClientRect();drag={dx:e.clientX-r.left,dy:e.clientY-r.top};e.preventDefault();};",
   "window.addEventListener('mousemove',function(e){if(!drag)return;win.style.left=(e.clientX-drag.dx)+'px';win.style.top=(e.clientY-drag.dy)+'px';win.style.right='auto';win.style.bottom='auto';});",
   "window.addEventListener('mouseup',function(){drag=null;});",
   "canvas.addEventListener('mousemove',function(e){var p=pt(e);post({tab:cur,kind:'move',x:p.x,y:p.y});});",
@@ -1149,7 +1161,7 @@ export const BROWSER_SCRIPT = [
   "canvas.addEventListener('wheel',function(e){var p=pt(e);post({tab:cur,kind:'wheel',x:p.x,y:p.y,dx:e.deltaX,dy:e.deltaY});e.preventDefault();},{passive:false});",
   "canvas.addEventListener('keydown',function(e){if(e.metaKey||e.ctrlKey)return;if(e.key.length===1){post({tab:cur,kind:'text',text:e.key});}else{post({tab:cur,kind:'key',key:e.key});}e.preventDefault();});",
   "}",
-  "var pl=null;function pill(on){if(!on){if(pl){pl.remove();pl=null;}return;}if(pl)return;pl=document.createElement('button');pl.textContent='browser';pl.style.cssText='position:fixed;right:1rem;bottom:6.5rem;z-index:50;padding:.3rem .7rem;border-radius:1rem;cursor:pointer';pl.onclick=function(){closed={};opened=true;pill(false);poll();};document.body.appendChild(pl);}",
+  "var pl=null;function pill(on){if(!on){if(pl){pl.remove();pl=null;}return;}if(pl)return;pl=document.createElement('button');pl.textContent='browser';pl.style.cssText='position:fixed;right:calc(var(--wk-w,0px) + 1rem);bottom:6.5rem;z-index:50;padding:.3rem .7rem;border-radius:1rem;cursor:pointer';pl.onclick=function(){closed={};opened=true;pill(false);poll();};document.body.appendChild(pl);}",
   "function hide(){if(es){es.close();es=null;}if(win){win.remove();win=null;}}",
   "function show(t){",
   "if(cur===t.id&&win)return;hide();cur=t.id;build();win._title.textContent=t.url;",
@@ -1161,7 +1173,12 @@ export const BROWSER_SCRIPT = [
   "function here(){var p=location.pathname.split('/threads/');return p.length>1?p[1].split('/')[0]:null;}",
   // The tab list arrives from the app's live stream (a rhobot:tabs event); poll() redraws from the last list it gave.
   "var all=[];window.addEventListener('rhobot:tabs',function(e){all=e.detail||[];poll();});",
-  "function poll(){var th=here();var tabs=all.filter(function(x){return !x.owner||x.owner===th;});",
+  "window.addEventListener('rhobot:work',function(){setTimeout(poll,0);});",
+  "function poll(){var h=document.getElementById('work-browser'),of=h?h.dataset.thread:'';",
+  "var mine=of?all.filter(function(x){return x.owner===of;}):[];",
+  "if(mine.length){var m=mine[mine.length-1];if(dock!==h){hide();cur=null;dock=h;}pill(false);show(m);win._title.textContent=m.url;return;}",
+  "if(dock){hide();cur=null;dock=null;}",
+  "var th=here();var tabs=all.filter(function(x){return !x.owner||x.owner===th;});",
   "var t=tabs.filter(function(x){return !closed[x.id];}).pop();",
   "if(!t||(narrow&&!opened)){hide();cur=null;pill(tabs.length>0);return;}pill(false);",
   "if(win)win._title.textContent=t.url;show(t);",
@@ -1397,6 +1414,25 @@ main.nt{position:relative;display:flex;padding:0;overflow:hidden;height:100%;min
 form#send p.topic{display:flex;align-items:center;gap:.25rem;margin:0 0 .5rem;font-size:13px;color:var(--muted)}
 form#send p.topic span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 form#send p.topic button{flex-shrink:0;min-width:0;padding:0 .25rem;border:0;background:none;color:var(--muted);cursor:pointer}
+body.work-open{grid-template-columns:16rem minmax(0,1fr) minmax(22rem,42%)}
+#work{--wk-text:#d8d8dc;--wk-muted:#9b9ba4;grid-column:3;grid-row:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:#111214;color:var(--wk-text);color-scheme:dark;border-left:1px solid var(--border);font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,"Apple SD Gothic Neo",monospace}
+#work button{border:0;background:none;color:var(--wk-muted);font:12.5px/1.4 ui-sans-serif,system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif}#work button:hover{background:#ffffff14;color:var(--wk-text)}#work :focus-visible{outline:2px solid #6ea8fe;outline-offset:-2px}
+.wk-top{flex:none;display:flex;align-items:center;gap:.25rem;min-height:3rem;padding:0 .5rem;border-bottom:1px solid #2a2b2f}.wk-tabs{flex:1;min-width:0;display:flex;gap:.25rem;overflow-x:auto;scrollbar-width:thin}
+.wk-tabs button{flex:0 0 auto;display:flex;align-items:center;gap:.4rem;max-width:13rem}.wk-tabs button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#work .wk-tabs button[aria-pressed=true]{background:#ffffff1c;color:#fff}
+.wk-dot{flex:none;width:.5rem;height:.5rem;border-radius:50%;background:#3fb950}#work .wk-follow{flex:none;color:#6ea8fe}#work .wk-close{flex:none;font-size:18px;line-height:1;padding:.35rem .6rem}
+#work-browser{flex:none}#work-browser:not(:empty){border-bottom:1px solid #2a2b2f}
+.wk-wrap{position:relative;flex:1;min-height:0;display:flex}.wk-log{flex:1;min-width:0;overflow:auto;padding:.75rem 1rem 1.25rem}#work .to-end{background:#2a2b2f;color:#fff}
+.wk-line{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.wk-line b{font-weight:600;color:#6ea8fe}.wk-line b.ps{color:#3fb950}.wk-call{margin:0 0 .5rem}.wk-now span{color:var(--wk-muted)}
+.wk-out{color:var(--wk-muted);white-space:pre-wrap;overflow-wrap:anywhere;padding-left:1.25rem}.wk-out .add{color:#3fb950}.wk-out .del{color:#ff7b72}.wk-call.failed>.wk-out{color:#ff7b72}
+.wk-rest{margin:0 0 0 1.25rem;font-size:inherit}.wk-rest>summary{width:fit-content;color:#6ea8fe;cursor:pointer}.wk-rest>.wk-out{padding-left:0}
+.wk-turn{margin:1rem 0 .5rem;color:var(--wk-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#work .wk-older{display:block;margin:0 auto .75rem}
+#work .shot{max-width:min(320px,100%);max-height:200px;margin:.25rem 0 0 1.25rem;border-color:#2a2b2f;cursor:zoom-in}
+.wk-cursor{display:inline-block;width:.55em;height:1.1em;margin-left:.35em;vertical-align:-.2em;background:var(--wk-text);animation:wk-blink 1.1s steps(2,jump-none) infinite}@keyframes wk-blink{to{opacity:0}}
+@media (prefers-reduced-motion:reduce){.wk-cursor{animation:none}}
+@media (min-width:1001px){body.work-open{--wk-w:42%}}
+@media (max-width:1600px){body.work-open:has(.widget-chat){--wk-w:0px;grid-template-columns:16rem minmax(0,1fr)}body:has(.widget-chat) #work{position:fixed;inset:0 0 0 auto;z-index:40;width:min(100vw,34rem);box-sizing:border-box;box-shadow:0 0 24px #0006}}
+@media (max-width:1000px){body.work-open{grid-template-columns:16rem minmax(0,1fr)}#work{position:fixed;inset:0 0 0 auto;z-index:40;width:min(100vw,34rem);box-sizing:border-box;box-shadow:0 0 24px #0006}}
+@media (max-width:640px){body.work-open,body.work-open:has(.widget-chat){grid-template-columns:minmax(0,1fr)}#work,body:has(.widget-chat) #work{width:100vw;border-left:0}}
 .todo-board .todo .item.mine{display:flex;align-items:flex-start;gap:.5rem}
 .todo-board .todo a.talk{flex:1;min-width:0;display:flex;flex-direction:column;gap:.15rem;color:inherit;text-decoration:none}
 .todo-board .todo a.talk:hover .q{text-decoration:underline}
@@ -1475,14 +1511,41 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     const busy = options.deps.busy().has(id);
     let calls = "";
     if (busy) {
-      const tools = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
-      let n = 0;
-      for (const list of tools.values()) for (const c of list) n += c.result === undefined ? 1 : 2;
-      calls = String(n);
+      calls = String(countCalls(await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>())));
     }
     const lastEvent = thread.log[thread.log.length - 1]?.event.id ?? "";
     const asked = askedHere(thread.log, id);
     return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)]), composerInfo(options.deps, thread), marks.cards(id), (options.deps.codeTasks?.() ?? []).filter((t) => t.threadId === id).map((t) => (t.running ? [t.id, options.deps.codeTaskStamp?.(t.id)] : t.id))]);
+  };
+  /** What the work pane can show: everything running, then the latest to have worked, up to WORK_SOURCES. */
+  const workSources = (): WorkSource[] => {
+    const busy = options.deps.busy();
+    const threads = [
+      ...options.deps.threads().map((t) => ({ id: t.id, at: t.lastActivity ?? t.createdAt ?? "", running: busy.has(t.id) })),
+      ...options.deps.endedThreads().map((t) => ({ id: t.id, at: t.endedAt, running: false })),
+    ].map((t) => ({ ...t, kind: "thread" as const, threadId: t.id, title: options.deps.threadTopic?.(t.id) ?? options.deps.threadTitle?.(t.id) ?? t.id }));
+    const tasks = (options.deps.codeTasks?.() ?? []).map((t) => ({ id: t.id, at: t.startedAt, running: t.running, kind: "task" as const, threadId: t.threadId, title: t.title }));
+    return [...threads, ...tasks]
+      .sort((a, b) => Number(b.running) - Number(a.running) || b.at.localeCompare(a.at))
+      .filter((s, i) => s.running || i < WORK_SOURCES)
+      .map(({ at: _at, ...s }) => s);
+  };
+  /** Moves when a source's calls do. */
+  const workStamp = async (s: WorkSource): Promise<string> => {
+    if (s.kind === "task") return `${s.running}:${options.deps.codeTaskStamp?.(s.id) ?? ""}`;
+    const last = options.deps.conversation(s.id)?.log.at(-1)?.event.id ?? "";
+    return `${s.running}:${last}:${s.running ? countCalls(await options.deps.toolCalls(s.id).catch(() => new Map<string, ToolCall[]>())) : ""}`;
+  };
+  const workTurns = async (s: WorkSource) => {
+    if (s.kind === "task") return [{ key: "", calls: (await options.deps.codeTaskCalls?.(s.id)) ?? [] }];
+    const events = new Map((options.deps.conversation(s.id)?.log ?? []).filter((x) => x.direction === "in").map(({ event }) => [event.id, event]));
+    return [...(await options.deps.toolCalls(s.id))].map(([ev, calls]) => {
+      const event = events.get(ev);
+      const shot = (i: number) => `/api/threads/${encodeURIComponent(s.id)}/shot?ev=${encodeURIComponent(ev)}&i=${i}`;
+      if (event === undefined) return { key: ev, calls, shot };
+      const title = (event.payload as { title?: unknown } | null)?.title;
+      return { key: ev, calls, shot, at: new Date(event.createdAt).toISOString(), text: textOf(event.payload) ?? sysLine(event)?.parts.map((p) => p.t).join("") ?? (typeof title === "string" ? `${event.type} · ${title}` : event.type) };
+    });
   };
   /** The thread's coding tasks this stretch of its log shows, with their calls: the running ones, and the finished ones whose report is in it. */
   const jobsOf = async (id: string, log: readonly { direction: "in" | "out"; event: Event }[]): Promise<Job[]> =>
@@ -1599,6 +1662,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/api/stream") {
         const thread = url.searchParams.get("thread") ?? undefined;
         const page = url.searchParams.get("page") ?? undefined;
+        const work = url.searchParams.get("work") ?? undefined;
         if (page !== undefined && !PAGE_NAME.test(page)) return void send(res, 400, "text/plain", "no such page");
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
         const last = new Map<string, string>();
@@ -1616,6 +1680,11 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             push("sidebar", sidebarJson());
             push("tabs", JSON.stringify(browserHub.list()));
             if (options.deps.scrum) push("scrum", JSON.stringify({ stamp: options.deps.scrum.stamp() }));
+            if (work !== undefined) {
+              const sources = workSources();
+              const s = sources.find((x) => x.id === work);
+              push("work", JSON.stringify({ sources, ...(s === undefined ? {} : { id: s.id, stamp: await workStamp(s) }) }));
+            }
             if (thread !== undefined) push("thread", JSON.stringify({ id: thread, stamp: await threadStamp(thread) }));
             if (++beats % 25 === 0) res.write(": keepalive\n\n");
           } catch (error) {
@@ -1652,6 +1721,16 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           clearInterval(pageTimer);
         });
         return;
+      }
+      if (req.method === "GET" && url.pathname === "/api/work") {
+        const s = workSources().find((x) => x.id === url.searchParams.get("id"));
+        if (s === undefined) return void send(res, 404, "text/plain", "no such work");
+        const n = Number(url.searchParams.get("n") ?? "120");
+        // Read before the calls, so a call made meanwhile leaves a newer stamp that reads again.
+        const stamp = await workStamp(s);
+        const shown = workEntries(await workTurns(s), s.running, { tool: shortTool, describe: describeCall, view: resultView, hidden: HIDDEN_TOOLS }, Number.isFinite(n) && n > 0 ? Math.floor(n) : 120);
+        const view: WorkLog = { id: s.id, stamp, running: s.running, ...shown };
+        return void sendPolled(req, res, JSON.stringify(view));
       }
       const shotPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/shot$/.exec(url.pathname);
       if (req.method === "GET" && shotPath) {

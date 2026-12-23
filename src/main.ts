@@ -5,7 +5,7 @@ import { ResourceBroker } from "./orchestrator/resources.ts";
 import { OWNER_CHAT } from "./orchestrator/chat.ts";
 import { PluginDirectory } from "./plugins/loader.ts";
 import { DispatchLog } from "./threads/dispatches.ts";
-import { CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, CONTINUE_EVENT, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, sessionToolCalls, transcriptStamp, type AgentTools, type IdleCompaction, type TaskControl, type ToolCallRecord } from "./threads/agent-thread.ts";
+import { CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, CONTINUE_EVENT, IDLE_EVENT, TASK_DONE_EVENT, mergedSessionCalls, sdkEnv, sessionToolCalls, transcriptStamp, type AgentTools, type IdleCompaction, type TaskControl } from "./threads/agent-thread.ts";
 import { toolCatalog } from "./threads/tools.ts";
 import { toolEntry } from "./panel/storybook.ts";
 import { noteTree } from "./panel/note-tree.ts";
@@ -397,7 +397,7 @@ const activate = async () => {
   const transcript = new Transcript(`${dataDir}/transcripts`);
   const agentCwd = `${dataDir}/agent-cwd`;
   /** The panel's merged tool calls per thread, keyed by its transcripts' stats (see deps.toolCalls). */
-  const mergedToolCalls = new Map<string, { key: string; calls: Map<string, ToolCallRecord[]> }>();
+  const mergedToolCalls = mergedSessionCalls();
   // Agent definitions: built-ins per model plus <config>/agents/<id>/AGENT.md, re-read on use; each session keeps a snapshot of its settings.
   // Other Claude accounts (agent `account:`): their tokens are keyring secrets claude-code-oauth-token-<account>.
   // The Fireworks key of the Nexus agent (src/agents/agents.ts isNexusModel) comes from the same keyring.
@@ -1353,28 +1353,14 @@ const activate = async () => {
           closeThread: (id) => orchestrator.closeThread(id),
           toolCalls: async (id) => {
             // Every session the thread ran on, so turns from before a rollover keep their calls; a later session wins an event both hold.
-            const merged = new Map<string, ToolCallRecord[]>();
             // A running turn's session (a new thread's first, or one after a handoff) is recorded only when the turn ends: read it live too.
             const live = agentBackend?.liveSession?.(id);
             const sessions = orchestrator.threadLog(id)?.sessions ?? [];
             const all = live === undefined || sessions.some((x) => x.sessionId === live.sessionId) ? sessions : [...sessions, live];
-            // A long-lived thread runs on more sessions than the per-session cache holds: the merged map is kept per thread,
-            // keyed by every transcript's stat, so an unchanged thread is not parsed again (a session not found by stat skips it).
-            const stamps = all.map((s) => s.sessionId === undefined ? "-" : transcriptStamp(s.sessionId, agentCwd));
-            const key = stamps.every((x) => x !== undefined) ? stamps.join("|") : undefined;
-            const hit = mergedToolCalls.get(id);
-            if (key !== undefined && hit?.key === key) return hit.calls;
-            for (const s of all) {
-              if (s.sessionId === undefined) continue;
-              const calls = await agentBackend?.toolCalls?.(s.sessionId, s.backend).catch(() => undefined);
-              for (const [eventId, list] of calls ?? []) if (list.length > 0 || !merged.has(eventId)) merged.set(eventId, list);
-            }
-            if (key !== undefined) {
-              mergedToolCalls.delete(id);
-              mergedToolCalls.set(id, { key, calls: merged });
-              if (mergedToolCalls.size > 16) mergedToolCalls.delete(mergedToolCalls.keys().next().value as string);
-            }
-            return merged;
+            return mergedToolCalls(id, all.flatMap((s) => {
+              const sessionId = s.sessionId;
+              return sessionId === undefined ? [] : [{ id: sessionId, stamp: transcriptStamp(sessionId, agentCwd), read: async () => agentBackend?.toolCalls?.(sessionId, s.backend) }];
+            }));
           },
           dispatches: () => dispatches.list(),
           mainThread: mainThreads,

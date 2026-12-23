@@ -1,5 +1,5 @@
 import { render } from "@solidjs/web";
-import { createMemo, Match, Switch } from "solid-js";
+import { createMemo, Match, Show, Switch } from "solid-js";
 import { navigate, route, VIEW, viewOf } from "./api.ts";
 import { InfoView } from "./info.tsx";
 import { channelOf, PAGES, Sidebar, widgetOf } from "./sidebar.tsx";
@@ -9,6 +9,7 @@ import { ScrumView } from "./scrum.tsx";
 import { BookmarksView } from "./bookmarks.tsx";
 import { NotesView } from "./notes.tsx";
 import { StorybookView } from "./storybook.tsx";
+import { WorkPane, workOpen } from "./work.tsx";
 import { installZoom } from "./zoom.ts";
 
 installZoom();
@@ -88,6 +89,7 @@ function App() {
           {(id: string) => <Channel id={id} />}
         </Match>
       </Switch>
+      <Show when={workOpen()}><WorkPane /></Show>
     </>
   );
 }

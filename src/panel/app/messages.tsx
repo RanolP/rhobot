@@ -14,7 +14,7 @@ const full = (at: string) => new Date(at).toLocaleString("ko-KR", { timeZone: KS
 const day = (at: string) => new Date(at).toLocaleDateString("ko-KR", { timeZone: KST, year: "numeric", month: "long", day: "numeric", weekday: "short" });
 
 /** The items of a fresh read, with every item that did not change handed back as the object already drawn (its row is not touched). */
-export function reuse(prev: readonly Item[], next: Item[]): Item[] {
+export function reuse<T extends { id: string }>(prev: readonly T[], next: T[]): T[] {
   const old = new Map(prev.map((x) => [x.id, x]));
   return next.map((x) => {
     const o = old.get(x.id);

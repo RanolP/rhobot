@@ -606,6 +606,75 @@ try {
         assert.deepEqual(await busyNow(), []);
         await pj.close();
       }
+      // The work pane: what runs as a terminal, with what looks like a credential covered.
+      {
+        const { maskSecrets, pickSource } = await import("../../src/panel/work.ts");
+        type WorkLog = import("../../src/panel/work.ts").WorkLog;
+        const fake = "Zq8".repeat(12);
+        for (const leak of [`ghp_${fake}`, `/?token=${fake}`, `Authorization: Bearer ${fake}`, `{\\"password\\":\\"${fake}\\"}`, `https://me:${fake}@host/x`, `curl -u me:${fake} x`, `tool --api-key ${fake}`, `rhobot_panel=${fake}`, `A_SECRET=${fake}`, `-----BEGIN ${"RSA PRIVATE"} KEY-----\n${fake}\n`, fake, "DB_PASSWORD=hunterhunter"]) {
+          const shown = maskSecrets(leak);
+          assert.ok(!shown.includes("Zq8Zq8") && !shown.includes("hunter") && shown.includes("••••"), shown);
+        }
+        for (const plain of ["const token = readToken(x)", "token: string", "b2c6419c381e7fe78e67142214acedcee4d2010d", "589b885f-1b1f-4a52-9d4c-0c0f4be0f0aa", "pnpm test 2>&1 | tail -5", "TOKEN=$OTHER run"]) assert.equal(maskSecrets(plain), plain);
+
+        const root = "/Users/me/Library/Application Support/rhobot/code/work/ct_1";
+        const calls: import("../../src/panel/panel.ts").ToolCall[] = [
+          { name: "Bash", input: { command: `cd "${root}"; ./go.sh ${root}/a.ts` }, result: { text: Array.from({ length: 14 }, (_, i) => `l${i}`).join("\n") } },
+          { name: "Read", input: { file_path: `${root}/src/a.ts` }, result: { text: "the file's words" } },
+          { name: "mcp__r__send_message", input: { text: "hi" }, result: { text: "sent" } },
+          { name: "Bash", input: { command: `X_TOKEN=${fake} go` } },
+        ];
+        const busy = new Set<string>(["th"]);
+        const log = [{ direction: "in" as const, event: { id: "m1", type: "webchat.message", source: "s", createdAt: "2026-12-20T10:00:00+09:00", payload: { text: "고쳐 줘" } } as unknown as Event }];
+        let stamp = "a";
+        const pw = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), threads: () => [{ id: "th", origin: { interface: "WebChat" }, lastActivity: "2026-12-20T01:00:00.000Z" }], endedThreads: () => [], busy: () => busy, conversation: (id: string) => (id === "th" ? { open: true, log, ui: [] } : undefined), toolCalls: async () => new Map([["m1", calls]]), codeTasks: () => [{ id: "ct_1", threadId: "th", title: "job", startedAt: "2026-12-20T02:00:00.000Z", running: true }], codeTaskStamp: () => stamp, codeTaskCalls: async () => calls }, log: (m) => logs.push(m) });
+        const read = async (id: string, n = 120) => (await (await get(pw, `/api/work?id=${id}&n=${n}`)).json()) as WorkLog;
+        const task = await read("ct_1");
+        const [sh, file, last] = task.entries;
+        // The checkout's path and the cd into it go; a script run from it keeps its own "./".
+        assert.ok(sh?.kind === "call" && sh.cmd === "./go.sh a.ts" && sh.out?.split("\n").length === 10 && sh.rest === "l10\nl11\nl12\nl13", JSON.stringify(sh));
+        // A read shows which file, never what is in it; messages are the chat's.
+        assert.ok(file?.kind === "call" && file.target === "src/a.ts" && file.out === undefined, JSON.stringify(file));
+        assert.ok(last?.kind === "call" && last.pending === true && !JSON.stringify(task).includes("Zq8Zq8"), JSON.stringify(last));
+        assert.equal(task.entries.length, 3);
+        assert.deepEqual([(await read("ct_1", 1)).entries.map((x) => x.id), (await read("ct_1", 1)).more], [[last.id], 2]);
+        // A thread's turn opens with what asked for it. Once it is over, a call that never came back is not shown as running.
+        const turn = (await read("th")).entries;
+        assert.ok(turn[0]?.kind === "turn" && turn[0].text === "고쳐 줘");
+        busy.clear();
+        assert.ok(!JSON.stringify(await read("th")).includes("pending"));
+        assert.equal((await get(pw, "/api/work?id=nope")).status, 404);
+        // The stream carries the sources only to an open pane, and pushes again when the shown work moves.
+        const r = ((await get(pw, "/api/stream?work=ct_1")).body as ReadableStream<Uint8Array>).getReader();
+        let text = "";
+        const pushes = () => [...text.matchAll(/event: work\ndata: ([^\n]*)\n/g)].map((m) => JSON.parse(m[1] as string) as { sources: { id: string }[]; stamp?: string });
+        const more = async (n: number) => { while (pushes().length < n) text += new TextDecoder().decode((await r.read()).value); };
+        await more(1);
+        assert.deepEqual([pushes()[0]?.sources.map((s) => s.id), pushes()[0]?.stamp], [["ct_1", "th"], task.stamp]);
+        stamp = "b";
+        await more(2);
+        assert.notEqual(pushes()[1]?.stamp, task.stamp);
+        await r.cancel();
+        await pw.close();
+
+        const src = (id: string, threadId: string, running: boolean) => ({ id, kind: "task" as const, threadId, title: id, running });
+        const [a, b, c] = [src("a", "t1", true), src("b", "t2", true), src("c", "t3", false)];
+        assert.deepEqual([pickSource([a, b, c], undefined, undefined), pickSource([a, b, c], "b", undefined), pickSource([a, b, c], "a", "t2"), pickSource([a, c], "c", "t3"), pickSource([c], "c", "t1"), pickSource([], "c", "t1")], ["a", "b", "b", "a", "c", undefined]);
+      }
+      // Regression caught: a thread with more sessions than the per-session cache read all of them again at every step.
+      {
+        const { mergedSessionCalls } = await import("../../src/threads/agent-thread.ts");
+        const merge = mergedSessionCalls();
+        const reads: string[] = [];
+        const session = (id: string, stamp: string | undefined, ev: string) => ({ id, stamp, read: async () => { reads.push(id); return new Map([[ev, [{ name: id, input: {} }]]]); } });
+        const old = Array.from({ length: 80 }, (_, i) => session(`s${i}`, "1", `e${i}`));
+        // Asked twice at once (the stream and the page), each session is read once.
+        await Promise.all([merge("t", [...old, session("live", "1", "now")]), merge("t", [...old, session("live", "1", "now")])]);
+        assert.equal(reads.length, 81);
+        reads.length = 0;
+        const next = await merge("t", [...old, session("live", "2", "now")]);
+        assert.deepEqual([reads, next.size, next.get("e3")?.[0]?.name], [["live"], 81, "s3"]);
+      }
       // A page measurement is "verb object": the verb and its purpose, never the raw script.
       assert.deepEqual(describeCall("mcp__r__browser_eval", { expression: "(() => 1)()", purpose: "카드 너비 재기" }), { icon: "🧮", title: "검사하기", target: "카드 너비 재기" });
       // Regression caught: the steps folded into browser_open/read/act lose their own verb.

@@ -3,6 +3,7 @@ import { debug, debugHref, getJson, href, navigate, on, post, refresh, route } f
 import { type Mine, todoCount } from "./todo.tsx";
 import type { Req } from "./thread.tsx";
 import { tooltip } from "./tooltip.ts";
+import { showWork, WORK_ICON, workOpen } from "./work.tsx";
 
 type Node = { id: string; title?: string; topic?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; temp?: true; widget?: string; kind?: "dispatch"; at?: string };
 type Row = { node: Node; depth: number };
@@ -235,6 +236,18 @@ export function Sidebar() {
     <nav id="side">
       {/* The pages are sidebar rows like the conversations below (one column, one hit area, the badge at the row's right end), not a wrapping row of tabs. */}
       <ul class="tree pages">
+        {/* Not a page: it opens beside whatever is on screen. The dot says something is running to watch. */}
+        <li>
+          <a href="#work" role="button" aria-pressed={workOpen() ? "true" : "false"} class={{ current: workOpen() }} onClick={(e) => { e.preventDefault(); showWork(!workOpen()); }}>
+            <span class="tt">
+              <Marks busy={data().busy.length > 0} waiting={undefined} />
+              <svg class="platform" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style={{ "vertical-align": "-2px", "margin-right": "0.3em" }}>
+                <For each={WORK_ICON}>{(d) => <path d={d} />}</For>
+              </svg>
+              작업 화면
+            </span>
+          </a>
+        </li>
         {/* 할 일 is its own page (a dashboard); the row carries how many ask for the user now. */}
         <For each={PAGES.filter((p) => channelOf(p.widget) === undefined)}>
           {(p) => (
