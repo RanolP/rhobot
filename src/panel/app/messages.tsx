@@ -60,7 +60,7 @@ function titleLinks(root: HTMLElement) {
   }
 }
 
-function Words(props: { text: string; format: "telegram" | "user" | "markdown" }) {
+export function Words(props: { text: string; format: "telegram" | "user" | "markdown" }) {
   let el!: HTMLDivElement;
   const html = createMemo(() => formatText(props.text, props.format));
   createEffect(html, (markup) => {

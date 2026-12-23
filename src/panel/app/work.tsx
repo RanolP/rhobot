@@ -1,8 +1,10 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { type Cam, center, type Desk, fitAll, readDesks, type Rect, reveal, SEAT, type Size, type Spot, windowHome, withSeat, writeDesk, zoomAt } from "../desk.ts";
+import { groupAsks } from "../deploy.ts";
 import { pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { followWork, getJson, live, on, route } from "./api.ts";
-import { Fold, reuse } from "./messages.tsx";
+import { type AskGroup, Asked } from "./asks.tsx";
+import { Fold, reuse, Words } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
 import { ASK_ROOM, WorkAsk } from "./work-ask.tsx";
 import { Docs } from "./work-docs.tsx";
@@ -130,6 +132,26 @@ function Rhobot(props: { mood: Mood }) {
       </Show>
       <path class="lids" d="M33.500 35.500q2.500 2.200 5 0" />
     </svg>
+  );
+}
+
+/** What rhobot says beside itself: its last answer and what it waits on the user for, under what it is doing while it works. onTall: its height, as it changes. */
+function Say(props: { doing: string | undefined; said: string | undefined; asks: AskGroup[]; onTall: (h: number) => void }) {
+  let box!: HTMLDivElement;
+  onSettled(() => {
+    const sized = new ResizeObserver(() => props.onTall(box.offsetHeight));
+    sized.observe(box);
+    return () => {
+      sized.disconnect();
+      props.onTall(0);
+    };
+  });
+  return (
+    <div class="wk-talk" ref={box}>
+      <Show when={props.doing}>{(d) => <p class="wk-doing">{d()}</p>}</Show>
+      <Show when={props.said}>{(t) => <div class="wk-said" tabindex="0" aria-label="rhobot의 답"><Words text={t()} format="telegram" /></div>}</Show>
+      <For each={props.asks} keyed={(g: AskGroup) => g.key}>{(g) => <Asked group={g()} />}</For>
+    </div>
   );
 }
 
@@ -291,6 +313,12 @@ export function WorkPane() {
     if (s !== undefined && s.thread === talk() && s.after === h?.id) return s;
     return h !== undefined && (t === undefined || h.at > t.at) ? h : t;
   };
+  const asks = createMemo(() => groupAsks(log()?.asks ?? []));
+  /** An answer to what the user said before is old once they have said more, also before the server has heard it. */
+  const answer = () => (said() !== undefined && ask() === said() ? undefined : log()?.said?.text);
+  const [tall, setTall] = createSignal(0);
+  /** How far the bubble stands out above the seat: the camera and the note leave it that room. */
+  const over = () => Math.max(0, tall() + 16 - SEAT);
   /** The address of the last page opened, the file last touched: what the window's title says after its name. */
   const about = (app: WorkApp) => feeds().get(app)?.findLast((c) => c.target !== undefined && (app === "editor" || (app === "browser" && /^https?:/.test(c.target))))?.target;
 
@@ -338,7 +366,8 @@ export function WorkPane() {
   createEffect(
     () => {
       const app = active();
-      return { id: log()?.id, size: pane(), free: free(), at: app === undefined ? { x: -140, y: -SEAT, w: 220, h: 110 } : withSeat(rect(app)), used: [...new Set(calls().map((c) => c.app).reverse())].reverse() };
+      const r = app === undefined ? { x: -250, y: -SEAT, w: 330, h: 110 } : withSeat(rect(app));
+      return { id: log()?.id, size: pane(), free: free(), at: { ...r, y: r.y - over(), h: r.h + over() }, used: [...new Set(calls().map((c) => c.app).reverse())].reverse() };
     },
     ({ id, size, free, at, used }) => {
       if (id === undefined || size.w === 0) return;
@@ -368,7 +397,7 @@ export function WorkPane() {
     const t = e.target as Element;
     const app = t.closest<HTMLElement>(".wk-win")?.dataset["app"] as WorkApp | undefined;
     if (app !== undefined) raise(app);
-    if (app !== undefined && !t.closest(".wk-bar")) return;
+    if (t.closest(".wk-talk") || (app !== undefined && !t.closest(".wk-bar"))) return;
     desk.setPointerCapture(e.pointerId);
     fingers.set(e.pointerId, at(e));
     held = { app: fingers.size === 1 ? app : undefined, from: at(e), moving: fingers.size > 1 };
@@ -406,7 +435,7 @@ export function WorkPane() {
     // The live page scrolls itself, and so does a window with more than it shows; the zoom gesture is always the canvas's.
     if (t.closest("#work-browser")) return;
     const zoom = e.ctrlKey || e.metaKey;
-    const body = t.closest(".wk-body");
+    const body = t.closest(".wk-body,.wk-said,.wk-talk .item");
     if (!zoom && body && body.scrollHeight > body.clientHeight) return;
     e.preventDefault();
     catchCam();
@@ -488,7 +517,7 @@ export function WorkPane() {
           <Show when={ask()}>
             {(t) => {
               const home = () => rect("editor");
-              return <p class="wk-note" title={t().text} style={{ transform: `translate(${home().x + 6}px,${home().y - 196}px) rotate(-1.5deg)` }}><time>{clock(t().at)}</time>{t().text}</p>;
+              return <p class="wk-note" title={t().text} style={{ transform: `translate(${home().x + 6}px,${home().y - 196 - (active() === "editor" ? over() : 0)}px) rotate(-1.5deg)` }}><time>{clock(t().at)}</time>{t().text}</p>;
             }}
           </Show>
           <For each={wins()}>
@@ -509,7 +538,9 @@ export function WorkPane() {
           </For>
           <Show when={log() !== undefined || sources().length === 0}>
             <div class="wk-who" style={{ transform: `translate(${seat().x}px,${seat().y - 63}px)` }}>
-              <span class="wk-say">{doing().text}</span>
+              <Show when={answer() !== undefined || asks().length > 0} fallback={<span class="wk-say">{doing().text}</span>}>
+                <Say doing={doing().mood === "rest" ? undefined : doing().text} said={answer()} asks={asks()} onTall={setTall} />
+              </Show>
               <Rhobot mood={doing().mood} />
             </div>
           </Show>

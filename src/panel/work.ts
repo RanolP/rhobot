@@ -3,6 +3,7 @@
  * window for each kind of tool it used there.
  * Pure functions only: the app bundles this file too, so what needs the server's own code comes in as an argument.
  */
+import type { Req } from "./log-types.ts";
 import { noteId, noteOpens } from "./notes.ts";
 
 /** The windows a desk can have. A call belongs to exactly one. */
@@ -80,8 +81,11 @@ export type WorkEntry = { id: string } & (
    */
   | { kind: "call"; app: WorkApp; verb: string; target?: string; doc?: string; find?: string; wrote?: true; cmd?: string; diff?: string; out?: string; rest?: string; cut?: true; failed?: true; shot?: string; pending?: true }
 );
-/** heard: the user's last words in the conversation the source belongs to; they may start no turn (sent into a running one) and never show in a coding task's own log. */
-export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number; heard?: Words };
+/**
+ * heard: the user's last words in the conversation the source belongs to; they may start no turn (sent into a running one)
+ * and never show in a coding task's own log. said: rhobot's last words since then, in full; asks: what it waits on the user for.
+ */
+export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number; heard?: Words; said?: Words; asks: Req[] };
 export type Words = { id: string; at: string; text: string };
 
 type Call = { name: string; input: unknown; result?: { text?: string; image?: string; error?: true } };

@@ -34,7 +34,7 @@ import type { DeployQueueItem, DeployRecord, DeployState } from "../supervisor/s
 import type { Dispatch } from "../threads/dispatches.ts";
 import { isGuestOrigin } from "../threads/guest.ts";
 import type { GitStatus } from "./git.ts";
-import { slip, workEntries, type WorkLog, type WorkSource } from "./work.ts";
+import { maskSecrets, slip, workEntries, type WorkLog, type WorkSource } from "./work.ts";
 import { xMedia } from "../relay/x-media.ts";
 
 export const COOKIE = "rhobot_panel";
@@ -1449,6 +1449,8 @@ body.work-open{grid-template-columns:16rem minmax(0,1fr) minmax(22rem,42%)}
 .wk-note{position:absolute;box-sizing:border-box;width:230px;height:104px;margin:0;padding:.5rem .7rem;overflow:hidden;background:#ffe9a3;color:#4a3b10;border-radius:2px 2px 10px 2px;box-shadow:0 3px 8px #0003;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}.wk-note time{display:block;font-size:11px;opacity:.75}
 .wk-who,.wk-hand{position:absolute;top:0;left:0;pointer-events:none;transition:transform .55s cubic-bezier(.3,.8,.3,1.08)}.wk-who{z-index:90;width:72px}.wk-hand{z-index:91;fill:#fff;stroke:#111;stroke-width:1.5;stroke-linejoin:round;filter:drop-shadow(0 2px 2px #0005)}
 .wk-say{position:absolute;right:80px;top:14px;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:.2rem .65rem;border-radius:12px 12px 2px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border-strong);font-size:12px}
+.wk-talk{position:absolute;right:80px;bottom:22px;box-sizing:border-box;width:max-content;max-width:290px;display:flex;flex-direction:column;gap:.4rem;padding:.5rem .75rem;border-radius:14px 14px 2px 14px;background:var(--surface);color:var(--text);border:1px solid var(--border-strong);box-shadow:0 6px 18px #0000001f;font-size:13px;line-height:1.5;pointer-events:auto;cursor:auto;user-select:text}.wk-doing{margin:0;font-size:12px;color:var(--muted)}.wk-said{max-height:9.75rem;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;overflow-wrap:anywhere}
+.wk-talk .item{max-height:11rem;margin:0;padding:0;overflow:auto;overscroll-behavior:contain;border:0;border-radius:0;box-shadow:none;background:none}.wk-said~.item,.wk-talk .item+.item{padding-top:.4rem;border-top:1px solid var(--border)}.wk-talk .item .q{margin:0;font-size:13px;font-weight:600;overflow-wrap:anywhere}.wk-talk .item summary.q{cursor:pointer}.wk-talk .item p{display:flex;flex-wrap:wrap;gap:.3rem;margin:.4rem 0 0}.wk-talk .item input:not([type=radio]){flex:1 1 8rem;min-width:0}#work .wk-talk .item button{padding:.2rem .6rem;border:1px solid var(--border-strong);border-radius:6px;color:var(--text)}
 .wk-bot{display:block;overflow:visible}.wk-bot .skin,.wk-bot .legs rect{fill:var(--wk-skin);stroke:var(--wk-ink);stroke-width:2}.wk-bot .ear{fill:#ff9ebb;stroke:var(--wk-ink);stroke-width:2}.wk-bot .face{fill:#24344a}.wk-bot .line{fill:none;stroke:var(--wk-ink);stroke-width:2;stroke-linecap:round}.wk-bot .tip,.wk-bot .heart{fill:#ff7fa5}.wk-bot .blush{fill:#ff9ebb;opacity:.75}.wk-bot .eyes{fill:#9be7ff;transform-box:fill-box;transform-origin:center;animation:wk-wink 4.600s infinite}.wk-bot .lids{fill:none;stroke:#9be7ff;stroke-width:2;stroke-linecap:round}
 .wk-bot.think .eyes{translate:3px -2.500px}.wk-bot.work .legs rect{transform-box:fill-box;transform-origin:top;animation:wk-kick .9s ease-in-out infinite alternate}.wk-bot.work .legs rect+rect{animation-delay:-.9s}@keyframes wk-wink{0%,95%,to{transform:scaleY(1)}97.500%{transform:scaleY(.1)}}@keyframes wk-kick{from{transform:rotate(-9deg)}to{transform:rotate(9deg)}}
 .wk-stage{position:relative;flex:1;min-height:0;display:flex}.wk-stage>.wk-desk{min-width:0}
@@ -1557,16 +1559,23 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       .filter((s, i) => s.running || i < WORK_SOURCES || asked.includes(s.id))
       .map(({ at: _at, ...s }) => s);
   };
-  /** The user's last words in a conversation. */
-  const heardIn = (threadId: string): WorkLog["heard"] => {
-    const said = options.deps.conversation(threadId)?.log.findLast((x) => x.direction === "in" && USER_TYPES.has(x.event.type) && textOf(x.event.payload) !== undefined)?.event;
-    return said === undefined ? undefined : { id: said.id, at: new Date(said.createdAt).toISOString(), text: slip(textOf(said.payload) ?? "") };
+  /** Where a conversation stands: the user's last words, rhobot's last since then (a question is among asks, not said twice), and what waits on the user. */
+  const talkIn = (threadId: string): Pick<WorkLog, "heard" | "said" | "asks"> => {
+    const log = options.deps.conversation(threadId)?.log ?? [];
+    const words = (e: Event | undefined, as: (text: string) => string) => (e === undefined ? undefined : { id: e.id, at: new Date(e.createdAt).toISOString(), text: as(textOf(e.payload) ?? "") });
+    const from = log.findLastIndex((x) => x.direction === "in" && USER_TYPES.has(x.event.type) && textOf(x.event.payload) !== undefined);
+    const heard = words(log[from]?.event, slip);
+    const said = words(log.slice(from + 1).findLast((x) => readable(x) && (textOf(x.event.payload) ?? "") !== "" && (x.event.payload as { request?: unknown }).request === undefined)?.event, maskSecrets);
+    const here = askedHere(log, threadId);
+    return { ...(heard === undefined ? {} : { heard }), ...(said === undefined ? {} : { said }), asks: options.deps.requests().filter((r) => r.threadId !== undefined && here.has(r.threadId)) };
   };
-  /** Moves when a source's calls do, or when the user says something in its conversation. */
+  /** Moves when a source's calls do, or when its conversation does. */
   const workStamp = async (s: WorkSource): Promise<string> => {
-    if (s.kind === "task") return `${s.running}:${options.deps.codeTaskStamp?.(s.id) ?? ""}:${heardIn(s.threadId)?.id ?? ""}`;
+    const { heard, said, asks } = talkIn(s.threadId);
+    const talk = [heard?.id, said?.id, ...asks.flatMap((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)])].join();
+    if (s.kind === "task") return `${s.running}:${options.deps.codeTaskStamp?.(s.id) ?? ""}:${talk}`;
     const last = options.deps.conversation(s.id)?.log.at(-1)?.event.id ?? "";
-    return `${s.running}:${last}:${s.running ? countCalls(await options.deps.toolCalls(s.id).catch(() => new Map<string, ToolCall[]>())) : ""}`;
+    return `${s.running}:${last}:${talk}:${s.running ? countCalls(await options.deps.toolCalls(s.id).catch(() => new Map<string, ToolCall[]>())) : ""}`;
   };
   const workTurns = async (s: WorkSource) => {
     if (s.kind === "task") return [{ key: "", calls: (await options.deps.codeTaskCalls?.(s.id)) ?? [] }];
@@ -1762,8 +1771,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         // Read before the calls, so a call made meanwhile leaves a newer stamp that reads again.
         const stamp = await workStamp(s);
         const shown = workEntries(await workTurns(s), s.running, { tool: shortTool, describe: describeCall, view: resultView, hidden: HIDDEN_TOOLS, ...(options.deps.notes ? { place: options.deps.notes.place } : {}) }, Number.isFinite(n) && n > 0 ? Math.floor(n) : 120);
-        const heard = heardIn(s.threadId);
-        const view: WorkLog = { id: s.id, stamp, running: s.running, ...shown, ...(heard === undefined ? {} : { heard }) };
+        const view: WorkLog = { id: s.id, stamp, running: s.running, ...shown, ...talkIn(s.threadId) };
         return void sendPolled(req, res, JSON.stringify(view));
       }
       const shotPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/shot$/.exec(url.pathname);

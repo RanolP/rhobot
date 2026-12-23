@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { debug, debugHref, getJson, href, navigate, on, post, refresh, route } from "./api.ts";
 import { type Mine, todoCount } from "./todo.tsx";
-import type { Req } from "./thread.tsx";
+import type { Req } from "../log-types.ts";
 import { tooltip } from "./tooltip.ts";
 
 type Node = { id: string; title?: string; topic?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; temp?: true; widget?: string; kind?: "dispatch"; at?: string };
