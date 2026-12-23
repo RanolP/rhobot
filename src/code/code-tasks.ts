@@ -50,6 +50,9 @@ export type CodeTask = {
   /** A checkable done-condition: the task goes on by itself until a judge finds it met (or rounds run out). */
   goal?: string;
   rounds?: number;
+  /** The judge found the goal met once: a later code_send is judged on what it asks (followUp), not on the whole goal again. */
+  goalMet?: boolean;
+  followUp?: string;
   /** The judge's last reason. */
   goalCheck?: string;
   /** review / verify: the commit the review looked at (a verify reproduces there). */
@@ -354,8 +357,12 @@ export class CodeTasks {
     delete task.restarts;
     // Left over from a run that was stopped before it read them: a restart during this run must not deliver them as new.
     delete task.queued;
+    if (task.goalMet === true) {
+      task.followUp = text;
+      task.rounds = 0;
+    }
     this.#save();
-    this.#launch(task, `[follow-up from rhobot]\n${text}\n\nWhen done, commit as before and end with the same kind of report.`);
+    this.#launch(task, `[follow-up from rhobot]\n${text}\n\n${FOLLOW_UP_END}`);
     return { id, delivered: "resumed" };
   }
 
@@ -567,18 +574,20 @@ export class CodeTasks {
           const text = live.steer.splice(0).join("\n\n");
           delete task.queued;
           this.#live.delete(task.id);
-          this.#launch(task, `[follow-up from rhobot, sent while you were finishing]\n${text}\n\nWhen done, commit as before and end with the same kind of report.`);
+          this.#launch(task, `[follow-up from rhobot, sent while you were finishing]\n${text}\n\nWhen done, commit any changes as before and end with a report that covers the whole task, this message included.`);
           return;
         }
         // Goal loop (Amp's /goal): a judge reads the report against the goal; not met, the session goes on by itself, a few rounds at most.
         // The judge also sees what the worktree holds, so a report's claims are checked against the commits and diff rather than taken alone.
-        const check = r.ok && task.goal !== undefined && this.#o.judge !== undefined ? await this.#judge(task.goal, r.text, await this.#worktreeFacts(task)) : undefined;
+        const goal = task.goal === undefined || task.followUp === undefined ? task.goal : followUpGoal(task.goal, task.followUp);
+        const check = r.ok && goal !== undefined && this.#o.judge !== undefined ? await this.#judge(goal, r.text, await this.#worktreeFacts(task)) : undefined;
         if (check !== undefined) task.goalCheck = check.reason;
+        if (check?.met === true) task.goalMet = true;
         if (check !== undefined && !check.met && check.blocked !== true && (task.rounds ?? 0) < (this.#o.maxRounds ?? 3)) {
           task.rounds = (task.rounds ?? 0) + 1;
           this.#save();
           this.#live.delete(task.id);
-          this.#launch(task, goalContinuation(task.rounds, check.reason, task.goal ?? ""));
+          this.#launch(task, goalContinuation(task.rounds, check.reason, goal ?? ""));
           return;
         }
         this.#live.delete(task.id);
@@ -644,6 +653,7 @@ export function codePrompt(task: Pick<CodeTask, "id" | "repo" | "branch" | "base
     `You are a coding agent rhobot (the user's assistant) started on ${task.repo}. You work in a git worktree on branch ${task.branch}, made from origin/${task.base}.`,
     "First read the repository's own guidance if present (CLAUDE.md, AGENTS.md, CONTRIBUTING.md, README) and follow its conventions, test and lint commands. None of it is loaded for you: before editing a file, also read the CLAUDE.md or AGENTS.md in the directories above it, and any .claude/skills/*/SKILL.md whose description fits the task.",
     "Shell commands run in a sandbox: you can write only inside this worktree (and the package cache), and reach only package registries and GitHub. If a command fails because of the sandbox, say so in the report instead of working around it.",
+    "$TMPDIR is shared with the user's other sessions on this machine. Put temporary files in a directory you make with mktemp -d, and delete or overwrite only what you created there.",
     "pnpm's virtual store is set by npm_config_virtual_store_dir to one directory for this worktree's root install. In a pnpm project inside the worktree that is not part of the root workspace (its own lockfile, or --ignore-workspace), prefix every install, add or remove with npm_config_virtual_store_dir=node_modules/.pnpm: without it pnpm exits 0 but deletes the root's packages. If that happened, pnpm install --frozen-lockfile at the root restores them.",
     `Commit your changes on this branch in small, clear commits (add the trailer "Rhobot-Task: ${task.id}"). Never push, never change remotes or other branches.`,
     `The task is the whole problem: how to break it down and approach it is yours to decide, within the limits it states. This session is stopped ${TASK_TIMEOUT_MS / 3_600_000} hours after it starts (check with date), so have your work committed and the report written before then.`,
@@ -956,6 +966,14 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
     }
     return { text, ok, ...(costUsd === undefined ? {} : { costUsd }) };
   };
+}
+
+/** How a finished task's follow-up ends: rhobot already has the earlier report, so the answer must not be buried under a copy of it. */
+const FOLLOW_UP_END = "When done, commit any changes as before. End with a report on this message: answer each thing it asks first. rhobot already has your earlier report, so do not repeat it.";
+
+/** What a follow-up to a task whose goal was already met is judged on. */
+export function followUpGoal(goal: string, followUp: string): string {
+  return `Everything this follow-up asks is answered or done in the report:\n${followUp}\n\nThe task's original goal was already judged met in an earlier report, so this report need not repeat its evidence. Only if this follow-up changed files must the report show the original goal still holds: ${goal}`;
 }
 
 /** The prompt that resumes a task whose goal a judge found unmet (Codex /goal continuation): audit against the worktree, do not narrow the goal. */

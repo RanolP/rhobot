@@ -317,6 +317,23 @@ try {
       assert.ok(judgedWorktrees.every((w) => w !== undefined && /commits:/.test(w) && /diffstat:/.test(w) && /uncommitted:/.test(w)), String(judgedWorktrees[0]));
       assert.ok(/only authority/.test(goalPrompts[1] ?? "") && /narrower/.test(goalPrompts[1] ?? "") && /requirement/.test(goalPrompts[1] ?? ""), goalPrompts[1]);
       assert.deepEqual(goalNetworks, [["npm.acme.dev"], ["npm.acme.dev"]], "the repo's extra domains reach every run");
+      // A follow-up after the goal was met is judged on what it asks: judged on the whole goal again, a direct answer counts as unmet and is replaced by a copy of the first report.
+      const followDone: CodeDone[] = [];
+      const followGoals: string[] = [];
+      let followRuns = 0;
+      const followTasks = new CodeTasks({
+        dir: join(cdir, "code-follow"), run: runCommand, clone: async (_repo, path) => { await git(["clone", "-q", origin, path], cdir); },
+        coder: async ({ onSession }) => { followRuns++; onSession("f1"); return { ok: true, text: followRuns === 1 ? "counts: 3" : "the path is /x" }; },
+        judge: async (goal, report) => { followGoals.push(goal); return { met: goal === "report has counts" ? report.includes("counts") : report.includes("path"), reason: "r" }; },
+        onDone: (_t, d) => followDone.push(d),
+      });
+      const followed = await followTasks.start("t4", { repo: "acme/web", title: "f", instructions: "count", goal: "report has counts" });
+      for (let i = 0; i < 100 && followDone.length < 1; i++) await new Promise((r) => setTimeout(r, 20));
+      followTasks.send(followed.id, "which path was it?");
+      for (let i = 0; i < 100 && followDone.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(followRuns, 2, "the answer is not sent back for the old goal");
+      assert.equal(followDone[1]?.text, "the path is /x");
+      assert.ok(followGoals[1]?.includes("which path was it?") && followGoals[1].includes("report has counts"), followGoals[1]);
       // Blocked: the run ends asking a human; no more goal rounds, state blocked, code.done says so.
       const blockedDone: CodeDone[] = [];
       let blockedRuns = 0;
