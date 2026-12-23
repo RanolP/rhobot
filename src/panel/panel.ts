@@ -1417,6 +1417,8 @@ main.nt{position:relative;display:flex;padding:0;overflow:hidden;height:100%;min
 form#send p.topic{display:flex;align-items:center;gap:.25rem;margin:0 0 .5rem;font-size:13px;color:var(--muted)}
 form#send p.topic span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 form#send p.topic button{flex-shrink:0;min-width:0;padding:0 .25rem;border:0;background:none;color:var(--muted);cursor:pointer}
+.chat>header{position:relative;padding-right:8.5rem}.wk-toggle{position:absolute;right:.75rem;top:.6rem;display:flex;align-items:center;gap:.4rem;height:1.8rem;padding:0 .6rem;border:0;border-radius:6px;background:none;color:var(--muted);font-size:13px;white-space:nowrap}.wk-toggle:hover,.wk-toggle[aria-pressed=true]{background:#8882;color:var(--text)}
+@media (max-width:640px){.chat>header{padding-right:3.75rem}.wk-toggle span{display:none}}
 body.work-open{grid-template-columns:16rem minmax(0,1fr) minmax(22rem,42%)}
 #work{--wk-text:#d8d8dc;--wk-muted:#9b9ba4;grid-column:3;grid-row:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:#111214;color:var(--wk-text);color-scheme:dark;border-left:1px solid var(--border);font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,"Apple SD Gothic Neo",monospace}
 #work button{border:0;background:none;color:var(--wk-muted);font:12.5px/1.4 ui-sans-serif,system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif}#work button:hover{background:#ffffff14;color:var(--wk-text)}#work :focus-visible{outline:2px solid #6ea8fe;outline-offset:-2px}

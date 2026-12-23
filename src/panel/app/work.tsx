@@ -184,4 +184,13 @@ export function WorkPane() {
   );
 }
 
-export const WORK_ICON = ["M4 17l6-5-6-5", "M12 19h8"];
+/** Opens and closes the pane from the right end of the chat's header, the side the pane opens on. The dot says something is running to watch. */
+export function WorkToggle(props: { busy: boolean }) {
+  return (
+    <button type="button" class="wk-toggle" aria-pressed={workOpen() ? "true" : "false"} aria-label="작업 화면" title={workOpen() ? "작업 화면 닫기" : "작업 화면 열기"} onClick={() => showWork(!workOpen())}>
+      <Show when={props.busy}><i class="wk-dot" role="img" aria-label="도는 중" /></Show>
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-5-6-5M12 19h8" /></svg>
+      <span>작업 화면</span>
+    </button>
+  );
+}
