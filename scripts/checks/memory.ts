@@ -562,7 +562,14 @@ try {
         const [realFetch, realSocket] = [globalThis.fetch, globalThis.WebSocket];
         const tokens: (string | null)[] = [];
         let hear: ((msg: { data: string }) => void) | undefined;
+        let searched = "";
         globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          if (String(url).endsWith("conversations.replies")) return new Response(JSON.stringify({ ok: false, error: "not_in_channel" }));
+          if (String(url).endsWith("assistant.search.context")) {
+            searched = decodeURIComponent(String(init?.body));
+            // As Slack does: a bot's post comes only when bots are asked for.
+            if (/include_bots"?[=:]true/.test(searched)) return new Response(JSON.stringify({ ok: true, results: { messages: [{ channel_id: "C0ABC", message_ts: "1797394048.410839", content: "", blocks: [{ type: "image", alt_text: "그래프" }] }] } }));
+          }
           if (String(url).endsWith("assistant.search.context")) tokens.push(/action_token"?[=:]"?([\w.-]+)/.exec(String(init?.body))?.[1] ?? null);
           return new Response(JSON.stringify({ ok: true, url: "wss://x.test/", user_id: "UBOT" }));
         }) as typeof fetch;
@@ -582,6 +589,10 @@ try {
           say({ type: "app_mention", channel: "C1", ts: "2.0", action_token: "mention.2" });
           await slack.search("q");
           assert.deepEqual(tokens, ["dm.1", "mention.2"]);
+          // A linked bot post in a channel the bot is not in: read with bots included, held to that channel.
+          const linked = (await slack.read("https://team.slack.com/archives/C0ABC/p1797394048410839")) as { messages: { text: string }[] };
+          assert.deepEqual(linked.messages.map((m) => m.text), ["그래프"]);
+          assert.ok(searched.includes("in:<#C0ABC>"), searched);
           await new Promise((r) => setTimeout(r, 10));
         } finally {
           slack.stop();

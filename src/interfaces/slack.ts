@@ -359,6 +359,13 @@ export function actionTokenOf(e: Json): string | undefined {
  */
 export type SlackSearchOptions = { channel?: string; after?: number; before?: number; limit?: number };
 
+/** The words in a message's blocks (text, image alt text), for a post whose own text is empty. */
+export function blockText(blocks: unknown): string {
+  if (Array.isArray(blocks)) return blocks.map(blockText).filter((t) => t.length > 0).join("\n");
+  if (!isRecord(blocks)) return "";
+  return Object.entries(blocks).map(([k, v]) => ((k === "text" || k === "alt_text") && typeof v === "string" ? v : typeof v === "object" ? blockText(v) : "")).filter((t) => t.length > 0).join("\n");
+}
+
 export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]>; openCodeChannel(request: CodeChannelRequest): Promise<{ channel: string }> } {
   /** Set at start: opening a code channel hands its first work to a new thread as an event. */
   let submitted: Submit | undefined;
@@ -838,15 +845,16 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   };
 
   /** Slack's Real-time Search as the owner (their action_token): public channels, the bot need not be in them. */
-  const search = async (query: string, opts: SlackSearchOptions = {}): Promise<unknown[]> => {
+  const search = async (query: string, opts: SlackSearchOptions = {}, extra: Json = {}): Promise<unknown[]> => {
     if (actionToken === undefined) throw new Error("slack search needs the owner to have DMed or mentioned the bot since rhobot started (Slack hands the search token out with those events)");
     const r = await call("assistant.search.context", {
       query, action_token: actionToken, channel_types: "public_channel", content_types: "messages", include_context_messages: true, limit: opts.limit ?? 10,
       ...(opts.channel === undefined ? {} : { context_channel_id: opts.channel }),
       ...(opts.after === undefined ? {} : { after: opts.after }), ...(opts.before === undefined ? {} : { before: opts.before }),
+      ...extra,
     });
     const results = isRecord(r["results"]) && Array.isArray(r["results"]["messages"]) ? r["results"]["messages"].filter(isRecord) : [];
-    const line = (m: Json) => ({ user: String(m["author_name"] ?? m["user_id"] ?? "?"), ts: String(m["message_ts"] ?? m["ts"] ?? ""), text: slackToPlain(String(m["content"] ?? m["text"] ?? ""), undefined) });
+    const line = (m: Json) => ({ user: String(m["author_name"] ?? m["user_id"] ?? "?"), ts: String(m["message_ts"] ?? m["ts"] ?? ""), text: slackToPlain(String(m["content"] || m["text"] || blockText(m["blocks"])), undefined) });
     return results.map((m) => {
       const ctx = isRecord(m["context_messages"]) ? m["context_messages"] : {};
       const around = (k: string) => (Array.isArray(ctx[k]) ? (ctx[k] as unknown[]).filter(isRecord).map(line) : []);
@@ -906,7 +914,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
         // A public channel the bot is not in: search as the owner instead, held to the linked message's second.
         if (!(e instanceof Error && e.message.includes("not_in_channel"))) throw e;
         const sec = Math.floor(Number(at.ts));
-        const found = await search(query ?? "*", { channel: at.channel, after: sec - 1, before: sec + 1, limit: 20 }).catch((s: unknown) => {
+        // "*" matches nothing and bot posts are left out unless asked for: a linked bot answer came back as no messages.
+        const found = await search(`in:<#${at.channel}>${query === undefined ? "" : ` ${query}`}`, { channel: at.channel, after: sec - 1, before: sec + 1, limit: 20 }, { include_bots: true, include_message_blocks: true }).catch((s: unknown) => {
           throw new Error(`${e.message}; search fallback failed too: ${s instanceof Error ? s.message : String(s)}`);
         });
         // context_channel_id only ranks that channel first; keep just the linked channel's hits (a guest may read no other).
