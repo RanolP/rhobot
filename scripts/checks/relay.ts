@@ -10,6 +10,7 @@ import { RelayClient } from "../../src/relay/client.ts";
 import { SecretIntake } from "../../src/relay/secrets.ts";
 import { REMOTE_SECRETS, RemoteTasks, type RemoteDone } from "../../src/relay/remote.ts";
 import { CODE_SECRET_PATHS, CodeTasks, codeToolPermission, coderEnv, parseVerifyBlock, pnpmVirtualStore, parseVerdict, withShims, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
+import { splitCodeTasksLine } from "../../src/threads/agent-thread.ts";
 import { cfgDir, defaultsDir, settingsFile, until, router, finish } from "./fixture.ts";
 
 let passed = false;
@@ -160,10 +161,20 @@ try {
       assert.ok(prompts[0]?.prompt.includes("fix the header") && prompts[0].prompt.includes("Never push"));
       assert.deepEqual(tasks.send(started.id, "also the footer"), { id: started.id, delivered: "steer" });
       assert.equal((tasks.list("t1")[0] as { activity: string[] }).activity.length, 1);
+      // A split takes a running task along: only its owner's, the same answer twice, and code.done goes to the new thread.
+      assert.deepEqual(tasks.adopt([started.id], "t9", "t2"), [], "another thread's task stays");
+      const payload = { title: "x", brief: "y", codeTasks: [started.id, "ct_gone"], from: "t1" };
+      const adopt = tasks.adopt.bind(tasks);
+      assert.equal(splitCodeTasksLine(adopt, "t2", { title: "x", brief: "y" }), undefined);
+      const line = splitCodeTasksLine(adopt, "t2", payload) ?? "";
+      assert.ok(line.includes(`${started.id} (running): fix`) && line.includes("ct_gone: 옮기지 못함"), line);
+      assert.equal(splitCodeTasksLine(adopt, "t2", payload), line, "a redelivered split says the same");
+      assert.deepEqual([tasks.list("t1").length, tasks.list("t2").length], [0, 1]);
       release();
       for (let i = 0; i < 100 && doneCode.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
       const first = doneCode[0];
-      assert.equal(first?.[0], "t1");
+      assert.equal(first?.[0], "t2", "the thread it moved to hears the end");
+      tasks.adopt([started.id], "t2", "t1");
       assert.equal(first?.[1].ok, true);
       assert.ok(first?.[1].commits.includes("change 1") && first[1].diffstat.includes("f1.txt"), JSON.stringify(first?.[1]));
       assert.ok(first?.[1].text.includes("did 1") && first[1].costUsd === 0.5 && first[1].dirty === false);

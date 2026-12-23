@@ -179,6 +179,19 @@ export class CodeTasks {
     return [...this.#tasks.values()].filter((t) => threadId === undefined || t.threadId === threadId).map(({ dir: _dir, ...t }) => t);
   }
 
+  /**
+   * Moves tasks (and the reviews and verifies of them) from one thread to another, running or not: code.done and
+   * code.shipped go to the new thread from then on. Returns the named tasks that are on the new thread afterwards, so a
+   * repeated move answers the same; a task of a third thread stays where it is.
+   */
+  adopt(ids: readonly string[], from: string, to: string): { id: string; title: string; state: CodeTaskState }[] {
+    const family = new Set(ids);
+    for (const t of this.#tasks.values()) if (t.of !== undefined && family.has(t.of)) family.add(t.id);
+    for (const t of this.#tasks.values()) if (family.has(t.id) && t.threadId === from) t.threadId = to;
+    this.#save();
+    return [...this.#tasks.values()].filter((t) => ids.includes(t.id) && t.threadId === to).map(({ id, title, state }) => ({ id, title, state }));
+  }
+
   get(id: string): CodeTask | undefined {
     return this.#tasks.get(id);
   }

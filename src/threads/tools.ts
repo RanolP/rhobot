@@ -479,7 +479,7 @@ function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
 function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] {
   const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
   return [
-    ...coreTools(tools, deps.memory, threadId),
+    ...coreTools(tools, deps.memory, threadId, deps.code),
     ...visualTools(tools),
     ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic, () => threadId !== undefined && deps.transcript?.incomingTypes !== undefined && [...deps.transcript.incomingTypes(threadId)].some((t) => USER_CONVERSATION_TYPES.has(t)), deps.supersede) : []),
     ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root), deps.memory)] : []),
@@ -810,7 +810,7 @@ function idsNote(sent: unknown): string {
   return (ids.length === 1 ? ` messageId: ${ids[0]}` : ` messageIds: ${ids.join(", ")} (split into ${ids.length} messages)`) + where;
 }
 
-function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): NeutralTool[] {
+function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string, code?: Pick<NonNullable<ToolDeps["code"]>, "list">): NeutralTool[] {
   const lintGate = createMessageLintGate(threadId);
   return [
     def("handoff", "End this session and continue the same thread in a new session that starts from the document alone (a clean context, no compaction). Give agent_description when the work now calls for a different kind of agent (heavier or lighter, or another specialty): describe what the next session needs to do and be good at, not an agent name, and the router picks the agent from it. Without it the same agent continues.", { document: STR, agent_description: STR.optional() }, ({ document, agent_description }) => {
@@ -842,7 +842,12 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
       const sent = await tools.sendToChat!(chat, text);
       return `Sent to ${chat}.${idsNote(sent)}`;
     })]),
-    ...(tools.splitThread === undefined ? [] : [def("split_thread", "Move a self-contained piece of work (debugging a complaint, a fix and its deploy, a long investigation that needs your full tools) out of this conversation into a child thread of its own: same chat, nested under this thread in the panel, with its own session, so the main conversation stays free and the work's deploy events and follow-ups land there. Unlike delegate_task (a read-only fork reporting back), the child is a full thread: it can edit, self_deploy and message the user. title: a few words the user recognises; brief: everything the child needs, since it starts from this alone (본 작업, what the user said and wants, what you found so far, constraints, the next step). channel: true only for a standing topic channel the user agreed to open (listed under 채널 in the panel; say in the brief that it is a standing channel and does not exit); left out, the child is a temporary topic: listed under its chat in the panel and hidden by itself after 72 quiet hours, so it ends its turns without exit. schedules: every schedule the child runs on (a channel's weekly routine, a reminder), each {cron|at|in, text, skill?} as in schedule; the host registers them on the child when it opens, so never write \"set up a schedule\" into the brief for the child to do. Tell the user in one line that you took it on; do not repeat the work here.", { title: STR, brief: STR, channel: z.boolean().optional(), schedules: z.array(z.object({ at: STR.optional(), in: STR.optional(), cron: STR.optional(), text: STR, skill: STR.optional() })).optional() }, ({ title, brief, channel, schedules }) => {
+    ...(tools.splitThread === undefined ? [] : [def("split_thread", "Move a self-contained piece of work (debugging a complaint, a fix and its deploy, a long investigation that needs your full tools) out of this conversation into a child thread of its own: same chat, nested under this thread in the panel, with its own session, so the main conversation stays free and the work's deploy events and follow-ups land there. Unlike delegate_task (a read-only fork reporting back), the child is a full thread: it can edit, self_deploy and message the user. title: a few words the user recognises; brief: everything the child needs, since it starts from this alone (본 작업, what the user said and wants, what you found so far, constraints, the next step). channel: true only for a standing topic channel the user agreed to open (listed under 채널 in the panel; say in the brief that it is a standing channel and does not exit); left out, the child is a temporary topic: listed under its chat in the panel and hidden by itself after 72 quiet hours, so it ends its turns without exit. schedules: every schedule the child runs on (a channel's weekly routine, a reminder), each {cron|at|in, text, skill?} as in schedule; the host registers them on the child when it opens, so never write \"set up a schedule\" into the brief for the child to do. code_tasks: ids of this thread's code tasks the work owns, running or finished; they move to the child without a stop, and their code.done arrives there. Tell the user in one line that you took it on; do not repeat the work here.", { title: STR, brief: STR, channel: z.boolean().optional(), code_tasks: z.array(STR).optional(), schedules: z.array(z.object({ at: STR.optional(), in: STR.optional(), cron: STR.optional(), text: STR, skill: STR.optional() })).optional() }, ({ title, brief, channel, schedules, code_tasks }) => {
+      if (code_tasks !== undefined && code_tasks.length > 0) {
+        const own = ((threadId === undefined ? [] : code?.list(threadId) ?? []) as { id: string }[]).map((t) => t.id);
+        const foreign = code_tasks.filter((id) => !own.includes(id));
+        if (foreign.length > 0) throw new Error(`code_tasks: not this thread's: ${foreign.join(", ")} (code_status lists them)`);
+      }
       for (const s of schedules ?? []) {
         if ([s.at, s.in, s.cron].filter((v) => v !== undefined).length !== 1) throw new Error(`schedules: give exactly one of at, in, cron (${s.text.slice(0, 40)})`);
         if (s.cron !== undefined) {
@@ -850,7 +855,7 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string): Ne
         }
         if (s.skill !== undefined && memory !== undefined) memory.skillRead(s.skill, { track: false });
       }
-      tools.splitThread!(title, brief, channel === true, schedules);
+      tools.splitThread!(title, brief, channel === true, schedules, code_tasks);
       const n = schedules?.length ?? 0;
       return `${channel === true ? "Channel opening" : "Child thread opening"}; it starts from the brief${n > 0 ? `, with ${n} schedule(s) registered on it as it opens` : ""}.`;
     })]),

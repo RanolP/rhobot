@@ -65,7 +65,7 @@ export type AgentTools = {
   sendToChat?(chat: "telegram" | "discord" | "slack-lounge", text: string): Sent;
   /** Opens a child thread (same origin, nested under this one) that starts from the brief, for self-contained work split off this conversation. */
   /** channel: a standing topic channel (listed under 채널 in the panel), not a carved-out job. */
-  splitThread?(title: string, brief: string, channel?: boolean, schedules?: ScheduleSpec[]): void;
+  splitThread?(title: string, brief: string, channel?: boolean, schedules?: ScheduleSpec[], codeTasks?: string[]): void;
   /** Closes this thread's own open request_input/request_decision without an answer event (answered in chat, or no longer needed). */
   withdrawRequest?(id: string, why: string): boolean;
   /** This thread's open questions to the user (self-deploy approvals left out). */
@@ -1118,6 +1118,19 @@ export function splitSchedulesLine(scheduler: Pick<Scheduler, "add" | "list">, t
   return `[이 스레드를 연 split이 명시한 예약을 이미 걸어 뒀다. 다시 걸지 말고 list_schedules로 볼 수 있다:\n${lines.join("\n")}]`;
 }
 
+/** CodeTasks.adopt: moves code tasks from the splitting thread to the one it opened. */
+export type AdoptCodeTasks = (ids: readonly string[], from: string, to: string) => { id: string; title: string; state: string }[];
+
+/** Moves the code tasks a thread.split payload names (codeTasks, from) to the new thread and returns the line telling its first turn which ones it now owns. */
+export function splitCodeTasksLine(adopt: AdoptCodeTasks, threadId: string, payload: unknown): string | undefined {
+  const { codeTasks, from } = (payload ?? {}) as { codeTasks?: unknown; from?: unknown };
+  if (!Array.isArray(codeTasks) || codeTasks.length === 0 || typeof from !== "string") return undefined;
+  const ids = codeTasks.filter((id): id is string => typeof id === "string");
+  const moved = adopt(ids, from, threadId);
+  const missing = ids.filter((id) => !moved.some((t) => t.id === id));
+  return `[코딩 작업을 이 스레드로 옮겨 뒀다. 새로 시작하지 말고, 도는 작업은 code.done을 기다리고 끝난 작업은 code_status로 보고 이어 간다:\n${[...moved.map((t) => `- ${t.id} (${t.state}): ${t.title}`), ...missing.map((id) => `- ${id}: 옮기지 못함`)].join("\n")}]`;
+}
+
 /** A temporary topic (a split that is no standing channel) stays open once its work is done: the panel hides it after 72 quiet hours, and exiting would drop it from the list at once. */
 export function topicHolds(cause: { type: string; channel?: boolean } | undefined): string[] {
   return cause?.type === "thread.split" && cause.channel !== true ? ["this is a temporary topic: it is not over when its work is done, the panel keeps it under its chat and hides it by itself after 72 quiet hours. Do not exit; for a clean context, handoff instead"] : [];
@@ -1205,7 +1218,7 @@ export function codeChannelTool(event: Pick<RhobotEvent, "type" | "payload">, op
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; comesToMind?: (text: string) => { id: string; what: string; condition?: string; ageDays: number } | undefined; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search">; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[]; /** Where the per-thread counts below outlive a restart. */ keep?: Keep; /** Opens a Slack code channel for a mention (src/interfaces/slack.ts). */ openCodeChannel?: (request: CodeChannelRequest) => Promise<{ channel: string }> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; comesToMind?: (text: string) => { id: string; what: string; condition?: string; ageDays: number } | undefined; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search">; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[]; /** Where the per-thread counts below outlive a restart. */ keep?: Keep; /** Moves code tasks to a thread split off for them. */ adoptCodeTasks?: AdoptCodeTasks; /** Opens a Slack code channel for a mention (src/interfaces/slack.ts). */ openCodeChannel?: (request: CodeChannelRequest) => Promise<{ channel: string }> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   const selfWithdraw = options.selfWithdraw;
   const causeOf = (threadId: string) => options.threads?.list().find((t) => t.id === threadId)?.cause;
@@ -1451,6 +1464,10 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         const line = splitSchedulesLine(options.scheduler, threadId, event.payload);
         if (line !== undefined) prompt = `${prompt}\n\n${line}`;
       }
+      if (!idleWake && event.type === "thread.split" && options.adoptCodeTasks) {
+        const line = splitCodeTasksLine(options.adoptCodeTasks, threadId, event.payload);
+        if (line !== undefined) prompt = `${prompt}\n\n${line}`;
+      }
       // No live session but a handoff document: it opens the new session.
       // It also carries the last few lines of the conversation verbatim, so the new session picks up mid-talk (same thread, same tone), not from a summary alone.
       if (live?.sessionId === undefined && live?.handoff !== undefined) {
@@ -1568,8 +1585,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               return send({ type: "message", threadId, target, payload: { text } });
             },
             // No target: the orchestrator opens a new thread on this thread's origin, with this thread recorded as its parent.
-            splitThread: (title, brief, channel, schedules) => {
-              ctx.emit({ type: "thread.split", threadId, payload: { title, brief, ...(channel === true ? { channel: true } : {}), ...(schedules === undefined || schedules.length === 0 ? {} : { schedules }) } });
+            splitThread: (title, brief, channel, schedules, codeTasks) => {
+              ctx.emit({ type: "thread.split", threadId, payload: { title, brief, ...(channel === true ? { channel: true } : {}), ...(schedules === undefined || schedules.length === 0 ? {} : { schedules }), ...(codeTasks === undefined || codeTasks.length === 0 ? {} : { codeTasks, from: threadId }) } });
             },
             // payload.text is the placeholder an interface without pinning shows instead.
             pin: (messageId, unpin) => {
