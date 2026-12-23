@@ -85,7 +85,7 @@ export type ToolDeps = {
     file(fileId: string): Promise<{ kind: "image"; data: string; mimeType: string } | { kind: "text"; text: string }>;
   };
   /** Slack permalink reads through the company bot (src/interfaces/slack.ts): present when the Slack bot is on. */
-  slack?: { read(permalink: string, query?: string): Promise<unknown>; search?(query: string, opts?: { channel?: string; after?: number; before?: number; limit?: number }): Promise<unknown[]> };
+  slack?: { read(permalink: string, query?: string): Promise<unknown>; profile?(who: string): Promise<import("../interfaces/slack.ts").SlackProfile>;search?(query: string, opts?: { channel?: string; after?: number; before?: number; limit?: number }): Promise<unknown[]> };
   /** The daily scrum board (src/scrum/store.ts) and its collection run (src/scrum/sync.ts): the scrum tool. */
   scrum?: { store: Pick<ScrumStore, "build" | "command" | "addBatch" | "hasToday" | "carryover">; sync(): Promise<string[]> };
   /** Present only where a run may commit and deploy rhobot's own source (the worktree it names). */
@@ -507,6 +507,10 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun): NeutralTool[] 
       }
     })] : []),
     ...(deps.slack ? [def("slack_read", "Read a Slack message the user links (a permalink like https://<team>.slack.com/archives/C…/p…, thread_ts kept): the message and its thread replies (user, time, text), through the company Slack bot. A channel link (…/archives/C…) gives the latest 50 messages of a channel the bot is in, oldest first, with ts and replies: open a thread with …/archives/C…/p<ts without the dot>. A public channel the bot is not in is read through Slack search as the user instead (viaSearch: the message and a few around it, no full thread); query: words from the message to narrow that search (rarely needed). A private channel the bot is not in stays unreadable: ask the user to add the bot or paste the text; never join a channel on your own. Work content: never repeat it outside the company.", { url: STR, query: STR.optional() }, ({ url, query }) => deps.slack!.read(url, query)),
+      ...(deps.slack.profile ? [def("slack_profile", "Look at a company Slack member's profile photo: their name, title and photo url, and the photo itself as an image. who: a user id (U…), a mention (<@U…>) or a name; when several members match, the error lists them with ids. Describe what the picture shows; never guess who a person is, or their traits, from a face. Work content: never repeat it outside the company.", { who: STR }, async ({ who }) => {
+        const { user, photo } = await deps.slack!.profile!(who);
+        return new ToolParts([{ type: "text", text: JSON.stringify(user) }, { type: "image", ...photo }]);
+      })] : []),
       ...(deps.slack.search ? [def("slack_search", "Search the company Slack's public channels as the user (Slack Real-time Search; works where the bot is not a member). query: keywords, or a natural-language question for semantic search; channel: a channel id to favour; after/before: unix seconds. Each hit: user, ts, text, channel, permalink, and messages before/after it. Needs the user to have DMed or mentioned the bot since rhobot started. Work content: never repeat it outside the company.", { query: STR, channel: STR.optional(), after: z.number().optional(), before: z.number().optional(), limit: z.number().int().min(1).max(20).optional() }, ({ query, ...opts }) => deps.slack!.search!(query, opts))] : [])] : []),
     ...(deps.review ? [reviewTool(deps.review)] : []),
     ...(deps.watch ? watchTools(deps.watch) : []),

@@ -406,7 +406,10 @@ export function blockText(blocks: unknown): string {
   return Object.entries(blocks).map(([k, v]) => ((k === "text" || k === "alt_text") && typeof v === "string" ? v : typeof v === "object" ? blockText(v) : "")).filter((t) => t.length > 0).join("\n");
 }
 
-export function createSlack(options: SlackOptions): { iface: Interface; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]>; openCodeChannel(request: CodeChannelRequest): Promise<{ channel: string }> } {
+/** A member's profile with their photo's bytes (base64). */
+export type SlackProfile = { user: { id: string; name?: string; realName?: string; title?: string; photoUrl: string }; photo: { data: string; mimeType: string } };
+
+export function createSlack(options: SlackOptions): { iface: Interface; profile(who: string): Promise<SlackProfile>;start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]>; openCodeChannel(request: CodeChannelRequest): Promise<{ channel: string }> } {
   /** Set at start: opening a code channel hands its first work to a new thread as an event. */
   let submitted: Submit | undefined;
   /** Per channel, whether it is a code channel (fixed at creation, so asked once). */
@@ -477,6 +480,29 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     const name = String(profile["display_name"] || profile["real_name"] || u["name"] || user);
     names.set(user, name);
     return name;
+  };
+
+  /** The one member a name means: an exact name wins over a part of one; several left are named in the error, never guessed. */
+  const userNamed = async (who: string): Promise<Json> => {
+    const wanted = who.trim().replace(/^@/, "").toLowerCase();
+    if (wanted === "") throw new Error("whose photo? give a name or a user id");
+    const namesOf = (u: Json): string[] => {
+      const p = isRecord(u["profile"]) ? u["profile"] : {};
+      return [p["display_name"], p["real_name"], u["name"]].filter((n): n is string => typeof n === "string" && n !== "");
+    };
+    const members: Json[] = [];
+    for (let cursor = ""; ; ) {
+      const page = await call("users.list", { limit: 200, ...(cursor === "" ? {} : { cursor }) });
+      members.push(...(Array.isArray(page["members"]) ? page["members"] : []).filter(isRecord).filter((u) => u["deleted"] !== true));
+      cursor = isRecord(page["response_metadata"]) ? String(page["response_metadata"]["next_cursor"] ?? "") : "";
+      if (cursor === "") break;
+    }
+    const exact = members.filter((u) => namesOf(u).some((n) => n.toLowerCase() === wanted));
+    const found = exact.length > 0 ? exact : members.filter((u) => namesOf(u).some((n) => n.toLowerCase().includes(wanted)));
+    const [only] = found;
+    if (only === undefined) throw new Error(`no Slack member named ${who}`);
+    if (found.length > 1) throw new Error(`${found.length} members match ${who}; call again with an id: ${found.slice(0, 10).map((u) => `${namesOf(u).join(" / ")} (${String(u["id"])})`).join(", ")}`);
+    return only;
   };
 
   /** DM messages still wearing the "seen" 👀, per channel: it comes off once the answer is written. */
@@ -975,6 +1001,25 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       socket?.close();
     },
     search,
+    async profile(who) {
+      const id = /^(?:<@)?([UW][A-Z0-9]{6,})(?:\|[^>]*)?>?$/.exec(who.trim())?.[1];
+      const user = id === undefined ? await userNamed(who) : (await call("users.info", { user: id }))["user"];
+      if (!isRecord(user)) throw new Error(`no Slack user ${who}`);
+      const p = isRecord(user["profile"]) ? user["profile"] : {};
+      const text = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
+      const photoUrl = [p["image_512"], p["image_192"], p["image_72"]].map(text).find((u) => u !== undefined);
+      if (photoUrl === undefined) throw new Error(`Slack gave no photo for ${who}`);
+      // The photo is on a public CDN: the bot token is not sent there.
+      const res = await fetch(photoUrl);
+      if (!res.ok) throw new Error(`profile photo: HTTP ${res.status}`);
+      const mimeType = (res.headers.get("content-type") ?? "").split(";")[0] ?? "";
+      if (!mimeType.startsWith("image/")) throw new Error(`profile photo: not an image (${mimeType || "no type"})`);
+      const [name, realName, title] = [text(p["display_name"]), text(p["real_name"]), text(p["title"])];
+      return {
+        user: { id: String(user["id"]), ...(name ? { name } : {}), ...(realName ? { realName } : {}), ...(title ? { title } : {}), photoUrl },
+        photo: { data: Buffer.from(await res.arrayBuffer()).toString("base64"), mimeType },
+      };
+    },
     async read(permalink, query) {
       // A link to the channel itself: its latest messages, each with the ts that opens its thread.
       const link = slackLink(permalink);

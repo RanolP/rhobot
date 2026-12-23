@@ -587,6 +587,34 @@ try {
           globalThis.fetch = realFetch;
         }
       }
+      // A profile photo by id or by name: an exact name wins, an ambiguous one is asked back, and the bot token stays off the photo's CDN.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const slack = createSlack({ botToken: "t", appToken: "a", log: () => {} });
+        const realFetch = globalThis.fetch;
+        const member = (id: string, name: string, extra: object = {}) => ({ id, name: id.toLowerCase(), profile: { display_name: name, image_512: `https://cdn.test/${id}.png` }, ...extra });
+        const [kim, kimchi, gone] = [member("U0000001", "Kim"), member("U0000002", "Kimchi"), member("U0000003", "Kim", { deleted: true })];
+        const photoInits: unknown[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          if (String(url).startsWith("https://cdn.test/")) {
+            photoInits.push(init);
+            return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } });
+          }
+          if (String(url).endsWith("users.info")) return new Response(JSON.stringify({ ok: true, user: kimchi }));
+          const second = String(init?.body).includes("cursor=next");
+          return new Response(JSON.stringify({ ok: true, members: second ? [kimchi, gone] : [kim], response_metadata: { next_cursor: second ? "" : "next" } }));
+        }) as typeof fetch;
+        try {
+          assert.deepEqual((await slack.profile("<@U0000002>")).photo, { data: "AQID", mimeType: "image/png" });
+          assert.equal((await slack.profile("@kim")).user.id, "U0000001");
+          assert.equal((await slack.profile("chi")).user.id, "U0000002");
+          await assert.rejects(slack.profile("ki"), /U0000001.*U0000002/);
+          await assert.rejects(slack.profile("lee"), /no Slack member/);
+          assert.deepEqual(photoInits, [undefined, undefined, undefined]);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+      }
       // The owner's DM hands out the search token under assistant_thread, a mention at the top: with only the top read, links to channels the bot is not in failed right after a DM.
       {
         const { createSlack } = await import("../../src/interfaces/slack.ts");
