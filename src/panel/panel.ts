@@ -605,6 +605,9 @@ export function resultView(call: ToolCall): { result?: string; shot?: string; ma
   }
   const shot = r.image;
   let text = r.text;
+  // What a page says comes inside markers meant for the model: the console's lines show without them, a page's own words not at all.
+  const page = /^--- PAGE_CONTENT [^\n]*\n([\s\S]*?)(?:\n--- END_PAGE_CONTENT [^\n]*)?\s*$/.exec(text ?? "");
+  if (page) text = (call.input as { what?: unknown } | undefined)?.what === "console" ? page[1] : undefined;
   if (text !== undefined) {
     try {
       const v = JSON.parse(text) as unknown;
