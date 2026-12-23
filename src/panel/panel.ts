@@ -1150,7 +1150,7 @@ export const BROWSER_SCRIPT = [
   "bar.appendChild(title);bar.appendChild(x);win.appendChild(bar);win._title=title;",
   "canvas=document.createElement('canvas');canvas.width=1280;canvas.height=800;canvas.tabIndex=0;canvas.style.cssText='display:block;width:100%;height:auto;outline:none;background:#fff';",
   "ctx=canvas.getContext('2d');win.appendChild(canvas);",
-  "if(dock){x.remove();win.style.cssText='';bar.style.cursor='default';bar.style.background='none';dock.appendChild(win);}else document.body.appendChild(win);",
+  "if(dock){x.remove();win.style.cssText='';bar.style.cursor='default';bar.style.background='none';canvas.style.width='auto';canvas.style.maxWidth='100%';canvas.style.maxHeight='45dvh';canvas.style.margin='0 auto';dock.appendChild(win);}else document.body.appendChild(win);",
   "var drag=null;if(!dock)bar.onmousedown=function(e){var r=win.getBoundingClientRect();drag={dx:e.clientX-r.left,dy:e.clientY-r.top};e.preventDefault();};",
   "window.addEventListener('mousemove',function(e){if(!drag)return;win.style.left=(e.clientX-drag.dx)+'px';win.style.top=(e.clientY-drag.dy)+'px';win.style.right='auto';win.style.bottom='auto';});",
   "window.addEventListener('mouseup',function(){drag=null;});",
