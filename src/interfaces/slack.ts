@@ -89,28 +89,51 @@ export function htmlToSlack(html: string): string {
 export function slackRichText(mrkdwn: string): Json | undefined {
   if (!mrkdwn.includes("​")) return undefined;
   const src = mrkdwn.replace(/​/g, "");
+  // A code block and a quote are containers of their own in rich_text; inside a section "> " and ``` are literal text.
+  const out: Json[] = [];
+  const add = (type: string, elements: Json[]) => { if (elements.length > 0) out.push({ type, elements }); };
+  src.split(/```([\s\S]*?)```/).forEach((piece, i, all) => {
+    if (i % 2 === 1) return add("rich_text_preformatted", piece.trim() === "" ? [] : [{ type: "text", text: unescapeSlack(piece.replace(/^\n|\n$/g, "")) }]);
+    // The line breaks next to a container are its own edges, not blank lines.
+    const lines = piece.split("\n");
+    if (i > 0 && lines[0] === "") lines.shift();
+    if (i < all.length - 1 && lines.at(-1) === "") lines.pop();
+    for (let from = 0, to = 0; from < lines.length; from = to) {
+      const quoted = QUOTE_LINE.test(lines[from] as string);
+      while (to < lines.length && QUOTE_LINE.test(lines[to] as string) === quoted) to++;
+      const run = lines.slice(from, to);
+      add(quoted ? "rich_text_quote" : "rich_text_section", slackInline(run.map((l) => (quoted ? l.replace(QUOTE_LINE, "") : l)).join("\n")));
+    }
+  });
+  return { type: "rich_text", elements: out };
+}
+
+const QUOTE_LINE = /^(?:>|&gt;) ?/;
+/** Slack's own entities stay escaped in mrkdwn; rich_text text is literal. */
+const unescapeSlack = (t: string): string => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+/** One run of mrkdwn as rich_text inline elements: styles, links, mentions. */
+function slackInline(src: string): Json[] {
   const elements: Json[] = [];
   const text = (t: string, style?: Json) => { if (t !== "") elements.push(style === undefined ? { type: "text", text: t } : { type: "text", text: t, style }); };
   // A bare URL is a link in mrkdwn but literal text in rich_text, so it gets its own link element here.
-  const re = /```([\s\S]*?)```|`([^`\n]+)`|<@(U[A-Z0-9]+)>|<#(C[A-Z0-9]+)(?:\|[^>]*)?>|<(https?:[^|>]+)(?:\|([^>]*))?>|\*([^*\n]+)\*|_([^_\n]+)_|~([^~\n]+)~|(https?:\/\/[^\s<>()]+[^\s<>().,!?])/g;
+  const re = /`([^`\n]+)`|<@(U[A-Z0-9]+)>|<#(C[A-Z0-9]+)(?:\|[^>]*)?>|<(https?:[^|>]+)(?:\|([^>]*))?>|\*([^*\n]+)\*|_([^_\n]+)_|~([^~\n]+)~|(https?:\/\/[^\s<>()]+[^\s<>().,!?])/g;
   let at = 0;
   for (const m of src.matchAll(re)) {
     text(src.slice(at, m.index));
     at = m.index + m[0].length;
     if (m[1] !== undefined) text(m[1], { code: true });
-    else if (m[2] !== undefined) text(m[2], { code: true });
-    else if (m[3] !== undefined) elements.push({ type: "user", user_id: m[3] });
-    else if (m[4] !== undefined) elements.push({ type: "channel", channel_id: m[4] });
-    else if (m[5] !== undefined) elements.push(m[6] === undefined ? { type: "link", url: m[5] } : { type: "link", url: m[5], text: m[6] });
-    else if (m[7] !== undefined) text(m[7], { bold: true });
-    else if (m[8] !== undefined) text(m[8], { italic: true });
-    else if (m[9] !== undefined) text(m[9], { strike: true });
-    else if (m[10] !== undefined) elements.push({ type: "link", url: m[10] });
+    else if (m[2] !== undefined) elements.push({ type: "user", user_id: m[2] });
+    else if (m[3] !== undefined) elements.push({ type: "channel", channel_id: m[3] });
+    else if (m[4] !== undefined) elements.push(m[5] === undefined ? { type: "link", url: m[4] } : { type: "link", url: m[4], text: m[5] });
+    else if (m[6] !== undefined) text(m[6], { bold: true });
+    else if (m[7] !== undefined) text(m[7], { italic: true });
+    else if (m[8] !== undefined) text(m[8], { strike: true });
+    else if (m[9] !== undefined) elements.push({ type: "link", url: m[9] });
   }
   text(src.slice(at));
-  // Slack's own entities stay escaped in mrkdwn; rich_text text is literal.
-  for (const e of elements) if (typeof e["text"] === "string") e["text"] = (e["text"] as string).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-  return { type: "rich_text", elements: [{ type: "rich_text_section", elements }] };
+  for (const e of elements) if (typeof e["text"] === "string") e["text"] = unescapeSlack(e["text"]);
+  return elements;
 }
 
 /** The app_id a Socket Mode URL carries (wss://…/link/?ticket=…&app_id=A…), if any. */

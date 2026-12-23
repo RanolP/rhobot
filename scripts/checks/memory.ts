@@ -628,6 +628,14 @@ try {
       assert.deepEqual(slackRichText(htmlToSlack("<i>한글</i>조사 &lt;3 <a href=\"https://x.dev\">글</a>")), { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
         { type: "text", text: "한글", style: { italic: true } }, { type: "text", text: "조사 <3 " }, { type: "link", url: "https://x.dev", text: "글" },
       ] }] });
+      // A quote or a code block in a rich_text answer showed its "> " and inline code instead of a quote bar and a code box.
+      assert.deepEqual(slackRichText(htmlToSlack("<b>결론</b>은\n<blockquote>인용 <b>둘</b>\n셋</blockquote>\n끝\n<pre><code>a &lt; b\n  c</code></pre>\n뒤")), { type: "rich_text", elements: [
+        { type: "rich_text_section", elements: [{ type: "text", text: "결론", style: { bold: true } }, { type: "text", text: "은" }] },
+        { type: "rich_text_quote", elements: [{ type: "text", text: "인용 " }, { type: "text", text: "둘", style: { bold: true } }, { type: "text", text: "\n셋" }] },
+        { type: "rich_text_section", elements: [{ type: "text", text: "끝" }] },
+        { type: "rich_text_preformatted", elements: [{ type: "text", text: "a < b\n  c" }] },
+        { type: "rich_text_section", elements: [{ type: "text", text: "뒤" }] },
+      ] });
       // A footnote written as "name (url)" or a bare URL under a rich_text answer showed as dead text, not a link.
       assert.equal(htmlToSlack("끊을 수 있어요¹.\n\n¹ 설정 가이드 (https://x.dev/a.html)"), "끊을 수 있어요¹.\n\n¹ <https://x.dev/a.html|설정 가이드>");
       assert.equal(htmlToSlack("[글](https://x.dev/b)"), "<https://x.dev/b|글>");
