@@ -484,7 +484,7 @@ try {
         return (line: string) => Promise.resolve(t.run({ line })) as Promise<string>;
       };
       const own = withJira();
-      assert.match(await own("ls"), /^jira\/ \d+ tools: search, info/m);
+      assert.match(await own("ls"), /^jira\/ \d+ tools: search, show/m);
       assert.match(await own("grep jira"), /^jira search\s+Run a JQL query/m);
       assert.match(await own("search jql"), /^jira search/m);
       assert.match(await own("jira search --help"), /--jql <string> \(required\)/);

@@ -29,7 +29,7 @@ export const isWorkOrigin = (origin: InterfaceRef | undefined): boolean =>
 export const PERSONAL_PREFIXES: readonly string[] = [
   "personal/", "finance/", "mail/", "taste/", "tumblbug/", "kickstarter/", "hobby/", "games/", "gear/", "bookmarks/", "drive/",
   "private/", "calendar/", "stats/", "stickers/", "notes/human-details", "notes/shopping", "notes/x-bookmarks", "notes/google-drive",
-  // Where bookmarks x_bookmarks_classify flags as adult are kept apart from the shared wiki.
+  // Where bookmarks x_bookmarks (classify) flags as adult are kept apart from the shared wiki.
   "wiki/.haccess/",
 ];
 
@@ -77,7 +77,7 @@ export const WORK_DROPPED: ReadonlySet<string> = new Set([
   // memory_import would bring the user's personal repository into memory from the work chat.
   "memory_import",
   // thread_import would copy other threads' (personal) conversation into the work thread's history and session.
-  "thread_import", "mail_unsubscribe", "x_bookmarks", "x_bookmarks_import", "x_bookmarks_local", "x_bookmarks_classify", "x_bookmarks_mark_removed", "x_bookmark_edit", "grokbot_setup", "grokbot_usage",
+  "thread_import", "mail_unsubscribe", "x_bookmarks", "x_bookmark_edit", "grokbot",
 ]);
 
 /**
@@ -87,8 +87,8 @@ export const WORK_DROPPED: ReadonlySet<string> = new Set([
  */
 export const GUEST_TOOLS: ReadonlySet<string> = new Set([
   "start_message", "send_message", "send_chart", "send_blocks", "react", "progress", "exit",
-  "web_read", "paper_read", "pdf_read", "paper_figure",
-  "jira_search", "jira_info", "jira_show", "jira_comments", "jira_flow",
+  "web_read",
+  "jira_search", "jira_show", "jira_flow",
   "github_read", "github_search", "github_tree",
   "slack_read",
   "code_run",

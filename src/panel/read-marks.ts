@@ -4,7 +4,7 @@ import type { Event } from "../orchestrator/event.ts";
 
 type Entry = { direction: "in" | "out"; event: Event; importedFrom?: string };
 
-const SAID = new Set(["message", "file", "widget"]);
+const SAID = new Set(["message", "file"]);
 /** What counts as something to read: what rhobot said, not reactions, progress drafts, system lines or history copied in. */
 export const readable = (e: Entry): boolean => e.direction === "out" && e.importedFrom === undefined && SAID.has(e.event.type) && (e.event.payload as { progress?: unknown } | null)?.progress === undefined;
 

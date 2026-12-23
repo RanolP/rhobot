@@ -128,7 +128,7 @@ export class XSearch {
     const base = this.#o.relayUrl();
     if (base === undefined) throw new Error("the relay is not set up: the user runs node scripts/relay-deploy.ts on the host");
     const [url, key] = await Promise.all([this.#o.store.get(X_SEARCH_SECRETS.url), this.#o.store.get(X_SEARCH_SECRETS.key)]);
-    if (!url || !key) throw new Error(`Grok Bot is not connected: call grokbot_setup, have the user paste its prompt into a Grok Bot chat, then secret_request "${X_SEARCH_SECRETS.url}" (the routine's webhook POST-to URL) and "${X_SEARCH_SECRETS.key}" (its key)`);
+    if (!url || !key) throw new Error(`Grok Bot is not connected: call grokbot (action setup), have the user paste its prompt into a Grok Bot chat, then secret_request "${X_SEARCH_SECRETS.url}" (the routine's webhook POST-to URL) and "${X_SEARCH_SECRETS.key}" (its key)`);
     const usage = this.#o.usage;
     const blocked = usage.blocked();
     if (blocked !== undefined) throw new Error(blocked);
@@ -212,7 +212,7 @@ const reason = (...from: ({ error?: string; detail?: string } | undefined)[]) =>
 
 /** A run's answer as its asker reads it: {results} per query, {posts, next?}, {folders, next?}, or an edit's steps as they are. A failed run throws. */
 export function readAnswer(run: Pick<Run, "kind" | "queries" | "folders">, result: unknown): unknown {
-  if (result === undefined) throw new Error("Grok Bot did not answer (check the routine's runs in the Grok Bot app; after an update of the bridge it may still have the old skill: call grokbot_setup and have the user paste the new prompt)");
+  if (result === undefined) throw new Error("Grok Bot did not answer (check the routine's runs in the Grok Bot app; after an update of the bridge it may still have the old skill: call grokbot (action setup) and have the user paste the new prompt)");
   const r = (result ?? {}) as BotResult;
   if (run.kind === "search") {
     const queries = run.queries ?? [];

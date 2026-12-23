@@ -225,6 +225,8 @@ export function telegramStickers(options: Pick<TelegramDmOptions, "token" | "fet
       const ext = path.split(".").pop()?.toLowerCase() ?? "";
       const mimeType = IMAGE_TYPES[ext];
       if (mimeType !== undefined) return { kind: "image", data: Buffer.from(bytes).toString("base64"), mimeType };
+      // A video sticker is a .webm: without this it would go to speech-to-text.
+      if (path.startsWith("stickers/")) throw new Error(`a .${ext} sticker is not a still image: for an animated or video sticker pass its viewFileId (the thumbnail)`);
       if (AUDIO_TYPES[ext] !== undefined) return { kind: "text", text: await transcribe(bytes, ext, await secret(TRANSCRIBE_SECRET), options.fetch ?? fetch) };
       const { isPdf, pdfText } = await import("../papers/pdf.ts");
       if (ext === "pdf" || isPdf(bytes)) return { kind: "text", text: await pdfText(bytes) };
@@ -246,16 +248,6 @@ export function telegramStickers(options: Pick<TelegramDmOptions, "token" | "fet
         title: typeof set["title"] === "string" ? set["title"] : "",
         stickers: stickers.map(({ setName: _, ...s }, index) => ({ index, ...s })),
       };
-    },
-    async image(fileId: string): Promise<{ data: string; mimeType: string }> {
-      const file = await call(options, "getFile", { file_id: fileId });
-      const path = isRecord(file) && typeof file["file_path"] === "string" ? file["file_path"] : undefined;
-      if (path === undefined) throw new Error(`file ${fileId}: Telegram gave no file path`);
-      const ext = path.split(".").pop()?.toLowerCase() ?? "";
-      const mimeType = IMAGE_TYPES[ext];
-      if (mimeType === undefined) throw new Error(`a .${ext} file is not a still image: for an animated or video sticker pass its viewFileId (the thumbnail)`);
-      const { bytes } = await download(fileId);
-      return { data: Buffer.from(bytes).toString("base64"), mimeType };
     },
   };
 }
@@ -861,18 +853,6 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
         if (typeof payload["fileId"] !== "string") throw new Error(`TelegramDM got sticker ${event.id} without a fileId`);
         try {
           return stamp(receiptOf(await call(options, "sendSticker",{ chat_id: chatId, sticker: payload["fileId"], ...reply })));
-        } finally {
-          redrawDraft(chatId);
-        }
-      }
-      // A widget (the send_widget tool): sandboxed HTML inside the message (Bot API 10.4).
-      if (event.type === "widget") {
-        const payload = isRecord(event.payload) ? event.payload : {};
-        if (typeof payload["html"] !== "string") throw new Error(`TelegramDM got widget ${event.id} without html`);
-        try {
-          const caption = typeof payload["caption"] === "string" ? payload["caption"].slice(0, 1024) : "";
-          // A refusal throws: it comes back to the agent as the send_widget tool's error (ctx.emitDelivered), not to the chat.
-          return stamp(receiptOf(await call(options, "sendWidget", { chat_id: chatId, html: payload["html"], caption, allow_queries: true, ...reply })));
         } finally {
           redrawDraft(chatId);
         }

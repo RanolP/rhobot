@@ -4,7 +4,7 @@ import { JsonlFile } from "../durable/journal.ts";
 export type ToolCallRow = { at: string; threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown; chars?: number; input?: string };
 
 /** Tools whose input is never kept, even as a preview. */
-const UNRECORDED_INPUT: ReadonlySet<string> = new Set(["secret_request", "grokbot_setup", "mcp_login"]);
+const UNRECORDED_INPUT: ReadonlySet<string> = new Set(["secret_request", "mcp_login"]);
 const TOKEN = /\b(?:sk-[\w-]{8,}|gh[pousr]_\w{8,}|xox[abpr]-[\w-]{8,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*|AKIA[0-9A-Z]{12,}|[A-Fa-f0-9]{40,})\b/g;
 
 /** The head of a call's input for the ledger (so repeated hand work can be found later): 160 chars, credentials masked, none for secret tools. */

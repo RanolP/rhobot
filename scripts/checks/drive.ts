@@ -323,7 +323,7 @@ try {
       assert.equal(b.forecast("seven_day"), undefined);
     }
     {
-      // youtube_read: only public video urls go to the Gemini app, with native_youtube on and the url in the prompt.
+      // web_read of a video: only public video urls go to the Gemini app, with native_youtube on and the url in the prompt.
       const { isYouTubeUrl, youtubeRead } = await import("../../src/research/youtube.ts");
       assert.ok(isYouTubeUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ") && isYouTubeUrl("https://youtu.be/dQw4w9WgXcQ") && isYouTubeUrl("https://youtube.com/shorts/dQw4w9WgXcQ"));
       assert.ok(!isYouTubeUrl("https://example.com/watch?v=x") && !isYouTubeUrl("https://www.youtube.com/@channel"));

@@ -575,6 +575,11 @@ try {
       }
       // A page measurement is "verb object": the verb and its purpose, never the raw script.
       assert.deepEqual(describeCall("mcp__r__browser_eval", { expression: "(() => 1)()", purpose: "카드 너비 재기" }), { icon: "🧮", title: "검사하기", target: "카드 너비 재기" });
+      // Regression caught: the steps folded into browser_open/read/act lose their own verb.
+      assert.deepEqual(
+        ([["browser_open", { url: "http://x" }], ["browser_open", { width: 390, height: 844 }], ["browser_read", { what: "screenshot" }], ["browser_read", { what: "console" }], ["browser_act", { target: "@e1" }], ["browser_act", { target: "@e2", text: "" }]] as [string, unknown][]).map(([n, i]) => describeCall(`mcp__r__${n}`, i).title),
+        ["열기", "화면 바꾸기", "사진 촬영하기", "콘솔 보기", "누르기", "입력하기"],
+      );
       // A browser step's result sits under it (a page title, a screenshot thumbnail); other tools' acknowledgements stay hidden, errors show.
       {
         assert.deepEqual(resultView({ name: "mcp__r__browser_open", input: {}, result: { text: '{"id":"t1","title":"rhobot"}' } }), { result: "→ rhobot" });

@@ -29,7 +29,7 @@ export function htmlToText(html: string): string {
 }
 
 async function get(url: string): Promise<string | undefined> {
-  const res = await fetch(url, { headers: { "user-agent": "rhobot paper_read" }, redirect: "follow", signal: AbortSignal.timeout(30_000) });
+  const res = await fetch(url, { headers: { "user-agent": "rhobot web_read" }, redirect: "follow", signal: AbortSignal.timeout(30_000) });
   return res.ok ? await res.text() : undefined;
 }
 
@@ -39,7 +39,7 @@ export type Figure = { index: number; url: string; caption: string };
 export async function listFigures(input: string): Promise<Figure[]> {
   const id = paperId(input);
   // The page redirects to the versioned url (…/html/1706.03762v7); relative image paths resolve against that.
-  const res = await fetch(`https://arxiv.org/html/${id}`, { headers: { "user-agent": "rhobot paper_read" }, redirect: "follow", signal: AbortSignal.timeout(30_000) }).catch(() => undefined);
+  const res = await fetch(`https://arxiv.org/html/${id}`, { headers: { "user-agent": "rhobot web_read" }, redirect: "follow", signal: AbortSignal.timeout(30_000) }).catch(() => undefined);
   if (!res?.ok) return [];
   const html = await res.text();
   let base = res.url.replace(/\/?$/, "/");
@@ -70,15 +70,6 @@ export async function fetchImage(url: string): Promise<{ data: string; mimeType:
   const mimeType = (res.headers.get("content-type") ?? "image/png").split(";")[0]!;
   if (!/^image\/(png|jpeg|gif|webp)$/.test(mimeType)) throw new Error(`Unsupported image type ${mimeType}.`);
   return { data: bytes.toString("base64"), mimeType };
-}
-
-/** One PDF page rendered to PNG, for papers without an HTML version. */
-export async function renderPdfPage(input: string, page: number): Promise<{ data: string; mimeType: string }> {
-  const id = paperId(input);
-  const res = await fetch(`https://arxiv.org/pdf/${id}`, { redirect: "follow", signal: AbortSignal.timeout(60_000) });
-  if (!res.ok) throw new Error(`PDF fetch failed: ${res.status}`);
-  const { pdfPageImage } = await import("./pdf.ts");
-  return pdfPageImage(new Uint8Array(await res.arrayBuffer()), page);
 }
 
 const tag = (xml: string, name: string) => new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`).exec(xml)?.[1]?.replace(/\s+/g, " ").trim();
@@ -112,8 +103,8 @@ export function invertedAbstract(index: Record<string, number[]> | null | undefi
 }
 
 /** A non-arXiv paper by DOI: metadata and the legal open-access copy from OpenAlex (the same data as Unpaywall, no key or email needed), then that copy's text. */
-async function readDoi(doi: string, maxChars: number): Promise<string> {
-  const res = await fetch(`https://api.openalex.org/works/doi:${encodeURIComponent(doi)}`, { headers: { "user-agent": "rhobot paper_read" }, signal: AbortSignal.timeout(30_000) });
+async function readDoi(doi: string): Promise<string> {
+  const res = await fetch(`https://api.openalex.org/works/doi:${encodeURIComponent(doi)}`, { headers: { "user-agent": "rhobot web_read" }, signal: AbortSignal.timeout(30_000) });
   if (res.status === 404) throw new Error(`DOI ${doi} not found in OpenAlex.`);
   if (!res.ok) throw new Error(`OpenAlex lookup failed: ${res.status}`);
   const work = (await res.json()) as OpenAlexWork;
@@ -128,26 +119,26 @@ async function readDoi(doi: string, maxChars: number): Promise<string> {
   ];
   // An arXiv copy reads best through the arXiv path (HTML with math and figures).
   const arxiv = [work.ids?.arxiv ?? "", ...[oa, ...(work.locations ?? [])].map((l) => l?.landing_page_url ?? l?.pdf_url ?? "")].find((u) => /arxiv\.org\/(abs|pdf)\//.test(u));
-  if (arxiv) return `${head.join("\n")}\n(full text below is the arXiv version, which may differ from the published one)\n\n${await readPaper(arxiv, maxChars)}`;
+  if (arxiv) return `${head.join("\n")}\n(full text below is the arXiv version, which may differ from the published one)\n\n${await readPaper(arxiv)}`;
   let body: string | undefined;
   let note = "(no legal open-access copy found: only the metadata above)";
   if (oa?.pdf_url) {
-    const { fetchPdf, pdfText } = await import("./pdf.ts");
-    body = await fetchPdf(oa.pdf_url).then((b) => pdfText(b, undefined, maxChars)).catch((e) => { note = `(open-access PDF at ${oa.pdf_url} could not be read: ${(e as Error).message})`; return undefined; });
+    const { pdfText } = await import("./pdf.ts");
+    const { fetchPdf } = await import("../web/read.ts");
+    body = await fetchPdf(oa.pdf_url).then((b) => pdfText(b, undefined, Infinity)).catch((e) => { note = `(open-access PDF at ${oa.pdf_url} could not be read: ${(e as Error).message})`; return undefined; });
   }
   if (!body && oa?.landing_page_url) {
     const html = await get(oa.landing_page_url).catch(() => undefined);
     if (html) body = htmlToText(html);
     else note = `(open-access copy at ${oa.landing_page_url} could not be fetched)`;
   }
-  const text = body ?? note;
-  const cut = text.length > maxChars ? `${text.slice(0, maxChars)}\n\n[truncated at ${maxChars} of ${text.length} chars]` : text;
-  return `${head.join("\n")}\n\n${cut}`;
+  return `${head.join("\n")}\n\n${body ?? note}`;
 }
 
-export async function readPaper(input: string, maxChars = 60_000): Promise<string> {
+/** The whole paper: metadata, abstract and full text. */
+export async function readPaper(input: string): Promise<string> {
   const doi = paperDoi(input);
-  if (doi) return readDoi(doi, maxChars);
+  if (doi) return readDoi(doi);
   const id = paperId(input);
   const bare = id.replace(/v\d+$/, "");
   const meta = await get(`https://export.arxiv.org/api/query?id_list=${encodeURIComponent(bare)}`);
@@ -161,6 +152,5 @@ export async function readPaper(input: string, maxChars = 60_000): Promise<strin
   if (!body) body = await get(`https://huggingface.co/papers/${bare}.md`).catch(() => undefined);
   if (!body && !entry) throw new Error(`Paper ${id} not found.`);
   const text = body ?? "(no full text available: only the abstract; the PDF is at https://arxiv.org/pdf/" + id + ")";
-  const cut = text.length > maxChars ? `${text.slice(0, maxChars)}\n\n[truncated at ${maxChars} of ${text.length} chars]` : text;
-  return `${head.join("\n")}\n\n${cut}`;
+  return `${head.join("\n")}\n\n${text}`;
 }

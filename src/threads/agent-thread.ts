@@ -84,8 +84,6 @@ export type AgentTools = {
   react(messageId: number | string, emoji: string): Sent;
   /** Sends a Telegram sticker (its fileId) to the origin; other interfaces show a text placeholder. Counts as answering the user. */
   sendSticker(fileId: string, emoji?: string, replyTo?: number): Sent;
-  /** Sends a Telegram widget (Bot API 10.4: a sandboxed HTML block inside the message); caption is the fallback text. Other interfaces show the caption. */
-  sendWidget?(html: string, caption: string, replyTo?: number): Sent;
   /** Sends Slack Block Kit blocks as one message; text is the notification and fallback. Present only on a Slack thread. */
   sendBlocks?(blocks: Record<string, unknown>[], text: string): Sent;
   /** Exactly one of at / in / cron; fires a schedule.fired event to this thread. */
@@ -232,7 +230,7 @@ export type ClaudeAgentSdkOptions = {
   cwd: string;
   /** The host's MCP hub: the mcp tool and drive_unzip are offered only when present. */
   hub?: ToolDeps["hub"];
-  /** The Gemini app's fetch (ToolDeps["geminiFetch"]): youtube_read is offered only when present. */
+  /** The Gemini app's fetch (ToolDeps["geminiFetch"]): web_read watches YouTube videos only when present. */
   geminiFetch?: ToolDeps["geminiFetch"];
   /** The shared memory (src/memory/okf.ts): the memory_* tools, offered to every session when present. */
   memory?: OkfMemory;
@@ -279,13 +277,14 @@ export type ClaudeAgentSdkOptions = {
     /** The gate's typecheck and check script in the thread's worktree (self_check); absent: no self_check tool. */
     check?(threadId: string): Promise<unknown>;
   };
-  /** The provider's own search: Claude's built-in WebSearch and WebFetch (default on). Parallel and other search servers come through the hub (settings.json mcpServers). */
+  /** The provider's own search: Claude's built-in WebSearch (default on). Parallel and other search servers come through the hub (settings.json mcpServers). */
   webSearch?: boolean;
   /** Every rate_limit_event the SDK streams (claude.ai plan windows: status, utilization, resetsAt). */
   onRateLimit?: (info: RateLimitInfo) => void;
 };
 
-const WEB_TOOLS = ["WebSearch", "WebFetch"];
+/** Search only: pages are read with web_read, so the built-in WebFetch (a small model's summary) is not offered beside it. */
+const WEB_TOOLS = ["WebSearch"];
 /** When the plan's /usage windows were last polled (process-wide, so threads share one poll every 10 minutes). */
 let lastUsagePoll = 0;
 const FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"];
@@ -384,12 +383,12 @@ const DOMAINS: readonly [string, RegExp][] = [
   ["browser", /^(browser_|device_run$|ego_browser$)/],
   ["code", /^code_(?!run$)/],
   ["github", /^github_/],
-  ["chat", /^(send_file|send_chart|send_blocks|send_sticker|send_widget|show_ui|pin_message|topic_manage|telegram_)/],
-  ["research", /^(paper_|pdf_|web_read$|youtube_read$|watch_)/],
+  ["chat", /^(send_file|send_chart|send_blocks|send_sticker|show_ui|pin_message|topic_manage|telegram_)/],
+  ["research", /^watch_/],
   ["re", /^revng(_file)?$/],
   ["routing", /^(route_|inbox_)/],
   ["drive", /^(initiative_|drive_|correction_)/],
-  ["threads", /^(close_thread|mark_channel|thread_import|panel_login_send|delegate_task|remote_|list_schedules|cancel_schedule|run_schedule|pause_schedule|report_schedule)/],
+  ["threads", /^(close_thread|mark_channel|thread_import|panel_login_send|delegate_task|remote_)/],
   ["self", /^(skill_|self_review_data$|lsp$|code_run$|memory_block_rethink$)/],
 ];
 export const domainServer = (name: string): string => `rhobot-${DOMAINS.find(([, re]) => re.test(name))?.[0] ?? "etc"}`;
@@ -471,7 +470,7 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   "exit", "handoff", "schedule",
   "memory_write", "memory_delete", "memory_block_append", "memory_block_replace", "recall",
   "agenda_add", "agenda_assess", "agenda_close", "agenda_list",
-  "skill_read", "self_check", "self_deploy", "self_deploy_withdraw", "git",
+  "web_read", "skill_read", "self_check","self_deploy", "self_deploy_withdraw", "git",
   // One definition stands for every connected MCP server's tools, so its text must be in sight for them to be found.
   "mcp",
 ]);
@@ -1115,7 +1114,7 @@ export function splitSchedulesLine(scheduler: Pick<Scheduler, "add" | "list">, t
       lines.push(`- 실패(${error instanceof Error ? error.message : String(error)}): ${String(raw.text).slice(0, 80)}`);
     }
   }
-  return `[이 스레드를 연 split이 명시한 예약을 이미 걸어 뒀다. 다시 걸지 말고 list_schedules로 볼 수 있다:\n${lines.join("\n")}]`;
+  return `[이 스레드를 연 split이 명시한 예약을 이미 걸어 뒀다. 다시 걸지 말고 schedule(action: list)로 볼 수 있다:\n${lines.join("\n")}]`;
 }
 
 /** CodeTasks.adopt: moves code tasks from the splitting thread to the one it opened. */
@@ -1557,10 +1556,6 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             sendSticker: (fileId, emoji, replyTo) => {
               composing = false;
               return send({ type: "sticker", threadId, target: thread.origin, payload: { fileId, ...(emoji === undefined ? {} : { emoji }), ...(replyTo === undefined ? {} : { replyTo }), text: `[스티커${emoji === undefined ? "" : ` ${emoji}`}]` } });
-            },
-            sendWidget: (html, caption, replyTo) => {
-              composing = false;
-              return send({ type: "widget", threadId, target: thread.origin, payload: { html, caption, text: caption, ...(replyTo === undefined ? {} : { replyTo }) } });
             },
             ...(thread.origin.interface === SLACK && !idleWake
               ? {

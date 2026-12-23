@@ -29,7 +29,6 @@ export type Annotation = {
 };
 
 const CHAT_TYPES = new Set(["telegram.message", "webchat.message"]);
-const READ_ONLY = new Set(["recall", "jira_search", "jira_info", "jira_show", "jira_comments"]);
 
 /** The text of a chat message worth annotating, or undefined (other event types, stickers, files only, short replies). */
 export function annotatable(event: Pick<Event, "type" | "payload">, minChars: number): string | undefined {
@@ -116,17 +115,16 @@ const clip = (value: unknown, max: number) => {
 export function prefetchAnnotatorRun(options: { oauthToken: string; model: () => string; cwd: string; deps: Pick<ToolDeps, "memory" | "transcript" | "jira">; onStats?: (stats: RunStats, threadId: string) => void }): AnnotatorRun {
   return async ({ threadId, text, recent, timeoutMs }) => {
     mkdirSync(options.cwd, { recursive: true });
-    const catalog = new Map(toolCatalog({ tools: NO_TOOLS, deps: options.deps, threadId }).filter((t) => READ_ONLY.has(t.name)).map((t) => [t.name, t]));
     const clues = messageClues(text);
     const lookups: { label: string; run: () => unknown }[] = [];
-    const recall = catalog.get("recall");
+    const recall = toolCatalog({ tools: NO_TOOLS, deps: options.deps, threadId }).find((t) => t.name === "recall");
     if (recall !== undefined) {
       lookups.push({ label: "memory search", run: () => recall.run({ source: "memory", query: [...clues.keys, ...clues.words].join(" ") || text.slice(0, 120), limit: 5 }) });
       for (const w of clues.words) lookups.push({ label: `다른 스레드 대화 "${w}"`, run: () => recall.run({ all_threads: true, query: w, limit: 4 }) });
       if (clues.deictic) lookups.push({ label: "모든 스레드의 최근 대화", run: () => recall.run({ all_threads: true, limit: 8 }) });
     }
-    const info = catalog.get("jira_info");
-    if (info !== undefined) for (const key of clues.keys) lookups.push({ label: `jira ${key}`, run: () => info.run({ key }) });
+    const cards = options.deps.jira?.reads;
+    if (cards !== undefined) for (const key of clues.keys) lookups.push({ label: `jira ${key}`, run: () => cards.info(key) });
     // The limit covers the lookups too: one that hangs (Jira has no request timeout) counts as failed after a third of it.
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), timeoutMs);

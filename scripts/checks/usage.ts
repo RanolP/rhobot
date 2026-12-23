@@ -529,14 +529,15 @@ try {
     const u = String(url);
     const body = JSON.parse(String(init?.body ?? "{}"));
     if (u.endsWith("/getStickerSet")) return new Response(JSON.stringify({ ok: true, result: { name: body.name, title: "My Pack", stickers: [{ file_id: "S0", emoji: "🙂", set_name: body.name }, { file_id: "S1", emoji: "😢", is_video: true, thumbnail: { file_id: "T2" } }] } }));
-    if (u.endsWith("/getFile")) return new Response(JSON.stringify({ ok: true, result: { file_path: body.file_id === "S0" ? "stickers/a.webp" : "stickers/b.tgs" } }));
-    if (u.endsWith("/file/botTOKEN/stickers/a.webp")) return new Response(new Uint8Array([1, 2, 3]));
+    if (u.endsWith("/getFile")) return new Response(JSON.stringify({ ok: true, result: { file_path: body.file_id === "S0" ? "stickers/a.webp" : "stickers/b.webm" } }));
+    if (u.includes("/file/botTOKEN/stickers/")) return new Response(new Uint8Array([1, 2, 3]));
     return new Response("nope", { status: 404 });
   }) as typeof fetch;
   const st = telegramStickers({ token: "TOKEN", fetch: stFetch });
   assert.deepEqual(await st.set("Pack"), { name: "Pack", title: "My Pack", stickers: [{ index: 0, fileId: "S0", kind: "static", emoji: "🙂", viewFileId: "S0" }, { index: 1, fileId: "S1", kind: "video", emoji: "😢", viewFileId: "T2" }] });
-  assert.deepEqual(await st.image("S0"), { data: Buffer.from([1, 2, 3]).toString("base64"), mimeType: "image/webp" });
-  await assert.rejects(st.image("S1"), /viewFileId/);
+  assert.deepEqual(await st.file("S0"), { kind: "image", data: Buffer.from([1, 2, 3]).toString("base64"), mimeType: "image/webp" });
+  // Regression caught: a video sticker (.webm) read as a file went to speech-to-text instead of naming its thumbnail.
+  await assert.rejects(st.file("S1"), /viewFileId/);
   // A photo (largest size) or document reaches the agent with its caption as text; a reply names the message it answers.
   axUpdates = [
     { update_id: 8, message: { message_id: 601, chat: { id: 9 }, from: { id: 7 }, caption: "look", photo: [{ file_id: "P0", file_size: 10 }, { file_id: "P1", file_size: 99 }] } },

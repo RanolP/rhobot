@@ -1,6 +1,4 @@
-/** Reads any PDF (a web URL or bytes, e.g. a Telegram document): its text per page with pdf.js (unpdf), and one page as an image with pdftoppm. */
-
-const MAX_BYTES = 50_000_000;
+/** Reads a PDF's bytes (from web_read, or a Telegram document): its text per page with pdf.js (unpdf), and one page as an image with pdftoppm. */
 
 /** The slice of unpdf (pdf.js for Node, no native deps) used here; imported by a variable name so typecheck does not need it installed. */
 const UNPDF: string = "unpdf";
@@ -8,18 +6,6 @@ type Unpdf = {
   getDocumentProxy(data: Uint8Array): Promise<unknown>;
   extractText(doc: unknown, options: { mergePages: false }): Promise<{ totalPages: number; text: string[] }>;
 };
-
-/** Downloads a PDF over http(s); throws when the response is not a PDF or is too large. */
-export async function fetchPdf(url: string): Promise<Uint8Array> {
-  const u = new URL(url.trim());
-  if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("Only http(s) PDF urls.");
-  const res = await fetch(u, { headers: { "user-agent": "Mozilla/5.0 rhobot pdf_read" }, redirect: "follow", signal: AbortSignal.timeout(60_000) });
-  if (!res.ok) throw new Error(`PDF fetch failed: ${res.status} ${u}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.length > MAX_BYTES) throw new Error(`PDF too large (${bytes.length} bytes).`);
-  if (!isPdf(bytes)) throw new Error(`Not a PDF (content-type ${res.headers.get("content-type") ?? "?"}); read it as a web page instead.`);
-  return bytes;
-}
 
 export const isPdf = (bytes: Uint8Array) => Buffer.from(bytes.subarray(0, 1024)).toString("latin1").includes("%PDF-");
 

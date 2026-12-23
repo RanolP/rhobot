@@ -467,7 +467,11 @@ export function describeCall(name: string, input: unknown): CallView {
   const o = (typeof input === "object" && input !== null && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
   const s = (k: string): string | undefined => (typeof o[k] === "string" && (o[k] as string) !== "" ? (o[k] as string) : undefined);
   const p = (k: string) => (s(k) === undefined ? undefined : shortPath(s(k)!));
-  const tool = shortTool(name);
+  let tool = shortTool(name);
+  // One browser tool holds several steps; each still reads as its own verb (the names below are also what older conversations carry).
+  if (tool === "browser_read") tool = `browser_${s("what") ?? "text"}`;
+  else if (tool === "browser_act") tool = typeof o["text"] === "string" ? "browser_fill" : "browser_click";
+  else if (tool === "browser_open" && s("url") === undefined) tool = "browser_view";
   switch (tool) {
     case "Read": return { icon: "📖", title: "파일 읽기", target: p("file_path"), preview: o["offset"] !== undefined ? `${o["offset"]}행부터${o["limit"] !== undefined ? ` ${o["limit"]}줄` : ""}` : undefined };
     case "Edit": return { icon: "✏️", title: o["replace_all"] ? "파일 고치기 (전부 바꾸기)" : "파일 고치기", target: p("file_path"), preview: s("new_string") === undefined ? undefined : `- ${lines(s("old_string") ?? "", 2, 120).replace(/\n/g, "\n- ")}\n+ ${lines(s("new_string")!, 3, 160).replace(/\n/g, "\n+ ")}` };
@@ -476,7 +480,7 @@ export function describeCall(name: string, input: unknown): CallView {
     case "Grep": return { icon: "🔎", title: "코드 검색", target: s("pattern"), preview: [p("path"), s("glob")].filter(Boolean).join(" · ") || undefined };
     case "Bash": return { icon: "⌨️", title: s("description") ?? "셸 명령", target: undefined, preview: s("command") && lines(s("command")!, 3) };
     case "WebSearch": case "web_search_preview": case "parallel-search__web_search_preview": return { icon: "🌐", title: "웹 검색", target: s("query") ?? s("objective"), preview: Array.isArray(o["search_queries"]) ? (o["search_queries"] as unknown[]).join(" · ") : undefined };
-    case "WebFetch": case "web_read": case "web_fetch": case "parallel-search__web_fetch": return { icon: "🌐", title: "웹 페이지 읽기", target: s("url") ?? (Array.isArray(o["urls"]) ? (o["urls"] as unknown[]).join(" ") : undefined), preview: s("prompt") ?? s("objective") };
+    case "WebFetch": case "web_read": case "web_fetch": case "parallel-search__web_fetch": return { icon: "🌐", title: "웹 페이지 읽기", target: s("url") ?? (Array.isArray(o["urls"]) ? (o["urls"] as unknown[]).join(" ") : undefined), preview: s("question") ?? s("prompt") ?? s("objective") };
     case "mcp": return { icon: "🔌", title: "연결된 서비스 쓰기", target: s("line"), preview: o["input"] === undefined ? undefined : lines(JSON.stringify(o["input"]), 1) };
     case "send_file": return { icon: "📎", title: "파일 보내기", target: p("path") ?? s("file_name"), preview: s("caption") };
     case "react": return { icon: s("emoji") ?? "👍", title: "메시지에 반응" };
@@ -484,7 +488,11 @@ export function describeCall(name: string, input: unknown): CallView {
     case "show_ui": return { icon: "🧩", title: "UI 띄우기" };
     case "request_input": return { icon: "❓", title: "질문하기", preview: s("question") };
     case "request_decision": return { icon: "🗳️", title: "고르게 하기", preview: [s("question"), Array.isArray(o["options"]) ? (o["options"] as unknown[]).map((x) => `· ${String(x)}`).join("\n") : ""].filter(Boolean).join("\n") };
-    case "schedule": return { icon: "⏰", title: "알림 예약", target: s("at") ?? (s("in") ? `${s("in")} 뒤` : s("cron")), preview: s("text") };
+    case "schedule": {
+      const other = ({ list: "예약 보기", report: "예약 결과 남기기", cancel: "예약 취소", run: "예약 지금 실행", pause: "예약 멈추기", resume: "예약 다시 켜기" } as Record<string, string>)[s("action") ?? ""];
+      if (other !== undefined) return { icon: "⏰", title: other, target: s("id") ?? s("thread"), preview: s("note") };
+      return { icon: "⏰", title: "알림 예약", target: s("at") ?? (s("in") ? `${s("in")} 뒤` : s("cron")), preview: s("text") };
+    }
     case "memory_search": return { icon: "🧠", title: "기억 찾기", target: s("query") };
     case "memory_read": return { icon: "🧠", title: "기억 읽기", target: s("path") };
     case "memory_write": return { icon: "💾", title: "기억 남기기", target: s("path"), preview: s("description") ?? s("title") };

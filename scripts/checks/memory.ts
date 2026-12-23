@@ -897,7 +897,7 @@ try {
     assert.ok(!cat.some((t) => t.name === "git"), "git needs a worktree");
   }
 
-  // w2b. Regression caught: pdf_read page_image fails on a Mac without poppler (pdftoppm ENOENT) instead of rendering with PDFKit.
+  // w2b. Regression caught: web_read's page_image fails on a Mac without poppler (pdftoppm ENOENT) instead of rendering with PDFKit.
   if (process.platform === "darwin") {
     const { pdfPageImage } = await import("../../src/papers/pdf.ts");
     const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>"];
@@ -911,7 +911,99 @@ try {
     await assert.rejects(() => pdfPageImage(new TextEncoder().encode(pdf), 5));
   }
 
-  // w2c. Regression caught: pdf_read cut a long PDF mid-page at a char count and only said "pass pages", so the reader did not
+  // w2d. Regression caught: one schedule tool for seven actions adds a reminder when it should cancel, or cancels in another thread.
+  {
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const did: unknown[] = [];
+    const note = (name: string, value: unknown) => (...args: unknown[]) => { did.push([name, ...args]); return value; };
+    const tools = { schedule: note("add", { id: "s1" }), listSchedules: note("list", []), cancelSchedule: note("cancel", true), runSchedule: note("run", true), pauseSchedule: note("pause", true), reportSchedule: note("report", true) } as unknown as AgentTools;
+    const catalog = toolCatalog({ tools, deps: {} });
+    assert.deepEqual(catalog.map((t) => t.name).filter((n) => n.includes("schedule")), ["schedule"]);
+    const run = async (args: object) => catalog.find((t) => t.name === "schedule")!.run(args);
+    await run({ in: "5m", text: "물 마시기" });
+    await run({ action: "list", thread: "t2" });
+    await run({ action: "report", id: "s1", ok: false, note: "로그인 만료" });
+    await run({ action: "cancel", id: "s1" });
+    await run({ action: "run", id: "s1" });
+    await run({ action: "pause", id: "s1", thread: "t2" });
+    await run({ action: "resume", id: "s1" });
+    const expected = [["add", { text: "물 마시기", in: "5m" }], ["list", "t2"], ["report", "s1", false, "로그인 만료"], ["cancel", "s1"], ["run", "s1"], ["pause", "s1", true, "t2"], ["pause", "s1", false, undefined]];
+    assert.deepEqual(did, expected);
+    for (const bad of [{ in: "5m" }, { action: "cancel" }, { action: "report", id: "s1" }, { action: "cancel", id: "s1", thread: "t2" }, { id: "s1", in: "5m", text: "x" }]) await assert.rejects(run(bad), JSON.stringify(bad));
+    assert.equal(did.length, expected.length, "a refused call reaches no schedule");
+  }
+
+  // w2e. Regression caught: x_bookmarks spends a Grok Bot run on what the local copy answers free, or mark_removed queues a removal on X.
+  {
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const did: unknown[] = [];
+    const note = (name: string) => (...args: unknown[]) => { did.push([name, ...args]); return {}; };
+    const xSearch = { search: note("search"), bookmarks: note("live"), importBookmarks: note("import"), localBookmarks: note("list"), classifyBookmarks: note("classify"), markRemoved: note("mark"), editBookmarks: note("edit"), queueRemoval: note("queue"), usage: note("usage"), setup: () => "paste me" };
+    const catalog = toolCatalog({ tools: {} as AgentTools, deps: { relay: { xSearch } } as never, threadId: "x1" });
+    assert.deepEqual(catalog.map((t) => t.name).filter((n) => /^x_|^grokbot/.test(n)).sort(), ["grokbot", "x_bookmark_edit", "x_bookmarks", "x_search"]);
+    const run = async (name: string, args: object) => catalog.find((t) => t.name === name)!.run(args);
+    await run("x_bookmarks", { query: "css", limit: 5 });
+    await run("x_bookmarks", { action: "classify", min_adult: 0.3, offset: 10 });
+    await run("x_bookmarks", { action: "import" });
+    await run("x_bookmarks", { action: "import", pages: 0 });
+    await run("x_bookmarks", { action: "live", folders: true });
+    await run("x_bookmark_edit", { action: "mark_removed", tweet_ids: ["1"] });
+    await run("x_bookmark_edit", { action: "remove", tweet_ids: ["2"] });
+    assert.deepEqual(await run("grokbot", { action: "setup" }), { prompt: "paste me" });
+    await run("grokbot", {});
+    const expected = [["list", { limit: 5, query: "css" }], ["classify", { offset: 10, minAdult: 0.3 }], ["import", "x1", 4], ["import", "x1", 0], ["live", "x1", { folders: true }], ["mark", ["1"]], ["queue", ["2"]], ["usage", 7, undefined]];
+    assert.deepEqual(did, expected);
+    for (const bad of [{ folder_id: "f" }, { action: "live", query: "css" }, { action: "import", limit: 5 }]) await assert.rejects(run("x_bookmarks", bad), /belongs to action/, JSON.stringify(bad));
+    await assert.rejects(run("x_bookmark_edit", { action: "mark_removed" }), /needs tweet_ids/);
+    assert.equal(did.length, expected.length, "a refused call reaches no bookmark store");
+  }
+
+  // w2g. Regression caught: steering a cloud session with remote_task starts a second one, or the merged tool lost the gate on work details.
+  {
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const { outsideWorkOffenders } = await import("../../src/guard/outbound.ts");
+    const did: unknown[] = [];
+    const note = (name: string) => (...args: unknown[]) => { did.push([name, ...args]); return {}; };
+    const remote = { start: note("start"), send: note("send"), list: note("list") };
+    const catalog = toolCatalog({ tools: {} as AgentTools, deps: { relay: { remote } } as never, threadId: "r1" });
+    assert.deepEqual(catalog.map((t) => t.name).filter((n) => n.startsWith("remote_")), ["remote_task"]);
+    const run = async (args: object) => catalog.find((t) => t.name === "remote_task")!.run(args);
+    await run({ title: "build", instructions: "run it" });
+    await run({ action: "send", id: "s1", text: "also lint" });
+    await run({ action: "list" });
+    for (const bad of [{ id: "s1", text: "also lint" }, { title: "build" }, { action: "send", id: "s1" }]) await assert.rejects(run(bad), /needs|takes no id/, JSON.stringify(bad));
+    assert.deepEqual(did, [["start", "r1", "build", "run it"], ["send", "s1", "also lint"], ["list", "r1"]]);
+    assert.equal(outsideWorkOffenders("remote_task", { action: "send", id: "s1", text: "acmecorp login" }, ["acmecorp"]).length, 1);
+  }
+
+  // w2f. Regression caught: browser_open opens a new tab for a resize, or browser_act clicks when it was told to clear an input.
+  {
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const { browserHub } = await import("../../src/browser/hub.ts");
+    const hub = browserHub as unknown as Record<string, unknown>;
+    const did: unknown[] = [];
+    const stubs = ["open", "setView", "navigate", "snapshot", "text", "click", "type", "console", "origin", "screenshot"];
+    for (const name of stubs) hub[name] = (...args: unknown[]) => { if (name !== "origin") did.push([name, ...args]); return name === "console" ? ["boom"] : name === "origin" ? "http://x" : Promise.resolve("AA"); };
+    try {
+      const catalog = toolCatalog({ tools: { handoff: () => {} } as unknown as AgentTools, deps: {}, threadId: "b1" });
+      assert.deepEqual(catalog.map((t) => t.name).filter((n) => n.startsWith("browser_")).sort(), ["browser_act", "browser_close", "browser_eval", "browser_open", "browser_read"]);
+      const run = async (name: string, args: object) => catalog.find((t) => t.name === name)!.run(args);
+      await run("browser_open", { url: "http://x", width: 390 });
+      await run("browser_open", { color_scheme: "dark" });
+      await run("browser_open", { url: "http://y", tab: "t1" });
+      await assert.rejects(run("browser_open", { tab: "t1" }), /give url/);
+      await run("browser_read", { what: "snapshot" });
+      assert.match(String(await run("browser_read", { what: "console", clear: true })), /PAGE_CONTENT[\s\S]*boom/);
+      await run("browser_read", { what: "screenshot", full_page: true });
+      await run("browser_act", { target: "@e1" });
+      await run("browser_act", { target: "@e2", text: "" });
+      assert.deepEqual(did, [["open", "http://x", "b1", { width: 390 }], ["setView", undefined, { colorScheme: "dark" }, "b1"], ["navigate", "t1", "http://y", "b1"], ["snapshot", undefined, "b1"], ["console", undefined, true, "b1"], ["screenshot", undefined, true, "b1"], ["click", undefined, "@e1", "b1"], ["type", undefined, "@e2", "", "b1"]]);
+    } finally {
+      for (const name of stubs) delete hub[name];
+    }
+  }
+
+  // w2c. Regression caught: web_read cut a long PDF mid-page at a char count and only said "pass pages", so the reader did not
   // know which pages it missed (a paper's appendix went unread). The cut must land on a page boundary and name the omitted pages.
   {
     const { fitPages, rangeSpec } = await import("../../src/papers/pdf.ts");
@@ -981,6 +1073,23 @@ try {
     assert.equal(posted.length, 1);
     await comment(new Error("down")).run({ key: "ACME-3", text: "y" });
     assert.equal(posted.length, 2, "a classifier error lets the write through");
+    // Regression caught: folding the staged-edit list into jira_edit leaves the guard judging jira_edit_apply blind, or shows it another thread's edits; or jira_show loses a view.
+    const steps: unknown[] = [];
+    const editor = { status: (h: string) => `staged by ${h}: ACME-9 delete h2`, drop: (...a: unknown[]) => { steps.push(["drop", ...a]); return "ok"; }, queue: async (...a: unknown[]) => { steps.push(["queue", ...a]); return "ok"; }, apply: async () => { steps.push("apply"); return "ok"; } };
+    const reads = { info: async () => "INFO", show: async (_k: string, p?: string, v?: string) => (v === "html" ? `HTML${p ?? ""}` : "DESC"), comments: async () => "COMMENTS" };
+    const jiraCatalog = (verdict: string) => toolCatalog({ tools: {} as AgentTools, deps: { jira: { reads, flow: {}, edit: editor } as never, intent: guardWith(verdict) }, threadId: "g" });
+    const call = async (name: string, args: object, verdict = "asked") => jiraCatalog(verdict).find((t) => t.name === name)!.run(args);
+    assert.deepEqual(jiraCatalog("asked").map((t) => t.name).filter((n) => n.startsWith("jira_")), ["jira_search", "jira_show", "jira_comment_add", "jira_flow", "jira_move", "jira_edit", "jira_edit_apply"]);
+    assert.deepEqual([await call("jira_show", { key: "A-1" }), await call("jira_show", { key: "A-1", view: "comments" }), await call("jira_show", { key: "A-1", view: "html", pointer: "/1" })], ["INFO\n\nDESC", "COMMENTS", "HTML/1"]);
+    await assert.rejects(call("jira_show", { key: "A-1", pointer: "/1" }), /html view only/);
+    assert.equal(await call("jira_edit", { op: "status" }), "staged by g: ACME-9 delete h2");
+    await call("jira_edit", { op: "drop", n: 2 });
+    await call("jira_edit", { op: "delete", key: "A-1", selector: "h2" });
+    await assert.rejects(call("jira_edit", { op: "delete", selector: "h2" }), /needs key/);
+    seen = undefined;
+    await assert.rejects(call("jira_edit_apply", {}, "injected"), /intent guard/);
+    assert.ok(JSON.stringify(seen).includes("staged by g: ACME-9 delete h2"), "the guard sees what apply would write");
+    assert.deepEqual(steps, [["drop", 2, undefined, "g"], ["queue", { key: "A-1", op: "delete", selector: "h2" }, "g"]], "a refused apply writes nothing");
     // A destructive hub call (mail delete, drive trash or share) passes the same guard; reads and reversible moves do not ask it.
     const { hubIntentRefusal } = await import("../../src/guard/intent.ts");
     let asked = 0;
@@ -1060,13 +1169,14 @@ try {
   {
     const { assertPublicUrl, privateAddress, bodyKind } = await import("../../src/web/read.ts");
     // Regression caught: a raw README (text/plain) was refused as "Not an HTML page", so its tail past the GitHub API cap
-    // was readable only as a WebFetch excerpt.
+    // was readable only as an excerpt.
     assert.equal(bodyKind("text/plain; charset=utf-8"), "text");
     assert.equal(bodyKind("text/html; charset=utf-8"), "html");
     assert.equal(bodyKind("application/json"), "json");
-    assert.throws(() => bodyKind("image/png"));
-    assert.throws(() => bodyKind("application/pdf"));
-    for (const ip of ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.0.1", "169.254.169.254", "100.100.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"]) assert.equal(privateAddress(ip), true, ip);
+    assert.deepEqual(["image/png", "application/pdf", "application/javascript", "application/rss+xml", "application/xhtml+xml"].map(bodyKind), ["image", "pdf", "text", "text", "html"]);
+    assert.throws(() => bodyKind("video/mp4"));
+    // The last one is how a URL spells ::ffff:127.0.0.1; it passed as a public address.
+    for (const ip of ["::ffff:7f00:1","127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.0.1", "169.254.169.254", "100.100.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"]) assert.equal(privateAddress(ip), true, ip);
     for (const ip of ["8.8.8.8", "172.32.0.1", "2606:4700::1111"]) assert.equal(privateAddress(ip), false, ip);
     const pub = async () => ["93.184.216.34"];
     const toLoopback = async () => ["127.0.0.1"];
@@ -1075,6 +1185,95 @@ try {
     }
     await assert.rejects(assertPublicUrl("https://rebind.example/", toLoopback));
     assert.equal((await assertPublicUrl("https://example.com/a?b=1", pub)).hostname, "example.com");
+  }
+
+  // Regression caught: web_read stopped at the first refusal or empty page and told the agent which tool to try next, and
+  // excerpts came back looking like the full text.
+  {
+    const { WebReadError, carriesKey, excerptText, paperRef, readWeb } = await import("../../src/web/read.ts");
+    const article = (word: string) => `<html><head><title>T</title></head><body><article><h1>T</h1><p>${`${word} `.repeat(400)}</p></article></body></html>`;
+    const html = (body: string) => ({ kind: "html" as const, body, finalUrl: "https://a.example/x" });
+    const refused = (status: number) => { throw new WebReadError(`HTTP ${status}`, { status, refused: true }); };
+    const shown = (body: string, text = "", status = 200) => async () => ({ status, finalUrl: "https://a.example/x", html: body, text });
+    const no = async () => { throw new Error("not to be reached"); };
+    const url = "https://a.example/x";
+    const uas: string[] = [];
+    assert.match(String(await readWeb({ url }, { fetch: async (_u, ua) => { uas.push(ua); return uas.length === 1 ? refused(403) : html(article("plain")); }, render: no })), /plain plain/);
+    assert.ok(uas.length === 2 && uas[1]!.startsWith("rhobot/"), "a refused fetch is tried once more under rhobot's own name");
+    // An empty shell goes to the browser at once; what is no article there still gives its visible text, and says so.
+    let fetches = 0;
+    const shell = async () => { fetches++; return html("<html><body><div id=app></div></body></html>"); };
+    assert.match(String(await readWeb({ url }, { fetch: shell, render: shown(article("rendered")) })), /read in a browser[\s\S]*rendered rendered/);
+    assert.equal(fetches, 1);
+    assert.match(String(await readWeb({ url }, { fetch: shell, render: shown("<html><body></body></html>", "월요일 편성표 ".repeat(40)) })), /all visible text, menus included[\s\S]*편성표/);
+    // Excerpts come last and are named as such; a site that said "too many requests" gets no browser.
+    let rendered = 0;
+    const cutUp = await readWeb({ url }, { fetch: async () => refused(429), render: async () => { rendered++; throw new Error("x"); }, excerpts: async () => "part one ... part two" });
+    assert.ok(String(cutUp).startsWith("[EXCERPTS, not the full text") && String(cutUp).includes("part two") && rendered === 0, String(cutUp));
+    await assert.rejects(readWeb({ url }, { fetch: async () => refused(403), render: shown("", "", 403) }), /Could not read .*HTTP 403.*browser: HTTP 403/);
+    // A missing page and a private address end it; a link with a key in it never goes to the excerpts service.
+    await assert.rejects(readWeb({ url }, { fetch: async () => { throw new WebReadError("HTTP 404", { status: 404, final: true }); }, render: no, excerpts: no }), /HTTP 404/);
+    await assert.rejects(readWeb({ url: "http://127.0.0.1:7333/" }, { render: no, excerpts: no }), /private network/);
+    let handed = 0;
+    await assert.rejects(readWeb({ url: `${url}?token=abc` }, { fetch: async () => refused(403), render: shown("", "", 403), excerpts: async () => { handed++; return "x"; } }));
+    assert.equal(handed, 0);
+    assert.deepEqual(["https://a.example/?q=1", "https://a.example/?X-Amz-Signature=1", "https://u:p@a.example/"].map(carriesKey), [false, true, true]);
+    assert.equal(excerptText(JSON.stringify({ results: [{ title: "T", publish_date: null, excerpts: ["a", "b"] }] })), "# T\n\na\n\nb");
+    // One url, the right reader: JSON keeps its bare body and pages by offset, a video goes to the Gemini app, PDF options need a PDF.
+    const json = async () => ({ kind: "json" as const, body: '{"a":12345}', finalUrl: url });
+    assert.equal(await readWeb({ url }, { fetch: json }), '{"a":12345}');
+    assert.match(String(await readWeb({ url, offset: 2, max_chars: 3 }, { fetch: json })), /^a":\n\n\[truncated: 6 more chars; call again with offset 5\]$/);
+    assert.match(String(await readWeb({ url: "https://youtu.be/dQw4w9WgXcQ", question: "몇 분?" }, { fetch: no, youtube: async (_u, q) => `답: ${q}` })), /답: 몇 분\?/);
+    await assert.rejects(readWeb({ url, pages: "2" }, { fetch: json }), /not a PDF/);
+    assert.deepEqual(await readWeb({ url }, { fetch: async () => ({ kind: "image" as const, data: "AQID", mimeType: "image/png" }) }), { data: "AQID", mimeType: "image/png" });
+    for (const p of ["2401.12345", "arXiv:2401.12345v2", "hep-th/9901001", "10.1145/3292500.3330701", "https://arxiv.org/abs/2401.12345", "https://huggingface.co/papers/2401.12345", "https://doi.org/10.1145/1"]) assert.equal(paperRef(p), p);
+    for (const p of ["https://arxiv.org/list/cs.AI/recent", "https://dl.acm.org/doi/10.1145/1", "https://blog.example/2401.12345"]) assert.equal(paperRef(p), undefined, p);
+
+    // Regression caught: a guest's reads spent the user's Gemini plan or reached the personal servers once web_read held those readers.
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    let spent = 0;
+    const deps = { geminiFetch: async () => { spent++; return undefined; }, hub: { serverNames: () => ["parallel-search"], listTools: async () => [], callTool: async () => { spent++; return {}; } } } as never;
+    const reader = (tools: object) => toolCatalog({ tools: tools as AgentTools, deps }).find((t) => t.name === "web_read")!;
+    await assert.rejects(async () => reader({}).run({ url: "https://youtu.be/dQw4w9WgXcQ" }), /logged out/);
+    assert.equal(spent, 1);
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
+    try { await assert.rejects(async () => reader({ guest: true }).run({ url: "https://youtu.be/dQw4w9WgXcQ" })); } finally { globalThis.fetch = realFetch; }
+    assert.equal(spent, 1, "a guest's video link is read as a page");
+  }
+
+  // Regression caught: a public page rendered for web_read redirected the browser to a service on this Mac, or its script
+  // fetched one, and the answer came back as the page's text.
+  {
+    const { existsSync } = await import("node:fs");
+    const { createServer } = await import("node:http");
+    const { CHROME_PATHS } = await import("../../src/browser/hub.ts");
+    const { publicAddress } = await import("../../src/web/read.ts");
+    const { renderPage } = await import("../../src/web/render.ts");
+    if (CHROME_PATHS.some((p) => existsSync(p))) {
+      let reached = 0;
+      const local = createServer((_req, res) => { reached++; res.setHeader("access-control-allow-origin", "*"); res.end("LOCAL SECRET"); });
+      await new Promise<void>((r) => local.listen(0, "127.0.0.1", r));
+      const secret = `http://127.0.0.1:${(local.address() as { port: number }).port}/`;
+      const site = createServer((req, res) => {
+        if (req.url === "/away") { res.writeHead(302, { location: secret }); res.end(); return; }
+        res.setHeader("content-type", "text/html");
+        res.end(`<body><p id=o>start</p><script>o.textContent = "built by script"; fetch(${JSON.stringify(secret)}).then((r) => r.text()).then((t) => { o.textContent += t; }).catch(() => { o.textContent += " refused"; });</script></body>`);
+      });
+      await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
+      const port = (site.address() as { port: number }).port;
+      // site.example stands for a public host; every other name and address goes through the real rule.
+      const at = async (host: string) => (host === "site.example" ? "127.0.0.1" : publicAddress(host));
+      try {
+        assert.match((await renderPage(`http://site.example:${port}/`, at)).text, /^built by script refused$/);
+        const away = await renderPage(`http://site.example:${port}/away`, at).catch(() => undefined);
+        assert.ok(away === undefined || !away.html.includes("LOCAL SECRET"), away?.html);
+        assert.equal(reached, 0);
+      } finally {
+        local.close();
+        site.close();
+      }
+    }
   }
 
   // Regression caught: web_read and the watcher decoded every page as UTF-8, so EUC-KR and Shift_JIS pages came back as replacement characters.

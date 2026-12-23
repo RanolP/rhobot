@@ -110,7 +110,7 @@ export class GrokBotUsage {
     const last = this.#runs.values().filter((x) => x.state !== "sent" && x.state !== "refused").sort((a, b) => (a.doneAt ?? 0) - (b.doneAt ?? 0)).slice(-SILENT_RUNS);
     const at = last.at(-1)?.doneAt ?? 0;
     if (last.length === SILENT_RUNS && last.every((x) => x.state === "silent") && at > now - HOUR && (r?.resetsAt === undefined || r.resetsAt > now || at > r.resetsAt)) {
-      return `Grok Bot left the last ${SILENT_RUNS} requests unanswered, so its weekly usage is probably spent; requests pause until ${kst(at + HOUR).slice(11, 16)} KST. Ask the user for the percent and reset time in the Grok Bot app (Settings, Usage & billing) and record them with grokbot_usage`;
+      return `Grok Bot left the last ${SILENT_RUNS} requests unanswered, so its weekly usage is probably spent; requests pause until ${kst(at + HOUR).slice(11, 16)} KST. Ask the user for the percent and reset time in the Grok Bot app (Settings, Usage & billing) and record them with grokbot`;
     }
     return undefined;
   }

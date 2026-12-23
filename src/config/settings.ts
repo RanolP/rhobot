@@ -23,7 +23,7 @@ export type Settings = {
   observer: { usageThreshold: number };
   /** External MCP servers, Claude Code .mcp.json entry format; secret values are {"secret": "<name>"} keychain references. */
   mcpServers: McpServers;
-  /** The provider's built-in web search (Claude WebSearch/WebFetch) for agent threads; default true. Set false to leave search to MCP servers such as Parallel. */
+  /** The provider's built-in web search (Claude's WebSearch) for agent threads; default true. Set false to leave search to MCP servers such as Parallel. */
   webSearch: boolean;
   /** Event sources: files to watch (fs.watch) and urls to poll (web page text or RSS/Atom feed, every everyMin minutes). */
   sources: { files: FileSource[]; watch: WatchSource[]; jira?: JiraSource; github?: GithubSource; fastmail?: FastmailSource };
