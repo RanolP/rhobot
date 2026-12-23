@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { type Cam, center, fitAll, type Rect, reveal, SEAT, type Size, type Spot, windowHome, withSeat, zoomAt } from "../desk.ts";
+import { type Cam, center, type Desk, fitAll, readDesks, type Rect, reveal, SEAT, type Size, type Spot, windowHome, withSeat, writeDesk, zoomAt } from "../desk.ts";
 import { pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { followWork, getJson, live, on, route } from "./api.ts";
 import { Fold, reuse } from "./messages.tsx";
@@ -37,16 +37,8 @@ const Icon = (props: { d: string }) => (
 type CallEntry = Extract<WorkEntry, { kind: "call" }>;
 const isCall = (e: WorkEntry): e is CallEntry => e.kind === "call";
 
-/** Where the user put windows, by app: the same on every desk, across reloads. */
-const SPOTS = "rhobot.desk";
-function savedSpots(): Partial<Record<WorkApp, Spot>> {
-  try {
-    const v = JSON.parse(localStorage.getItem(SPOTS) ?? "{}") as unknown;
-    return typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v).filter(([, s]) => Number.isFinite((s as Spot | null)?.x) && Number.isFinite((s as Spot).y))) : {};
-  } catch {
-    return {};
-  }
-}
+/** Each source's desk as the user left it, across reloads. */
+const DESKS = "rhobot.desks";
 
 function Entry(props: { entry: CallEntry }) {
   const c = () => props.entry;
@@ -142,8 +134,9 @@ function Rhobot(props: { mood: Mood }) {
 
 /**
  * The work pane beside the chat: rhobot's desks, one tab per thing it works on. A desk is a canvas to drag and zoom, with
- * a window for each kind of tool used there and rhobot sitting on the one in use. The camera follows the running work until
- * the user takes hold (a tab, the canvas, a window); "따라가기" gives it back.
+ * a window for each kind of tool used there and rhobot sitting on the one in use. Opening a chat brings its own desk, as
+ * the user left it. The camera follows the running work until the user takes hold (a tab, the canvas, a window);
+ * "따라가기" gives it back.
  */
 export function WorkPane() {
   const [sources, setSources] = createSignal<readonly WorkSource[]>([]);
@@ -154,7 +147,7 @@ export function WorkPane() {
   const [pane, setPane] = createSignal<Size>({ w: 0, h: 0 });
   const [view, setView] = createSignal<Cam>({ x: 0, y: 0, k: 1 });
   const [glide, setGlide] = createSignal(false);
-  const [spots, setSpots] = createSignal(savedSpots());
+  const [spots, setSpots] = createSignal<Desk["spots"]>({});
   const [stack, setStack] = createSignal<readonly WorkApp[]>([]);
   const [tabs, setTabs] = createSignal<readonly { owner?: string }[]>([]);
   let desk!: HTMLDivElement;
@@ -169,48 +162,76 @@ export function WorkPane() {
   let gone = false;
   let cam: Cam = view();
   let gliding = false;
-  let put = spots();
+  let put: Desk["spots"] = {};
+  /** The user holds the camera. */
+  let loose = false;
+  let saving: ReturnType<typeof setTimeout> | undefined;
   let order: readonly WorkApp[] = [];
   /** The desk the camera was last set up for: another one starts centered, without a flight across. */
   let seen: string | undefined;
 
   const source = () => sources().find((s) => s.id === current());
   const thread = () => { const s = source(); return s?.kind === "thread" ? s.threadId : ""; };
+  /** Writes the desk down once it has been still for a moment; flush does it now, before another desk comes. */
+  const save = () => {
+    clearTimeout(saving);
+    saving = setTimeout(flush, 300);
+  };
+  const flush = () => {
+    if (saving === undefined) return;
+    clearTimeout(saving);
+    saving = undefined;
+    if (now !== undefined) localStorage.setItem(DESKS, writeDesk(localStorage.getItem(DESKS), now, { spots: put, ...(loose ? { cam } : {}) }));
+  };
+  const stay = (on: boolean) => {
+    pin = on;
+    setPinned(on);
+  };
+  const hold = (on: boolean) => {
+    if (loose === on) return;
+    loose = on;
+    setFree(on);
+    save();
+  };
+  /** Brings a desk as the user left it: its windows where they put them and, if they were holding it, the view they had. */
   const choose = (id: string | undefined) => {
     if (id === now) return;
+    flush();
     now = id;
     count = PAGE;
     shown = undefined;
+    seen = undefined;
+    const left = readDesks(localStorage.getItem(DESKS)).find(([k]) => k === id)?.[1];
+    put = left?.spots ?? {};
+    setSpots(put);
+    order = [];
+    setStack(order);
+    loose = left?.cam !== undefined;
+    setFree(loose);
+    stay(loose);
+    if (left?.cam) aim(left.cam, false);
     setLog(undefined);
     setCurrent(id);
     followWork(id ?? "");
     kick?.();
   };
-  const unpin = () => {
-    pin = false;
-    setPinned(false);
-    setFree(false);
-  };
-  const repick = () => {
-    if (pin && list.some((s) => s.id === now)) return;
-    unpin();
-    choose(pickSource(list, now, threadOnScreen()));
-  };
+  const repick = () => choose(pickSource(list, now, threadOnScreen()));
   const follow = () => {
-    unpin();
+    hold(false);
     repick();
+    hold(false);
+    stay(false);
   };
   const pick = (id: string) => {
-    pin = true;
-    setPinned(true);
-    setFree(false);
+    // The tab on screen pressed again: back to what is being done there.
+    if (id === now) hold(false);
     choose(id);
+    stay(true);
   };
   /** The user moves the desk by hand: it stays theirs, and this desk stays on screen. */
   const take = () => {
-    pin = true;
-    setPinned(true);
-    setFree(true);
+    stay(true);
+    hold(true);
   };
   const load = async (before?: () => void) => {
     const id = now;
@@ -267,6 +288,7 @@ export function WorkPane() {
     gliding = smooth;
     setView(c);
     setGlide(smooth);
+    if (loose) save();
   };
   /** Takes the canvas where it is seen now, mid-flight included. */
   const catchCam = () => {
@@ -295,7 +317,10 @@ export function WorkPane() {
     aim(fitAll(wins().map((a) => withSeat(rect(a))), pane()), true);
   };
 
-  createEffect(route, () => repick());
+  // Another chat brings its own desk, over a tab held for the last one; a page without a chat leaves the desk be.
+  createEffect(route, () => {
+    if (threadOnScreen() !== undefined) repick();
+  });
   createEffect(active, (app) => {
     if (app !== undefined) raise(app);
   });
@@ -305,10 +330,12 @@ export function WorkPane() {
       return { id: log()?.id, size: pane(), free: free(), at: app === undefined ? { x: -140, y: -SEAT, w: 220, h: 110 } : withSeat(rect(app)), used: [...new Set(calls().map((c) => c.app).reverse())].reverse() };
     },
     ({ id, size, free, at, used }) => {
-      if (id === undefined || size.w === 0 || free) return;
-      if (seen !== id) {
-        seen = id;
-        raise(...used);
+      if (id === undefined || size.w === 0) return;
+      const fresh = seen !== id;
+      seen = id;
+      if (fresh) raise(...used);
+      if (free) return;
+      if (fresh) {
         // Around the window in use, leaning towards the ones used just before it.
         return aim(used.reduce((c, a) => reveal(c, withSeat(rect(a)), size), center(at, size)), false);
       }
@@ -360,7 +387,7 @@ export function WorkPane() {
   };
   const up = (e: PointerEvent) => {
     if (!fingers.delete(e.pointerId)) return;
-    if (held?.app !== undefined && held.moving) localStorage.setItem(SPOTS, JSON.stringify(put));
+    if (held?.app !== undefined && held.moving) save();
     if (fingers.size === 0) held = undefined;
   };
   const wheel = (e: WheelEvent) => {
@@ -403,14 +430,12 @@ export function WorkPane() {
       list = [...next].sort((a, b) => (place.get(a.id) ?? 99) - (place.get(b.id) ?? 99));
       setSources(list);
       // Picked from the server's order (running first, then the latest), not the tabs'.
-      if (!pin || !next.some((s) => s.id === now)) {
-        unpin();
-        choose(pickSource(next, now, threadOnScreen()));
-      }
+      if (!pin || !next.some((s) => s.id === now)) choose(pickSource(next, now, threadOnScreen()));
       if (id !== undefined && id === now && stamp !== shown?.stamp) run();
     })));
     return () => {
       gone = true;
+      flush();
       stop();
       offTabs();
       sized.disconnect();
