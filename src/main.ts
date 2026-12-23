@@ -324,11 +324,11 @@ const activate = async () => {
   };
   const scheduler = new Scheduler({
     file: `${dataDir}/schedules.jsonl`,
-    fire: (s) =>
+    fire: (s, cause) =>
       orchestrator.submit("Scheduler", {
         type: "schedule.fired",
         // A recurring run carries its earlier runs and their reported outcomes, so the turn can tell a first failure from a pattern.
-        payload: { scheduleId: s.id, threadId: s.threadId, text: s.text, ...(s.cron === undefined ? {} : { cron: s.cron, previousRuns: scheduler.history(s.id) }), ...scheduleSkill(s.skill) },
+        payload: { scheduleId: s.id, threadId: s.threadId, text: s.text, ...(s.cron === undefined ? {} : { cron: s.cron, previousRuns: scheduler.history(s.id) }), ...(cause === undefined ? {} : { cause }), ...scheduleSkill(s.skill) },
         // An open scheduling thread gets the event directly; otherwise the router places it.
         ...(orchestrator.threads.has(s.threadId) ? { threadId: s.threadId } : {}),
       }),
@@ -896,7 +896,10 @@ const activate = async () => {
         worktrees.delete(threadId);
         void ready.catch(() => undefined).then(() => removeThreadWorktree(runCommand, root, dataDir, threadId)).catch((error: unknown) => console.error(`archive: worktree of ${threadId} not removed: ${error instanceof Error ? error.message : String(error)}`));
       }
-      for (const request of requests.all()) if (request.threadId === threadId && !deploys.has(request.id)) { requests.close(request.id); void retireRequest(request.id, "스레드가 닫혀 취소됨"); } },
+      for (const request of requests.all()) if (request.threadId === threadId && !deploys.has(request.id)) { requests.close(request.id); void retireRequest(request.id, "스레드가 닫혀 취소됨"); }
+      // With layers still waiting, their deploy result is what the schedules waiting on this thread want.
+      if (deploys.size === 0) scheduler.threadDone({ thread: threadId, what: "ended" });
+    },
   });
   live.orchestrator = orchestrator;
   // --probe (the supervisor's deploy gate): settings, prompts, secrets and the full wiring load, then exit before anything runs.
@@ -981,7 +984,15 @@ const activate = async () => {
       })
       .catch((error: unknown) => console.error(`deploy conflict check failed: ${error instanceof Error ? error.message : String(error)}`));
   };
-  const outbox = setInterval(() => { checkStacks(); deliverOutcomes(dataDir, (input) => { if (input.type === "deploy.succeeded") drive.deployDone(); return orchestrator.submit(SUPERVISOR_SOURCE, input); }, (id) => orchestrator.threads.has(id), (message) => console.error(message)); }, 3_000);
+  const outbox = setInterval(() => { checkStacks(); deliverOutcomes(dataDir, (input) => {
+    const ok = input.type === "deploy.succeeded";
+    if (ok) drive.deployDone();
+    const event = orchestrator.submit(SUPERVISOR_SOURCE, input);
+    // A failure in an open thread is that thread's to fix and deploy again, so those waiting on it keep waiting.
+    const { threadId: from, sha } = input.payload;
+    if (from !== undefined && (ok || input.threadId === undefined)) scheduler.threadDone({ thread: from, what: ok ? "deploy.succeeded" : "deploy.failed", sha });
+    return event;
+  }, (id) => orchestrator.threads.has(id), (message) => console.error(message)); }, 3_000);
   // The plan's 5h / 7d windows (self_review_data limits, the budget line, drive's quota check): read off the API's own
   // rate-limit headers every 20 minutes, since the SDK reports them only near a limit. Logged on the first result and on a change of outcome.
   let quotaOk: boolean | undefined;

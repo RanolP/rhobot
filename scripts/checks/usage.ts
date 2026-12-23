@@ -328,6 +328,28 @@ try {
   assert.equal(firedAt.length, 1); // the fire survived the restart: not repeated
   schedCron3.stop();
 
+  // av1. Regression caught: a schedule waiting on another thread (after) fires by time or for some other thread, is lost on
+  // restart, fires twice, or comes without what happened there.
+  const afterFired: unknown[] = [];
+  const makeAfter = () => new Scheduler({ file: join(tmp, "sched", "after.jsonl"), now: () => schedClock, fire: (s, cause) => afterFired.push([s.text, cause]), log: (m) => logs.push(m) });
+  const schedAf = makeAfter();
+  assert.throws(() => schedAf.add("thr", { after: "thr", text: "self" }), /own deploys/);
+  assert.throws(() => schedAf.add("thr", { after: "w", in: "1h", text: "x" }), /exactly one/);
+  schedAf.add("thr", { after: "w", text: "canvas" });
+  schedAf.stop();
+  schedClock += 86_400_000;
+  const schedAf2 = makeAfter();
+  schedAf2.start();
+  schedAf2.threadDone({ thread: "other", what: "ended" });
+  assert.deepEqual([afterFired.length, schedAf2.list("thr")[0]?.after, schedAf2.list("thr")[0]?.next], [0, "w", null]);
+  schedAf2.threadDone({ thread: "w", what: "deploy.succeeded", sha: "abc" });
+  schedAf2.threadDone({ thread: "w", what: "ended" });
+  assert.deepEqual(afterFired, [["canvas", { thread: "w", what: "deploy.succeeded", sha: "abc" }]]);
+  schedAf2.stop();
+  const schedAf3 = makeAfter();
+  assert.deepEqual(schedAf3.list("thr"), []);
+  schedAf3.stop();
+
   // av2. Regression caught: a schedule's skill is dropped on persist, or missing from the list / the fired schedule.
   firedAt.length = 0;
   schedClock = Date.parse("2026-12-01T00:00:00+09:00");

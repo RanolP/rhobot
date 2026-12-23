@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 
 /** A schedule as the Status page lists it: next due (null when paused or spent) and its latest runs, oldest first. */
-export type ScheduleRow = { id: string; threadId: string; text: string; next: string | null; cron?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] };
+export type ScheduleRow = { id: string; threadId: string; text: string; next: string | null; cron?: string; after?: string; skill?: string; paused?: true; runs?: { at: string; by: "due" | "manual"; ok?: boolean; note?: string }[] };
 
 export const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 

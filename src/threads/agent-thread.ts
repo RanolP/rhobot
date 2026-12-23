@@ -86,7 +86,7 @@ export type AgentTools = {
   sendSticker(fileId: string, emoji?: string, replyTo?: number): Sent;
   /** Sends Slack Block Kit blocks as one message; text is the notification and fallback. Present only on a Slack thread. */
   sendBlocks?(blocks: Record<string, unknown>[], text: string): Sent;
-  /** Exactly one of at / in / cron; fires a schedule.fired event to this thread. */
+  /** Exactly one of at / in / cron / after; fires a schedule.fired event to this thread. */
   schedule(spec: ScheduleSpec): { id: string };
   /** This thread's schedules, or another thread's when thread is given (to find one to pause). */
   listSchedules(thread?: string): ReturnType<Scheduler["list"]>;
@@ -1653,7 +1653,11 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               const name = file.fileName ?? file.path?.split("/").pop() ?? "file";
               return send({ type: "file", threadId, target: thread.origin, payload: { ...file, text: `[파일 ${name}]${file.caption ? ` ${file.caption}` : ""}` } });
             },
-            schedule: (spec) => scheduler().add(threadId, spec),
+            schedule: (spec) => {
+              // A closed or mistyped thread would never fire it.
+              if (spec.after !== undefined && options.threads?.list().some((t) => t.id === spec.after) !== true) throw new Error(`after: no open thread ${spec.after} (recall source threads lists them)`);
+              return scheduler().add(threadId, spec);
+            },
             listSchedules: (thread) => scheduler().list(thread ?? threadId),
             cancelSchedule: (id) => scheduler().cancel(threadId, id),
             runSchedule: (id) => scheduler().run?.(threadId, id) ?? false,
