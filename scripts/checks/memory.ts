@@ -611,7 +611,9 @@ try {
           send() {}
           close() {}
         } as unknown as typeof WebSocket;
-        const slack = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
+        const ring = new Map<string, string>();
+        const secrets = { get: async (n: string) => ring.get(n), set: async (n: string, v: string) => void ring.set(n, v) };
+        const slack = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", secrets, log: () => {} });
         try {
           await slack.start(() => true);
           const say = (event: Record<string, unknown>) => hear?.({ data: JSON.stringify({ type: "events_api", payload: { event: { user: "U1", text: "hi", ...event } } }) });
@@ -619,7 +621,9 @@ try {
           await slack.search("q");
           say({ type: "app_mention", channel: "C1", ts: "2.0", action_token: "mention.2" });
           await slack.search("q");
-          assert.deepEqual(tokens, ["dm.1", "mention.2"]);
+          // After a restart the search works before the owner says anything.
+          await createSlack({ botToken: "t", appToken: "a", ownerId: "U1", secrets, log: () => {} }).search("q");
+          assert.deepEqual(tokens, ["dm.1", "mention.2", "mention.2"]);
           // A linked bot post in a channel the bot is not in: read with bots included, held to that channel.
           const linked = (await slack.read("https://team.slack.com/archives/C0ABC/p1797394048410839")) as { messages: { text: string }[] };
           assert.deepEqual(linked.messages.map((m) => m.text), ["그래프"]);

@@ -69,7 +69,9 @@ try {
     const b64 = (b: ArrayBuffer | Uint8Array) => Buffer.from(b instanceof Uint8Array ? b : new Uint8Array(b)).toString("base64url");
     const envelope = { id: req.id, wrapped: b64(wrapped), iv: b64(iv), data: b64(sealed) };
     assert.equal((await intake.receive({ ...envelope, id: "nope" })).ok, false);
-    const accepted = await intake.receive(envelope);
+    // The page was opened before a restart: the process after it takes the value.
+    const after = new SecretIntake({ store: { async get(n) { return kept.get(n); }, async set(n, v) { kept.set(n, v); } }, relayUrl: () => undefined, onStored: (t, n) => stored.push([t, n]) });
+    const accepted = await after.receive(envelope);
     assert.equal(accepted.ok, true);
     assert.ok(!JSON.stringify(accepted).includes("s3cret"));
     assert.equal(kept.get("my-token"), "s3cret-value");

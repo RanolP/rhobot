@@ -1,3 +1,4 @@
+import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { InterfaceRef } from "../orchestrator/event.ts";
 
 /** The Slack interface's name (src/interfaces/slack.ts). */
@@ -47,16 +48,24 @@ export function slackLink(url: string): { channel: string; ts?: string; threadTs
 // Lower case: the disk opens Finance/x.md as finance/x.md, so the prefixes must match it too.
 const normal = (path: string): string => path.trim().replace(/^\.?\/+/, "").toLowerCase();
 
-/** One piece of personal memory the user allowed into the work chat (from another chat, through work_share); cleared on restart. */
-const shared = new Set<string>();
+/** Per personal note the user allowed into the work chat (from another chat, through work_share): when. The yes holds for a day. */
+let shared = keepNothing<number>("work-shared");
+const SHARE_MS = 24 * 60 * 60_000;
 export const shareWithWork = (path: string): void => {
-  shared.add(normal(path));
+  shared.set(normal(path), Date.now());
+};
+/** Per guest thread: the improvement requests it has filed (capped in tools.ts). */
+export let improveRequests = keepNothing<number>("guest-improve-requests");
+/** Puts what this file remembers where a restart does not lose it (main.ts, once). */
+export const rememberGuests = (keep: Keep): void => {
+  shared = keep<number>("work-shared");
+  improveRequests = keep<number>("guest-improve-requests");
 };
 
 /** Under a personal prefix, whatever was shared: what a move must keep, since the path alone protects a note. */
 export const inPersonalFolder = (path: string): boolean => PERSONAL_PREFIXES.some((prefix) => normal(path).startsWith(prefix));
 
-export const isPersonalPath = (path: string): boolean => !shared.has(normal(path)) && inPersonalFolder(path);
+export const isPersonalPath = (path: string): boolean => inPersonalFolder(path) && Date.now() - (shared.get(normal(path)) ?? 0) > SHARE_MS;
 
 /** Hub tools (<server>__<tool>) a work-only thread may call: the executor server only, whose own policy gates each call. */
 export const workHubTool = (name: string): boolean => name.startsWith("executor__");

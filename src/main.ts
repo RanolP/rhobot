@@ -112,6 +112,7 @@ import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
 import { Requests } from "./requests/requests.ts";
 import { STAGE_MARK } from "./requests/stage.ts";
+import { rememberGuests } from "./threads/guest.ts";
 import { SECRET_NAMES, cachedKeyringGet, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
 import { randomBytes } from "node:crypto";
 import { bounceConflicts, coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
@@ -182,6 +183,7 @@ const routing = {
 };
 /** What the host remembers between events outlives a restart here, in the state database (src/durable/kept.ts). */
 const keep = keepIn(dataDir);
+rememberGuests(keep);
 /** Telegram feedback presses reach the drive ledger through this, set once the drive exists. */
 let recordFeedback: ((id: string, outcome: FeedbackOutcome) => void) | undefined;
 /** The /status board, bound once the drive and the task registry exist. */
@@ -216,7 +218,7 @@ const loungeMode = slackLoungeAuto?.trim();
 const loungeAuto = loungeMode !== "off" && lounge.length > 0;
 /** The open thread of a Slack code channel, by address; bound once the orchestrator exists. */
 let slackCodeThread: (address: string) => string | undefined = () => undefined;
-const slack = slackBot && slackApp ? createSlack({ codeThread: (address) => slackCodeThread(address), botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode !== "chatter" } : {}), addressed: claudeAddressed({ oauthToken }), keep, log: (message) => console.error(message) }) : undefined;
+const slack = slackBot && slackApp ? createSlack({ codeThread: (address) => slackCodeThread(address), botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode !== "chatter" } : {}), addressed: claudeAddressed({ oauthToken }), keep, secrets: keyringStore(), log: (message) => console.error(message) }) : undefined;
 /** A request answered or closed without its buttons: every chat interface that showed it retires them (never throws). */
 const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
 /** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */

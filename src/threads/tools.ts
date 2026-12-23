@@ -1,7 +1,7 @@
 import { z, type ZodRawShape } from "zod";
 import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
 import type { AgentTools } from "./agent-thread.ts";
-import { GUEST_TOOLS, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED, workHubTool } from "./guest.ts";
+import { GUEST_TOOLS, improveRequests, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED, workHubTool } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
 import { nextCron } from "../scheduler/scheduler.ts";
 import type { ToolGroup } from "../agents/agents.ts";
@@ -215,7 +215,6 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
 }
 
 const IMPROVE_LIMIT = 3;
-const improveRequests = new Map<string, number>();
 
 /** The channel of a link to one Slack message; undefined for anything else, a link to a whole channel included (the owner's only). */
 export const permalinkChannel = (url: string): string | undefined => {
@@ -320,7 +319,7 @@ export function workRecall(tool: NeutralTool, threadId: string | undefined, memo
 /** For the user's other chats: let one personal memory note into the company Slack DM after the user said yes. */
 const workShareTool = (memory: OkfMemory | undefined): NeutralTool => def(
   "work_share",
-  "Let one personal memory note (finance, mail, taste, private notes and the like) be read in the user's company Slack DM, after the user allowed it in this chat when that Slack conversation asked. path: the memory path (e.g. taste/vn/x.md). Lasts until rhobot restarts. Only for what the user explicitly allowed.",
+  "Let one personal memory note (finance, mail, taste, private notes and the like) be read in the user's company Slack DM, after the user allowed it in this chat when that Slack conversation asked. path: the memory path (e.g. taste/vn/x.md). Lasts a day. Only for what the user explicitly allowed.",
   { path: STR },
   ({ path }) => {
     const at = placeOf(memory, path);

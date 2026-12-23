@@ -5,6 +5,7 @@ import { publicLeak } from "./discord-dm.ts";
 import { SLACK, slackLink } from "../threads/guest.ts";
 import { readFileSync } from "node:fs";
 import { keepNothing, type Keep } from "../durable/kept.ts";
+import type { SecretStore } from "../config/secrets.ts";
 import type { Addressed, ChatLine } from "./slack-addressed.ts";
 
 const API = "https://slack.com/api";
@@ -317,6 +318,9 @@ export function slackRule(main: () => string | undefined, unclaimed: (event: Eve
   };
 }
 
+/** The keyring entry of the owner's latest search token. */
+const SEARCH_TOKEN = "slack-search-token";
+
 /** botToken: xoxb- (chat:write and the read scopes); appToken: xapp- with connections:write, for Socket Mode; ownerId: the owner's Slack member id. */
 export type SlackOptions = {
   botToken: string; appToken: string; ownerId?: string; log: (message: string) => void;
@@ -328,6 +332,8 @@ export type SlackOptions = {
   addressed?: Addressed;
   /** Where what the bot remembers between messages (an open question, 👀 to take off, the lounge's talk) outlives a restart. */
   keep?: Keep;
+  /** The keyring, for the search token Slack hands out; without one it lasts as long as the process (checks). */
+  secrets?: SecretStore;
   /** The open thread of a code channel's address, if any: with none, a message there carries the channel's recent talk. */
   codeThread?: (address: string) => string | undefined;
 };
@@ -406,7 +412,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   /** Per channel, whether it is a code channel (fixed at creation, so asked once). */
   const codeChannels = new Map<string, boolean>();
   /** Per code channel: the Slack thread the last message was in; the answer goes there, or to the channel itself (Slack's convention). */
-  const codeReply = new Map<string, string | undefined>();
+  const codeReply = (options.keep ?? keepNothing)<string | null>("slack-code-reply");
   let appToken = options.appToken;
   const call = async (method: string, body: Json, token = options.botToken): Promise<Json> => {
     const encoded = slackBody(body);
@@ -456,9 +462,11 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
   /**
    * The owner's latest action_token (it rides on their DM and mention events). Slack's Real-time Search API takes a bot
    * token only with one, and searches as that user: public channels the bot is not in become readable. A credential to search
-   * as the owner, so it stays in memory; their next message brings a new one.
+   * as the owner, so it goes to the keyring with the other tokens, not to the state database (which is backed up); a restart
+   * keeps it, and it is read at each search because the process before a handover may have stored a newer one.
    */
-  let actionToken: string | undefined;
+  const memory = new Map<string, string>();
+  const secrets = options.secrets ?? { get: async (name: string) => memory.get(name), set: async (name: string, value: string) => void memory.set(name, value) };
   const names = new Map<string, string>();
   const nameOf = async (user: string): Promise<string> => {
     const known = names.get(user);
@@ -487,14 +495,11 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     return true;
   };
   /** Per DM channel: the thread the owner's last message is in (or starts, when it was top-level), where the answers go. */
-  const dmThread = new Map<string, string | undefined>();
-  /**
-   * The Slack thread an answer goes to. Both maps are empty after a restart, and what is sent before the next message comes in
-   * (a deploy result, a reminder) would land outside the talk: the place is then read back from the channel itself.
-   */
+  const dmThread = keep<string | null>("slack-dm-thread");
+  /** The Slack thread an answer goes to (null: the channel itself); for a channel not yet known it is read back from the channel. */
   const replyThread = async (kind: "dm" | "code", channel: string): Promise<string | undefined> => {
     const known = kind === "dm" ? dmThread : codeReply;
-    if (known.has(channel)) return known.get(channel);
+    if (known.has(channel)) return known.get(channel) ?? undefined;
     try {
       const messages = async (method: string, body: Json) => {
         const r = await call(method, { channel, ...body });
@@ -503,11 +508,11 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       const last = await lastTalk(await messages("conversations.history", { limit: 100 }), (ts) => messages("conversations.replies", { ts, limit: 1000 }), (u) => (kind === "dm" ? u === options.ownerId : u !== botId));
       // As when the message comes in live: a DM always answers in a thread, a code channel only when the message was in one.
       // A message that came in meanwhile knows better.
-      if (!known.has(channel)) known.set(channel, kind === "dm" || last?.threaded === true ? last?.root : undefined);
+      if (!known.has(channel)) known.set(channel, kind === "dm" || last?.threaded === true ? (last?.root ?? null) : null);
     } catch (e) {
       options.log(`slack: reply thread not found: ${e instanceof Error ? e.message : String(e)}`);
     }
-    return known.get(channel);
+    return known.get(channel) ?? undefined;
   };
   const iface: Interface = {
     name: SLACK,
@@ -730,13 +735,14 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     const user = e["user"];
     const channel = e["channel"];
     const ts = String(e["ts"]);
-    if (user === options.ownerId) actionToken = actionTokenOf(e) ?? actionToken;
+    const token = user === options.ownerId ? actionTokenOf(e) : undefined;
+    if (token !== undefined) void secrets.set(SEARCH_TOKEN, token).catch((err: unknown) => options.log(`slack: search token not stored: ${err instanceof Error ? err.message : String(err)}`));
     const text = slackToPlain(typeof e["text"] === "string" ? e["text"] : "", botId);
     // In a code channel every message is the session's, mention or not. A mention arrives twice (app_mention and message); take() keeps one.
     if ((e["type"] === "app_mention" || (e["type"] === "message" && e["channel_type"] !== "im" && e["subtype"] === undefined)) && (await inCodeChannel(channel))) {
       if (text.trim() === "" || !take(channel, ts)) return;
       const threadTs = typeof e["thread_ts"] === "string" ? e["thread_ts"] : undefined;
-      codeReply.set(channel, threadTs);
+      codeReply.set(channel, threadTs ?? null);
       const context = threadTs !== undefined ? await threadContext(channel, threadTs, ts) : options.codeThread?.(`code:${channel}`) === undefined ? await channelContext(channel, ts) : [];
       submit(SLACK, { type: "slack.mention", payload: { channel, codeChannel: true, messageId: ts, asker: await nameOf(user), ...(user === options.ownerId ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
       return;
@@ -843,7 +849,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
       return;
     }
     const code = await inCodeChannel(channel);
-    if (code) codeReply.set(channel, press.threadTs);
+    if (code) codeReply.set(channel, press.threadTs ?? null);
     const context = await threadContext(channel, root, "");
     submit(SLACK, { type: "slack.mention", payload: { channel, ...(code ? { codeChannel: true } : { threadTs: root, replyToBot: true }), messageId: ts, asker: await nameOf(user), ...(owner ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...(context.length > 0 ? { threadContext: context } : {}) } });
   };
@@ -911,7 +917,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
 
   /** Slack's Real-time Search as the owner (their action_token): public channels, the bot need not be in them. */
   const search = async (query: string, opts: SlackSearchOptions = {}, extra: Json = {}): Promise<unknown[]> => {
-    if (actionToken === undefined) throw new Error("slack search needs the owner to have DMed or mentioned the bot since rhobot started (Slack hands the search token out with those events)");
+    const actionToken = await secrets.get(SEARCH_TOKEN);
+    if (actionToken === undefined) throw new Error("slack search needs the owner to have DMed or mentioned the bot once (Slack hands the search token out with those events)");
     const r = await call("assistant.search.context", {
       query, action_token: actionToken, channel_types: "public_channel", content_types: "messages", include_context_messages: true, limit: opts.limit ?? 10,
       ...(opts.channel === undefined ? {} : { context_channel_id: opts.channel }),
