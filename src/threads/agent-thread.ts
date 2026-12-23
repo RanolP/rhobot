@@ -947,16 +947,17 @@ function contextWindowOf(modelUsage: Record<string, { contextWindow: number; inp
 /**
  * The tool calls of a stored session, grouped by the event whose turn made them: a prompt starts with "[event <id>]",
  * and every assistant tool_use until the next prompt belongs to that event. For the panel's conversation page.
+ * whole: a session no event drives (a code task's): every call in it, under the one key "".
  */
-export async function sessionToolCalls(sessionId: string, cwd: string): Promise<Map<string, ToolCallRecord[]>> {
+export async function sessionToolCalls(sessionId: string, cwd: string, whole = false): Promise<Map<string, ToolCallRecord[]>> {
   // The panel polls a thread every few seconds; an unchanged transcript (same mtime and size) is not parsed again.
   // A stat of the transcript where Claude Code keeps it; getSessionInfo also reads the file for its title and costs
   // hundreds of ms on a long-lived thread's many sessions, so it is only the fallback when that path is not there.
   const stamp = transcriptStamp(sessionId, cwd) ?? (await getSessionInfo(sessionId, { dir: cwd }).then((info) => info === undefined ? undefined : `${info.lastModified}:${info.fileSize ?? ""}`).catch(() => undefined));
-  const key = `${cwd}\0${sessionId}`;
+  const key = `${cwd}\0${sessionId}${whole ? "\0whole" : ""}`;
   const hit = toolCallCache.get(key);
   if (stamp !== undefined && hit?.stamp === stamp) return hit.calls;
-  const calls = await parseSessionToolCalls(sessionId, cwd);
+  const calls = toolCallsOf(await getSessionMessages(sessionId, { dir: cwd }), whole);
   if (stamp !== undefined) {
     toolCallCache.delete(key);
     toolCallCache.set(key, { stamp, calls });
@@ -977,11 +978,13 @@ export function transcriptStamp(sessionId: string, cwd: string, config = process
   }
 }
 
-async function parseSessionToolCalls(sessionId: string, cwd: string): Promise<Map<string, ToolCallRecord[]>> {
+/** The calls of a transcript's messages (see sessionToolCalls). */
+export function toolCallsOf(messages: readonly { type: string; message: unknown }[], whole = false): Map<string, ToolCallRecord[]> {
   const byEvent = new Map<string, ToolCallRecord[]>();
   const byUseId = new Map<string, ToolCallRecord>();
   let current: ToolCallRecord[] | undefined;
-  for (const m of await getSessionMessages(sessionId, { dir: cwd })) {
+  if (whole) byEvent.set("", (current = []));
+  for (const m of messages) {
     const blocks = contentBlocks(m.message) as { type?: unknown; text?: unknown; name?: unknown; input?: unknown; id?: unknown; tool_use_id?: unknown; content?: unknown; is_error?: unknown }[];
     if (m.type === "user") {
       // The SDK may put context (a system-reminder) in its own text block ahead of the prompt, so look through every text block.
@@ -990,7 +993,7 @@ async function parseSessionToolCalls(sessionId: string, cwd: string): Promise<Ma
       const id = blocks
         .map((b) => (b.type === "text" && typeof b.text === "string" ? marker.exec(b.text)?.slice(1).find((x) => x !== undefined) : undefined))
         .findLast((x) => x !== undefined); // the prompt comes after any context block, so a marker quoted in that context loses
-      if (id !== undefined) byEvent.set(id, (current = []));
+      if (id !== undefined && !whole) byEvent.set(id, (current = []));
       for (const b of blocks) {
         const call = b.type === "tool_result" && typeof b.tool_use_id === "string" ? byUseId.get(b.tool_use_id) : undefined;
         if (call !== undefined) call.result = resultOf(b.content, b.is_error === true);

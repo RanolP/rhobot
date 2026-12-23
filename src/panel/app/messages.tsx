@@ -212,6 +212,23 @@ export function Calls(props: { count: number; failed: number; groups: CallGroup[
   );
 }
 
+/** A coding task's tool calls: while it runs its last steps show as they come; all of them fold under the line below. */
+function Job(props: { item: ItemOf<"job"> }) {
+  return (
+    <div class="job">
+      <p class="job-head" role="status">
+        <Show when={props.item.recent}><i class="pulse" /></Show>
+        <b>🛠️ {props.item.title}</b>
+        <span class="meta">{props.item.recent ? `코딩 작업 중 · ${clock(props.item.startedAt)} 시작` : "코딩 작업 끝"}</span>
+      </p>
+      <Steps list={props.item.recent ?? []} />
+      <Show when={props.item.count > 0} fallback={<Show when={props.item.recent}><p class="meta">아직 부른 도구가 없어.</p></Show>}>
+        <Calls count={props.item.count} failed={props.item.failed} groups={props.item.groups} />
+      </Show>
+    </div>
+  );
+}
+
 function Event(props: { event: EventCard }) {
   return (
     <div class="event">
@@ -316,6 +333,7 @@ export function Row(props: { item: Item } & RowActs) {
     case "sys": return <System item={as<"sys">()} />;
     case "usage": return <div class="usage-rule" title={`${full(as<"usage">().at)} · 컨텍스트 사용률`}><hr /><span class="meta">{Math.round(as<"usage">().ratio * 100)}%</span></div>;
     case "calls": return <Calls count={as<"calls">().count} failed={as<"calls">().failed} groups={as<"calls">().groups} />;
+    case "job": return <Job item={as<"job">()} />;
     case "handoff": return <div class={`sys ${as<"handoff">().state === "failed" ? "bad" : ""}`}><span class="pill"><Show when={as<"handoff">().state === "running"}><i class="spin" /></Show>{HANDOFF[as<"handoff">().state]}</span></div>;
     case "surface": return <Surface id={as<"surface">().surface} components={as<"surface">().components} dataModel={as<"surface">().dataModel} />;
     case "note": return <p class="meta">{as<"note">().text}</p>;

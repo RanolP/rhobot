@@ -30,6 +30,8 @@ export type Item = { id: string } & (
   | { kind: "sys"; at: string; type: string; parts: Part[]; tone?: "ok" | "bad" | "warn"; moved?: ThreadRef; from?: ThreadRef; text?: string; detail?: SysDetail; event?: EventCard }
   | { kind: "usage"; at: string; ratio: number }
   | { kind: "calls"; count: number; failed: number; groups: CallGroup[] }
+  /** A coding task this thread handed out: its own tool calls. recent: the last few, set while it runs (the row sits at the end of the log then, and above its report once done). */
+  | { kind: "job"; title: string; startedAt: string; recent?: Step[]; count: number; failed: number; groups: CallGroup[] }
   | { kind: "handoff"; state: "running" | "done" | "failed" }
   | { kind: "surface"; surface: string; components: unknown[]; dataModel: unknown }
   | { kind: "note"; text: string }

@@ -5,7 +5,7 @@ import { ResourceBroker } from "./orchestrator/resources.ts";
 import { OWNER_CHAT } from "./orchestrator/chat.ts";
 import { PluginDirectory } from "./plugins/loader.ts";
 import { DispatchLog } from "./threads/dispatches.ts";
-import { CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, CONTINUE_EVENT, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, transcriptStamp, type AgentTools, type IdleCompaction, type TaskControl, type ToolCallRecord } from "./threads/agent-thread.ts";
+import { CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, CONTINUE_EVENT, IDLE_EVENT, TASK_DONE_EVENT, sdkEnv, sessionToolCalls, transcriptStamp, type AgentTools, type IdleCompaction, type TaskControl, type ToolCallRecord } from "./threads/agent-thread.ts";
 import { toolCatalog } from "./threads/tools.ts";
 import { toolEntry } from "./panel/storybook.ts";
 import { noteTree } from "./panel/note-tree.ts";
@@ -1382,6 +1382,15 @@ const activate = async () => {
             const d = dispatches.get(id);
             if (d?.sessionId === undefined) return [];
             return (await agentBackend?.toolCalls?.(d.sessionId, d.backend))?.get(id) ?? [];
+          },
+          codeTasks: () => codeTasks.list().map((t) => ({ id: t.id, threadId: t.threadId, title: t.title, startedAt: t.startedAt, running: t.state === "running" })),
+          codeTaskStamp: (id) => {
+            const t = codeTasks.get(id);
+            return t?.sessionId === undefined ? undefined : transcriptStamp(t.sessionId, t.dir);
+          },
+          codeTaskCalls: async (id) => {
+            const t = codeTasks.get(id);
+            return t?.sessionId === undefined ? [] : ((await sessionToolCalls(t.sessionId, t.dir, true)).get("") ?? []);
           },
           busy: () => orchestrator.busyThreads(),
           composing: (id) => {

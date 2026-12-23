@@ -137,6 +137,10 @@ export type PanelDeps = {
   dispatches?: () => readonly Dispatch[];
   /** A finished dispatch's own tool calls (from its fork session). */
   dispatchCalls?: (id: string) => Promise<ToolCall[]>;
+  /** Coding tasks (code_task and the like), whose tool calls show in the thread that owns them; absent: none. stamp moves when the task's calls do. */
+  codeTasks?: () => readonly { id: string; threadId: string; title: string; startedAt: string; running: boolean }[];
+  codeTaskStamp?: (id: string) => string | undefined;
+  codeTaskCalls?: (id: string) => Promise<ToolCall[]>;
   /** True while the thread is writing a message to the chat page; its progress draft's text when it shows one. */
   composing: (threadId: string) => boolean | string;
   /** Threads with an event queued or a turn running. */
@@ -624,6 +628,23 @@ export function callsItem(key: string, all: ToolCall[]): Item | undefined {
   return calls.length === 0 ? undefined : { id: `calls:${key}`, kind: "calls", count: calls.length, failed: calls.filter((c) => c.result?.error).length, groups: callGroups(calls) };
 }
 
+/** A coding task and its own tool calls, as a thread's page shows it. */
+export type Job = { id: string; title: string; startedAt: string; running: boolean; calls: ToolCall[] };
+/** How many of a running task's latest calls show without opening anything. */
+const JOB_RECENT = 5;
+function jobItem(j: Job): Item {
+  // Pictures the task looked at stay out (hundreds of KB of base64 each, sent again at every step).
+  const calls = j.calls.map(({ result, ...c }): ToolCall => {
+    if (result === undefined) return c;
+    const { image: _image, ...rest } = result;
+    return { ...c, result: rest };
+  });
+  return { id: `job:${j.id}`, kind: "job", title: j.title, startedAt: j.startedAt, ...(j.running ? { recent: calls.slice(-JOB_RECENT).map(stepOf) } : {}), count: calls.length, failed: calls.filter((c) => c.result?.error).length, groups: callGroups(calls) };
+}
+/** The entry a finished task's calls sit above: its last report in this stretch of the log. */
+const jobReport = (log: readonly { direction: "in" | "out"; event: Event }[], id: string): string | undefined =>
+  log.findLast(({ direction, event }) => direction === "in" && event.type === "code.done" && (event.payload as { id?: unknown } | null)?.id === id)?.event.id;
+
 /** What a running turn is on right now, in words: its last call while that has not come back. */
 export function nowDoing(calls: ToolCall[]): string | undefined {
   const last = calls[calls.length - 1];
@@ -995,7 +1016,7 @@ const cardsOf = (e: Event): NewsCard[] => {
  * that turn's tool calls and surfaces. Data only; tail cuts it to the latest entries and more says how many were left out.
  * view.marks: this thread keeps a read mark, so rhobot's own messages say they can be unread.
  */
-export function logItems(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[], tools: Map<string, ToolCall[]> = new Map(), ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string; marks?: boolean; cardsSeen?: Readonly<Record<string, number>> }, tail?: number): { log: Item[]; more: number } {
+export function logItems(log: { direction: "in" | "out"; event: Event; importedFrom?: string }[], tools: Map<string, ToolCall[]> = new Map(), ui: UiEntry[] = [], view?: { id: string; title: (threadId: string) => string; marks?: boolean; cardsSeen?: Readonly<Record<string, number>>; jobs?: readonly Job[] }, tail?: number): { log: Item[]; more: number } {
   const surfaces = foldSurfaces(ui);
   const known = new Set(log.map(({ event }) => event.id));
   const reactions = reactionsOf(log);
@@ -1015,6 +1036,8 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
     items.push(id === item.id ? item : { ...item, id });
   };
   const ref = (id: string) => ({ id, title: view?.title(id) ?? id });
+  const jobs = view?.jobs ?? [];
+  const doneAt = new Map(jobs.filter((j) => !j.running && j.calls.length > 0).map((j) => [jobReport(log, j.id), j]));
   let lastDay = "";
   log.slice(from).forEach(({ direction, event, importedFrom }, k) => {
     const at = new Date(event.createdAt).toISOString();
@@ -1027,6 +1050,8 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
       push(item);
     };
     if (!reactions.consumed.has(event.id)) {
+      const job = doneAt.get(event.id);
+      if (job !== undefined) show(jobItem(job));
       show(entryItem(direction, event, at));
       const calls = tools.get(event.id) ?? [];
       show(callsItem(event.id, calls));
@@ -1077,6 +1102,7 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
     }
   });
   for (const s of surfaces) if (s.anchor === undefined || !known.has(s.anchor)) push(surfaceItem(s));
+  for (const j of jobs) if (j.running) push(jobItem(j));
   return { log: foldDeploys(items), more: from };
 }
 
@@ -1245,6 +1271,7 @@ nav details>summary{font-size:11.5px;letter-spacing:.03em;padding:.3rem .55rem;b
 .steps{list-style:none;margin:0;padding:0}.step{margin:0;font-size:12.5px}.step>summary{display:flex;align-items:center;gap:.4rem;min-width:0;padding:.1rem .35rem;margin-left:-.35rem;border-radius:var(--radius-sm)}.step>summary>*{flex:none}.step>summary code{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px}.step .ic{width:1.3em;text-align:center}.step pre,.step .fields{margin:.25rem 0 .5rem 1.6rem}.step .fields dd{font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:16rem;overflow:auto}
 .step-result{margin:0 0 .15rem 1.6rem;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.steps .shot{max-width:min(320px,100%);max-height:200px;margin:.2rem 0 .4rem 1.6rem;cursor:zoom-in}
 .tone-add{color:#1a7f37}.tone-change{color:#9a6700}.tone-remove{color:#cf222e}@media (prefers-color-scheme:dark){.tone-add{color:#3fb950}.tone-change{color:#d29922}.tone-remove{color:#f85149}.sys.warn .pill{color:#d29922}}
+.job{margin:.5rem 0 1rem;font-size:13px}.job-head{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .5rem;margin:0 0 .25rem;overflow-wrap:anywhere}
 .working{display:flex;align-items:center;gap:.5rem;margin:.5rem 0 1rem;font-size:13px;color:var(--muted);overflow-wrap:anywhere}.pulse{flex:none;width:.5rem;height:.5rem;border-radius:50%;background:var(--accent);animation:pulse 1.2s ease-in-out infinite alternate}@keyframes pulse{to{opacity:.25}}
 .skeleton{display:grid;gap:.75rem;opacity:0;animation:appear .2s .15s forwards}.skeleton i{height:1rem;border-radius:var(--radius-sm);background:var(--sunken)}.skeleton i:nth-child(1){width:45%;justify-self:end;height:2.25rem}.skeleton i:nth-child(3){width:70%}@keyframes appear{to{opacity:1}}
 .event-title{margin:0 0 .25rem;font-weight:600}.event .raw{margin-top:.35rem;font-size:12px;color:var(--muted)}.event .raw summary{cursor:pointer}.event .raw pre{max-height:20rem;overflow:auto;color:var(--text)}
@@ -1433,7 +1460,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
     const main = options.deps.mainThread?.() ?? [];
     const mine = options.deps.userTodos?.() ?? [];
-    return JSON.stringify({ ...forest, main, todos, mine, waiting: Object.fromEntries(waiting), unread: unreadCounts(), busy: [...options.deps.busy(), ...running] });
+    return JSON.stringify({ ...forest, main, todos, mine, waiting: Object.fromEntries(waiting), unread: unreadCounts(), busy: [...new Set([...options.deps.busy(), ...running, ...(options.deps.codeTasks?.() ?? []).filter((t) => t.running).map((t) => t.threadId)])] });
   };
   // What a thread's view is drawn from, cheaply: it moves whenever /api/threads/<id>/view would answer differently.
   // Tool calls are read only while a turn runs (they change without the log changing only then).
@@ -1455,8 +1482,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     }
     const lastEvent = thread.log[thread.log.length - 1]?.event.id ?? "";
     const asked = askedHere(thread.log, id);
-    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)]), composerInfo(options.deps, thread), marks.cards(id)]);
+    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)]), composerInfo(options.deps, thread), marks.cards(id), (options.deps.codeTasks?.() ?? []).filter((t) => t.threadId === id).map((t) => (t.running ? [t.id, options.deps.codeTaskStamp?.(t.id)] : t.id))]);
   };
+  /** The thread's coding tasks this stretch of its log shows, with their calls: the running ones, and the finished ones whose report is in it. */
+  const jobsOf = async (id: string, log: readonly { direction: "in" | "out"; event: Event }[]): Promise<Job[]> =>
+    Promise.all((options.deps.codeTasks?.() ?? [])
+      .filter((t) => t.threadId === id && (t.running || jobReport(log, t.id) !== undefined))
+      .map(async (t) => ({ id: t.id, title: t.title, startedAt: t.startedAt, running: t.running, calls: await (options.deps.codeTaskCalls?.(t.id) ?? Promise.resolve([])).catch(() => []) })));
   /** What a page is drawn from, as a stamp that moves when the page would look different. */
   const pageStamp = async (name: string): Promise<string> => {
     const stamp = (shown: unknown) => createHash("sha1").update(JSON.stringify(shown) ?? "").digest("base64url");
@@ -1674,7 +1706,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
         const marked = thread.open && options.deps.threads().some((t) => t.id === id && t.origin.interface === "WebChat");
         const readAt = marks.at(id);
-        const shown = logItems(thread.log, tools, thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t, marks: marked, cardsSeen: marks.cards(id) }, tail);
+        const jobs = await jobsOf(id, tail === undefined ? thread.log : thread.log.slice(-tail));
+        const shown = logItems(thread.log, tools, thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t, marks: marked, cardsSeen: marks.cards(id), jobs }, tail);
         if (!thread.open) shown.log.push({ id: "ended", kind: "note", text: "끝난 스레드야. 여기에 보내면 이어서 다시 열리고, 아래에서 다른 모델을 고르면 지금까지를 압축해 이어 가." });
         const busy = options.deps.busy().has(id);
         const composing = thread.open && options.deps.composing(id);

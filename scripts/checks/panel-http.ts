@@ -573,6 +573,39 @@ try {
         const cut = logItems([ev("a", "a"), ev("b", "b"), ev("c", "c")], new Map(), [], undefined, 1);
         assert.deepEqual([cut.log.map((x) => x.id), cut.more], [["day:2026-12-20", "c"], 2]);
       }
+      // Regression caught: a thread that handed out a coding task showed nothing while it ran, as if it had stopped.
+      {
+        const { toolCallsOf } = await import("../../src/threads/agent-thread.ts");
+        const use = (n: number) => ({ type: "assistant", message: { content: [{ type: "tool_use", id: `u${n}`, name: "Bash", input: { command: `step ${n}` } }] } });
+        // A task's session has no event marker of its own (its brief may quote one): every call counts.
+        const messages = [{ type: "user", message: { content: "do [event zz] this" } }, ...[1, 2, 3, 4, 5, 6, 7].map(use), { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "u1", content: [{ type: "image", source: { data: "AAAA", media_type: "image/png" } }], is_error: true }] } }];
+        const calls = toolCallsOf(messages, true).get("") ?? [];
+        assert.equal(calls.length, 7);
+        const at = (id: string, type: string, payload: unknown) => ({ direction: "in" as const, event: { id, type, source: "s", createdAt: "2026-12-20T10:00:00+09:00", payload } as unknown as Event });
+        const log = [at("m1", "webchat.message", { text: "go" }), at("d1", "code.done", { id: "ct_1", title: "job", ok: true, text: "r1" }), at("d2", "code.done", { id: "ct_1", title: "job", ok: true, text: "r2" }), at("m2", "webchat.message", { text: "next" })];
+        let running = true;
+        let stamp = "a";
+        const pj = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), conversation: (id: string) => (id === "th" ? { open: true, log, ui: [] } : undefined), codeTasks: () => [{ id: "ct_1", threadId: "th", title: "job", startedAt: "2026-12-20T01:00:00.000Z", running }, { id: "ct_2", threadId: "elsewhere", title: "other", startedAt: "2026-12-20T01:00:00.000Z", running: false }], codeTaskStamp: () => stamp, codeTaskCalls: async () => calls }, log: (m) => logs.push(m) });
+        const read = async () => (await (await get(pj, "/api/threads/th/view")).json()) as { stamp: string; log: Item[] };
+        const busyNow = async () => ((await (await get(pj, "/api/sidebar")).json()) as { busy: string[] }).busy;
+        const live = await read();
+        const job = live.log.at(-1);
+        // While it runs: at the end of the log, its last steps in sight, and the thread marked as working.
+        assert.ok(job?.kind === "job" && job.count === 7 && job.failed === 1 && job.recent?.length === 5 && job.recent.at(-1)?.preview === "step 7", JSON.stringify(job));
+        assert.ok(!JSON.stringify(live).includes("AAAA"));
+        assert.deepEqual(await busyNow(), ["th"]);
+        // The page reads again when the task moves, and only then.
+        assert.equal((await read()).stamp, live.stamp);
+        stamp = "b";
+        assert.notEqual((await read()).stamp, live.stamp);
+        // Once done: above its last report, folded.
+        running = false;
+        const done = (await read()).log;
+        assert.deepEqual(done.map((x) => x.id), ["day:2026-12-20", "m1", "d1", "job:ct_1", "d2", "m2"]);
+        assert.ok(done[3]?.kind === "job" && done[3].recent === undefined);
+        assert.deepEqual(await busyNow(), []);
+        await pj.close();
+      }
       // A page measurement is "verb object": the verb and its purpose, never the raw script.
       assert.deepEqual(describeCall("mcp__r__browser_eval", { expression: "(() => 1)()", purpose: "카드 너비 재기" }), { icon: "🧮", title: "검사하기", target: "카드 너비 재기" });
       // Regression caught: the steps folded into browser_open/read/act lose their own verb.
