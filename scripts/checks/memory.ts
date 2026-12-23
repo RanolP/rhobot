@@ -636,6 +636,9 @@ try {
         assert.ok(svg.includes("&lt;script&gt;") && !svg.includes("<script>") && svg.includes(">low<") && !svg.includes("NaN"));
         assert.throws(() => chartSvg({ kind: "scatter", title: "t", series: [{ name: "a", points: [{ x: "월", y: 1 }] }] }), /number/);
         for (const kind of ["bar", "line"] as const) assert.ok(!chartSvg({ kind, title: "t", series: [{ name: "a", points: [{ x: "월", y: 0 }] }] }).svg.includes("NaN"), kind);
+        // A long line is a curve: a dot only where a point is labelled.
+        const hourly = Array.from({ length: 150 }, (_, i) => ({ x: i - 150, y: i, ...(i === 149 ? { label: "end" } : {}) }));
+        assert.equal(chartSvg({ kind: "line", title: "t", series: [{ name: "a", points: hourly }] }).svg.split("<circle").length - 1, 1);
       }
       // A guest reads Slack only in its own channel, and a wish to improve rhobot becomes an agenda item the owner decides on.
       {

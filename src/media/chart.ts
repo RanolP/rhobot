@@ -15,7 +15,7 @@ export const CHART_SHAPE = {
   y_label: z.string().max(60).optional(),
   series: z.array(z.object({
     name: z.string().max(40),
-    points: z.array(z.object({ x: z.union([z.number(), z.string().max(40)]), y: z.number(), label: z.string().max(40).optional() })).min(1).max(60),
+    points: z.array(z.object({ x: z.union([z.number(), z.string().max(40)]), y: z.number(), label: z.string().max(40).optional() })).min(1).max(200),
   })).min(1).max(6),
 };
 export type Chart = z.infer<z.ZodObject<typeof CHART_SHAPE>>;
@@ -111,7 +111,8 @@ function plot(c: Chart, top: number, parts: string[]): number {
     if (c.kind === "line") parts.push(`<polyline fill="none" stroke="${COLORS[i]}" stroke-width="3" points="${pts.map((p) => `${num(sx(xOf(p)))},${num(sy(p.y))}`).join(" ")}"/>`);
     for (const p of pts) {
       const x = sx(xOf(p)), y = sy(p.y);
-      parts.push(`<circle cx="${num(x)}" cy="${num(y)}" r="${c.kind === "line" ? 5 : 8}" fill="${COLORS[i]}"/>`);
+      // A long line (hourly values) reads as a curve: only its labelled points keep a dot.
+      if (c.kind !== "line" || pts.length <= 30 || p.label !== undefined) parts.push(`<circle cx="${num(x)}" cy="${num(y)}" r="${c.kind === "line" ? 5 : 8}" fill="${COLORS[i]}"/>`);
       if (p.label === undefined) continue;
       const w = wide(p.label, 16), h = 18;
       const spots = [{ x: x + 13, y: y - 9 }, { x: x - 13 - w, y: y - 9 }, { x: x - w / 2, y: y - 31 }, { x: x - w / 2, y: y + 13 }].filter((b) => b.x >= left && b.x + w <= W - 8);
