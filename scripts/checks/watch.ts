@@ -79,6 +79,25 @@ try {
   assert.deepEqual(watchEvents[2]?.payload, { url: page.url, after: "New" });
   // bi5. Regression caught: a formula's hidden MathML annotation (generated speech text) is read as page text, so its rewording emits a change.
   assert.equal(htmlToText('<p>down to <math><semantics><mrow><mn>3</mn><mtext>%</mtext></mrow><annotation encoding="text/plain">the 3 percent</annotation></semantics></math> for</p>'), "down to 3% for");
+  // bi6. Regression caught: a page printing today's date emits a change every midnight; or a date moved to another day, or a new post beside the date, is swallowed.
+  {
+    const DAY = 86_400_000;
+    const dated = (at: number, posts = "") => ({ type: "text/html", body: `<p>${new Date(at).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}</p>${posts}<p>old post</p>` });
+    const ticks: EventInput[] = [];
+    const cw = new Watch({ stateFile: join(tmp, "durable-watch", "clock.json"), emit: (i) => ticks.push(i), log: () => undefined });
+    const now = Date.now();
+    site["/page"] = dated(now - DAY);
+    await cw.poll(page);
+    site["/page"] = dated(now);
+    await cw.poll(page);
+    assert.equal(ticks.length, 0);
+    site["/page"] = dated(now + 30 * DAY);
+    await cw.poll(page);
+    assert.equal(ticks.length, 1);
+    site["/page"] = dated(now, "<p>new post</p>");
+    await cw.poll(page);
+    assert.equal(ticks.length, 2);
+  }
   // A text saved by an older extraction is replaced without an event, and the next real change still emits.
   {
     const stateFile = join(tmp, "durable-watch", "old-text.json");

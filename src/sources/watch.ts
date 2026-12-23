@@ -98,6 +98,19 @@ export function meaningfulChange(before: string, after: string): boolean {
   return false;
 }
 
+const BARE_DATE = /^(?:[A-Za-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2} [A-Za-z]{3,9}\.? \d{4})$/;
+
+/**
+ * Whether the whole change is one bare date line turning into today's date (today anywhere on Earth): the page prints
+ * its own clock. A date that moves to another day (a deadline, a release date) is a change.
+ */
+export function clockTick(gone: string, added: string, now: number): boolean {
+  if (!BARE_DATE.test(gone) || !BARE_DATE.test(added)) return false;
+  const day = new Date(added);
+  const shown = Date.UTC(day.getFullYear(), day.getMonth(), day.getDate());
+  return [-12, 0, 14].some((hours) => Math.floor((now + hours * 3_600_000) / 86_400_000) * 86_400_000 === shown);
+}
+
 const text = (value: unknown): string => {
   if (typeof value === "string") return value.trim();
   if (typeof value === "number") return String(value);
@@ -390,7 +403,7 @@ export class Watch {
       const gone = onlyIn(before.text, kept);
       const added = onlyIn(kept, before.text);
       // The same excerpt on both sides (a cut line, a duplicate shuffled) is no change to report.
-      if (gone !== added) {
+      if (gone !== added && !clockTick(gone, added, Date.now())) {
         // The subscription's note says what the user wanted from this watch, so the thread can judge the change against it.
         const why = this.#subs.find((s) => s.url === url)?.note;
         this.#emit({ type: "watch.changed", payload: { url, ...(gone === "" ? {} : { before: gone }), after: added, ...(why === undefined ? {} : { note: why }) } });
