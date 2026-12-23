@@ -344,6 +344,84 @@ try {
           globalThis.fetch = realFetch;
         }
       }
+      // The progress tool's steps show in the owner's DM as one message updated in place, and leave when the answer comes: the
+      // answer takes their place while the user is still looking, and is posted anew (it notifies) when they have been up a while.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const { ResourceBroker } = await import("../../src/orchestrator/resources.ts");
+        const { KeptMap } = await import("../../src/durable/kept.ts");
+        const realNow = Date.now;
+        const realFetch = globalThis.fetch;
+        const calls: string[] = [];
+        let refuse = "";
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          const method = String(url).split("/").pop() ?? "";
+          const body = new URLSearchParams(String(init?.body));
+          if (method.startsWith("chat.")) calls.push(`${method} ${body.get("ts") ?? body.get("thread_ts")} ${body.get("text") ?? ""}`.trim());
+          return new Response(JSON.stringify(method === refuse ? { ok: false, error: "refused" } : { ok: true, ts: "9.0", messages: [{ ts: "1.0", user: "U1" }] }));
+        }) as typeof fetch;
+        const settle = () => new Promise((r) => setTimeout(r, 20));
+        try {
+          const maps = new Map<string, InstanceType<typeof KeptMap>>();
+          const keep = ((name: string) => maps.get(name) ?? maps.set(name, new KeptMap(name)).get(name)) as never;
+          const { iface, start, stop } = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", keep, log: () => {} });
+          const broker = new ResourceBroker();
+          const steps = broker.handle("k", iface.resources!["draft"]!, "dm:D1", "t1");
+          const deliver = (payload: object) => iface.deliver({ type: "message", threadId: "t1", payload } as never, { address: "dm:D1" } as never);
+          steps.use({ text: "⏳ 읽기" });
+          await settle();
+          steps.use({ text: "✅ 읽기" });
+          steps.use({ text: "✅ 읽기" });
+          await settle();
+          // The front's quick answer in between is its own message.
+          await deliver({ text: "잠깐", front: true });
+          await deliver({ text: "답" });
+          steps.release();
+          await settle();
+          assert.deepEqual(calls.splice(0), ["chat.postMessage 1.0 ⏳ 읽기", "chat.update 9.0 ✅ 읽기", "chat.postMessage 1.0 잠깐", "chat.update 9.0 답"]);
+          // An answer right behind the first steps waits for them to land, so none stay beside it.
+          steps.use({ text: "⏳ 둘" });
+          await deliver({ text: "답 둘" });
+          steps.release();
+          assert.deepEqual(calls.splice(0), ["chat.postMessage 1.0 ⏳ 둘", "chat.update 9.0 답 둘"]);
+          // Up for long: the user may have left, and only a new message notifies them.
+          steps.use({ text: "⏳ 셋" });
+          await settle();
+          Date.now = () => realNow() + 5 * 60_000;
+          await deliver({ text: "답 셋" });
+          Date.now = realNow;
+          steps.release();
+          assert.deepEqual(calls.splice(0), ["chat.postMessage 1.0 ⏳ 셋", "chat.delete 9.0", "chat.postMessage 1.0 답 셋"]);
+          // A turn that ends without an answer leaves no steps.
+          steps.use({ text: "⏳ 넷" });
+          await settle();
+          steps.release();
+          await settle();
+          assert.deepEqual(calls.splice(0), ["chat.postMessage 1.0 ⏳ 넷", "chat.delete 9.0"]);
+          // Slack refuses the update: the answer still arrives, once.
+          steps.use({ text: "⏳ 다섯" });
+          await settle();
+          refuse = "chat.update";
+          await deliver({ text: "답 다섯" });
+          steps.release();
+          assert.deepEqual(calls.splice(0), ["chat.postMessage 1.0 ⏳ 다섯", "chat.update 9.0 답 다섯", "chat.delete 9.0", "chat.postMessage 1.0 답 다섯"]);
+          // Others read a channel: no steps there.
+          broker.handle("g", iface.resources!["draft"]!, "guest:C1:1.0", "t2").use({ text: "⏳ 채널" });
+          await settle();
+          assert.deepEqual(calls.splice(0), []);
+          // Cut by a restart: the next process takes them down.
+          steps.use({ text: "⏳ 여섯" });
+          await settle();
+          refuse = "auth.test";
+          await assert.rejects(start(() => undefined));
+          stop();
+          await settle();
+          assert.deepEqual(calls.splice(0), ["chat.postMessage 1.0 ⏳ 여섯", "chat.delete 9.0"]);
+        } finally {
+          Date.now = realNow;
+          globalThis.fetch = realFetch;
+        }
+      }
       // Right after a restart nothing remembers the talk's thread: a deploy result still goes into the one the owner last wrote
       // in, not under the DM's newest message (the bot's own stray post) or outside any thread.
       {

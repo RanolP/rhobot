@@ -3,6 +3,7 @@ import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
 import { publicLeak } from "./discord-dm.ts";
 import { SLACK, slackLink } from "../threads/guest.ts";
+import { StepMessages, type StepMessage } from "../threads/writing.ts";
 import { readFileSync } from "node:fs";
 import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { SecretStore } from "../config/secrets.ts";
@@ -13,6 +14,8 @@ const API = "https://slack.com/api";
 const MAX_LEN = 3500;
 /** How long a free-text question waits for the owner's next DM to be its answer. */
 const INPUT_TTL_MS = 30 * 60_000;
+/** How long after the steps appeared (and notified) the user is taken to be still looking, so the answer may replace them in place. */
+const WATCHING_MS = 60_000;
 /** How many earlier messages of a Slack thread a mention carries as its context. */
 const THREAD_CONTEXT = 20;
 /**
@@ -540,9 +543,34 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
     }
     return known.get(channel) ?? undefined;
   };
+  /**
+   * The progress tool's steps in the owner's DM: an ordinary message, updated in place. Slack's own loading line
+   * (assistant.threads.setStatus) shifted the thread each time it came and went, and its streaming API brings one too.
+   */
+  const stepText = (text: string) => htmlToSlack(text).replace(/\u200b/g, "").slice(0, MAX_LEN);
+  const steps = new StepMessages(keep<StepMessage>("slack-steps"), {
+    async post(channel, text) {
+      const thread = await replyThread("dm", channel);
+      const sent = await call("chat.postMessage", { channel, thread_ts: thread, username: SLACK_BOT_NAME, text: stepText(text), unfurl_links: false, unfurl_media: false });
+      return { channel, thread: thread ?? null, ts: String(sent["ts"]), at: Date.now() };
+    },
+    update: (m, text) => call("chat.update", { channel: m.channel, ts: m.ts, text: stepText(text), parse: "none" }),
+    remove: (m) => call("chat.delete", { channel: m.channel, ts: m.ts }),
+    log: (message) => options.log(`slack: ${message}`),
+  });
   const iface: Interface = {
     name: SLACK,
     addressedOnly: true,
+    resources: {
+      draft: {
+        policy: "mux",
+        // Only the owner's DM shows steps: in a channel everyone would get them.
+        render(address, holdings) {
+          const channel = typeof address === "string" ? /^dm:([^:]+)$/.exec(address)?.[1] : undefined;
+          if (channel !== undefined) steps.render(channel, holdings);
+        },
+      },
+    },
     describe: "Slack: 사용자와의 DM(텔레그램·디스코드와 별개인 메인 대화)과, 채널에서 누군가 봇을 멘션한 질문(손님 스레드, 읽기만)",
     addressOf(event) {
       return isRecord(event.payload) ? addressOf(event.payload) : undefined;
@@ -580,8 +608,6 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
         await call("reactions.add", { channel, timestamp: ts, name }).catch((e: unknown) => options.log(`slack: reaction failed: ${e instanceof Error ? e.message : String(e)}`));
         return { where: `slack ${channel}` };
       }
-      // Slack's own loading line (assistant.threads.setStatus) shifts the thread each time it comes and goes; the 👀 already says "working on it".
-      if (isRecord(p) && isRecord(p["progress"])) return { where: "slack: progress not shown" };
       let text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
       let file = event.type === "file" && isRecord(p) ? slackFile(p) : undefined;
       if (file !== undefined) text = file.caption;
@@ -604,6 +630,27 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
           blocks = undefined;
         }
       }
+      // The steps give way to this message (the front's quick answer is not the thread's own). While the user is likely still
+      // looking it takes their place, so nothing shifts; later it is posted anew, because an update notifies nobody.
+      let shownSteps = guest || event.threadId === undefined || (isRecord(p) && p["front"] === true) ? undefined : await steps.take(event.threadId);
+      if (shownSteps !== undefined && (blocks !== undefined || file !== undefined || shownSteps.channel !== channel || shownSteps.thread !== (where.thread_ts ?? null) || Date.now() - shownSteps.at > WATCHING_MS)) {
+        await steps.remove(shownSteps);
+        shownSteps = undefined;
+      }
+      const post = async (message: Json) => {
+        const into = shownSteps;
+        shownSteps = undefined;
+        if (into !== undefined) {
+          try {
+            await call("chat.update", { channel, ts: into.ts, parse: "none", ...message });
+            return;
+          } catch (e) {
+            options.log(`slack: answer not put in the steps' place, posted anew: ${e instanceof Error ? e.message : String(e)}`);
+            await steps.remove(into);
+          }
+        }
+        await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, ...message, unfurl_links: false, unfurl_media: false });
+      };
       // The agent's own Block Kit message: the text is only its notification and fallback. A block Slack refuses throws, so the agent fixes it.
       if (blocks !== undefined) {
         await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: body.slice(0, MAX_LEN), blocks, unfurl_links: false, unfurl_media: false });
@@ -627,14 +674,15 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       const withBlocks = buttons !== undefined && last.length <= SECTION_MAX;
       for (const part of withBlocks ? parts.slice(0, -1) : parts) {
         const rich = slackRichText(part);
-        await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: part.replace(/​/g, ""), ...(rich === undefined ? {} : { blocks: [rich] }), unfurl_links: false, unfurl_media: false });
+        await post({ text: part.replace(/​/g, ""), ...(rich === undefined ? {} : { blocks: [rich] }) });
       }
       if (buttons !== undefined) {
         const shown = withBlocks ? last : "⬇️";
         const rich = slackRichText(shown);
         const head = shown.trim() === "" ? [] : [rich ?? { type: "section", text: { type: "mrkdwn", text: shown } }];
-        await call("chat.postMessage", { ...where, username: SLACK_BOT_NAME, text: shown.replace(/​/g, ""), blocks: [...head, buttons], unfurl_links: false, unfurl_media: false });
+        await post({ text: shown.replace(/​/g, ""), blocks: [...head, buttons] });
       }
+      if (shownSteps !== undefined) await steps.remove(shownSteps);
       if (request !== undefined && opts.length === 0 && !guest) asking.set(channel, { id: request["id"] as string, at: Date.now() });
       // A channel question's 👀 ("picked up") turns into ✅ ("answered") once the answer is in its thread.
       if (guest && address !== undefined) {
@@ -979,6 +1027,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
     },
     async start(submit) {
       submitted = submit;
+      steps.sweep();
       const auth = await call("auth.test", {});
       botId = typeof auth["user_id"] === "string" ? auth["user_id"] : undefined;
       options.log(`slack: bot ${String(auth["user"])} in ${String(auth["team"])}${options.ownerId === undefined ? "; slack-owner-id not set, so DMs are refused" : ""}`);
