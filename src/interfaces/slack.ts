@@ -346,6 +346,12 @@ export async function lastTalk(msgs: Json[], replies: (root: string) => Promise<
   return last;
 }
 
+/** The search token an event carries: a mention has it at the top, a DM to an app with Agents on has it under assistant_thread. */
+export function actionTokenOf(e: Json): string | undefined {
+  const nested = isRecord(e["assistant_thread"]) ? e["assistant_thread"]["action_token"] : undefined;
+  return [e["action_token"], nested].find((t): t is string => typeof t === "string" && t !== "");
+}
+
 /**
  * Slack over Socket Mode (a WebSocket the app opens, so no public URL): the owner's DMs become slack.message events, and a
  * mention of the bot in a channel by anyone becomes a slack.mention (a guest question). What a thread sends goes back to
@@ -674,7 +680,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; start(su
     const user = e["user"];
     const channel = e["channel"];
     const ts = String(e["ts"]);
-    if (user === options.ownerId && typeof e["action_token"] === "string") actionToken = e["action_token"];
+    if (user === options.ownerId) actionToken = actionTokenOf(e) ?? actionToken;
     const text = slackToPlain(typeof e["text"] === "string" ? e["text"] : "", botId);
     // In a code channel every message is the session's, mention or not. A mention arrives twice (app_mention and message); take() keeps one.
     if ((e["type"] === "app_mention" || (e["type"] === "message" && e["channel_type"] !== "im" && e["subtype"] === undefined)) && (await inCodeChannel(channel))) {

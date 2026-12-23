@@ -556,6 +556,39 @@ try {
           globalThis.fetch = realFetch;
         }
       }
+      // The owner's DM hands out the search token under assistant_thread, a mention at the top: with only the top read, links to channels the bot is not in failed right after a DM.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const [realFetch, realSocket] = [globalThis.fetch, globalThis.WebSocket];
+        const tokens: (string | null)[] = [];
+        let hear: ((msg: { data: string }) => void) | undefined;
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          if (String(url).endsWith("assistant.search.context")) tokens.push(/action_token"?[=:]"?([\w.-]+)/.exec(String(init?.body))?.[1] ?? null);
+          return new Response(JSON.stringify({ ok: true, url: "wss://x.test/", user_id: "UBOT" }));
+        }) as typeof fetch;
+        globalThis.WebSocket = class {
+          addEventListener(type: string, fn: (msg: { data: string }) => void) {
+            if (type === "message") hear = fn;
+          }
+          send() {}
+          close() {}
+        } as unknown as typeof WebSocket;
+        const slack = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
+        try {
+          await slack.start(() => true);
+          const say = (event: Record<string, unknown>) => hear?.({ data: JSON.stringify({ type: "events_api", payload: { event: { user: "U1", text: "hi", ...event } } }) });
+          say({ type: "message", channel_type: "im", channel: "D1", ts: "1.0", assistant_thread: { action_token: "dm.1" } });
+          await slack.search("q");
+          say({ type: "app_mention", channel: "C1", ts: "2.0", action_token: "mention.2" });
+          await slack.search("q");
+          assert.deepEqual(tokens, ["dm.1", "mention.2"]);
+          await new Promise((r) => setTimeout(r, 10));
+        } finally {
+          slack.stop();
+          globalThis.fetch = realFetch;
+          globalThis.WebSocket = realSocket;
+        }
+      }
       // A mention sent while the bot was restarting is caught up on connect: unanswered ones only, never twice.
       const { missedMentions } = await import("../../src/interfaces/slack.ts");
       const ms = [
