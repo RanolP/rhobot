@@ -606,9 +606,30 @@ try {
         assert.deepEqual(await busyNow(), []);
         await pj.close();
       }
-      // The work pane: what runs as a terminal, with what looks like a credential covered.
+      // The work pane: what runs, each call in its tool's window, with what looks like a credential covered.
       {
-        const { maskSecrets, pickSource } = await import("../../src/panel/work.ts");
+        const { appOf, editDiff, maskSecrets, pickSource } = await import("../../src/panel/work.ts");
+        assert.deepEqual(["Bash", "git", "Edit", "browser_read", "web_read", "recall", "memory_write", "jira_show", "schedule"].map(appOf), ["terminal", "terminal", "editor", "browser", "web", "memory", "memory", "tools", "tools"]);
+        assert.equal(editDiff("a\nb\nc\nd\ne\nf", "a\nb\nc\nX\ne\nf"), "  b\n  c\n- d\n+ X\n  e\n  f");
+        assert.equal(editDiff("a\na", "a\na\na"), "  a\n  a\n+ a");
+        assert.deepEqual([editDiff("same", "same"), editDiff("", "new")], [undefined, "+ new"]);
+        {
+          const { center, fitAll, reveal, windowHome, withSeat, zoomAt } = await import("../../src/panel/desk.ts");
+          for (const pane of [{ w: 390, h: 720 }, { w: 600, h: 800 }, { w: 1100, h: 1300 }]) {
+            const [ed, sh, br] = (["editor", "terminal", "browser"] as const).map((a) => withSeat(windowHome(a, pane)));
+            assert.ok(ed && sh && br && ed.y + ed.h <= sh.y && ed.x + ed.w < br.x, "windows start apart");
+            // Going back and forth between the editor and the terminal does not swing the camera each time.
+            const both = reveal(reveal(center(ed, pane), sh, pane), ed, pane);
+            assert.equal(reveal(both, sh, pane), both);
+            const there = reveal(both, br, pane);
+            assert.ok(there !== both && br.x + there.x >= 0 && br.x + br.w + there.x <= pane.w, JSON.stringify(there));
+            const all = fitAll([ed, sh, br], pane);
+            assert.ok(ed.x * all.k + all.x >= 0 && (br.x + br.w) * all.k + all.x <= pane.w);
+          }
+          const z = zoomAt({ x: 10, y: 20, k: 1 }, { x: 110, y: 120 }, 1.5);
+          assert.deepEqual(z, { x: -40, y: -30, k: 1.5 });
+          assert.equal(zoomAt(z, { x: 0, y: 0 }, 100).k, 2);
+        }
         type WorkLog = import("../../src/panel/work.ts").WorkLog;
         const fake = "Zq8".repeat(12);
         for (const leak of [`ghp_${fake}`, `/?token=${fake}`, `Authorization: Bearer ${fake}`, `{\\"password\\":\\"${fake}\\"}`, `https://me:${fake}@host/x`, `curl -u me:${fake} x`, `tool --api-key ${fake}`, `rhobot_panel=${fake}`, `A_SECRET=${fake}`, `-----BEGIN ${"RSA PRIVATE"} KEY-----\n${fake}\n`, fake, "DB_PASSWORD=hunterhunter"]) {

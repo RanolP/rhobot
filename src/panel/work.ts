@@ -1,7 +1,23 @@
 /**
- * The work pane (작업 화면): what rhobot is doing now, as one terminal per running thing (a thread's turn, a coding task).
+ * The work pane (작업 화면): what rhobot is doing now, as a desk per running thing (a thread's turn, a coding task) with a
+ * window for each kind of tool it used there.
  * Pure functions only: the app bundles this file too, so what needs the server's own code comes in as an argument.
  */
+
+/** The windows a desk can have. A call belongs to exactly one. */
+export type WorkApp = "terminal" | "editor" | "browser" | "web" | "memory" | "tools";
+
+const EDITS = new Set(["Read", "Edit", "Write", "NotebookEdit"]);
+const SHELL = new Set(["Bash", "git", "Grep", "Glob", "lsp", "self_check"]);
+/** The window a tool (its short name) is used in; what has no window of its own goes to the toolbox. */
+export function appOf(tool: string): WorkApp {
+  if (SHELL.has(tool)) return "terminal";
+  if (EDITS.has(tool)) return "editor";
+  if (tool.startsWith("browser_")) return "browser";
+  if (/^(WebSearch|WebFetch|(parallel-search__)?web_\w+|executor__parallel|x_search)$/.test(tool)) return "web";
+  if (tool === "recall" || tool.startsWith("memory_") || tool.startsWith("skill_")) return "memory";
+  return "tools";
+}
 
 /** Something the pane can show: a thread's session or a coding task. threadId: the chat it belongs to. */
 export type WorkSource = { id: string; kind: "thread" | "task"; threadId: string; title: string; running: boolean };
@@ -10,11 +26,11 @@ export type WorkEntry = { id: string } & (
   /** What started the calls below it: the message or event the turn answers. */
   | { kind: "turn"; at: string; text: string }
   /**
-   * One tool call. cmd: typed at the prompt (a shell command, git); otherwise verb and target say it. diff: the lines an
-   * edit took out and put in. out: what came back, its first lines, with the remaining lines in rest; cut: the stored
-   * result itself was cut short. pending: it has not come back.
+   * One tool call, in the window app. cmd: typed at the prompt (a shell command, git); otherwise verb and target say it.
+   * diff: the lines an edit took out and put in, with a little around them. out: what came back, its first lines, with
+   * the remaining lines in rest; cut: the stored result itself was cut short. pending: it has not come back.
    */
-  | { kind: "call"; verb: string; target?: string; cmd?: string; diff?: string; out?: string; rest?: string; cut?: true; failed?: true; shot?: string; pending?: true }
+  | { kind: "call"; app: WorkApp; verb: string; target?: string; cmd?: string; diff?: string; out?: string; rest?: string; cut?: true; failed?: true; shot?: string; pending?: true }
 );
 export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number };
 
@@ -62,8 +78,22 @@ const deep = (v: unknown): unknown =>
   : typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)]))
   : v;
 
-/** Tools whose output is worth watching. The rest (mail, memory, web pages, what a file holds) show the call, never what came back. */
-const SHOWS_OUTPUT = new Set(["Bash", "git", "Grep", "Glob", "lsp", "self_check"]);
+const DIFF_LINES = 30;
+const DIFF_AROUND = 2;
+/** What an edit changes, as "- " and "+ " lines, with the unchanged lines next to them; undefined when nothing it shows differs. */
+export function editDiff(before: string, after: string): string | undefined {
+  const [a, b] = [before, after].map((s) => (s === "" ? [] : s.split("\n"))) as [string[], string[]];
+  let head = 0;
+  while (head < Math.min(a.length, b.length) && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < Math.min(a.length, b.length) - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const [out, put] = [a.slice(head, a.length - tail), b.slice(head, b.length - tail)];
+  if (out.length + put.length === 0) return undefined;
+  const side = (lines: string[], mark: string) => [...lines.slice(0, DIFF_LINES), ...(lines.length > DIFF_LINES ? [`… ${lines.length - DIFF_LINES}줄 더`] : [])].map((l) => `${mark} ${l}`);
+  return [...side(a.slice(Math.max(0, head - DIFF_AROUND), head), " "), ...side(out, "-"), ...side(put, "+"), ...side(a.slice(a.length - tail, a.length - tail + DIFF_AROUND), " ")].join("\n");
+}
+
+/** Tools whose output is worth watching: the terminal's. The rest (mail, memory, web pages, what a file holds) show the call, never what came back. */
 const OUT_LINES = 10;
 const CMD_MAX = 700;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -72,18 +102,21 @@ function callEntry(id: string, c: Call, w: Words, pending: boolean, shot: string
   const tool = w.tool(c.name);
   const input = (typeof c.input === "object" && c.input !== null ? c.input : {}) as Record<string, unknown>;
   const said = w.describe(c.name, deep(c.input));
-  const entry: WorkEntry = { id, kind: "call", verb: said.title };
+  const app = appOf(tool);
+  const entry: WorkEntry = { id, kind: "call", app, verb: said.title };
   if (tool === "Bash" && typeof input["command"] === "string") entry.cmd = clip(tidy(input["command"]), CMD_MAX);
   else if (tool === "git") entry.cmd = clip(tidy(["git", input["command"], ...(Array.isArray(input["args"]) ? input["args"] : [])].join(" ")), CMD_MAX);
   else {
     if (said.target) entry.target = clip(tidy(said.target), 300);
-    if (said.preview && (tool === "Edit" || tool === "Write")) entry.diff = tidy(tool === "Write" ? said.preview.replace(/^/gm, "+ ") : said.preview);
+    const words = (key: string) => (typeof input[key] === "string" ? tidy(input[key]) : "");
+    const diff = tool === "Edit" ? editDiff(words("old_string"), words("new_string")) : tool === "Write" ? editDiff("", words("content")) : undefined;
+    if (diff !== undefined) entry.diff = diff;
   }
   if (c.result === undefined) return pending ? { ...entry, pending: true } : entry;
   if (shot !== undefined) entry.shot = shot;
   const text = c.result.text;
   if (c.result.error) entry.failed = true;
-  if (text !== undefined && SHOWS_OUTPUT.has(tool)) {
+  if (text !== undefined && SHELL.has(tool)) {
     // self_check answers in JSON, its log inside one string: the log's own lines are what to read.
     const lines = tidy(tool === "self_check" ? text.replace(/\\n/g, "\n") : text).split("\n");
     entry.out = lines.slice(0, OUT_LINES).join("\n");
@@ -97,7 +130,7 @@ function callEntry(id: string, c: Call, w: Words, pending: boolean, shot: string
   return entry;
 }
 
-/** A source's calls as terminal entries, oldest first; only the last turn of a running source can have calls still out. */
+/** A source's calls as entries, oldest first; only the last turn of a running source can have calls still out. */
 export function workEntries(turns: readonly Turn[], running: boolean, w: Words, n: number): { entries: WorkEntry[]; more: number } {
   const total = turns.reduce((sum, t) => sum + t.calls.filter((c) => !w.hidden.has(w.tool(c.name))).length, 0);
   let skip = Math.max(0, total - n);

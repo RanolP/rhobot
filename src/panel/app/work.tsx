@@ -1,5 +1,6 @@
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
-import { pickSource, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { type Cam, center, fitAll, type Rect, reveal, SEAT, type Size, type Spot, windowHome, withSeat, zoomAt } from "../desk.ts";
+import { pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { followWork, getJson, live, on, route } from "./api.ts";
 import { Fold, reuse } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
@@ -20,50 +21,135 @@ const PAGE = 120;
 const clock = (at: string) => new Date(at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" });
 const threadOnScreen = () => /^\/threads\/([^/]+)$/.exec(route())?.[1];
 
-function Entry(props: { entry: WorkEntry }) {
-  const turn = () => (props.entry.kind === "turn" ? props.entry : undefined);
-  const call = () => (props.entry.kind === "call" ? props.entry : undefined);
+const APPS: Record<WorkApp, { name: string; icon: string }> = {
+  editor: { name: "편집기", icon: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4" },
+  terminal: { name: "터미널", icon: "M4 17l6-5-6-5M12 19h8" },
+  browser: { name: "브라우저", icon: "M3 5h18v14H3zM3 9.5h18M6.5 7.2h.01" },
+  web: { name: "자료 찾기", icon: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13M15.5 15.5L21 21" },
+  memory: { name: "기억", icon: "M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2zM9 8h6M9 12h6" },
+  tools: { name: "도구함", icon: "M3 9h18v10H3zM9 9V5h6v4M3 13h18" },
+};
+const Icon = (props: { d: string }) => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={props.d} /></svg>
+);
+
+type CallEntry = Extract<WorkEntry, { kind: "call" }>;
+const isCall = (e: WorkEntry): e is CallEntry => e.kind === "call";
+
+/** Where the user put windows, by app: the same on every desk, across reloads. */
+const SPOTS = "rhobot.desk";
+function savedSpots(): Partial<Record<WorkApp, Spot>> {
+  try {
+    const v = JSON.parse(localStorage.getItem(SPOTS) ?? "{}") as unknown;
+    return typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v).filter(([, s]) => Number.isFinite((s as Spot | null)?.x) && Number.isFinite((s as Spot).y))) : {};
+  } catch {
+    return {};
+  }
+}
+
+function Entry(props: { entry: CallEntry }) {
+  const c = () => props.entry;
   return (
-    <>
-      <Show when={turn()}>{(t) => <p class="wk-turn">── {clock(t().at)} {t().text}</p>}</Show>
-      <Show when={call()}>
-        {(c) => (
-          <div class={{ "wk-call": true, failed: c().failed === true }}>
-            <Show
-              when={c().cmd}
-              fallback={<p class="wk-line"><b>{c().verb}</b> <Show when={c().target}><span>{c().target}</span></Show><Show when={c().pending}><i class="wk-cursor" /></Show></p>}
-            >
-              {(cmd) => <p class="wk-line" title={c().verb}><b class="ps" aria-hidden="true">❯ </b>{cmd()}<Show when={c().pending}><i class="wk-cursor" /></Show></p>}
-            </Show>
-            <Show when={c().diff}>
-              {(d) => <div class="wk-out"><For each={d().split("\n")} keyed={false}>{(l) => <div class={l().startsWith("+") ? "add" : l().startsWith("-") ? "del" : ""}>{l()}</div>}</For></div>}
-            </Show>
-            <Show when={c().out}>{(o) => <div class="wk-out">{c().failed ? "✗ " : ""}{o()}</div>}</Show>
-            <Show when={c().rest}>
-              {(r) => <Fold class="wk-rest" head={`${r().split("\n").length}줄 더${c().cut ? " (뒤는 잘림)" : ""}`}><div class="wk-out">{r()}</div></Fold>}
-            </Show>
-            <Show when={c().shot}>{(s) => <img class="shot" loading="lazy" alt="화면 사진" src={s()} />}</Show>
-          </div>
-        )}
+    <div class={{ "wk-call": true, failed: c().failed === true }}>
+      <Show
+        when={c().cmd}
+        fallback={<p class="wk-line"><b>{c().verb}</b> <Show when={c().target}><span>{c().target}</span></Show><Show when={c().pending}><i class="wk-cursor" /></Show></p>}
+      >
+        {(cmd) => <p class="wk-line" title={c().verb}><b class="ps" aria-hidden="true">❯ </b>{cmd()}<Show when={c().pending}><i class="wk-cursor" /></Show></p>}
       </Show>
-    </>
+      <Show when={c().diff}>
+        {(d) => <div class="wk-diff"><For each={d().split("\n")} keyed={false}>{(l) => <div class={l().startsWith("+") ? "add" : l().startsWith("-") ? "del" : ""}>{l()}</div>}</For></div>}
+      </Show>
+      <Show when={c().out}>{(o) => <div class="wk-out">{c().failed ? "✗ " : ""}{o()}</div>}</Show>
+      <Show when={c().rest}>
+        {(r) => <Fold class="wk-rest" head={`${r().split("\n").length}줄 더${c().cut ? " (뒤는 잘림)" : ""}`}><div class="wk-out">{r()}</div></Fold>}
+      </Show>
+      {/* The browser window has its picture on top. */}
+      <Show when={c().app !== "browser" && c().shot}>{(s) => <img class="shot" loading="lazy" alt="화면 사진" src={s()} />}</Show>
+    </div>
+  );
+}
+
+/** What was done in one window, growing at its end. */
+function Feed(props: { app: WorkApp; entries: readonly CallEntry[]; more: boolean; older: (hold: () => void) => void }) {
+  const [away, setAway] = createSignal(false);
+  let box!: HTMLDivElement;
+  let rows!: HTMLDivElement;
+  let follow: Follow | undefined;
+  onSettled(() => {
+    follow = followEnd(box, rows, setAway);
+    return () => follow?.stop();
+  });
+  return (
+    <div class="wk-wrap">
+      <div class="wk-body" ref={box} tabindex="0" aria-label={`${APPS[props.app].name} 기록`}>
+        <div ref={rows}>
+          <Show when={props.more}><button type="button" class="wk-older" onClick={() => props.older(() => follow?.hold())}>이전 기록 더 보기</button></Show>
+          <For each={props.entries} keyed={(e: CallEntry) => e.id}>{(e) => <Entry entry={e()} />}</For>
+        </div>
+      </div>
+      <Show when={away()}><button type="button" class="to-end" title="맨 아래로" aria-label="맨 아래로" onClick={() => follow?.toEnd()}>↓</button></Show>
+    </div>
+  );
+}
+
+/** The page rhobot has open: the live tab, which BROWSER_SCRIPT draws into #work-browser, else its last screenshot. */
+function Screen(props: { thread: string; shot: string | undefined }) {
+  onSettled(() => {
+    // The script looks for its place when told, and this one has just come (or gone).
+    const tell = () => void dispatchEvent(new Event("rhobot:work"));
+    tell();
+    return () => queueMicrotask(tell);
+  });
+  createEffect(() => props.thread, () => void dispatchEvent(new Event("rhobot:work")));
+  return (
+    <div class="wk-screen">
+      <div id="work-browser" data-thread={props.thread} />
+      <Show when={props.shot}>{(s) => <img class="shot" alt="마지막으로 찍은 화면" src={s()} />}</Show>
+    </div>
+  );
+}
+
+type Mood = "work" | "think" | "rest";
+/** rhobot itself, sitting on the edge of the window it uses. */
+function Rhobot(props: { mood: Mood }) {
+  return (
+    <svg class={`wk-bot ${props.mood}`} viewBox="0 0 72 78" width="72" height="78" aria-hidden="true">
+      <g class="legs"><rect x="27" y="60" width="7" height="16" rx="3.5" /><rect x="38" y="60" width="7" height="16" rx="3.5" /></g>
+      <path class="line" d="M36 11V5" /><circle class="tip" cx="36" cy="4" r="3" />
+      <rect class="ear" x="4" y="22" width="9" height="16" rx="4.5" /><rect class="ear" x="59" y="22" width="9" height="16" rx="4.5" />
+      <rect class="skin" x="23" y="45" width="26" height="19" rx="8" />
+      <path class="heart" d="M36 59.5c-5-3.4-4.2-7.3-1.9-7.3 1 0 1.6.6 1.9 1.3.3-.7.9-1.3 1.9-1.3 2.300 0 3.1 3.9-1.9 7.3z" />
+      <path class="line arm" d="M24 51q-7 3-5.500 10M48 51q7 3 5.500 10" />
+      <rect class="skin" x="9" y="10" width="54" height="38" rx="17" /><rect class="face" x="15" y="16" width="42" height="26" rx="12" />
+      <ellipse class="blush" cx="22" cy="35.500" rx="3.600" ry="2" /><ellipse class="blush" cx="50" cy="35.500" rx="3.600" ry="2" />
+      <Show when={props.mood !== "rest"} fallback={<path class="lids" d="M23 30q4 3.500 8 0M41 30q4 3.500 8 0" />}>
+        <g class="eyes"><rect x="24.500" y="23" width="5.500" height="10" rx="2.750" /><rect x="42" y="23" width="5.500" height="10" rx="2.750" /></g>
+      </Show>
+      <path class="lids" d="M33.500 35.500q2.500 2.200 5 0" />
+    </svg>
   );
 }
 
 /**
- * The work pane beside the chat: a tab per thing rhobot works on, and its calls as a terminal that keeps growing. It
- * follows the running work by itself until a tab is picked; "따라가기" goes back to following. While the shown thread has
- * a browser tab open, the panel's live browser window (BROWSER_SCRIPT) docks into #work-browser.
+ * The work pane beside the chat: rhobot's desks, one tab per thing it works on. A desk is a canvas to drag and zoom, with
+ * a window for each kind of tool used there and rhobot sitting on the one in use. The camera follows the running work until
+ * the user takes hold (a tab, the canvas, a window); "따라가기" gives it back.
  */
 export function WorkPane() {
   const [sources, setSources] = createSignal<readonly WorkSource[]>([]);
   const [current, setCurrent] = createSignal<string | undefined>(undefined);
   const [pinned, setPinned] = createSignal(false);
   const [log, setLog] = createSignal<WorkLog | undefined>(undefined);
-  const [away, setAway] = createSignal(false);
-  let box!: HTMLDivElement;
-  let rows!: HTMLDivElement;
-  let follow: Follow | undefined;
+  const [free, setFree] = createSignal(false);
+  const [pane, setPane] = createSignal<Size>({ w: 0, h: 0 });
+  const [view, setView] = createSignal<Cam>({ x: 0, y: 0, k: 1 });
+  const [glide, setGlide] = createSignal(false);
+  const [spots, setSpots] = createSignal(savedSpots());
+  const [stack, setStack] = createSignal<readonly WorkApp[]>([]);
+  const [tabs, setTabs] = createSignal<readonly { owner?: string }[]>([]);
+  let desk!: HTMLDivElement;
+  let world!: HTMLDivElement;
   let kick: (() => void) | undefined;
   // What is on screen, as last set (a signal reads back its old value until the next flush).
   let list: readonly WorkSource[] = [];
@@ -72,8 +158,15 @@ export function WorkPane() {
   let shown: WorkLog | undefined;
   let count = PAGE;
   let gone = false;
+  let cam: Cam = view();
+  let gliding = false;
+  let put = spots();
+  let order: readonly WorkApp[] = [];
+  /** The desk the camera was last set up for: another one starts centered, without a flight across. */
+  let seen: string | undefined;
 
   const source = () => sources().find((s) => s.id === current());
+  const thread = () => { const s = source(); return s?.kind === "thread" ? s.threadId : ""; };
   const choose = (id: string | undefined) => {
     if (id === now) return;
     now = id;
@@ -82,20 +175,33 @@ export function WorkPane() {
     setLog(undefined);
     setCurrent(id);
     followWork(id ?? "");
-    follow?.toEnd();
     kick?.();
+  };
+  const unpin = () => {
+    pin = false;
+    setPinned(false);
+    setFree(false);
   };
   const repick = () => {
     if (pin && list.some((s) => s.id === now)) return;
-    pin = false;
-    setPinned(false);
+    unpin();
     choose(pickSource(list, now, threadOnScreen()));
   };
-  const setPin = (on: boolean, id?: string) => {
-    pin = on;
-    setPinned(on);
-    if (id === undefined) repick();
-    else choose(id);
+  const follow = () => {
+    unpin();
+    repick();
+  };
+  const pick = (id: string) => {
+    pin = true;
+    setPinned(true);
+    setFree(false);
+    choose(id);
+  };
+  /** The user moves the desk by hand: it stays theirs, and this desk stays on screen. */
+  const take = () => {
+    pin = true;
+    setPinned(true);
+    setFree(true);
   };
   const load = async (before?: () => void) => {
     const id = now;
@@ -107,19 +213,180 @@ export function WorkPane() {
     before?.();
     setLog(v);
   };
-  const older = () => {
+  const older = (hold: () => void) => {
     count += PAGE;
     // Kept in place just before the older rows go on top.
-    return load(() => follow?.hold());
+    void load(hold);
+  };
+
+  const calls = createMemo(() => (log()?.entries ?? []).filter(isCall));
+  const feeds = createMemo(() => {
+    const by = new Map<WorkApp, CallEntry[]>();
+    for (const c of calls()) by.set(c.app, [...(by.get(c.app) ?? []), c]);
+    return by;
+  });
+  const wins = createMemo(() => {
+    const open = thread() !== "" && tabs().some((t) => t.owner === thread());
+    return (Object.keys(APPS) as WorkApp[]).filter((a) => feeds().has(a) || (a === "browser" && open));
+  });
+  /** The window in use: the last call's. */
+  const active = createMemo(() => calls().at(-1)?.app);
+  const rect = (app: WorkApp): Rect => ({ ...windowHome(app, pane()), ...spots()[app] });
+  const doing = (): { mood: Mood; text: string } => {
+    const last = calls().at(-1);
+    if (source()?.running !== true) return { mood: "rest", text: sources().length === 0 ? "아직 한 일이 없어" : "쉬는 중" };
+    return last?.pending ? { mood: "work", text: last.verb } : { mood: "think", text: "생각하는 중" };
+  };
+  const seat = (): Spot => {
+    const app = active();
+    if (app === undefined) return { x: 0, y: 0 };
+    const r = rect(app);
+    return { x: r.x + r.w - 88, y: r.y };
+  };
+  const hand = (): Spot => {
+    const app = active();
+    if (app === undefined) return { x: 0, y: 0 };
+    const r = rect(app);
+    return { x: r.x + r.w * 0.72, y: r.y + r.h - 44 };
+  };
+  const ask = () => { const t = log()?.entries.findLast((e) => e.kind === "turn"); return t?.kind === "turn" ? t : undefined; };
+  /** The address of the last page opened, the file last touched: what the window's title says after its name. */
+  const about = (app: WorkApp) => feeds().get(app)?.findLast((c) => c.target !== undefined && (app === "editor" || (app === "browser" && /^https?:/.test(c.target))))?.target;
+
+  const aim = (c: Cam, smooth: boolean) => {
+    cam = c;
+    gliding = smooth;
+    setView(c);
+    setGlide(smooth);
+  };
+  /** Takes the canvas where it is seen now, mid-flight included. */
+  const catchCam = () => {
+    if (!gliding) return;
+    const m = new DOMMatrixReadOnly(getComputedStyle(world).transform);
+    aim({ x: m.e, y: m.f, k: m.a }, false);
+  };
+  const raise = (...apps: WorkApp[]) => {
+    order = [...order.filter((a) => !apps.includes(a)), ...apps];
+    setStack(order);
+  };
+  const goTo = (app: WorkApp) => {
+    catchCam();
+    take();
+    raise(app);
+    aim(center(withSeat(rect(app)), pane()), true);
+  };
+  const zoomBy = (f: number) => {
+    catchCam();
+    take();
+    aim(zoomAt(cam, { x: pane().w / 2, y: pane().h / 2 }, f), true);
+  };
+  const showAll = () => {
+    catchCam();
+    take();
+    aim(fitAll(wins().map((a) => withSeat(rect(a))), pane()), true);
   };
 
   createEffect(route, () => repick());
-  // The docked browser window belongs to the thread shown here: the script looks again when that changes.
-  createEffect(() => (source()?.kind === "thread" ? source()?.threadId : ""), () => void dispatchEvent(new Event("rhobot:work")));
+  createEffect(active, (app) => {
+    if (app !== undefined) raise(app);
+  });
+  createEffect(
+    () => {
+      const app = active();
+      return { id: log()?.id, size: pane(), free: free(), at: app === undefined ? { x: -140, y: -SEAT, w: 220, h: 110 } : withSeat(rect(app)), used: [...new Set(calls().map((c) => c.app).reverse())].reverse() };
+    },
+    ({ id, size, free, at, used }) => {
+      if (id === undefined || size.w === 0 || free) return;
+      if (seen !== id) {
+        seen = id;
+        raise(...used);
+        // Around the window in use, leaning towards the ones used just before it.
+        return aim(used.reduce((c, a) => reveal(c, withSeat(rect(a)), size), center(at, size)), false);
+      }
+      catchCam();
+      const next = reveal(cam.k === 1 ? cam : center(at, size), at, size);
+      if (next !== cam) aim(next, true);
+    },
+  );
+
+  const at = (e: { clientX: number; clientY: number }): Spot => {
+    const r = desk.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  // One pointer drags the canvas, or a window by its title; two pinch.
+  const fingers = new Map<number, Spot>();
+  let held: { app: WorkApp | undefined; from: Spot; moving: boolean } | undefined;
+  const down = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    const t = e.target as Element;
+    const app = t.closest<HTMLElement>(".wk-win")?.dataset["app"] as WorkApp | undefined;
+    if (app !== undefined) raise(app);
+    if (app !== undefined && !t.closest(".wk-bar")) return;
+    desk.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId, at(e));
+    held = { app: fingers.size === 1 ? app : undefined, from: at(e), moving: fingers.size > 1 };
+  };
+  const move = (e: PointerEvent) => {
+    const was = fingers.get(e.pointerId);
+    if (was === undefined || held === undefined) return;
+    const is = at(e);
+    if (!held.moving) {
+      // A click is not a drag: following goes on.
+      if (Math.hypot(is.x - held.from.x, is.y - held.from.y) < 4) return;
+      held.moving = true;
+    }
+    catchCam();
+    take();
+    const other = [...fingers].find(([id]) => id !== e.pointerId)?.[1];
+    fingers.set(e.pointerId, is);
+    if (other !== undefined) {
+      const span = (p: Spot) => Math.max(1, Math.hypot(p.x - other.x, p.y - other.y));
+      const z = zoomAt(cam, { x: (was.x + other.x) / 2, y: (was.y + other.y) / 2 }, span(is) / span(was));
+      aim({ x: z.x + (is.x - was.x) / 2, y: z.y + (is.y - was.y) / 2, k: z.k }, false);
+    } else if (held.app !== undefined) {
+      const r = { ...windowHome(held.app, pane()), ...put[held.app] };
+      put = { ...put, [held.app]: { x: r.x + (is.x - was.x) / cam.k, y: r.y + (is.y - was.y) / cam.k } };
+      setSpots(put);
+    } else aim({ x: cam.x + is.x - was.x, y: cam.y + is.y - was.y, k: cam.k }, false);
+  };
+  const up = (e: PointerEvent) => {
+    if (!fingers.delete(e.pointerId)) return;
+    if (held?.app !== undefined && held.moving) localStorage.setItem(SPOTS, JSON.stringify(put));
+    if (fingers.size === 0) held = undefined;
+  };
+  const wheel = (e: WheelEvent) => {
+    const t = e.target as Element;
+    // The live page scrolls itself, and so does a window with more than it shows; the zoom gesture is always the canvas's.
+    if (t.closest("#work-browser")) return;
+    const zoom = e.ctrlKey || e.metaKey;
+    const body = t.closest(".wk-body");
+    if (!zoom && body && body.scrollHeight > body.clientHeight) return;
+    e.preventDefault();
+    catchCam();
+    take();
+    aim(zoom ? zoomAt(cam, at(e), Math.exp(-Math.max(-30, Math.min(30, e.deltaY)) * 0.01)) : { x: cam.x - e.deltaX, y: cam.y - e.deltaY, k: cam.k }, false);
+  };
+  const key = (e: KeyboardEvent) => {
+    if (e.target !== desk || e.metaKey || e.ctrlKey || e.altKey) return;
+    const step = ({ ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] } as Record<string, [number, number]>)[e.key];
+    if (step) {
+      catchCam();
+      take();
+      aim({ x: cam.x + step[0], y: cam.y + step[1], k: cam.k }, true);
+    } else if (e.key === "+" || e.key === "=") zoomBy(1.25);
+    else if (e.key === "-") zoomBy(0.8);
+    else if (e.key === "0") showAll();
+    else return;
+    e.preventDefault();
+  };
 
   onSettled(() => {
-    follow = followEnd(box, rows, setAway);
     followWork("");
+    const sized = new ResizeObserver(() => setPane({ w: desk.clientWidth, h: desk.clientHeight }));
+    sized.observe(desk);
+    // By hand: a wheel listener that may keep the page from zooming must not be passive.
+    desk.addEventListener("wheel", wheel, { passive: false });
+    const offTabs = on("tabs", (d) => setTabs(d as { owner?: string }[]));
     const stop = live(() => load(), (run) => ((kick = run), on("work", (d) => {
       const { sources: next, id, stamp } = d as { sources: WorkSource[]; id?: string; stamp?: string };
       // A tab keeps its place while it is listed; new ones come after it.
@@ -128,8 +395,7 @@ export function WorkPane() {
       setSources(list);
       // Picked from the server's order (running first, then the latest), not the tabs'.
       if (!pin || !next.some((s) => s.id === now)) {
-        pin = false;
-        setPinned(false);
+        unpin();
         choose(pickSource(next, now, threadOnScreen()));
       }
       if (id !== undefined && id === now && stamp !== shown?.stamp) run();
@@ -137,48 +403,82 @@ export function WorkPane() {
     return () => {
       gone = true;
       stop();
-      follow?.stop();
+      offTabs();
+      sized.disconnect();
+      desk.removeEventListener("wheel", wheel);
       followWork(undefined);
-      dispatchEvent(new Event("rhobot:work"));
     };
   });
 
-  const waiting = () => {
-    const last = log()?.entries.at(-1);
-    return source()?.running === true && !(last?.kind === "call" && last.pending);
-  };
   return (
     <aside id="work" aria-label="작업 화면">
       <div class="wk-top">
         <div class="wk-tabs">
           <For each={sources()} keyed={(s: WorkSource) => s.id}>
             {(s) => (
-              <button type="button" aria-pressed={s().id === current() ? "true" : "false"} title={s().title} onClick={() => setPin(true, s().id)}>
+              <button type="button" aria-pressed={s().id === current() ? "true" : "false"} title={s().title} onClick={() => pick(s().id)}>
                 <Show when={s().running}><i class="wk-dot" role="img" aria-label="도는 중" /></Show>
                 <span>{s().kind === "task" ? "🛠️ " : ""}{s().title}</span>
               </button>
             )}
           </For>
         </div>
-        <Show when={pinned()}><button type="button" class="wk-follow" title="도는 일을 저절로 따라간다" onClick={() => setPin(false)}>따라가기</button></Show>
         <button type="button" class="wk-close" title="작업 화면 닫기" aria-label="작업 화면 닫기" onClick={() => showWork(false)}>×</button>
       </div>
-      <div id="work-browser" data-thread={source()?.kind === "thread" ? source()?.threadId : ""} />
-      <div class="wk-wrap">
-        <div class="wk-log" ref={box} tabindex="0" aria-label="작업 기록">
-          <div ref={rows}>
-            <Show when={(log()?.more ?? 0) > 0}><button type="button" class="wk-older" onClick={() => void older()}>이전 기록 {log()?.more}개</button></Show>
-            <For each={log()?.entries ?? []} keyed={(e: WorkEntry) => e.id}>{(e) => <Entry entry={e()} />}</For>
-            <Show when={log() !== undefined || sources().length === 0}>
-              <p class="wk-line wk-now">
-                <Show when={waiting()} fallback={<Show when={source()?.running !== true}><b class="ps" aria-hidden="true">❯ </b><span>{sources().length === 0 ? "아직 한 일이 없어" : "쉬는 중"}</span></Show>}>
-                  <span>생각하는 중</span><i class="wk-cursor" />
-                </Show>
-              </p>
-            </Show>
-          </div>
+      <div
+        class={{ "wk-desk": true, glide: glide() }}
+        ref={desk}
+        tabindex="0"
+        role="group"
+        aria-label="rhobot의 책상"
+        style={{ "--x": `${view().x}px`, "--y": `${view().y}px`, "--k": String(view().k) }}
+        onPointerDown={down}
+        onPointerMove={move}
+        onPointerUp={up}
+        onPointerCancel={up}
+        onKeyDown={key}
+      >
+        <div class="wk-world" ref={world}>
+          <Show when={ask()}>
+            {(t) => {
+              const home = () => rect("editor");
+              return <p class="wk-note" title={t().text} style={{ transform: `translate(${home().x + 6}px,${home().y - 196}px) rotate(-1.5deg)` }}><time>{clock(t().at)}</time>{t().text}</p>;
+            }}
+          </Show>
+          <For each={wins()}>
+            {(app) => (
+              <section
+                class={{ "wk-win": true, [app]: true, on: app === active() }}
+                data-app={app}
+                aria-label={APPS[app].name}
+                style={{ left: `${rect(app).x}px`, top: `${rect(app).y}px`, width: `${rect(app).w}px`, height: `${rect(app).h}px`, "z-index": String(stack().indexOf(app) + 2), "--wk-screen": `${rect(app).h - 170}px` }}
+              >
+                <h2 class="wk-bar"><Icon d={APPS[app].icon} /><b>{APPS[app].name}</b><Show when={about(app)}>{(s) => <span title={s()}>{s()}</span>}</Show></h2>
+                <Show when={app === "browser"}><Screen thread={thread()} shot={feeds().get(app)?.findLast((c) => c.shot !== undefined)?.shot} /></Show>
+                <Feed app={app} entries={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} />
+              </section>
+            )}
+          </For>
+          <Show when={log() !== undefined || sources().length === 0}>
+            <div class="wk-who" style={{ transform: `translate(${seat().x}px,${seat().y - 63}px)` }}>
+              <span class="wk-say">{doing().text}</span>
+              <Rhobot mood={doing().mood} />
+            </div>
+          </Show>
+          <Show when={active() !== undefined && doing().mood !== "rest"}>
+            <svg class="wk-hand" viewBox="0 0 20 24" width="20" height="24" aria-hidden="true" style={{ transform: `translate(${hand().x}px,${hand().y}px)` }}><path d="M3 2v17l4.500-4 3 7 3.500-1.500-3-6.800H17z" /></svg>
+          </Show>
         </div>
-        <Show when={away()}><button type="button" class="to-end" title="맨 아래로" aria-label="맨 아래로" onClick={() => follow?.toEnd()}>↓</button></Show>
+      </div>
+      <div class="wk-dock">
+        <For each={wins()}>
+          {(app) => <button type="button" class={{ on: app === active() }} title={`${APPS[app].name} 창으로 가기`} aria-label={`${APPS[app].name} 창으로 가기`} onClick={() => goTo(app)}><Icon d={APPS[app].icon} /></button>}
+        </For>
+        <span class="wk-gap" />
+        <Show when={pinned()}><button type="button" class="wk-follow" title="도는 일을 저절로 따라간다" onClick={follow}>따라가기</button></Show>
+        <button type="button" title="작게" aria-label="작게" onClick={() => zoomBy(0.8)}>−</button>
+        <button type="button" title="창 모두 보기" onClick={showAll}>{Math.round(view().k * 100)}%</button>
+        <button type="button" title="크게" aria-label="크게" onClick={() => zoomBy(1.25)}>+</button>
       </div>
     </aside>
   );
@@ -189,7 +489,7 @@ export function WorkToggle(props: { busy: boolean }) {
   return (
     <button type="button" class="wk-toggle" aria-pressed={workOpen() ? "true" : "false"} aria-label="작업 화면" title={workOpen() ? "작업 화면 닫기" : "작업 화면 열기"} onClick={() => showWork(!workOpen())}>
       <Show when={props.busy}><i class="wk-dot" role="img" aria-label="도는 중" /></Show>
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-5-6-5M12 19h8" /></svg>
+      <Icon d="M3 5h18v12H3zM9 21h6" />
       <span>작업 화면</span>
     </button>
   );
