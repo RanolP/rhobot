@@ -4,6 +4,7 @@ import { pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource
 import { followWork, getJson, live, on, route } from "./api.ts";
 import { Fold, reuse } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
+import { ASK_ROOM, WorkAsk } from "./work-ask.tsx";
 import { Docs } from "./work-docs.tsx";
 
 const KEY = "rhobot.work";
@@ -279,7 +280,15 @@ export function WorkPane() {
     const r = rect(app);
     return { x: r.x + r.w * 0.72, y: r.y + r.h - 44 };
   };
-  const ask = () => { const t = log()?.entries.findLast((e) => e.kind === "turn"); return t?.kind === "turn" ? t : undefined; };
+  const turn = () => { const t = log()?.entries.findLast((e) => e.kind === "turn"); return t?.kind === "turn" ? t : undefined; };
+  /** The conversation this desk belongs to: a thread not listed yet is its own. */
+  const talk = () => source()?.threadId ?? current();
+  /** Said from the canvas just now: on the note at once, until the log shows a newer turn than the one it had (after). */
+  const [said, setSaid] = createSignal<{ thread: string; after: string | undefined; at: string; text: string } | undefined>(undefined);
+  const ask = () => {
+    const [s, t] = [said(), turn()];
+    return s !== undefined && s.thread === talk() && s.after === t?.id ? s : t;
+  };
   /** The address of the last page opened, the file last touched: what the window's title says after its name. */
   const about = (app: WorkApp) => feeds().get(app)?.findLast((c) => c.target !== undefined && (app === "editor" || (app === "browser" && /^https?:/.test(c.target))))?.target;
 
@@ -418,7 +427,7 @@ export function WorkPane() {
 
   onSettled(() => {
     followWork("");
-    const sized = new ResizeObserver(() => setPane({ w: desk.clientWidth, h: desk.clientHeight }));
+    const sized = new ResizeObserver(() => setPane({ w: desk.clientWidth, h: Math.max(0, desk.clientHeight - ASK_ROOM) }));
     sized.observe(desk);
     // By hand: a wheel listener that may keep the page from zooming must not be passive.
     desk.addEventListener("wheel", wheel, { passive: false });
@@ -459,6 +468,7 @@ export function WorkPane() {
         </div>
         <button type="button" class="wk-close" title="작업 화면 닫기" aria-label="작업 화면 닫기" onClick={() => showWork(false)}>×</button>
       </div>
+      <div class="wk-stage">
       <div
         class={{ "wk-desk": true, glide: glide() }}
         ref={desk}
@@ -505,6 +515,11 @@ export function WorkPane() {
             <svg class="wk-hand" viewBox="0 0 20 24" width="20" height="24" aria-hidden="true" style={{ transform: `translate(${hand().x}px,${hand().y}px)` }}><path d="M3 2v17l4.500-4 3 7 3.500-1.500-3-6.800H17z" /></svg>
           </Show>
         </div>
+      </div>
+      {/* Beside the desk, not in it: the canvas moves and zooms under it, and typing never drags the canvas. */}
+      <Show when={talk()} keyed>
+        {(t: string) => <WorkAsk thread={t} onSay={(text) => setSaid({ thread: t, after: turn()?.id, at: new Date().toISOString(), text })} onFail={() => setSaid(undefined)} />}
+      </Show>
       </div>
       <div class="wk-dock">
         <For each={wins()}>
