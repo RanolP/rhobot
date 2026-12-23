@@ -202,12 +202,19 @@ let passed = false;
 try {
   // bt1a. Regression caught: bare URLs in chat messages (footnotes "[1]: https://...") showed as plain text, not links.
   {
-    const { telegramHtml, autolink } = await import("../../src/panel/format.ts");
+    const { telegramHtml, autolink, formatText } = await import("../../src/panel/format.ts");
     const html = telegramHtml("[1]: https://x.com/a/status/1?s=20&amp;t=2.\n<b>x</b>");
     assert.ok(html.includes('<a href="https://x.com/a/status/1?s=20&amp;t=2" data-autolink'), html);
     assert.ok(html.includes(">x.com/a/status/1</a>."), html);
     const linked = '<a href="https://e.com" target="_blank" rel="noreferrer">https://e.com</a>';
     assert.equal(autolink(linked), linked);
+    // Regression caught: a link to the panel's own page named 127.0.0.1, which does not open for a reader on another host.
+    for (const to of ["http://127.0.0.1:7333/notes#a-1", "http://localhost:7333/notes#a-1", "/notes#a-1"]) {
+      assert.equal(formatText(`<a href="${to}">note</a>`, "telegram"), '<a href="/notes#a-1">note</a>', to);
+    }
+    assert.ok(formatText("http://127.0.0.1:7333/notes#a-1", "user").startsWith('<a href="/notes#a-1"'));
+    for (const other of ["http://127.0.0.1:3000/notes", "https://e.com/notes"]) assert.ok(formatText(`<a href="${other}">x</a>`, "telegram").startsWith(`<a href="${other}" target="_blank"`), other);
+    assert.ok(!formatText('<a href="//evil.example/x">x</a>', "telegram").includes("<a "));
     const { linkTitle } = await import("../../src/panel/panel.ts");
     for (const u of ["https://localhost/a/status/1", "http://127.0.0.1:4317/api/state", "http://localhost/", "file:///etc/passwd", "nope"]) assert.equal(await linkTitle(u), undefined, u);
     // A kept (translated) preview is served from disk after a restart, without fetching or translating again.

@@ -837,6 +837,20 @@ export function eventImages(direction: "in" | "out", event: Event): { path: stri
   });
 }
 
+/** The file a send_file event carries, to download: its written content, or the local file at its path while that is still there. */
+export function eventFile(direction: "in" | "out", event: Event): { name: string; path?: string; content?: string } | undefined {
+  const p = event.payload as { path?: unknown; content?: unknown; fileName?: unknown } | null;
+  if (direction !== "out" || event.type !== "file" || p === null) return undefined;
+  const named = typeof p.fileName === "string" ? p.fileName : undefined;
+  if (typeof p.content === "string") return { name: named ?? "file.txt", content: p.content };
+  if (typeof p.path !== "string") return undefined;
+  try {
+    return statSync(p.path).isFile() ? { name: named ?? p.path.split("/").pop() ?? "file", path: p.path } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const linkTitles = new Map<string, Promise<LinkPreview | undefined>>();
 const PRIVATE_HOST = /^(localhost|.*\.localhost|.*\.local|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[)/i;
 const unescapeHtml = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
@@ -1034,7 +1048,9 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
       const images = Array.from({ length: count }, (_, i) => `/api/threads/${encodeURIComponent(view?.id ?? "")}/image?ev=${encodeURIComponent(e.id)}&i=${i}`);
       // Attachments ride in the text as [이미지: path] and [파일: path (n bytes)] lines; the bubble shows them below the words.
       const files = dir === "in" && text !== undefined ? [...text.matchAll(FILE_MARK)].map((m) => /\[파일: (.+?) \(\d+ bytes\)/.exec(m[0])?.[1]?.split("/").pop() ?? "파일") : [];
-      let words = text ?? (count > 0 && typeof payload["caption"] === "string" ? payload["caption"] : undefined);
+      const sent = count > 0 ? undefined : eventFile(dir, e);
+      const download = sent === undefined ? undefined : { name: sent.name, href: `/api/threads/${encodeURIComponent(view?.id ?? "")}/file?ev=${encodeURIComponent(e.id)}` };
+      let words = download !== undefined ? (typeof payload["caption"] === "string" ? payload["caption"] : "") : text ?? (count > 0 && typeof payload["caption"] === "string" ? payload["caption"] : undefined);
       if (dir === "in" && words !== undefined) words = (count > 0 ? words.replace(IMAGE_MARK, "") : words).replace(FILE_MARK, "");
       // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
       const other = moved ?? (view !== undefined && dir === "out" && e.threadId !== undefined && e.threadId !== view.id && SAFE_ID.test(e.threadId) ? e.threadId : undefined);
@@ -1044,7 +1060,7 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
       const list = dir === "out" ? cardsOf(e) : [];
       const cards = list.length > 0 ? { list, seen: view?.cardsSeen?.[e.id] ?? 0 } : undefined;
       return {
-        id: e.id, kind: "msg", side: dir, ...(view?.marks === true && readable({ direction: dir, event: e, ...(importedFrom === undefined ? {} : { importedFrom }) }) ? { said: true as const } : {}), at: when, type: e.type, format: dir === "out" ? "telegram" : "user", images, files, reacts: reactions.on.get(e.id) ?? [],
+        id: e.id, kind: "msg", side: dir, ...(view?.marks === true && readable({ direction: dir, event: e, ...(importedFrom === undefined ? {} : { importedFrom }) }) ? { said: true as const } : {}), at: when, type: e.type, format: dir === "out" ? "telegram" : "user", images, files, ...(download === undefined ? {} : { download }), reacts: reactions.on.get(e.id) ?? [],
         ...(deploy !== undefined ? { deploy } : cards !== undefined ? { cards } : words !== undefined ? { text: words } : count > 0 ? {} : { event: eventCard(e) }),
         ...(other === undefined ? {} : { origin: { ...ref(other), moved: moved !== undefined } }),
       };
@@ -1609,6 +1625,17 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         const image = entry && eventImages(entry.direction, entry.event)[Number(url.searchParams.get("i"))];
         if (!image) return void send(res, 404, "text/plain", "no image");
         return void res.writeHead(200, { "Content-Type": image.mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400" }).end(readFileSync(image.path));
+      }
+      // A file a message of this thread carries, always as a download: a sent HTML file must not run on the panel's origin.
+      const filePath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/file$/.exec(url.pathname);
+      if (req.method === "GET" && filePath) {
+        const ev = url.searchParams.get("ev");
+        const entry = options.deps.conversation(filePath[1] as string)?.log.find((x) => x.event.id === ev && eventFile(x.direction, x.event) !== undefined);
+        const file = entry && eventFile(entry.direction, entry.event);
+        if (!file) return void send(res, 404, "text/plain", "no file");
+        const body = file.path === undefined ? Buffer.from(file.content ?? "") : readFileSync(file.path);
+        const name = encodeURIComponent(file.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+        return void res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename*=UTF-8''${name}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" }).end(body);
       }
       const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
       if (req.method === "GET" && viewPath) {

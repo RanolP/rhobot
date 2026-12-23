@@ -6,7 +6,14 @@ export const esc = (value: unknown): string =>
   String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
 export const formatText = (text: string, format: "telegram" | "user" | "markdown"): string =>
-  format === "markdown" ? markdown(text) : format === "telegram" ? telegramHtml(esc(text)) : autolink(chipMentions(esc(text)));
+  ownLinks(format === "markdown" ? markdown(text) : format === "telegram" ? telegramHtml(esc(text)) : autolink(chipMentions(esc(text))));
+
+/**
+ * The panel is opened under several hosts (loopback, a tunnel, a LAN address), so a link to one of its own pages must not
+ * name one: the host's own address becomes a path, which opens wherever the reader is, in place like the app's other links.
+ */
+const ownLinks = (html: string): string =>
+  html.replace(/<a href="(?:http:\/\/(?:127\.0\.0\.1|localhost):7333(?=[/"]))?(\/(?!\/)[^"]*|)"([^>]*)>/g, (_, path: string, rest: string) => `<a href="${path || "/"}"${rest.replace(/ target="_blank"| rel="noreferrer"/g, "")}>`);
 
 const TG_TAGS = ["b", "strong", "i", "em", "u", "s", "code", "pre", "blockquote", "tg-spoiler"];
 /**
@@ -16,7 +23,7 @@ const TG_TAGS = ["b", "strong", "i", "em", "u", "s", "code", "pre", "blockquote"
  */
 export function telegramHtml(escaped: string): string {
   const open: string[] = [];
-  let out = escaped.replace(/&lt;(\/?)([a-z-]+)((?:\s+href=&quot;https?:\/\/[^&\s]*(?:&amp;[^&\s]*)*&quot;)?)&gt;/g, (whole, close: string, tag: string, attr: string) => {
+  let out = escaped.replace(/&lt;(\/?)([a-z-]+)((?:\s+href=&quot;(?:https?:\/\/|\/(?!\/))[^&\s]*(?:&amp;[^&\s]*)*&quot;)?)&gt;/g, (whole, close: string, tag: string, attr: string) => {
     if (tag === "a" ? close === "" && attr === "" : !TG_TAGS.includes(tag) || attr !== "") return whole;
     if (close === "") { open.push(tag); return tag === "a" ? `<a${attr.replace(/&quot;/g, '"')} target="_blank" rel="noreferrer">` : tag === "tg-spoiler" ? '<span class="spoiler">' : `<${tag}>`; }
     const at = open.lastIndexOf(tag);

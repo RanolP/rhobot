@@ -620,6 +620,15 @@ try {
         assert.deepEqual([shown.status, shown.headers.get("content-type")], [200, "image/png"]);
         for (const path of ["/api/threads/th/image?ev=ev5&i=1", "/api/threads/th/image?ev=nope&i=0", "/api/threads/no/image?ev=ev5&i=0"]) assert.equal((await get(pi, path)).status, 404, path);
         assert.equal((await get(pi, "/api/threads/th/image?ev=ev5&i=0", false)).status, 401);
+        // Regression caught: a file rhobot sent showed only its name in the web chat, with nothing to open.
+        const fileEv = { id: "ev6", type: "file", source: "AgentThread", createdAt: new Date(0).toISOString(), payload: { content: "# 가\n", fileName: "분석 (1).md", text: "[파일 분석 (1).md]" } } as unknown as Event;
+        log.push({ direction: "out" as "in", event: fileEv });
+        const sentFile = of("msg", log, new Map(), [], { id: "th", title: (t) => t }).at(-1);
+        assert.deepEqual([sentFile?.text, sentFile?.download], ["", { name: "분석 (1).md", href: "/api/threads/th/file?ev=ev6" }]);
+        const got = await get(pi, "/api/threads/th/file?ev=ev6");
+        assert.deepEqual([got.status, got.headers.get("content-disposition"), await got.text()], [200, `attachment; filename*=UTF-8''${encodeURIComponent("분석")}%20%281%29.md`, "# 가\n"]);
+        for (const path of ["/api/threads/th/file?ev=ev5", "/api/threads/no/file?ev=ev6"]) assert.equal((await get(pi, path)).status, 404, path);
+        assert.equal((await get(pi, "/api/threads/th/file?ev=ev6", false)).status, 401);
         await pi.close();
         assert.equal("x [이미지: /etc/a.png]".replace(IMAGE_MARK, ""), "x ");
       }

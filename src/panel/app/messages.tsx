@@ -259,6 +259,7 @@ function Message(props: { item: ItemOf<"msg"> } & RowActs) {
         )}
       </Show>
       <For each={props.item.files} keyed={false}>{(f) => <span class="file-chip">📎 {f()}</span>}</For>
+      <Show when={props.item.download}>{(f) => <a class="file-chip" href={f().href} download={f().name}>📎 {f().name} 받기</a>}</Show>
       <For each={props.item.images} keyed={false}>{(src) => <img class="shot" loading="lazy" alt="첨부 이미지" src={src()} />}</For>
       <Show when={props.item.at}>
         {(at) => (
