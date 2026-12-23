@@ -29,11 +29,13 @@ export function Docs(props: { calls: readonly CallEntry[]; more: boolean; older:
   onSettled(() => () => void (gone = true));
 
   const last = () => props.calls.at(-1);
+  /** The last call that opened or looked for a document: it stays on the page through calls that do neither (a look into old chats). */
+  const opened = () => props.calls.findLast((c) => c.doc !== undefined || c.find !== undefined);
   const mine = () => { const p = picked(); return p !== undefined && p.after === last()?.id ? p.doc : undefined; };
   /** What the page side shows. A string, so a log read again with nothing new in this window fetches nothing. */
   const want = createMemo(() => {
-    const doc = mine() ?? last()?.doc;
-    return JSON.stringify(doc !== undefined ? { doc } : { find: last()?.find });
+    const doc = mine() ?? opened()?.doc;
+    return JSON.stringify(doc !== undefined ? { doc } : { find: opened()?.find });
   });
   const pick = (doc: string) => setPicked({ after: last()?.id, doc });
   let wanted = "";
@@ -61,7 +63,7 @@ export function Docs(props: { calls: readonly CallEntry[]; more: boolean; older:
   );
   const shown = () => { const g = got(); return g?.key === want() ? g : undefined; };
   const note = () => shown()?.note;
-  const here = () => note()?.id ?? mine() ?? last()?.doc;
+  const here = () => note()?.id ?? mine() ?? opened()?.doc;
   const wrote = createMemo(() => new Set(props.calls.filter((c) => c.wrote).map((c) => c.doc)));
   const rows = createMemo(() => docRows([...props.calls.flatMap((c) => c.doc ?? []), ...(mine() !== undefined && note() ? [(note() as NotePage).id] : [])]));
   createEffect(
@@ -120,7 +122,7 @@ export function Docs(props: { calls: readonly CallEntry[]; more: boolean; older:
             </article>
           )}
         </Show>
-        <Show when={shown() !== undefined && note() === undefined && (mine() ?? last()?.doc) !== undefined && !last()?.pending}><p class="wk-none">여기서는 펼쳐 볼 수 없는 문서야.</p></Show>
+        <Show when={shown() !== undefined && note() === undefined && (mine() ?? opened()?.doc) !== undefined && !last()?.pending}><p class="wk-none">여기서는 펼쳐 볼 수 없는 문서야.</p></Show>
         <Show when={shown()?.hits}>
           {(hits) => (
             <Show when={hits().length > 0} fallback={<p class="wk-none">맞는 문서가 없어.</p>}>
