@@ -151,12 +151,13 @@ export function workEntries(turns: readonly Turn[], running: boolean, w: Words, 
 }
 
 /**
- * The source the pane follows by itself: work of the chat on screen first, then whatever runs, staying on the one it
- * shows while that still runs (or while nothing else does), so the pane does not jump between two running things.
+ * The source the pane follows by itself. Beside a chat it is always that chat's own: what runs for it, else the desk it
+ * shows, else the thread's (listed or not yet). With no chat on screen, whatever runs. It stays on the one it shows
+ * while that still runs (or while nothing else does), so the pane does not jump between two running things.
  */
 export function pickSource(sources: readonly WorkSource[], now: string | undefined, thread: string | undefined): string | undefined {
-  const run = sources.filter((s) => s.running);
-  const here = run.filter((s) => s.threadId === thread);
+  const mine = thread === undefined ? sources : sources.filter((s) => s.threadId === thread);
+  const run = mine.filter((s) => s.running);
   const is = (s: WorkSource) => s.id === now;
-  return (here.find(is) ?? here[0] ?? run.find(is) ?? run[0] ?? sources.find(is) ?? sources[0])?.id;
+  return (run.find(is) ?? run[0] ?? mine.find(is))?.id ?? thread ?? sources[0]?.id;
 }

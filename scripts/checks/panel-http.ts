@@ -677,10 +677,32 @@ try {
         assert.notEqual(pushes()[1]?.stamp, task.stamp);
         await r.cancel();
         await pw.close();
+        // A chat too old for the list still has its desk when it is the one on screen.
+        const many = Array.from({ length: 9 }, (_, i) => ({ id: `t${i}`, origin: { interface: "WebChat" }, lastActivity: `2026-12-20T01:00:0${9 - i}.000Z` }));
+        const po = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), threads: () => many, endedThreads: () => [], busy: () => new Set<string>(), conversation: () => ({ open: true, log, ui: [] }), toolCalls: async () => new Map([["m1", calls]]), codeTasks: () => [] }, log: (m) => logs.push(m) });
+        assert.equal((await get(po, "/api/work?id=t8")).status, 200);
+        const ro = ((await get(po, "/api/stream?work=&thread=t8")).body as ReadableStream<Uint8Array>).getReader();
+        text = "";
+        while (pushes().length < 1) text += new TextDecoder().decode((await ro.read()).value);
+        assert.deepEqual(pushes()[0]?.sources.map((s) => s.id), ["t0", "t1", "t2", "t3", "t4", "t5", "t8"]);
+        await ro.cancel();
+        await po.close();
 
         const src = (id: string, threadId: string, running: boolean) => ({ id, kind: "task" as const, threadId, title: id, running });
         const [a, b, c] = [src("a", "t1", true), src("b", "t2", true), src("c", "t3", false)];
-        assert.deepEqual([pickSource([a, b, c], undefined, undefined), pickSource([a, b, c], "b", undefined), pickSource([a, b, c], "a", "t2"), pickSource([a, c], "c", "t3"), pickSource([c], "c", "t1"), pickSource([], "c", "t1")], ["a", "b", "b", "a", "c", undefined]);
+        assert.deepEqual([pickSource([a, b, c], undefined, undefined), pickSource([a, b, c], "b", undefined), pickSource([a, b, c], "a", "t2"), pickSource([c], undefined, undefined), pickSource([], undefined, undefined)], ["a", "b", "b", "c", undefined]);
+        // Beside a chat the pane is that chat's desk: work running elsewhere does not take it over, nor does the last chat's desk stay.
+        assert.deepEqual([pickSource([a, c], "c", "t3"), pickSource([a, c], "a", "t3"), pickSource([a, c], "a", "t9")], ["c", "t3", "t9"]);
+        // Each desk is kept apart, as the user left it; one never touched is not written, and the oldest give way.
+        const { readDesks, writeDesk } = await import("../../src/panel/desk.ts");
+        const cam = { x: 5, y: 6, k: 0.5 };
+        let kept = writeDesk(writeDesk(null, "t1", { spots: { editor: { x: 1, y: 2 } } }), "t2", { spots: {}, cam });
+        assert.deepEqual(readDesks(kept), [["t1", { spots: { editor: { x: 1, y: 2 } } }], ["t2", { spots: {}, cam }]]);
+        kept = writeDesk(kept, "t2", { spots: {} });
+        assert.deepEqual(readDesks(kept).map(([id]) => id), ["t1"]);
+        for (let i = 0; i < 100; i++) kept = writeDesk(kept, `n${i}`, { spots: {}, cam });
+        assert.deepEqual([readDesks(kept).length, readDesks(kept)[0]?.[0]], [100, "n0"]);
+        assert.deepEqual([readDesks("nope"), readDesks('{"a":1}'), readDesks('[["t",{"spots":{"editor":{"x":"1"}},"cam":{"x":1,"y":1,"k":0}}]]')], [[], [], [["t", { spots: {} }]]]);
       }
       // Regression caught: a thread with more sessions than the per-session cache read all of them again at every step.
       {
