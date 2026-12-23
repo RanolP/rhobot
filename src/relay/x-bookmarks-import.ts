@@ -91,12 +91,17 @@ export function removalDue(file: string, usage: GrokBotUsage, now: number = Date
 }
 
 /**
- * The ids a remove's result says are off X. A step without its id (a Bot with the earlier skill, which takes off only the first)
- * counts for the first id when it is the only step; otherwise it is left out, and removing that id again later does no harm.
+ * The ids a remove's result says are off X. A Bot with an earlier skill does not name the id in a step: when every step is
+ * nameless and off, one step per id means all of them, and a lone step means the first (all that skill took off). Any other
+ * nameless step is left out, as which id it was for is unknown; removing that id again later does no harm.
  */
 function removedIds(result: unknown, ids: string[]): string[] {
   const steps = ((result ?? {}) as { steps?: { tweet_id?: unknown }[] }).steps ?? [];
-  const off = steps.filter((s) => /"bookmarked"\s*:\s*false/.test(JSON.stringify(s))).map((s) => (s.tweet_id === undefined ? (steps.length === 1 ? ids[0] : undefined) : String(s.tweet_id)));
+  const done = steps.filter((s) => /"bookmarked"\s*:\s*false/.test(JSON.stringify(s)));
+  if (done.length > 0 && done.length === steps.length && done.every((s) => s.tweet_id === undefined)) {
+    return steps.length === ids.length ? [...ids] : steps.length === 1 ? ids.slice(0, 1) : [];
+  }
+  const off = done.filter((s) => s.tweet_id !== undefined).map((s) => String(s.tweet_id));
   return ids.filter((id) => off.includes(id));
 }
 

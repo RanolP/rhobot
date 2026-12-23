@@ -1376,6 +1376,16 @@ try {
     // A Bot with the earlier skill takes off only the first id and does not name it: the rest stay queued.
     assert.deepEqual([settleRemoval(fNew, ["5", "77", "4"], { ok: true, steps: [off()] }), removalQueue(fNew)], [{ removed: ["5"] }, ["6", "77", "4"]]);
     assert.match(settleRemoval(fNew, ["6"], { steps: [{ data: { data: { bookmarked: true } } }] }).error ?? "", /true/);
+    // Regression caught: a Bot that took off every id but named none was booked as "none came off", so the same ids went out again.
+    // One nameless step per id, all off: all are off. One short, or one that failed: which is unknown, so none is booked.
+    {
+      const fAll = join(dir, "nameless.jsonl");
+      seed(fAll, [post(41), post(42)]);
+      queueRemoval(fAll, ["41", "42"]);
+      assert.deepEqual(settleRemoval(fAll, ["41", "42"], { ok: false, steps: [off(), { ok: false }] }).removed, []);
+      assert.deepEqual(settleRemoval(fAll, ["41", "42", "43"], { ok: true, steps: [off(), off()] }).removed, []);
+      assert.deepEqual([settleRemoval(fAll, ["41", "42"], { ok: true, steps: [off(), off()] }), removalQueue(fAll)], [{ removed: ["41", "42"] }, []]);
+    }
     unqueueRemoval(fNew, ["6"]);
     settleRemoval(fNew, ["6"], undefined); // withdrawn while its run was out: it does not come back
     assert.deepEqual([removalQueue(fNew), inboxBookmarks(fNew, {}).rows.map((r) => r.id), localBookmarks(fNew, { query: "5" }).rows[0]!.removed], [["77", "4"], ["6", "3", "1"], true]);
