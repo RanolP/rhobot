@@ -13,6 +13,7 @@ import type { JiraEdit } from "../jira/edit.ts";
 import { OPS } from "../jira/html-edit.ts";
 import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts";
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
+import { ISSUE_CHOICES, parseIssues, type GithubIssues } from "../github/issues.ts";
 import { CONFIRM_CHOICES, type ElicitGate } from "../mcp/elicit.ts";
 import { MEMORY_BASES, SKILL_MAX, skillTooBig, type MemoryConcept, type OkfMemory } from "../memory/okf.ts";
 import { expandFolders, importNotes, relinkImported } from "../memory/import.ts";
@@ -77,7 +78,7 @@ export type ToolDeps = {
   /** Initiative (src/drive/drive.ts): the agenda, the intervention gate and the ledger of how the user took each initiative. */
   drive?: Pick<Drive, "agendaAdd" | "agendaAssess" | "agendaClose" | "agendaOpen" | "gate" | "log" | "feedback" | "status" | "setDial">;
   jira?: { reads: JiraReads; flow: JiraFlow; edit: JiraEdit };
-  github?: { reads: GithubReads; grants: GithubGrants };
+  github?: { reads: GithubReads; grants: GithubGrants; issues?: Pick<GithubIssues, "stage"> };
   /** Telegram sticker reads (src/interfaces/telegram-dm.ts telegramStickers): present when the Telegram bot is on. */
   telegram?: {
     set(name: string): Promise<unknown>;
@@ -409,7 +410,7 @@ const guarded = (t: NeutralTool, guard: IntentGuard, threadId: string, detailOf?
 /** Tools that act outside rhobot (the chat, Jira, a deploy, a login): a read-only turn (AgentTools.readOnly) keeps them listed but refuses them. */
 export const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
   "start_message", "send_message", "pin_message", "topic_manage", "progress", "send_file", "send_chart", "send_blocks", "react", "send_sticker",
-  "request_input", "request_decision", "show_ui", "mcp_login", "mcp_server_add", "mcp_confirm", "secret_request", "remote_task", "code_task", "code_send", "code_ship",
+  "request_input", "request_decision", "show_ui", "mcp_login", "mcp_server_add", "mcp_confirm", "secret_request", "remote_task", "code_task", "code_send", "code_ship", "github_issues",
   "jira_comment_add", "jira_move", "jira_edit_apply", "self_deploy", "self_deploy_withdraw", "inbox_resolve", "revng", "revng_file", "mail_unsubscribe", "tts_batch",
 ]);
 
@@ -608,6 +609,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly N
     ...(!allow("self") ? [] : [def("revng", "Reverse engineer a native binary (ELF/PE/Mach-O; x86-64, AArch64, i386, ARM, MIPS) with the rev.ng decompiler CLI (docs: https://docs.rev.ng). Static only: nothing is executed. project names a persistent working directory (the binary, revng.yml model, cache); paths in args are relative to it. input (optional): a public https URL, or a local path under ~/Downloads or the temp dir, of an ELF/PE/Mach-O binary, copied into the project first (other files are refused). args is revng's argv, e.g. [\"quick\",\"artifact\",\"emit-c-as-single-file\",\"app\"] (one-shot C of everything), [\"project\",\"init\",\"app\"] then [\"project\",\"artifact\",\"emit-c\",\"main\"] (one function), [\"project\",\"artifact\",\"disassemble\",\"main\"], [\"project\",\"artifact\",\"cross-relations\"] (call graph), [\"project\",\"analyze\",\"--help\"]. plain: true pipes the output through `revng ptml` to strip markup (use it for C and assembly). To rename functions, fix prototypes or comment, edit revng.yml with revng_file replace and ask the artifact again. Long output is saved to a project file (path returned) for revng_file. Runs in Docker (revng/revng, linux/amd64, no network, only the project dir mounted); slow on first run.", { project: STR, args: z.array(STR), input: STR.optional(), plain: z.boolean().optional() }, async ({ project, args, input, plain }) => (await import("../re/revng.ts")).runRevng({ project, args, ...(input === undefined ? {} : { input }), ...(plain === undefined ? {} : { plain }) })),
     def("revng_file", "Read or edit a text file inside a revng project dir (built-in file tools do not reach it). action list: files under path (\".\" for all). action read: path (e.g. revng.yml, out/<saved>.txt) with offset/limit in characters, or grep (a regex) for matching lines with numbers. action replace: the one exact occurrence of old_text in path becomes new_text (e.g. a function's Name or Comment in revng.yml).", { project: STR, action: z.enum(["list", "read", "replace"]), path: STR, offset: z.number().int().min(0).optional(), limit: z.number().int().positive().optional(), grep: STR.optional(), old_text: STR.optional(), new_text: STR.optional() }, async (a) => (await import("../re/revng.ts")).projectFileOp({ project: a.project, action: a.action, path: a.path, ...(a.offset === undefined ? {} : { offset: a.offset }), ...(a.limit === undefined ? {} : { limit: a.limit }), ...(a.grep === undefined ? {} : { grep: a.grep }), ...(a.old_text === undefined ? {} : { old_text: a.old_text }), ...(a.new_text === undefined ? {} : { new_text: a.new_text }) }))]),
     ...(allow("github") && deps.github ? githubTools(tools, deps.github) : []),
+    ...(allow("github") && deps.github?.issues && deps.memory && threadId !== undefined ? [githubIssuesTool(tools, deps.github.issues, deps.memory, threadId)] : []),
     ...(allow("github") && deps.code && threadId !== undefined ? codeTools(tools, deps.code, threadId) : []),
     ...(allow("jira") && deps.jira ? jiraTools(deps.jira, threadId ?? "") : []),
     ...(allow("self") && deps.deploy ? [...selfTools(deps.deploy), gitTool(deps.deploy), lspTool(deps.deploy), reviewBenchTool(deps.deploy)] : []),
@@ -1624,6 +1626,26 @@ function githubTools(tools: AgentTools, github: NonNullable<ToolDeps["github"]>)
     def("github_search", "Read-only. GitHub code search (GitHub query syntax, without repo:/org:/user: qualifiers) inside one repository (owner/name). One row per hit: repository and path. A repository not read before needs trust.", { query: STR, repo: STR, trust: TRUST }, ({ query, repo, trust }) => call(repo, trust, () => github.reads.search(query, repo))),
     def("github_runs", "Read-only. GitHub Actions of a repository (owner/name), private ones too. Without run: the 30 latest runs (branch narrows them), to see whether a later run passed. With run (the number in .../actions/runs/<run>): its jobs, and for each failed or cancelled job the step it stopped at and the log up to the error.", { repo: STR, run: z.number().int().positive().optional(), branch: STR.optional(), trust: TRUST }, ({ repo, run, branch, trust }) => call(repo, trust, () => github.reads.runs(repo, run, branch))),
   ];
+}
+
+/** Issues drafted in a memory note, filed on the user's approval (src/github/issues.ts). */
+export function githubIssuesTool(tools: Pick<AgentTools, "requestDecision">, issues: Pick<GithubIssues, "stage">, memory: Pick<OkfMemory, "read">, threadId: string): NeutralTool {
+  return def(
+    "github_issues",
+    "File GitHub issues drafted in a memory note: asks the user first (a decision with the repo and every title); on approval rhobot files them, exactly as the note read when you called this, and a github.issues_filed event (ok, created: [{key, title, url}], error?, notCreated?) arrives. note: its path or uuid. In the note each issue starts with a heading `# KEY. title` (KEY: capital letters, e.g. A) and its body runs to the next such heading, so bodies use ## and below; #KEY in a body becomes that issue's number; text before the first heading is not filed. Follow the repository's language and issue style, and give the user the note's link so they read the bodies before answering. This question is the approval: do not ask another one first.",
+    { repo: STR, note: STR },
+    ({ repo, note }) => {
+      const drafts = parseIssues(memory.read(note));
+      const offenders = outboundOffenders("code_ship", drafts);
+      if (offenders.length > 0) throw new Error(outboundRefusal("github_issues", offenders));
+      const text = JSON.stringify(drafts).toLowerCase();
+      const work = currentPrivateTerms().filter((t) => text.includes(t.toLowerCase()));
+      const warning = work.length === 0 ? "" : `\n⚠️ 업무 단어가 들어 있어: ${work.join(", ")}`;
+      const { id } = tools.requestDecision(`${repoOf(repo)}에 이슈 ${drafts.length}개를 등록할까?\n${drafts.map((d) => `${d.key}. ${d.title}`).join("\n")}${warning}`, [...ISSUE_CHOICES]);
+      issues.stage(id, { threadId, repo: repoOf(repo), issues: drafts });
+      return { requestId: id };
+    },
+  );
 }
 
 /** The question a code-task grant asks (options GRANT_CHOICES; the first allows). */

@@ -58,6 +58,7 @@ function fastmailSource(configured: FastmailSource | undefined, servers: McpServ
   return server !== undefined && "oauth" in server && server.oauth !== undefined ? { everyMin: 2, server: "fastmail" } : undefined;
 }
 import { GithubReads } from "./github/reads.ts";
+import { GithubIssues, ISSUE_CHOICES, ISSUES_FILED_EVENT } from "./github/issues.ts";
 import { GRANT_CHOICES, GithubGrants } from "./github/grants.ts";
 import { SHARED_WRITE_CHOICES, sharedWriteApprovals } from "./memory/shared-write-approvals.ts";
 import { claudeRuleCritic } from "./memory/rule-critic.ts";
@@ -435,6 +436,7 @@ const activate = async () => {
   const githubGrants = new GithubGrants(`${dataDir}/github-grants.json`);
   sharedWriteApprovals.persistTo(`${dataDir}/shared-write-approvals.json`);
   const githubReads = new GithubReads({ allowed: (repo) => githubGrants.allowed(repo) });
+  const githubIssues = new GithubIssues({ keep });
   // The daily scrum board (src/scrum/store.ts), drawn and edited on the panel's 스크럼 page.
   const scrum = new ScrumStore({ dir: `${dataDir}/scrum`, memoryDir: `${dataDir}/memory` });
   // One collection run at a time: the panel key and the agent tool both land here, and two runs would race on the file.
@@ -613,7 +615,7 @@ const activate = async () => {
   const intent = createIntentGuard({ classify: batchClassify, transcript, logFile: `${dataDir}/intent-guard.jsonl` });
   // The Gemini app's native protocol over Google OAuth (opencode-gemini-app); the credential is in the keychain.
   const geminiApp = geminiAppAuth(keyringStore());
-  const toolDeps = { memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants }, scrum: { store: scrum, sync: scrumSync }, ...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack: { read: (url: string, query?: string) => slack.read(url, query), profile: (who: string) => slack.profile(who), search: (query: string, opts?: SlackSearchOptions) => slack.search(query, opts) } } : {}) };
+  const toolDeps = { memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants, issues: githubIssues }, scrum: { store: scrum, sync: scrumSync }, ...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack: { read: (url: string, query?: string) => slack.read(url, query), profile: (who: string) => slack.profile(who), search: (query: string, opts?: SlackSearchOptions) => slack.search(query, opts) } } : {}) };
   // Codex agents (a gpt-*/o-series model): their own working directory, the only place Codex may write.
   const codex = await codexBackend({ cwd: `${dataDir}/codex-cwd`, systemPromptFile: settings.prompts.agentThread, deps: toolDeps });
   // Gemini app agents (model gemini-app*): rhobot runs the tool loop itself over that protocol (src/threads/gemini-app-backend.ts).
@@ -1166,6 +1168,7 @@ const activate = async () => {
       if (sharedWriteApprovals.resolve(answer.requestId, answer.choice === SHARED_WRITE_CHOICES[0]) && answer.choice === SHARED_WRITE_CHOICES[0] && sharedCall !== undefined) (answer as Record<string, unknown>).approvedCall = sharedCall;
       // A PR approval pushes and opens it here, from the user's answer, never from the model; the outcome follows as code.shipped.
       codeTasks.resolveShip(answer.requestId, answer.choice === SHIP_CHOICES[0], (threadId, shipped) => toThread(threadId, CODE_SHIPPED_EVENT, shipped));
+      void githubIssues.resolve(answer.requestId, answer.choice === ISSUE_CHOICES[0], (threadId, filed) => toThread(threadId, ISSUES_FILED_EVENT, filed));
       // A cleanup approval removes the worktrees here, from the user's answer; the agent hears the answer as usual.
       void codeTasks.resolveCleanup(answer.requestId, answer.choice === CLEANUP_CHOICES[0]).catch((error: unknown) => console.error(`code cleanup failed: ${error instanceof Error ? error.message : String(error)}`));
     }

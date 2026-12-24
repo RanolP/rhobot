@@ -76,6 +76,8 @@ export const WORK_DROPPED: ReadonlySet<string> = new Set([
   "memory_move",
   // memory_import would bring the user's personal repository into memory from the work chat.
   "memory_import",
+  // github_issues would publish a memory note from the work chat.
+  "github_issues",
   // tts_batch spends the user's own API credit.
   "tts_batch",
   // memory_rank_eval shows other threads' latest memory queries word for word.
