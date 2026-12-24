@@ -40,7 +40,7 @@ export async function benchPrompt(worktree: string, item: BenchItem): Promise<st
   let diff = await git(worktree, ["diff", "--no-renames", "-U5", `${item.sha}^`, item.sha]);
   for (const e of item.edits ?? []) {
     if (!diff.includes(e.find)) throw new Error(`seeded edit not found in the diff of ${item.sha}: ${e.find.slice(0, 80)}`);
-    diff = diff.replace(e.find, e.replace);
+    diff = diff.replace(e.find, () => e.replace);
   }
   return reviewPrompt(messages.trim(), diff);
 }

@@ -379,6 +379,8 @@ try {
       assert.equal(bench.responsesText({ output: [{ type: "reasoning", summary: [] }, { type: "message", content: [{ type: "output_text", text: '{"safe":' }, { type: "output_text", text: " true}" }] }] }), '{"safe": true}');
       assert.equal(bench.responsesText({}), "");
       await assert.rejects(bench.benchPrompt(wt, { sha: next.sha, edits: [{ find: "no such text in any diff 7f3a", replace: "x" }] }), /seeded edit not found/);
+      // Seeded code holds $ sequences of its own; they must reach the reviewer as written.
+      assert.ok((await bench.benchPrompt(wt, { sha: next.sha, edits: [{ find: "+B", replace: "+cost $$ $& $'" }] })).includes("+cost $$ $& $'"));
       await assert.rejects(bench.benchPrompt(wt, { sha: "HEAD; rm" }), /not a commit sha/);
     }
     await selfDiscard(runCommand, wt, next.sha);

@@ -60,6 +60,9 @@ try {
     const tool = memoryRepoTool(new MemoryRepos(mem.root, { git: async (_a, cwd) => (cwds.push(cwd), { code: 0, stdout: "", stderr: "" }) }), mem);
     for (const prefix of ["taste", "personal/taste"]) await tool.run({ action: "status", prefix });
     assert.deepEqual([...new Set(cwds)], [join(mem.root, "personal/taste")]);
+    // The first line of git status keeps its empty index column: " M" (unstaged) must not read as "M" (staged).
+    const unstaged = new MemoryRepos(mem.root, { git: async (a) => ({ code: 0, stdout: a[0] === "status" ? " M a.md\n M b.md\n" : "0\n", stderr: "" }) });
+    assert.equal(await unstaged.status("personal/taste"), " M a.md\n M b.md\nunpushed commits: 0");
   }
 
   // gi. Issues drafted in a note: only the user's yes files them, #KEY becomes the number (also of an issue filed later),

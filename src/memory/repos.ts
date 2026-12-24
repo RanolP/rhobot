@@ -72,7 +72,7 @@ export class MemoryRepos {
   async status(prefix: string): Promise<string> {
     const dir = this.#dir(prefix);
     if (!existsSync(join(dir, ".git"))) throw new Error(`${prefix}/ is not linked to a repository; use memory_repo link`);
-    const changed = (await this.#run(["status", "--short"], dir)).trim();
+    const changed = (await this.#run(["status", "--short"], dir)).trimEnd();
     const ahead = (await this.#git(["rev-list", "--count", "@{u}..HEAD"], dir)).stdout.trim();
     return [changed === "" ? "no uncommitted changes" : changed, `unpushed commits: ${ahead === "" ? "unknown (no upstream yet)" : ahead}`].join("\n");
   }
