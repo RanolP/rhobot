@@ -1,8 +1,8 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { type ToolDir, type ToolRow, toolRows, type ToolUse } from "../tool-fs.ts";
-import type { WorkEntry } from "../work.ts";
+import { underTurns, type WorkEntry } from "../work.ts";
 import { getJson } from "./api.ts";
-import { type Follow, followEnd } from "./scroll.ts";
+import { Record } from "./work-log.tsx";
 
 type CallEntry = Extract<WorkEntry, { kind: "call" }>;
 const FOLDER = "M3 6h6l2 2h10v11H3z";
@@ -38,34 +38,20 @@ function Run(props: { entry: CallEntry; pick: (id: string) => void }) {
   );
 }
 
-type TurnEntry = Extract<WorkEntry, { kind: "turn" }>;
-const turnIn = (e: WorkEntry): TurnEntry | undefined => (e.kind === "turn" ? e : undefined);
-const when = (at: string) => new Date(at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
-
 /**
- * The toolbox, as a file browser over the tools: folders on the left; on the right the whole history of what was looked
- * for, taken out and run on this desk, under what each stretch of it was for. calls: the toolbox's own; entries: the
- * desk's, for what started them. Picking a tool or a folder keeps the record to its own calls until it is let go.
+ * The toolbox, as a file browser over the tools: folders on the left, with what was used of them on this desk in any window;
+ * on the right what was looked for and taken out, and run where no other window has it, under what each stretch of it was
+ * for. calls: the toolbox's own; entries: the desk's. Picking a tool or a folder shows the calls of it, wherever they were made.
  */
 export function Toolbox(props: { calls: readonly CallEntry[]; entries: readonly WorkEntry[] }) {
   const [dirs, setDirs] = createSignal<readonly ToolDir[]>([]);
   const [picked, setPicked] = createSignal<string | undefined>(undefined);
   const [wide, setWide] = createSignal<string | undefined>(undefined);
-  const [away, setAway] = createSignal(false);
   let tree!: HTMLDivElement;
-  let box!: HTMLDivElement;
-  let list!: HTMLDivElement;
-  let follow: Follow | undefined;
   let gone = false;
-  onSettled(() => {
-    follow = followEnd(box, list, setAway);
-    return () => {
-      gone = true;
-      follow?.stop();
-    };
-  });
+  onSettled(() => () => { gone = true; });
 
-  const uses = createMemo(() => props.calls.flatMap((c) => c.use ?? []));
+  const uses = createMemo(() => props.entries.flatMap((e) => (e.kind === "call" ? (e.use ?? []) : [])));
   const last = () => uses().at(-1);
   // Looking around is what lists a server's tools, so the folders are read again once such a call is back.
   createEffect(
@@ -77,17 +63,7 @@ export function Toolbox(props: { calls: readonly CallEntry[]; entries: readonly 
   const here = () => picked() ?? last()?.at[0];
   const shown = createMemo(() => {
     const p = picked();
-    const rows: WorkEntry[] = [];
-    let turn: TurnEntry | undefined;
-    for (const e of props.entries) {
-      if (e.kind === "turn") turn = e;
-      else if (e.app === "tools" && (p === undefined || e.use?.at.some((a) => a === p || a.startsWith(`${p}/`)))) {
-        if (turn) rows.push(turn);
-        turn = undefined;
-        rows.push(e);
-      }
-    }
-    return rows;
+    return underTurns(props.entries, (e) => (p === undefined ? e.app === "tools" : e.use?.at.some((a) => a === p || a.startsWith(`${p}/`)) === true));
   });
   const about = () => dirs().flatMap((d) => d.tools).find((t) => t.path === picked())?.about;
   const pick = (id: string) => setPicked(picked() === id ? undefined : id);
@@ -126,18 +102,15 @@ export function Toolbox(props: { calls: readonly CallEntry[]; entries: readonly 
         <p class="wk-find" title={looking()}><Mark d={LENS} /><span>{looking() ?? "검색"}</span></p>
         <For each={rows()}>{line}</For>
       </div>
-      <div class="wk-wrap">
-        <div class="wk-body" ref={box} tabindex="0" aria-label="실행 기록">
-          <div ref={list}>
-            <Show when={picked()}>{(p) => <p class="wk-only"><b>{p()}</b><button type="button" onClick={() => { setPicked(undefined); setWide(undefined); }}>전체 기록 보기</button><Show when={about()}>{(a) => <span>{a()}</span>}</Show></p>}</Show>
-            <For each={shown()} keyed={(e: WorkEntry) => e.id}>
-              {(e) => <Show when={turnIn(e())} fallback={<Run entry={e() as CallEntry} pick={pick} />}>{(t) => <p class="wk-when" title={t().text}><time datetime={t().at}>{when(t().at)}</time>{t().text}</p>}</Show>}
-            </For>
-            <Show when={shown().length === 0}><p class="wk-none">이 책상에서는 아직 안 썼어.</p></Show>
-          </div>
-        </div>
-        <Show when={away()}><button type="button" class="to-end" title="맨 아래로" aria-label="맨 아래로" onClick={() => follow?.toEnd()}>↓</button></Show>
-      </div>
+      <Record
+        label="실행 기록"
+        entries={shown()}
+        head={<>
+          <Show when={picked()}>{(p) => <p class="wk-only"><b>{p()}</b><button type="button" onClick={() => { setPicked(undefined); setWide(undefined); }}>도구함 기록 보기</button><Show when={about()}>{(a) => <span>{a()}</span>}</Show></p>}</Show>
+          <Show when={shown().length === 0}><p class="wk-none">이 책상에서는 아직 안 썼어.</p></Show>
+        </>}
+        row={(e) => <Run entry={e()} pick={pick} />}
+      />
     </div>
   );
 }
