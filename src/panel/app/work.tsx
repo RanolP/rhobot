@@ -5,7 +5,7 @@ import { groupAsks } from "../deploy.ts";
 import { askedFor, type MadeApp, pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { appLines, followWork, getJson, live, on, route, setMadeOpener } from "./api.ts";
 import { PAGES } from "./apps.tsx";
-import { Ara, ARA_EDGE, type Pose } from "./ara.tsx";
+import { Ara, ARA_EDGE, ARA_W, type Pose } from "./ara.tsx";
 import { type AskGroup, Asked } from "./asks.tsx";
 import { Fold, reuse, Surface, Words } from "./messages.tsx";
 import { draftOf, onDraft } from "./composer.ts";
@@ -383,7 +383,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const app = active();
     if (app === undefined) return { x: 0, y: 0 };
     const r = rect(app);
-    return { x: r.x + r.w - 104, y: r.y };
+    return { x: r.x + r.w - ARA_W - 16, y: r.y };
   };
   const step = createMemo((was?: Step): Step => stepTo(was, log()?.id, active(), seat()));
   /** The walk she is on, until she is there. */
@@ -404,7 +404,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   /** The bubble goes no further left than the window it sits on (or the room the camera keeps without one): a phone shows no more than that. */
   const wide = () => {
     const app = active();
-    return Math.min(290, (app === undefined ? 346 : rect(app).w) - 112);
+    return Math.min(290, (app === undefined ? 360 : rect(app).w) - 136);
   };
   const hand = (): Spot => {
     const app = active();
@@ -523,7 +523,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     setBack({ at: cam, cam: was, held, pinned });
   };
   /** rhobot with its bubble, as far as the camera has them in sight. */
-  const bot = (): Rect => ({ x: seat().x - wide(), y: seat().y - SEAT - over(), w: wide() + 88, h: SEAT + over() });
+  const bot = (): Rect => ({ x: seat().x - wide() - 14, y: seat().y - SEAT - over(), w: wide() + 14 + ARA_W, h: SEAT + over() });
   const botSeen = createMemo(() => inSight(bot(), view(), pane()));
   const where = () => {
     const app = using();
@@ -595,7 +595,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   createEffect(
     () => {
       const app = active();
-      const r = app === undefined ? { x: -250, y: -SEAT, w: 346, h: 122 } : withSeat(rect(app));
+      const r = app === undefined ? { x: -250, y: -SEAT, w: 360, h: SEAT + 34 } : withSeat(rect(app));
       const last = pages().at(-1);
       return { id: log()?.id, size: pane(), free: free(), still: writing(), at: r, over: over(), own: props.chat === talk(), chat: docked() ? rect("chat") : undefined, screen: last === undefined ? undefined : rect(last), used:[...new Set(calls().map((c) => c.app).reverse())].reverse().filter((a) => out().has(a)) };
     },
