@@ -62,6 +62,15 @@ try {
     assert.deepEqual([...new Set(cwds)], [join(mem.root, "personal/taste")]);
   }
 
+  // mc. Search coverage: a search only some of whose words matched counts as saved by ranking, a repeated word is one
+  // word, and an empty search is counted by its words.
+  {
+    const { coverage } = await import("../../src/memory/rank-eval.ts");
+    const search = (at: number, query: string, covered?: number) => ({ at: new Date(at * 1000).toISOString(), kind: "search", threadId: "t", query, hits: covered === undefined ? [] : [{ path: "a.md", covered, score: 1 }] });
+    const log = [search(1, "x y", 1), { at: new Date(2000).toISOString(), kind: "read", threadId: "t", path: "a.md" }, search(3, "x z", 1), search(4, "X x", 1), search(5, "q"), search(6, "a b c d e")];
+    assert.deepEqual(coverage(log), { partial: 2, partialOpened: 1, emptyByWords: { "1": 1, "4+": 1 }, emptyRecent: ["q", "a b c d e"] });
+  }
+
   // mi. memory_import copies notes word for word: the body is the source's (only wikilinks change), nothing is written when
   // one target is taken or one file fails, and a credential in a note is refused like in any memory write.
   {
