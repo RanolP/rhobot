@@ -153,6 +153,7 @@ try {
     assert.equal(annotatable({ type: "telegram.message", payload: { text: "  아까 그 카드 어떻게 됐어?  " } }, 8), "아까 그 카드 어떻게 됐어?");
     assert.equal(annotatable({ type: "jira.issue.updated", payload: { text: "아까 그 카드 어떻게 됐어?" } }, 8), undefined);
     assert.deepEqual(parseAnnotate("s.json", undefined), ANNOTATE_DEFAULTS);
+    assert.equal(parseAnnotate("s.json", {}).mode, "off");
     assert.equal(parseAnnotate("s.json", { mode: "inject", timeoutMs: 5000 }).mode, "inject");
     assert.throws(() => parseAnnotate("s.json", { mode: "loud" }), /annotate.mode/);
     {

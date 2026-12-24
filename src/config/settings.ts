@@ -36,7 +36,7 @@ export type Settings = {
   models: Record<string, string>;
   /** Initiative (src/drive): the musing tick, quiet hours and the daily cap of unsolicited interventions. */
   drive: DriveConfig;
-  /** The message annotator (src/annotator): off, shadow (log only, the default) or inject, its model, the shortest message and the wait. */
+  /** The message annotator (src/annotator): off (the default), shadow (log only) or inject, its model, the shortest message and the wait. */
   annotate: AnnotateConfig;
 };
 

@@ -12,11 +12,12 @@ import { toolCatalog, type ToolDeps } from "../threads/tools.ts";
  * context the session does not hold (other threads, shared memory, Jira) and writes down the likely intent, the references it
  * found, what is ambiguous and what it had to assume. The original message is never rewritten (fusion, not rewriting).
  * shadow: the annotation is only logged (annotations.jsonl), so it can be judged against the real conversation before it is
- * trusted; inject: it rides on the prompt under the message, marked as a guess.
+ * trusted; inject: it rides on the prompt under the message, marked as a guess. Off by default: half the shadow runs took
+ * about 7 seconds or more, too long to hold a reply for (the bar was a 4 second median).
  */
 export type AnnotateMode = "off" | "shadow" | "inject";
 export type AnnotateConfig = { mode: AnnotateMode; model: string; minChars: number; timeoutMs: number };
-export const ANNOTATE_DEFAULTS: AnnotateConfig = { mode: "shadow", model: "sonnet", minChars: 8, timeoutMs: 8_000 };
+export const ANNOTATE_DEFAULTS: AnnotateConfig = { mode: "off", model: "sonnet", minChars: 8, timeoutMs: 8_000 };
 /** In shadow mode nobody waits, so the run gets this long and the log shows how long it really takes. */
 const SHADOW_TIMEOUT_MS = 60_000;
 
