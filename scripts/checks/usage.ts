@@ -244,6 +244,13 @@ try {
     );
     assert.equal(s.tools.find((t) => t.tool === "x")?.retriesAfterError, 1);
     assert.equal(s.tools.find((t) => t.tool === "y")?.retriesAfterError, undefined);
+    // The [cost] line: a slow call says so with the tool's running total, a quick one of a usually slow tool is praised, the rest stay silent.
+    const { feltCost, usualTimes } = await import("../../src/observers/tool-calls.ts");
+    const slow = usualTimes([1, 2, 3, 4, 5].map((i) => ({ at: at(i), tool: "build", ms: 60_000, ok: true })), t0).get("build");
+    assert.equal(feltCost("build", 60_000, slow), "[cost] build took 60s · last 7 days: 5 calls, 5 min in all, usually 60s");
+    assert.match(feltCost("build", 5_000, slow) ?? "", /took 5s, usually 60s/);
+    assert.equal(feltCost("build", 5_000, undefined), undefined);
+    assert.equal(feltCost("recall", 300, { calls: 90, totalMs: 9_000, p50Ms: 100 }), undefined);
     // Repeated hand work: a 3-call run seen in two threads, and a code_run input head seen thrice; one thread alone is not a pattern.
     const { inputPreview } = await import("../../src/observers/tool-calls.ts");
     const seq = (thread: string, base: number) => ["recall", "web_read", "memory_write"].map((tool, i) => ({ at: at(base + i), threadId: thread, tool, ms: 1, ok: true }));

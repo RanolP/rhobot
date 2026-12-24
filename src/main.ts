@@ -593,6 +593,7 @@ const activate = async () => {
     usage: (days: number) => usageLedger.summary(days),
     calls: (row: Parameters<ToolCallLedger["record"]>[0]) => toolCalls.record(row),
     tools: (days: number) => toolCalls.summary(days),
+    felt: (tool: string, ms: number) => toolCalls.felt(tool, ms),
     latency: (days: number) => transcript.latency(new Date(Date.now() - days * 86_400_000).toISOString()),
     deploys: (limit: number) => readDeployHistory(dataDir, limit),
     deployReviews: (days: number) => reviewLog.summary(days),

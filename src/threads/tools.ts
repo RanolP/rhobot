@@ -103,6 +103,8 @@ export type ToolDeps = {
     calls?: (row: { threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown; chars?: number }) => void;
     /** The tool-call ledger summed per tool over the last days. */
     tools?: (days: number) => unknown;
+    /** What a call that just ended cost, as a line for the agent; undefined when it is nothing to notice (feltCost). */
+    felt?: (tool: string, ms: number) => string | undefined;
     /** The LLM deploy review's rounds: stacks approved, sent to the user, passed on a rebuttal alone, rounds taken. */
     deployReviews?: (days: number) => unknown;
     /** User-felt response latency from the conversation archive (ack and reply p50/p90, unanswered). */
