@@ -397,6 +397,18 @@ try {
       await until(() => status.stamps.length === 2 && settings.stamps.length === 2, "a changed page's stamp");
       await Promise.all([status.stop(), settings.stop()]);
       assert.equal((await get(live, "/api/stream?page=nope")).status, 400);
+      // Several windows on screen: one stream stamps the page of each.
+      assert.equal((await get(live, "/api/stream?page=status&page=nope")).status, 400);
+      const both = ((await get(live, "/api/stream?page=status&page=settings")).body as ReadableStream<Uint8Array>).getReader();
+      const stamped = new Set<string>();
+      for (let text = ""; stamped.size < 2; ) {
+        const c = await both.read();
+        if (c.done) break;
+        text += new TextDecoder().decode(c.value);
+        for (const m of text.matchAll(/event: page\ndata: ([^\n]*)\n/g)) stamped.add((JSON.parse(m[1] as string) as { name: string }).name);
+      }
+      await both.cancel();
+      assert.deepEqual([...stamped].sort(), ["settings", "status"]);
       await live.close();
     }
     const rebuilt = new ThreadRegistry(join(dir, "threads"), () => {});

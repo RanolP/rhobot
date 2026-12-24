@@ -23,19 +23,20 @@ export const refresh = () => void dispatchEvent(new Event("rhobot:refresh"));
  * screen (another thread or page reconnects) and closes while the page is hidden. Every connection starts with the
  * current stamps, so a view reads again after a drop and misses nothing.
  */
-type Kind = "sidebar" | "tabs" | "thread" | "page" | "scrum" | "work";
-const listeners: Record<Kind, Set<(data: unknown) => void>> = { sidebar: new Set(), tabs: new Set(), thread: new Set(), page: new Set(), scrum: new Set(), work: new Set() };
+type Kind = "sidebar" | "tabs" | "thread" | "scrum" | "work";
+const listeners: Record<Kind, Set<(data: unknown) => void>> = { sidebar: new Set(), tabs: new Set(), thread: new Set(), scrum: new Set(), work: new Set() };
 const latest: Partial<Record<Kind, unknown>> = {};
 let stream: EventSource | null = null;
 let streamFor: string | undefined;
-/** The page a mounted view follows (onPage); not read from the route, since a channel shows a page beside its chat. */
-let watched: { name: string } | undefined;
+/** What the mounted views follow (onPage), by page name; not read from the route, since several can be on screen at once. */
+const watched = new Map<string, Set<() => void>>();
 /** The source the open work pane shows ("" while it has none yet); undefined: the pane is closed and the stream leaves it out. */
 let work: string | undefined;
 const threadOf = (view: string) => /^\/threads\/([^/]+)$/.exec(view)?.[1];
 function streamUrl(): string {
   const thread = threadOf(strip(location.pathname));
-  const query = new URLSearchParams({ ...(thread === undefined ? {} : { thread }), ...(watched === undefined ? {} : { page: watched.name }), ...(work === undefined ? {} : { work }) }).toString();
+  const pages = [...watched.keys()].sort().map((name) => ["page", name]);
+  const query = new URLSearchParams([...(thread === undefined ? [] : [["thread", thread]]), ...pages, ...(work === undefined ? [] : [["work", work]])]).toString();
   return `/api/stream${query === "" ? "" : `?${query}`}`;
 }
 function syncStream() {
@@ -45,7 +46,6 @@ function syncStream() {
   stream = null;
   streamFor = want;
   delete latest.thread;
-  delete latest.page;
   if (want === undefined) return;
   const es = new EventSource(want);
   // The browser reconnects a dropped stream by itself, but gives up on an HTTP error (a tunnel's 502 during a restart).
@@ -61,12 +61,13 @@ function syncStream() {
     es.addEventListener(kind, (m) => {
       latest[kind] = JSON.parse((m as MessageEvent<string>).data) as unknown;
       dirty.add(kind);
-      if (!frameQueued) {
-        frameQueued = true;
-        requestAnimationFrame(flush);
-      }
+      queueFrame();
     });
   }
+  es.addEventListener("page", (m) => {
+    dirtyPages.add((JSON.parse((m as MessageEvent<string>).data) as { name: string }).name);
+    queueFrame();
+  });
   es.addEventListener("build", (m) => onBuild((JSON.parse((m as MessageEvent<string>).data) as { id: string }).id));
   stream = es;
 }
@@ -97,11 +98,20 @@ addEventListener("focusout", () => setTimeout(tryReload, 0));
  * "High-performance input handling on the web", 2019). The stream closes while the page is hidden, so frames do run.
  */
 const dirty = new Set<Kind>();
+const dirtyPages = new Set<string>();
 let frameQueued = false;
+function queueFrame() {
+  if (frameQueued) return;
+  frameQueued = true;
+  requestAnimationFrame(flush);
+}
 function flush() {
   frameQueued = false;
   const kinds = [...dirty];
   dirty.clear();
+  const pages = [...dirtyPages];
+  dirtyPages.clear();
+  for (const name of pages) for (const run of watched.get(name) ?? []) run();
   for (const kind of kinds) {
     const data = latest[kind];
     if (data === undefined) continue;
@@ -116,19 +126,18 @@ export function on(kind: Kind, f: (data: unknown) => void): () => void {
   return () => void listeners[kind].delete(f);
 }
 
-/** Has the stream follow a page ("status", "amp/T-…") and calls run whenever what it shows changes, until the returned stop. */
+/** Has the stream follow a page too ("status", "amp/T-…") and calls run whenever what it shows changes, until the returned stop. */
 export function onPage(name: string, run: () => void): () => void {
-  const mine = { name };
-  watched = mine;
+  // Its own function per call, so two views following one page are told apart.
+  const mine = () => run();
+  const runs = watched.get(name) ?? new Set();
+  watched.set(name, runs.add(mine));
   // Left to the end of the task: one view leaving and the next one coming reconnect once.
   queueMicrotask(syncStream);
-  const off = on("page", (d) => {
-    if ((d as { name?: string }).name === name) run();
-  });
   return () => {
-    off();
-    if (watched !== mine) return;
-    watched = undefined;
+    runs.delete(mine);
+    if (runs.size > 0 || watched.get(name) !== runs) return;
+    watched.delete(name);
     queueMicrotask(syncStream);
   };
 }

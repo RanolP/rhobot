@@ -284,7 +284,9 @@ const countCalls = (tools: ReadonlyMap<string, ToolCall[]>): number => {
   for (const list of tools.values()) for (const c of list) n += c.result === undefined ? 1 : 2;
   return n;
 };
-/** The pages /api/stream?page= follows: the info pages, and an outside agent's conversation. */
+/** How many pages one stream follows: more than there are windows to show them in. */
+const PAGES_MAX = 12;
+/** The pages /api/stream?page= follows (given once for each): the info pages, and an outside agent's conversation. */
 const PAGE_NAME = /^(?:status|bookmarks|settings|journal|news|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
 export type StatusPage = ReturnType<typeof statusPage>;
 export type SettingsPage = Awaited<ReturnType<typeof connections>>;
@@ -1723,14 +1725,15 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       // sent while nothing changes, so an idle panel makes no requests at all.
       if (req.method === "GET" && url.pathname === "/api/stream") {
         const thread = url.searchParams.get("thread") ?? undefined;
-        const page = url.searchParams.get("page") ?? undefined;
+        const pages = [...new Set(url.searchParams.getAll("page"))];
         const work = url.searchParams.get("work") ?? undefined;
-        if (page !== undefined && !PAGE_NAME.test(page)) return void send(res, 400, "text/plain", "no such page");
+        if (pages.length > PAGES_MAX || !pages.every((p) => PAGE_NAME.test(p))) return void send(res, 400, "text/plain", "no such page");
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
         const last = new Map<string, string>();
-        const push = (kind: string, body: string) => {
-          if (last.get(kind) === body) return;
-          last.set(kind, body);
+        // of: which one, where a kind has several (the pages).
+        const push = (kind: string, body: string, of = kind) => {
+          if (last.get(of) === body) return;
+          last.set(of, body);
           res.write(`event: ${kind}\ndata: ${body}\n\n`);
         };
         let running = false;
@@ -1760,27 +1763,29 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         void appBuildId(appPage()).then((id) => push("build", JSON.stringify({ id })), (error: unknown) => log(`panel: build id failed: ${error instanceof Error ? error.message : String(error)}`));
         void tick();
         const timer = setInterval(() => void tick(), 1000);
-        // The page's stamp on a timer of its own: Settings may wait seconds on Jira, which must not hold the sidebar back.
-        let stamping = false;
-        const tickPage = async (name: string) => {
-          if (stamping) return;
-          stamping = true;
-          try {
-            push("page", JSON.stringify({ name, stamp: await pageStamp(name) }));
-          } catch (error) {
-            // Forgotten, so the page is told to read again once it can be read.
-            last.delete("page");
-            log(`panel: stamp of page ${name} failed: ${error instanceof Error ? error.message : String(error)}`);
-          } finally {
-            stamping = false;
-          }
-        };
-        if (page !== undefined) void tickPage(page);
-        // Status and Journal are in memory; the others read the keychain, files or an outside CLI's cache.
-        const pageTimer = page === undefined ? undefined : setInterval(() => void tickPage(page), page === "status" || page === "journal" ? 1000 : 4000);
+        // Each page's stamp on a timer of its own: Settings may wait seconds on Jira, which must not hold the sidebar or another page back.
+        const pageTimers = pages.map((name) => {
+          let stamping = false;
+          const tickPage = async () => {
+            if (stamping) return;
+            stamping = true;
+            try {
+              push("page", JSON.stringify({ name, stamp: await pageStamp(name) }), `page ${name}`);
+            } catch (error) {
+              // Forgotten, so the page is told to read again once it can be read.
+              last.delete(`page ${name}`);
+              log(`panel: stamp of page ${name} failed: ${error instanceof Error ? error.message : String(error)}`);
+            } finally {
+              stamping = false;
+            }
+          };
+          void tickPage();
+          // Status and Journal are in memory; the others read the keychain, files or an outside CLI's cache.
+          return setInterval(() => void tickPage(), name === "status" || name === "journal" ? 1000 : 4000);
+        });
         req.on("close", () => {
           clearInterval(timer);
-          clearInterval(pageTimer);
+          pageTimers.forEach(clearInterval);
         });
         return;
       }
