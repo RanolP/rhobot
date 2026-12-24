@@ -6,7 +6,7 @@
 import { cuaCall } from "./desktop.ts";
 
 export type ChannelSpec = { query: string; match?: string; after?: string };
-export type ChannelRead = { query: string; title?: string; messages: { key: string; text: string }[]; last?: string; more?: boolean; rest?: boolean; error?: string };
+export type ChannelRead = { query: string; title?: string; messages: { key: string; text: string }[]; last?: string; more?: boolean; rest?: boolean; markSent?: boolean; error?: string };
 export type ScanResult = { locked: true; reason: string } | { locked: false; channels: ChannelRead[]; restored: boolean; notes: string[] };
 
 type Call = (tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError: boolean }>;
@@ -99,7 +99,7 @@ export function mergePage(all: { key: string; text: string }[], page: { key: str
 }
 
 /** sleep: the waits for Discord's window to redraw; a check with a fake driver has nothing to wait for. */
-export async function discordScan(channels: ChannelSpec[], call: Call = defaultCall, sleep: (ms: number) => Promise<unknown> = realSleep): Promise<ScanResult> {
+export async function discordScan(channels: ChannelSpec[], call: Call = defaultCall, sleep: (ms: number) => Promise<unknown> = realSleep, markRead = false): Promise<ScanResult> {
   const notes: string[] = [];
   const list = await call("list_windows", { app: "Discord" });
   const win = /\(pid (\d+)\) "([^"\n]*)" \[window_id: (\d+)\]/.exec(list.text);
@@ -176,7 +176,10 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
           all = merged;
         }
         const { messages, more } = sinceKey(all, spec.after);
-        reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages, last: all[all.length - 1]!.key, ...(more ? { more } : {}), ...(still < 2 ? { rest: true } : {}) });
+        // Escape is Discord's "mark channel as read". Only a channel read with no gap gets it: marking hides what was missed.
+        const escape = markRead && !more && still >= 2 ? await call("press_key", { ...w, key: "escape" }) : undefined;
+        if (escape?.isError) notes.push(`"${spec.query}" not marked read: ${escape.text.slice(0, 200)}`);
+        reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages, last: all[all.length - 1]!.key, ...(more ? { more } : {}), ...(still < 2 ? { rest: true } : {}), ...(escape && !escape.isError ? { markSent: true } : {}) });
       } catch (error) {
         reads.push({ query: spec.query, messages: [], error: error instanceof Error ? error.message : String(error) });
       }
