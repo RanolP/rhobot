@@ -593,7 +593,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       const fresh = seen !== id;
       seen = id;
       if (fresh) raise(...used, ...(chat ? (["chat"] as const) : []));
-      if (free) return;
+      // loose too: a layout taken over in this very flush holds the view already, which free tells only from the next one on.
+      if (free || loose) return;
       if (screen !== undefined && greeted !== id) {
         // The user left a screen out here (or the channel is for it): that is what they come to, and work does not take the view off it until they ask to follow it.
         greeted = id;
@@ -757,7 +758,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   };
 
   onSettled(() => {
-    followWork("");
+    // The chat on screen may have brought its desk already: without its id the stream says nothing of it, and it stands still.
+    followWork(now ?? "");
     let wide = 0;
     const sized = new ResizeObserver(() => {
       // The view to go back to was one of the old width; on another it may show nothing.
