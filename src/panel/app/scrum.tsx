@@ -68,7 +68,7 @@ function Chips(props: { row: Row }) {
 }
 
 const STYLE = `
-.sb{--ok:#1a7f37;--prog:var(--accent,#0071e3);--attn:#9a6700;--epic:#7d3ec3}
+.sb{--ok:#1a7f37;--prog:light-dark(#2a62d6,#8ab4ff);--attn:#9a6700;--epic:#7d3ec3}
 .sb{position:relative;min-width:0;min-height:0;overflow:hidden}
 .sb .board{box-sizing:border-box;height:100%;padding-top:2.2rem;padding-bottom:3rem}
 .sb .drawer{position:absolute;right:.25rem;width:50%;min-width:min(20rem,100%);display:flex;flex-direction:column;align-items:stretch;z-index:5;pointer-events:none}
