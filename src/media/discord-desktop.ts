@@ -13,7 +13,7 @@ type Call = (tool: string, args: Record<string, unknown>) => Promise<{ text: str
 
 const BODY_MAX = 600;
 const MAX_PAGES = 40;
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const realSleep = (ms: number): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const defaultCall: Call = async (tool, args) => {
   const res = await cuaCall(tool, args);
@@ -98,7 +98,8 @@ export function mergePage(all: { key: string; text: string }[], page: { key: str
   return [...all, ...page.filter((m) => !seen.has(m.text))];
 }
 
-export async function discordScan(channels: ChannelSpec[], call: Call = defaultCall): Promise<ScanResult> {
+/** sleep: the waits for Discord's window to redraw; a check with a fake driver has nothing to wait for. */
+export async function discordScan(channels: ChannelSpec[], call: Call = defaultCall, sleep: (ms: number) => Promise<unknown> = realSleep): Promise<ScanResult> {
   const notes: string[] = [];
   const list = await call("list_windows", { app: "Discord" });
   const win = /\(pid (\d+)\) "([^"\n]*)" \[window_id: (\d+)\]/.exec(list.text);
