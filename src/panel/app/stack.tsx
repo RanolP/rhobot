@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { deployCard, type Layer } from "../deploy.ts";
 import { post, refresh } from "./api.ts";
 import { Fields, Fold } from "./messages.tsx";
-import type { Req } from "./thread.tsx";
+import type { Req } from "../log-types.ts";
 
 const HELD = { review: "AI 리뷰 중", approved: "승인됨" };
 

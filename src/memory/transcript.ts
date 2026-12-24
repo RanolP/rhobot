@@ -32,6 +32,8 @@ function idsOf(event: Pick<Event, "payload">): Pick<TranscriptEntry, "messageIds
 export const TRANSCRIPT_SKIP = new Set(["thread.idle"]);
 
 const MAX_TEXT = 4000;
+/** What someone wrote (a message, a background task's result) is kept far longer than a payload dumped as JSON. */
+const MAX_BODY = 40_000;
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 /** The text an event stands for: its payload.text (with sticker, file and reply hints), or its payload as JSON; a batch joins its members. */
@@ -40,7 +42,7 @@ export function eventText(event: Pick<Event, "type" | "payload">): string {
   if (event.type === "batch" && typeof p === "object" && p !== null && Array.isArray((p as { events?: unknown }).events)) {
     return ((p as { events: Pick<Event, "type" | "payload">[] }).events).map((e) => `[${e.type}] ${eventText(e)}`).join("\n");
   }
-  if (typeof p === "string") return clip(p, MAX_TEXT);
+  if (typeof p === "string") return clip(p, MAX_BODY);
   if (typeof p !== "object" || p === null) return "";
   const o = p as Record<string, unknown>;
   const parts: string[] = [];
@@ -55,7 +57,15 @@ export function eventText(event: Pick<Event, "type" | "payload">): string {
   if (typeof o["text"] === "string" && o["text"] !== "") parts.push(o["text"]);
   if (typeof request === "object" && request !== null && Array.isArray(request.options)) parts.push(`[선택지: ${request.options.join(" / ")}]`);
   if (parts.length === 0) return clip(JSON.stringify(p) ?? "", MAX_TEXT);
-  return clip(parts.join(" "), MAX_TEXT);
+  return clip(parts.join(" "), MAX_BODY);
+}
+
+/** A search bound in the archive's own form (UTC ISO), so a bound given with another offset compares by time, not by letters. */
+function utcBound(bound: string | undefined): string | undefined {
+  if (bound === undefined) return undefined;
+  const t = Date.parse(bound);
+  if (Number.isNaN(t)) throw new Error(`since/until must be ISO times: ${bound}`);
+  return new Date(t).toISOString();
 }
 
 export type RecallQuery = {
@@ -63,7 +73,7 @@ export type RecallQuery = {
   query?: string;
   /** One thread; absent: every thread. */
   threadId?: string;
-  /** ISO bounds on the entry time, inclusive. */
+  /** ISO bounds on the entry time, inclusive; any offset (none: the host's time zone). */
   since?: string;
   until?: string;
   /** The entries around this event id (radius each side) instead of a search. */
@@ -162,7 +172,8 @@ export class Transcript {
 
   /**
    * Search: entries holding every word, newest first, up to limit (default 20, at most 100), each text clipped around the
-   * first match. With around: the entries of that event's thread within radius (default 5) of it, oldest first, unclipped.
+   * first match. With around: the entries of that event's thread within radius (default 5) of it, oldest first: that event
+   * whole, its neighbours up to MAX_TEXT.
    */
   search(q: RecallQuery): TranscriptEntry[] {
     const ids = q.threadId !== undefined ? (this.#valid(q.threadId) ? [q.threadId] : []) : this.#threads();
@@ -171,17 +182,19 @@ export class Transcript {
       for (const id of ids) {
         const all = this.#read(id);
         const i = all.findIndex((e) => e.eventId === q.around);
-        if (i >= 0) return all.slice(Math.max(0, i - radius), i + radius + 1);
+        if (i >= 0) return all.slice(Math.max(0, i - radius), i + radius + 1).map((e) => (e.eventId === q.around ? e : { ...e, text: clip(e.text, MAX_TEXT) }));
       }
       return [];
     }
+    const since = utcBound(q.since);
+    const until = utcBound(q.until);
     const words = (q.query ?? "").toLowerCase().split(/\s+/).filter((w) => w !== "");
     const limit = Math.max(1, Math.min(q.limit ?? 20, 100));
     const hits: { e: TranscriptEntry; n: number }[] = [];
     for (const id of ids) {
       for (const e of this.#read(id)) {
-        if (q.since !== undefined && e.at < q.since) continue;
-        if (q.until !== undefined && e.at > q.until) continue;
+        if (since !== undefined && e.at < since) continue;
+        if (until !== undefined && e.at > until) continue;
         // Message ids are searchable too: a query of a bare id finds the message and its replies.
         const hay = `${e.type} ${e.text} ${(e.messageIds ?? []).join(" ")} ${e.replyTo ?? ""}`.toLowerCase();
         if (words.every((w) => hay.includes(w))) hits.push({ e, n: hits.length });

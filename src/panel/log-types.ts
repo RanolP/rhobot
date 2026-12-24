@@ -1,4 +1,5 @@
 import type { NewsCard } from "../news/cards.ts";
+import type { Layer } from "./deploy.ts";
 
 /**
  * What the server sends for a conversation: data only, never HTML. The page (app/messages.tsx) decides how each item looks.
@@ -40,5 +41,7 @@ export type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>;
 
 /** A stretch of the line under a conversation's title. */
 export type HeadPart = { t: string; href?: string; strong?: true; title?: string };
+/** Something a thread waits on the user for. layers: a deploy approval's stack. */
+export type Req = { id: string; threadId?: string; threadTitle?: string; kind: "input" | "decision"; question: string; options?: string[]; layers?: Layer[] };
 /** A conversation page's changing part: its items, how many older ones were left out, and what the running turn is doing. */
 export type Log = { log: Item[]; more: number; busy: boolean; now?: string; draft?: string | true };

@@ -665,7 +665,8 @@ try {
         const busy = new Set<string>(["th"]);
         const log = [{ direction: "in" as const, event: { id: "m1", type: "webchat.message", source: "s", createdAt: "2026-12-20T10:00:00+09:00", payload: { text: "고쳐 줘" } } as unknown as Event }];
         let stamp = "a";
-        const pw = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), threads: () => [{ id: "th", origin: { interface: "WebChat" }, lastActivity: "2026-12-20T01:00:00.000Z" }], endedThreads: () => [], busy: () => busy, conversation: (id: string) => (id === "th" ? { open: true, log, ui: [] } : undefined), toolCalls: async () => new Map([["m1", calls]]), codeTasks: () => [{ id: "ct_1", threadId: "th", title: "job", startedAt: "2026-12-20T02:00:00.000Z", running: true }], codeTaskStamp: () => stamp, codeTaskCalls: async () => calls }, log: (m) => logs.push(m) });
+        const asked: { id: string; threadId: string; kind: "input" | "decision"; question: string; options?: string[] }[] = [];
+        const pw = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), requests: () => asked, threads: () => [{ id: "th", origin: { interface: "WebChat" }, lastActivity: "2026-12-20T01:00:00.000Z" }], endedThreads: () => [], busy: () => busy, conversation: (id: string) => (id === "th" ? { open: true, log, ui: [] } : undefined), toolCalls: async () => new Map([["m1", calls]]), codeTasks: () => [{ id: "ct_1", threadId: "th", title: "job", startedAt: "2026-12-20T02:00:00.000Z", running: true }], codeTaskStamp: () => stamp, codeTaskCalls: async () => calls }, log: (m) => logs.push(m) });
         const read = async (id: string, n = 120) => (await (await get(pw, `/api/work?id=${id}&n=${n}`)).json()) as WorkLog;
         const task = await read("ct_1");
         const [sh, file, last] = task.entries;
@@ -687,7 +688,19 @@ try {
         log.push({ direction: "in", event: { id: "m2", type: "webchat.message", source: "s", createdAt: "2026-12-20T10:05:00+09:00", payload: { text: "그건 빼" } } as unknown as Event });
         const heard = await read("ct_1");
         assert.ok(heard.heard?.text === "그건 빼" && heard.stamp !== task.stamp, JSON.stringify(heard.heard));
-        log.pop();
+        // rhobot's bubble: its last words since the user's, never an older answer nor the question that is already among asks.
+        const out = (id: string, payload: unknown) => ({ direction: "out" as const, event: { id, type: "message", source: "s", createdAt: "2026-12-20T10:06:00+09:00", payload } as unknown as Event });
+        const talk: { direction: "in" | "out"; event: Event }[] = log;
+        assert.equal(heard.said, undefined);
+        talk.push(out("o1", { text: `뺐어 <b>확인</b> A_SECRET=${fake}` }), out("o2", { text: "올릴까?", request: { id: "q1" } }));
+        asked.push({ id: "q1", threadId: "th", kind: "decision", question: "올릴까?", options: ["응"] }, { id: "q2", threadId: "elsewhere", kind: "input", question: "x" });
+        const told = await read("ct_1");
+        assert.ok(told.said?.id === "o1" && told.said.text.startsWith("뺐어 <b>확인</b>") && !told.said.text.includes("Zq8") && told.stamp !== heard.stamp, JSON.stringify(told.said));
+        assert.deepEqual(told.asks.map((r) => r.id), ["q1"]);
+        talk.push({ direction: "in", event: { id: "m3", type: "webchat.message", source: "s", createdAt: "2026-12-20T10:07:00+09:00", payload: { text: "응" } } as unknown as Event });
+        assert.equal((await read("ct_1")).said, undefined);
+        asked.length = 0;
+        log.length = 1;
         // The stream carries the sources only to an open pane, and pushes again when the shown work moves.
         const r = ((await get(pw, "/api/stream?work=ct_1")).body as ReadableStream<Uint8Array>).getReader();
         let text = "";

@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { getJson, href, on, post, refresh, setTodoTopic } from "./api.ts";
 import { groupAsks } from "../deploy.ts";
-import { type AskGroup, Asked, type Req } from "./thread.tsx";
+import type { Req } from "../log-types.ts";
+import { type AskGroup, Asked } from "./asks.tsx";
 
 /** One of the user's own to-dos (a memory note under todo/). */
 export type Mine = { path: string; title: string; description?: string; someday?: boolean };
