@@ -334,6 +334,20 @@ try {
       assert.equal(followRuns, 2, "the answer is not sent back for the old goal");
       assert.equal(followDone[1]?.text, "the path is /x");
       assert.ok(followGoals[1]?.includes("which path was it?") && followGoals[1].includes("report has counts"), followGoals[1]);
+      // Unrelated tasks never wait for each other: a new one starts however many already run.
+      let finishAll: () => void = () => undefined;
+      const held = new Promise<void>((r) => { finishAll = r; });
+      const manyDone: CodeDone[] = [];
+      const manyTasks = new CodeTasks({
+        dir: join(cdir, "code-many"), run: runCommand, clone: async (_repo, path) => { await git(["clone", "-q", origin, path], cdir); },
+        coder: async ({ onSession }) => { onSession("m1"); await held; return { ok: true, text: "done" }; },
+        onDone: (_t, d) => manyDone.push(d),
+      });
+      for (const title of ["a", "b", "c", "d"]) await manyTasks.start("t5", { repo: "acme/web", title, instructions: "do it" });
+      assert.equal(manyTasks.list("t5").filter((t) => t.state === "running").length, 4);
+      finishAll();
+      for (let i = 0; i < 100 && manyDone.length < 4; i++) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(manyDone.length, 4);
       // Blocked: the run ends asking a human; no more goal rounds, state blocked, code.done says so.
       const blockedDone: CodeDone[] = [];
       let blockedRuns = 0;

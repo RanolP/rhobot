@@ -102,8 +102,6 @@ export type CodeTasksOptions = {
   onDone: (threadId: string, done: CodeDone) => void;
   /** Makes the first clone of owner/name at path (default: gh repo clone). */
   clone?: (repo: string, path: string) => Promise<void>;
-  /** Tasks running at once on this machine. */
-  max?: number;
   /** A task is cut off after this long (default 2 hours). */
   timeoutMs?: number;
   /** Reads a run's report against the task's goal; without it goals are not checked. */
@@ -231,9 +229,6 @@ export class CodeTasks {
     if (!REPO.test(input.repo)) throw new Error(`repo must be owner/name, got ${JSON.stringify(input.repo)}`);
     const sourceRepos = [...new Set(input.sources ?? [])].filter((s) => s !== input.repo);
     for (const s of sourceRepos) if (!REPO.test(s)) throw new Error(`sources must be owner/name, got ${JSON.stringify(s)}`);
-    const running = [...this.#tasks.values()].filter((t) => t.state === "running").length;
-    const max = this.#o.max ?? 2;
-    if (running >= max) throw new Error(`${max} code tasks already run on this machine; wait for one (code_status) or continue one with code_send`);
     const { clone, base } = await this.#prepare(input.repo, input.base);
     const id = `ct_${randomBytes(4).toString("hex")}`;
     const branch = `rhobot/code/${id}`;
@@ -278,9 +273,6 @@ export class CodeTasks {
    * with kind review follows.
    */
   async review(threadId: string, input: { id?: string; repo?: string; pr?: number; focus?: string }): Promise<{ id: string; base: string }> {
-    const running = [...this.#tasks.values()].filter((t) => t.state === "running").length;
-    const max = this.#o.max ?? 2;
-    if (running >= max) throw new Error(`${max} code tasks already run on this machine; wait for one`);
     const id = `cr_${randomBytes(4).toString("hex")}`;
     let task: CodeTask;
     if (input.id !== undefined) {
@@ -321,9 +313,6 @@ export class CodeTasks {
     if (of.kind !== "review") throw new Error(`${of.id} is not a review; verify takes a code_review id`);
     if (this.#live.has(of.id)) throw new Error(`${of.id} is still running; verify it after its code.done`);
     if (of.sha === undefined || of.report === undefined) throw new Error(`${of.id} has no recorded snapshot or report (reviewed before verify existed, or it failed); run code_review again`);
-    const running = [...this.#tasks.values()].filter((t) => t.state === "running").length;
-    const max = this.#o.max ?? 2;
-    if (running >= max) throw new Error(`${max} code tasks already run on this machine; wait for one`);
     const id = `cv_${randomBytes(4).toString("hex")}`;
     const clone = join(this.#o.dir, "repos", of.repo.replace("/", "__"));
     const dir = join(this.#o.dir, "work", id);
@@ -349,9 +338,6 @@ export class CodeTasks {
     }
     if (!existsSync(task.dir)) throw new Error(`the worktree of ${id} is gone; start a new code_task`);
     if ([...this.#live.keys()].some((k) => this.#tasks.get(k)?.dir === task.dir)) throw new Error(`a review of ${id} is running in its worktree; wait for its code.done`);
-    const running = [...this.#tasks.values()].filter((t) => t.state === "running").length;
-    const max = this.#o.max ?? 2;
-    if (running >= max) throw new Error(`${max} code tasks already run on this machine; wait for one`);
     task.state = "running";
     delete task.finishedAt;
     delete task.restarts;
