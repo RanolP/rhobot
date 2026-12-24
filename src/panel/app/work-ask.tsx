@@ -8,25 +8,25 @@ export const ASK_ROOM = 76;
 /** Sends go out one after another, in the order they were typed. */
 let chain = Promise.resolve();
 
-/** The box floating at the canvas's foot: says something to the conversation (thread) whose desk is up. onSay: it is on its way; onFail: it did not arrive. */
-export function WorkAsk(props: { thread: string; onSay: (text: string) => void; onFail: () => void }) {
+/** The box floating at the canvas's foot: says something to the conversation (thread) whose desk is up. draft: where its unsent text is kept; onSay: it is on its way; onFail: it did not arrive. */
+export function WorkAsk(props: { thread: string; draft: string; onSay: (text: string) => void; onFail: () => void }) {
   let box!: HTMLDivElement;
   let composer: Composer | undefined;
   let gone = false;
   const submit = () => {
-    const thread = props.thread;
+    const { thread, draft } = props;
     const text = (composer?.value ?? "").trim();
     if (text === "") return;
     composer?.set("");
-    drafts.delete(thread);
+    drafts.delete(draft);
     composer?.focus();
     props.onSay(text);
     chain = chain.then(async () => {
       const why = await post("/api/chat/send", { threadId: thread, text, images: [], uploads: [] }).then(async (r) => (r.ok ? undefined : (await r.text()) || `HTTP ${r.status}`), (e: unknown) => String(e));
       if (why === undefined) return refresh();
       // The words come back, in front of whatever was typed since.
-      const back = [text, drafts.get(thread) ?? ""].filter((s) => s !== "").join("\n");
-      drafts.set(thread, back);
+      const back = [text, drafts.get(draft) ?? ""].filter((s) => s !== "").join("\n");
+      drafts.set(draft, back);
       if (!gone) {
         composer?.set(back);
         props.onFail();
@@ -35,11 +35,11 @@ export function WorkAsk(props: { thread: string; onSay: (text: string) => void; 
     });
   };
   onSettled(() => {
-    const thread = props.thread;
+    const draft = props.draft;
     composer = createComposer(box, {
-      value: drafts.get(thread) ?? "",
+      value: drafts.get(draft) ?? "",
       placeholder: "rhobot에게 말하기",
-      onChange: (text) => drafts.set(thread, text),
+      onChange: (text) => drafts.set(draft, text),
       onSubmit: submit,
       onFiles: (files) => {
         if ((files?.length ?? 0) === 0) return false;

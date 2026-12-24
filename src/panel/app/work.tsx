@@ -317,6 +317,13 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string) =
   const turn = () => { const t = log()?.entries.findLast((e) => e.kind === "turn"); return t?.kind === "turn" ? t : undefined; };
   /** The conversation this desk belongs to; none for a desk that is not listed (a dispatch's page: words sent there would open a new chat). */
   const talk = () => source()?.threadId;
+  /** Whether the chat window shows this desk's own conversation: under a new chat the desk may be another's, whose words and questions are only here. */
+  const told = () => chatOn() && props.chat === talk();
+  /** Where the box at the canvas's foot keeps its unsent text: with the chat's, unless that chat is open beside the canvas with a box of its own. */
+  const draft = () => {
+    const t = talk();
+    return t !== undefined && props.chat === undefined && threadOnScreen() === t ? `canvas:${t}` : t;
+  };
   /** Said from the canvas just now: on the note at once, until the server has heard it (after: the last words it had heard before). */
   const [said, setSaid] = createSignal<{ thread: string; after: string | undefined; at: string; text: string } | undefined>(undefined);
   /** What the note says: the latest of what started the last turn and what the user said last, which may start none. */
@@ -572,8 +579,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string) =
           </For>
           <Show when={log() !== undefined || sources().length === 0}>
             <div class="wk-who" style={{ transform: `translate(${seat().x}px,${seat().y - 63}px)`, "--wk-wide": `${wide()}px` }}>
-              {/* The chat window already shows the answer and the questions. */}
-              <Show when={!chatOn() && (answer() !== undefined || asks().length > 0)} fallback={<span class="wk-say">{doing().text}</span>}>
+              {/* The chat window already shows its own answer and questions. */}
+              <Show when={!told() && (answer() !== undefined || asks().length > 0)} fallback={<span class="wk-say">{doing().text}</span>}>
                 <Say doing={doing().mood === "rest" ? undefined : doing().text} said={answer()} asks={asks()} onTall={setTall} />
               </Show>
               <Rhobot mood={doing().mood} />
@@ -585,8 +592,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string) =
         </div>
       </div>
       {/* Beside the desk, not in it: the canvas moves and zooms under it, and typing never drags the canvas. The chat window has its own. */}
-      <Show when={chatOn() ? undefined : talk()} keyed>
-        {(t: string) => <WorkAsk thread={t} onSay={(text) => setSaid({ thread: t, after: log()?.heard?.id, at: new Date().toISOString(), text })} onFail={() => setSaid(undefined)} />}
+      <Show when={chatOn() ? undefined : draft()} keyed>
+        {(d: string) => <WorkAsk thread={talk() ?? ""} draft={d} onSay={(text) => setSaid({ thread: talk() ?? "", after: log()?.heard?.id, at: new Date().toISOString(), text })} onFail={() => setSaid(undefined)} />}
       </Show>
       </div>
       <div class="wk-dock">
