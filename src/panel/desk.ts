@@ -38,6 +38,50 @@ export function writeDesk(raw: string | null, id: string, desk: Desk): string {
   return JSON.stringify([...others, ...(touched ? [[id, desk] as const] : [])].slice(-DESKS_MAX));
 }
 
+/**
+ * The chat window as the user left it (one for every desk). It floats over the canvas in the pane's own pixels, so it stays
+ * readable and in sight while the canvas moves and zooms under it. open: undefined until they first open or close it.
+ */
+export type ChatWindow = { open?: boolean; at?: Rect };
+export function readChat(raw: string | null): ChatWindow {
+  try {
+    const { open, at } = (JSON.parse(raw ?? "{}") ?? {}) as { open?: unknown; at?: unknown };
+    const { w, h } = (at ?? {}) as Partial<Size>;
+    return { ...(typeof open === "boolean" ? { open } : {}), ...(isSpot(at) && Number.isFinite(w) && Number.isFinite(h) ? { at: at as Rect } : {}) };
+  } catch {
+    return {};
+  }
+}
+const CHAT_MIN: Size = { w: 320, h: 260 };
+/** A stage narrower than this has no room for two things side by side: the chat takes all of it. */
+export const CHAT_FULL = 640;
+/** Where the chat window is on a stage this big: where it was left, kept inside; at first along the right side. */
+export function chatRect(at: Rect | undefined, stage: Size): Rect {
+  if (stage.w < CHAT_FULL) return { x: 0, y: 0, ...stage };
+  const w = Math.min(at?.w ?? Math.round(clamp(stage.w * 0.4, 360, 480)), stage.w);
+  const h = Math.min(at?.h ?? stage.h - 2 * EDGE, stage.h);
+  return { x: clamp(at?.x ?? stage.w - w - EDGE, 0, stage.w - w), y: clamp(at?.y ?? EDGE, 0, stage.h - h), w, h };
+}
+/** r with the edges named in edge ("n", "se") dragged by d; the opposite ones stay where they are. */
+export function stretch(r: Rect, edge: string, d: Spot, stage: Size): Rect {
+  const [right, bottom] = [r.x + r.w, r.y + r.h];
+  const x = edge.includes("w") ? clamp(r.x + d.x, 0, right - CHAT_MIN.w) : r.x;
+  const y = edge.includes("n") ? clamp(r.y + d.y, 0, bottom - CHAT_MIN.h) : r.y;
+  return {
+    x,
+    y,
+    w: (edge.includes("e") ? clamp(right + d.x, x + CHAT_MIN.w, stage.w) : right) - x,
+    h: (edge.includes("s") ? clamp(bottom + d.y, y + CHAT_MIN.h, stage.h) : bottom) - y,
+  };
+}
+/** The strip of the stage the camera works in: the wider side beside the chat window, or all of it when neither side holds a window. */
+export function beside(chat: Rect | undefined, stage: Size): { x: number; w: number } {
+  if (chat === undefined) return { x: 0, w: stage.w };
+  const right = stage.w - chat.x - chat.w;
+  const side = right > chat.x ? { x: chat.x + chat.w, w: right } : { x: 0, w: chat.x };
+  return side.w < 320 ? { x: 0, w: stage.w } : side;
+}
+
 /** Room kept above a window for rhobot, who sits on its top edge. */
 export const SEAT = 76;
 export const ZOOM = { min: 0.25, max: 2 };

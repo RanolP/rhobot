@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { bookmarkLines, bookmarkTopic, debug, getJson, live, navigate, on, onPage, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
 import type { Hint } from "../feedforward.ts";
 import type { HeadPart, Item, ItemOf, Log, Req } from "../log-types.ts";
-import { type Composer,createComposer } from "./composer.ts";
+import { type Composer, createComposer, drafts } from "./composer.ts";
 import { Head, reuse, Rows, Working } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
 import { anyBusy } from "./sidebar.tsx";
@@ -90,9 +90,7 @@ function ComposerFoot(props: { info?: ComposerInfo; pick?: string; onPick?: (age
   );
 }
 
-// Kept outside the views, so a thread's unsent text, pasted images and sending bubbles wait for it while another is shown.
-const drafts = new Map<string, string>();
-/** An attached file waiting to send: an image shows as a picture, any other file as its name. */
+// Kept outside the views, so a thread's pasted images and sending bubbles wait for it while another is shown.
 /** An attachment: a pasted image keeps its data: URL (it is shown in the bubble); any other file keeps the File, uploaded on send. */
 type Att = { name: string; url: string; file?: File };
 const isPic = (a: Att) => /^data:image\/(png|jpeg|gif|webp);/.test(a.url);

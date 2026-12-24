@@ -113,6 +113,9 @@ const theme = EditorView.theme({
   ".cm-completionDetail": { opacity: "0.6", fontStyle: "normal", marginLeft: ".5em" },
 });
 
+/** Unsent text by thread ("" for a new chat), kept outside the views: it waits while another thread is shown, and is the same in the chat and in the canvas's box. */
+export const drafts = new Map<string, string>();
+
 export type Composer = {
   readonly value: string;
   /** Replace the text (a draft restored, the box cleared after a send); the caret goes to the end. */

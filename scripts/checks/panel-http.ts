@@ -738,6 +738,19 @@ try {
         assert.deepEqual(readDesks(kept).map(([id]) => id), ["t1"]);
         for (let i = 0; i < 100; i++) kept = writeDesk(kept, `n${i}`, { spots: {}, cam });
         assert.deepEqual([readDesks(kept).length, readDesks(kept)[0]?.[0]], [100, "n0"]);
+        // The chat window: inside the stage wherever it was left, all of a small one, and the camera's room is beside it.
+        const { beside, chatRect, readChat, stretch } = await import("../../src/panel/desk.ts");
+        const wide = { w: 1200, h: 800 };
+        const first = chatRect(undefined, wide);
+        assert.ok(first.x > 600 && first.x + first.w < 1200 && first.y + first.h < 800, JSON.stringify(first));
+        assert.deepEqual(beside(first, wide), { x: 0, w: first.x });
+        assert.deepEqual(beside({ x: 20, y: 0, w: 400, h: 300 }, wide), { x: 420, w: 780 });
+        assert.deepEqual([beside({ x: 300, y: 0, w: 700, h: 300 }, wide), beside(undefined, wide)], [{ x: 0, w: 1200 }, { x: 0, w: 1200 }]);
+        assert.deepEqual(chatRect({ x: 1100, y: -50, w: 400, h: 900 }, wide), { x: 800, y: 0, w: 400, h: 800 });
+        assert.deepEqual(chatRect(first, { w: 390, h: 700 }), { x: 0, y: 0, w: 390, h: 700 });
+        const box = { x: 500, y: 100, w: 400, h: 500 };
+        assert.deepEqual([stretch(box, "w", { x: -100, y: 9 }, wide), stretch(box, "nw", { x: 999, y: 999 }, wide), stretch(box, "se", { x: 999, y: 999 }, wide)], [{ x: 400, y: 100, w: 500, h: 500 }, { x: 580, y: 340, w: 320, h: 260 }, { x: 500, y: 100, w: 700, h: 700 }]);
+        assert.deepEqual([readChat(null), readChat("null"), readChat("nope"), readChat('{"open":false,"at":{"x":1,"y":2}}'), readChat(JSON.stringify({ open: true, at: box }))], [{}, {}, {}, { open: false }, { open: true, at: box }]);
         assert.deepEqual([readDesks("nope"), readDesks('{"a":1}'), readDesks('[["t",{"spots":{"editor":{"x":"1"}},"cam":{"x":1,"y":1,"k":0}}]]')], [[], [], [["t", { spots: {} }]]]);
       }
       // Regression caught: a thread with more sessions than the per-session cache read all of them again at every step.

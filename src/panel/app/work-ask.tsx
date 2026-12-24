@@ -1,12 +1,10 @@
 import { onSettled } from "solid-js";
 import { post, refresh } from "./api.ts";
-import { type Composer, createComposer } from "./composer.ts";
+import { type Composer, createComposer, drafts } from "./composer.ts";
 
 /** Room the box takes at the canvas's foot; the camera keeps the window in use above it. */
 export const ASK_ROOM = 76;
 
-// Kept outside the box, so what was being typed to one conversation waits there while another desk is up.
-const drafts = new Map<string, string>();
 /** Sends go out one after another, in the order they were typed. */
 let chain = Promise.resolve();
 
@@ -45,7 +43,7 @@ export function WorkAsk(props: { thread: string; onSay: (text: string) => void; 
       onSubmit: submit,
       onFiles: (files) => {
         if ((files?.length ?? 0) === 0) return false;
-        toast("파일은 아직 채팅 입력칸에서만 보낼 수 있어");
+        toast("파일은 대화 창을 열어서 보낼 수 있어");
         return true;
       },
     });

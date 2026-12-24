@@ -54,9 +54,18 @@ function App() {
     const p = PAGES.find((x) => x.path === route());
     return p ? channelOf(p.widget) : undefined;
   });
+  // With the work pane open, a chat that has the page to itself ("": a new one) becomes a window on the canvas, which then
+  // takes the page. There is only ever one ThreadView: a closed window has read nothing and keeps no second draft.
+  const onCanvas = createMemo(() => {
+    if (!workOpen()) return undefined;
+    if (route() === "/") return "";
+    const id = thread();
+    return id !== undefined && besideChat(id) === undefined ? id : undefined;
+  });
   return (
     <>
       <Sidebar />
+      <Show when={onCanvas() === undefined}>
       <Switch fallback={<ThreadView />}>
         <Match when={declared()} keyed>
           {(id: string) => <Channel id={id} />}
@@ -89,18 +98,21 @@ function App() {
           {(id: string) => <Channel id={id} />}
         </Match>
       </Switch>
-      <Show when={workOpen()}><WorkPane /></Show>
+      </Show>
+      <Show when={workOpen()}><WorkPane chat={onCanvas()} view={(id) => (id === "" ? <ThreadView /> : <ThreadView id={id} />)} /></Show>
     </>
   );
 }
 
+/** The view a channel draws beside its chat; none for "cards", which names the channel the weekly card news comes to as a message. */
+const besideChat = (id: string): string | undefined => { const w = widgetOf(id); return w === "cards" ? undefined : w; };
+
 /**
  * A topic channel: its chat, with the custom view (widget) the channel declared for itself drawn beside it. The scrum board
- * lays out its own chat pane; the other widgets take the left and the chat the right. "cards" has no view of its own: it names
- * the channel the weekly card news comes to as a message.
+ * lays out its own chat pane; the other widgets take the left and the chat the right.
  */
 function Channel(props: { id: string }) {
-  const widget = createMemo(() => { const w = widgetOf(props.id); return w === "cards" ? undefined : w; });
+  const widget = createMemo(() => besideChat(props.id));
   return (
     <Switch fallback={<ThreadView id={props.id} />}>
       <Match when={widget() === "scrum"}>
