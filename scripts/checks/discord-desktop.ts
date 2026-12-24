@@ -75,13 +75,15 @@ assert.deepEqual(backTo("@Someone - Discord"), { query: "Someone", match: "Someo
 
 // Flow against a fake driver: the window title follows the last clicked option.
 const listText = `- Discord (pid 2) "@Someone - Discord" [window_id: 1] [off-screen]structuredContent: {"windows":[{"bounds":{"height":736,"width":1164,"x":34,"y":-910}}]}`;
-const run = async (locked: boolean, otherSpace = false, blank = false, pages: string[] = [tree]) => {
+const run = async (locked: boolean, otherSpace = false, blank = false, pages: string[] = [tree], markRead = false, after?: string) => {
   const calls: string[] = [];
   let page = 0;
+  let marks = 0;
   let title = "@Someone - Discord";
   let typed = "";
-  const result = await discordScan([{ query: "news", match: "Acme" }, { query: "missing" }], async (tool, args) => {
+  const result = await discordScan([{ query: "news", match: "Acme", ...(after ? { after } : {}) }, { query: "missing" }], async (tool, args) => {
     calls.push(tool);
+    if (tool === "press_key" && title.startsWith("#news") && typed === "news") marks++;
     if (tool === "scroll") page = Math.min(page + 1, pages.length - 1);
     if (tool === "list_windows") return { text: listText, isError: false };
     if (tool === "agent_display") return { text: args["action"] === "create" ? `structuredContent: {"display_id":7,"height":900,"width":1400,"x":-1400,"y":0}` : "ok", isError: false };
@@ -105,8 +107,8 @@ const run = async (locked: boolean, otherSpace = false, blank = false, pages: st
       return { text: `snapshot_id=s2\n- [0] AXWindow "${title}"`, isError: false };
     }
     return { text: "ok", isError: false };
-  }, async () => {});
-  return { result, calls };
+  }, async () => {}, markRead);
+  return { result, calls, marks };
 };
 
 const locked = await run(true);
@@ -143,6 +145,16 @@ if (!long.result.locked) {
 // a channel where nothing could be read is an error, not "no new messages"
 const empty = await run(false, false, true);
 if (!empty.result.locked) assert.match(empty.result.channels[0]?.error ?? "", /no messages could be read/);
+
+// marking read is opt-in and only for a channel read to its newest message with no gap: it would hide what was missed
+assert.equal(open.marks, 0, "no mark unless asked");
+const marked = await run(false, false, false, [tree], true);
+assert.equal(marked.marks, 1);
+if (!marked.result.locked) assert.equal(marked.result.channels[0]?.markSent, true);
+assert.equal((await run(false, false, false, [tree], true, "gone")).marks, 0, "a gap since the last read is not marked");
+assert.equal((await run(false, false, true, [tree], true)).marks, 0, "an unreadable channel is not marked");
+const endless = Array.from({ length: 60 }, (_, i) => `- AXGroup "U , m${i} , 2026. 12. 20. 오전 1:00"\n  - AXHeading "U 2026. 12. 20. 오전 1:00"`);
+assert.equal((await run(false, false, false, endless, true)).marks, 0, "a channel not read to the newest message is not marked");
 passed = true;
 } finally {
   await finish(passed);
