@@ -192,7 +192,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const [view, setView] = createSignal<Cam>({ x: 0, y: 0, k: 1 });
   const [glide, setGlide] = createSignal(false);
   /** Where the view was before all windows were shown (at: the view that shows them), to go back to while nothing has moved since. */
-  const [back, setBack] = createSignal<{ at: Cam; cam: Cam; held: boolean } | undefined>(undefined);
+  const [back, setBack] = createSignal<{ at: Cam; cam: Cam; held: boolean; pinned: boolean } | undefined>(undefined);
   const [spots, setSpots] = createSignal<Desk["spots"]>({});
   const [stack, setStack] = createSignal<readonly Win[]>([]);
   const [tabs, setTabs] = createSignal<readonly { owner?: string }[]>([]);
@@ -406,25 +406,36 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (from !== undefined && cam === from.at) {
       setBack(undefined);
       aim(from.cam, true);
-      if (!from.held) follow();
+      // Held or following as it was, and still this desk.
+      hold(from.held);
+      stay(from.pinned);
       return;
     }
-    const held = loose;
+    const [held, pinned] = [loose, pin];
     catchCam();
     const was = cam;
     take();
     aim(fitAll([...wins().map((a) => withSeat(rect(a))), ...(docked() ? [rect("chat")] : [])], pane()), true);
-    setBack({ at: cam, cam: was, held });
+    setBack({ at: cam, cam: was, held, pinned });
   };
   /** rhobot with its bubble, as far as the camera has them in sight. */
-  const botSeen = createMemo(() => inSight({ x: seat().x - wide(), y: seat().y - SEAT - over(), w: wide() + 72, h: SEAT + over() }, view(), pane()));
+  const bot = (): Rect => ({ x: seat().x - wide(), y: seat().y - SEAT - over(), w: wide() + 72, h: SEAT + over() });
+  const botSeen = createMemo(() => inSight(bot(), view(), pane()));
   const where = () => {
     const app = active();
     return app === undefined ? "" : `${APPS[app].name} · `;
   };
   /** How many answers it waits for when what it asks is nowhere on screen: not in the chat, nor in the bubble (which a phone's chat covers). */
   const unseen = () => (told() || (botSeen() && !(chatOn() && full())) ? 0 : asks().length);
-  const toAsk = () => (props.chat !== undefined && props.chat === talk() ? goTo("chat") : follow());
+  /** To what is asked, on this desk whatever runs elsewhere: in its own chat, else in the bubble, which another chat may cover on a phone. */
+  const toAsk = () => {
+    if (props.chat !== undefined && props.chat === talk()) return goTo("chat");
+    if (chatOn() && full()) openChat(false);
+    catchCam();
+    take();
+    // As with the chat, the foot is what has to show: the questions stand last.
+    aim(revealChat(center(bot(), pane()), bot(), pane()), true);
+  };
 
   // Another chat brings its own desk, over the last one's, held or not; a page without a chat leaves the desk be.
   createEffect(route, () => {
