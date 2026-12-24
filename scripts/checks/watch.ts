@@ -98,6 +98,24 @@ try {
     await cw.poll(page);
     assert.equal(ticks.length, 2);
   }
+  // bi7. Regression caught: a byline's relative time ("Today·Name" to "1 day ago·Name") emits a change every day; or a new post with the same byline, another author, or "today" inside a sentence is swallowed.
+  {
+    const post = (byline: string, title = "Post") => ({ type: "text/html", body: `<h3>${title}</h3><p>${byline}</p>` });
+    const aged: EventInput[] = [];
+    const aw = new Watch({ stateFile: join(tmp, "durable-watch", "aged.json"), emit: (i) => aged.push(i), log: () => undefined });
+    const see = async (next: { type: string; body: string }) => {
+      site["/page"] = next;
+      await aw.poll(page);
+      return aged.length;
+    };
+    await see(post("Today·Ann"));
+    assert.equal(await see(post("1 day ago·Ann")), 0);
+    assert.equal(await see(post("2 weeks ago·Ann")), 0);
+    assert.equal(await see(post("Today·Ann", "New post")), 1);
+    assert.equal(await see(post("Today·Bob", "New post")), 2);
+    assert.equal(await see(post("Ships today", "New post")), 3);
+    assert.equal(await see(post("Ships yesterday", "New post")), 4);
+  }
   // A text saved by an older extraction is replaced without an event, and the next real change still emits.
   {
     const stateFile = join(tmp, "durable-watch", "old-text.json");
