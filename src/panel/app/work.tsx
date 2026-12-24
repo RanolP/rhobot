@@ -1,10 +1,11 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type AppWin, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, isApp, isPage, isSheet, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, withSeat, writeDesk, zoomAt } from "../desk.ts";
+import { type AppWin, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, isApp, isPage, isSheet, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Sheet, sheetsOut, type Size, type Spot, type Step, stepTo, stretch, type Win, windowPlace, withSeat, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
 import { askedFor, type MadeApp, pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { appLines, followWork, getJson, live, on, route, setMadeOpener } from "./api.ts";
 import { PAGES } from "./apps.tsx";
+import { Ara, ARA_EDGE, type Pose } from "./ara.tsx";
 import { type AskGroup, Asked } from "./asks.tsx";
 import { Fold, reuse, Surface, Words } from "./messages.tsx";
 import { draftOf, onDraft } from "./composer.ts";
@@ -149,25 +150,6 @@ function Screen(props: { thread: string; shot: string | undefined }) {
 }
 
 type Mood = "work" | "think" | "rest";
-/** rhobot itself, sitting on the edge of the window it uses. */
-function Rhobot(props: { mood: Mood }) {
-  return (
-    <svg class={`wk-bot ${props.mood}`} viewBox="0 0 72 78" width="72" height="78" aria-hidden="true">
-      <g class="legs"><rect x="27" y="60" width="7" height="16" rx="3.5" /><rect x="38" y="60" width="7" height="16" rx="3.5" /></g>
-      <path class="line" d="M36 11V5" /><circle class="tip" cx="36" cy="4" r="3" />
-      <rect class="ear" x="4" y="22" width="9" height="16" rx="4.5" /><rect class="ear" x="59" y="22" width="9" height="16" rx="4.5" />
-      <rect class="skin" x="23" y="45" width="26" height="19" rx="8" />
-      <path class="heart" d="M36 59.5c-5-3.4-4.2-7.3-1.9-7.3 1 0 1.6.6 1.9 1.3.3-.7.9-1.3 1.9-1.3 2.300 0 3.1 3.9-1.9 7.3z" />
-      <path class="line arm" d="M24 51q-7 3-5.500 10M48 51q7 3 5.500 10" />
-      <rect class="skin" x="9" y="10" width="54" height="38" rx="17" /><rect class="face" x="15" y="16" width="42" height="26" rx="12" />
-      <ellipse class="blush" cx="22" cy="35.500" rx="3.600" ry="2" /><ellipse class="blush" cx="50" cy="35.500" rx="3.600" ry="2" />
-      <Show when={props.mood !== "rest"} fallback={<path class="lids" d="M23 30q4 3.500 8 0M41 30q4 3.500 8 0" />}>
-        <g class="eyes"><rect x="24.500" y="23" width="5.500" height="10" rx="2.750" /><rect x="42" y="23" width="5.500" height="10" rx="2.750" /></g>
-      </Show>
-      <path class="lids" d="M33.500 35.500q2.500 2.200 5 0" />
-    </svg>
-  );
-}
 
 /** What rhobot says beside itself: its last answer and what it waits on the user for, under what it is doing while it works. onTall: its height, as it changes. */
 function Say(props: { doing: string | undefined; said: string | undefined; asks: AskGroup[]; onTall: (h: number) => void }) {
@@ -191,7 +173,7 @@ function Say(props: { doing: string | undefined; said: string | undefined; asks:
 
 /**
  * The work pane: rhobot's desks, one per thing it works on, the chat on screen choosing which. A desk is a canvas to drag and zoom, with
- * a window for each kind of tool used there and rhobot sitting on the one in use. Opening a chat brings its own desk, as
+ * a window for each kind of tool used there and rhobot (ara.tsx) sitting on the one in use, walking to the next. Opening a chat brings its own desk, as
  * the user left it. The camera follows the running work until the user takes hold (the canvas, a window);
  * "따라가기" gives it back. The panel's own screens (apps.tsx) are windows too: the user opens them beside
  * any conversation, from the dock or by name (work-find.tsx), and no work moves the view off them. So are the apps rhobot
@@ -221,6 +203,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const pane = createMemo(() => ({ w: stage().w, h: Math.max(0, stage().h - top() - (props.chat === undefined ? ASK_ROOM : FORM_ROOM)) }));
   const [view, setView] = createSignal<Cam>({ x: 0, y: 0, k: 1 });
   const [glide, setGlide] = createSignal(false);
+  const [flight, setFlight] = createSignal(600);
   /** Where the view was before all windows were shown (at: the view that shows them), to go back to while nothing has moved since. */
   const [back, setBack] = createSignal<{ at: Cam; cam: Cam; held: boolean; pinned: boolean } | undefined>(undefined);
   const [spots, setSpots] = createSignal<Desk["spots"]>({});
@@ -400,12 +383,28 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const app = active();
     if (app === undefined) return { x: 0, y: 0 };
     const r = rect(app);
-    return { x: r.x + r.w - 88, y: r.y };
+    return { x: r.x + r.w - 104, y: r.y };
+  };
+  const step = createMemo((was?: Step): Step => stepTo(was, log()?.id, active(), seat()));
+  /** The walk she is on, until she is there. */
+  const [walk, setWalk] = createSignal<Step | undefined>(undefined);
+  let arrives = 0;
+  createEffect(step, (s) => {
+    if (s.ms === 0) return void setWalk(undefined);
+    arrives = performance.now() + s.ms;
+    setWalk(s);
+    const there = setTimeout(() => setWalk(undefined), s.ms);
+    return () => clearTimeout(there);
+  });
+  const pose = (): Pose => {
+    if (walk() !== undefined) return "walk";
+    const { mood } = doing();
+    return mood === "rest" && asks().length > 0 ? "ask" : mood;
   };
   /** The bubble goes no further left than the window it sits on (or the room the camera keeps without one): a phone shows no more than that. */
   const wide = () => {
     const app = active();
-    return Math.min(290, (app === undefined ? 330 : rect(app).w) - 96);
+    return Math.min(290, (app === undefined ? 346 : rect(app).w) - 112);
   };
   const hand = (): Spot => {
     const app = active();
@@ -435,9 +434,11 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   /** The address of the last page opened, the file last touched: what the window's title says after its name. */
   const about = (app: WorkApp) => feeds().get(app)?.findLast((c) => c.target !== undefined && (app === "editor" || (app === "browser" && /^https?:/.test(c.target))))?.target;
 
-  const aim = (c: Cam, smooth: boolean) => {
+  /** ms: how long a smooth one takes. */
+  const aim = (c: Cam, smooth: boolean, ms = 600) => {
     cam = c;
     gliding = smooth;
+    setFlight(ms);
     setView(c);
     setGlide(smooth);
     if (loose) save();
@@ -522,7 +523,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     setBack({ at: cam, cam: was, held, pinned });
   };
   /** rhobot with its bubble, as far as the camera has them in sight. */
-  const bot = (): Rect => ({ x: seat().x - wide(), y: seat().y - SEAT - over(), w: wide() + 72, h: SEAT + over() });
+  const bot = (): Rect => ({ x: seat().x - wide(), y: seat().y - SEAT - over(), w: wide() + 88, h: SEAT + over() });
   const botSeen = createMemo(() => inSight(bot(), view(), pane()));
   const where = () => {
     const app = using();
@@ -594,7 +595,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   createEffect(
     () => {
       const app = active();
-      const r = app === undefined ? { x: -250, y: -SEAT, w: 330, h: 110 } : withSeat(rect(app));
+      const r = app === undefined ? { x: -250, y: -SEAT, w: 346, h: 122 } : withSeat(rect(app));
       const last = pages().at(-1);
       return { id: log()?.id, size: pane(), free: free(), still: writing(), at: r, over: over(), own: props.chat === talk(), chat: docked() ? rect("chat") : undefined, screen: last === undefined ? undefined : rect(last), used:[...new Set(calls().map((c) => c.app).reverse())].reverse().filter((a) => out().has(a)) };
     },
@@ -626,7 +627,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       }
       catchCam();
       const next = watch(cam.k === 1 ? cam : center(at, size));
-      if (next !== cam) aim(next, true);
+      // It goes at her pace, and is there when she is.
+      if (next !== cam) aim(next, true, Math.max(600, arrives - performance.now()));
     },
   );
   // A layout of rhobot's is taken over once: its windows come out and give up where the user had them. The view goes along only while nobody holds it.
@@ -683,6 +685,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const t = e.target as Element;
     // What the chat draws elsewhere on the page (its form, the bar over a selection) still tells its events here.
     if (!desk.contains(t)) return;
+    // A click on her is hers: the view goes with her again.
+    if (t.closest(".wk-bot")) return;
     const win = t.closest<HTMLElement>("[data-win]")?.dataset["win"] as Win | undefined;
     const edge = t.closest<HTMLElement>("[data-edge]")?.dataset["edge"];
     if (win !== undefined) raise(win);
@@ -879,7 +883,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
         tabindex="0"
         role="group"
         aria-label="rhobot의 책상"
-        style={{ "--x": `${view().x}px`, "--y": `${view().y + top()}px`, "--k": String(view().k) }}
+        style={{ "--x": `${view().x}px`, "--y": `${view().y + top()}px`, "--k": String(view().k), "--flight": `${flight()}ms` }}
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
@@ -890,7 +894,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
           <Show when={ask()}>
             {(t) => {
               const home = () => rect("editor");
-              return <p class="wk-note" title={t().text} style={{ transform: `translate(${home().x + 6}px,${home().y - 196 - (active() === "editor" ? over() : 0)}px) rotate(-1.5deg)` }}><time>{clock(t().at)}</time>{t().text}</p>;
+              return <p class="wk-note" title={t().text} style={{ transform: `translate(${home().x + 6}px,${home().y - SEAT - 120 - (active() === "editor" ? over() : 0)}px) rotate(-1.5deg)` }}><time>{clock(t().at)}</time>{t().text}</p>;
             }}
           </Show>
           <For each={wins()}>
@@ -914,15 +918,15 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
           <For each={stage().w > 0 ? pages() : []}>{pageWindow}</For>
           <Show when={chatHere() && !full()}>{chatWindow()}</Show>
           <Show when={log() !== undefined || sources().length === 0}>
-            <div class="wk-who" style={{ transform: `translate(${seat().x}px,${seat().y - 63}px)`, "--wk-wide": `${wide()}px` }}>
+            <div class="wk-who" style={{ transform: `translate(${seat().x}px,${seat().y - ARA_EDGE}px)`, "--wk-wide": `${wide()}px`, "--go": `${step().ms}ms` }}>
               {/* The chat window already shows its own answer and questions. */}
-              <Show when={!told() && (answer() !== undefined || asks().length > 0)} fallback={<span class="wk-say">{doing().text}</span>}>
+              <Show when={!told() && (answer() !== undefined || asks().length > 0)} fallback={<span class="wk-say">{pose() === "ask" ? "답을 기다리는 중" : doing().text}</span>}>
                 <Say doing={doing().mood === "rest" ? undefined : doing().text} said={answer()} asks={asks()} onTall={setTall} />
               </Show>
-              <Rhobot mood={doing().mood} />
+              <Ara pose={pose()} left={walk()?.left === true} onClick={follow} />
             </div>
           </Show>
-          <Show when={active() !== undefined && doing().mood !== "rest"}>
+          <Show when={active() !== undefined && doing().mood !== "rest" && walk() === undefined}>
             <svg class="wk-hand" viewBox="0 0 20 24" width="20" height="24" aria-hidden="true" style={{ transform: `translate(${hand().x}px,${hand().y}px)` }}><path d="M3 2v17l4.500-4 3 7 3.500-1.500-3-6.800H17z" /></svg>
           </Show>
         </div>

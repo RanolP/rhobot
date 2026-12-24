@@ -102,7 +102,16 @@ export function stretch(r: Rect, edge: string, d: Spot): Rect {
 }
 
 /** Room kept above a window for rhobot, who sits on its top edge. */
-export const SEAT = 76;
+export const SEAT = 88;
+/** Where rhobot is on a desk: at a window, and how it got there (ms: the time the walk takes, 0 for none; left: which way it went). */
+export type Step = { desk: string | undefined; win: Win | undefined; at: Spot; ms: number; left: boolean };
+/** Its next step. It walks from window to window, longer the further they are; with a window that is moved under it it just goes along, and on another desk it is simply there. */
+export function stepTo(was: Step | undefined, desk: string | undefined, win: Win | undefined, at: Spot): Step {
+  if (was === undefined || was.desk !== desk) return { desk, win, at, ms: 0, left: false };
+  const far = Math.hypot(at.x - was.at.x, at.y - was.at.y);
+  if (was.win === win) return far === 0 ? was : { ...was, at, ms: 0 };
+  return { desk, win, at, ms: Math.round(clamp(far * 1.6, 500, 1300)), left: at.x < was.at.x };
+}
 export const ZOOM = { min: 0.25, max: 2 };
 /** How near the pane's edge a followed window may come. */
 const EDGE = 14;

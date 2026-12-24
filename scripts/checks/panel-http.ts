@@ -790,6 +790,14 @@ try {
           assert.equal(zoomAt(z, { x: 0, y: 0 }, 100).k, 2);
         }
         {
+          // rhobot walks between windows, goes along with one that is moved, and is simply there on another desk.
+          const { stepTo } = await import("../../src/panel/desk.ts");
+          const here = stepTo(undefined, "a", "editor", { x: 500, y: 0 });
+          const there = stepTo(here, "a", "terminal", { x: 0, y: 0 });
+          assert.deepEqual([here.ms, there.ms, there.left, stepTo(there, "a", "terminal", { x: 0, y: 0 }) === there], [0, 800, true, true]);
+          assert.deepEqual([stepTo(there, "a", "terminal", { x: 9, y: 0 }).ms, stepTo(there, "b", "browser", { x: 900, y: 0 }).ms], [0, 0]);
+        }
+        {
           // A scroll stays with what it began on: a window the canvas brings under the pointer does not take it over.
           const { scrollOwner } = await import("../../src/panel/desk.ts");
           const owner = scrollOwner<string>();
