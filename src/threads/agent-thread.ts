@@ -105,8 +105,8 @@ export type AgentTools = {
   closeThread?(id: string): "archived" | "after-turn" | undefined;
   /** Marks an open split-off thread as a standing topic channel (listed under 채널 in the panel); with widget, declares (or with null drops) the channel's custom view. */
   markChannel?(id: string, widget?: string | null): boolean;
-  /** Copies part of one thread's history into another open thread (thread_import); by: the thread asking. */
-  importHistory?(from: string, to: string, pick: { eventIds?: string[]; query?: string; since?: string; until?: string }, by?: string): { imported: number; already: number; lines: string[] };
+  /** Copies part of one thread's history into another open thread (thread_import); ask: what that thread should do with it; by: the thread asking. */
+  importHistory?(from: string, to: string, pick: { eventIds?: string[]; query?: string; since?: string; until?: string; ask?: string }, by?: string): { imported: number; already: number; lines: string[] };
   /** A one-time panel login link on the configured public host (expires in minutes); undefined when the panel is off or no host is set. */
   panelLoginLink?(): string | undefined;
   /** The Unspecified inbox (events the router parked for a human): list, send one to a thread, or drop it. */

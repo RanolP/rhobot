@@ -71,6 +71,25 @@ try {
   const origin = (importedFrom?: string) => logItems([{ direction: "in", event: said, ...(importedFrom === undefined ? {} : { importedFrom }) }]).log.flatMap((x) => (x.kind === "msg" ? [x.origin] : []));
   assert.deepEqual(origin(main), [{ ...moved, moved: true }], "an imported message is marked in the panel");
   assert.deepEqual(origin(), [undefined], "an own message is not marked");
+  // Regression caught: a follow-up the user said in the main conversation could not reach the child doing that work: the
+  // import said "context only" and cut the words at 400 characters. With ask it arrives whole, as work to act on, even when
+  // the child already holds the line.
+  const child = (await o.openThread({ interface: "Console" }, undefined)).id;
+  const long = `입력창은 아래에 고정해 줘 ${"가".repeat(500)}`;
+  const followUp = o.submit("check", { type: "follow", payload: { text: long } });
+  await o.idle();
+  const handed = () => o.threadLog(child)!.log.filter((l) => l.event.type === "thread.imported").map((l) => l.event.payload as { ask?: string; note: string; lines: string[] });
+  assert.equal(o.importHistory(main, child, { eventIds: [followUp.id], ask: "입력창 위치 변경" }, main).imported, 1);
+  await o.idle();
+  assert.equal(handed().length, 1);
+  assert.equal(handed()[0]!.ask, "입력창 위치 변경");
+  assert.ok(handed()[0]!.lines[0]!.includes(long), "the user's words arrive whole");
+  assert.doesNotMatch(handed()[0]!.note, /context only/);
+  assert.equal(o.importHistory(main, child, { eventIds: [followUp.id], ask: "다시" }, main).imported, 0);
+  await o.idle();
+  assert.equal(handed().length, 2);
+  assert.throws(() => o.importHistory(main, child, { query: "없는 말", ask: "x" }, main), /not delivered/);
+  assert.throws(() => o.importHistory(main, child, { eventIds: [followUp.id], ask: "x" }, child), /another thread/);
   await o.stop();
   // A restart keeps the copies, their mark and their place.
   const o2 = mk();

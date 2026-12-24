@@ -633,8 +633,10 @@ export class Orchestrator {
    * its own body, direction and time, marked importedFrom, and transcribed so recall finds it; the source keeps it as well.
    * Picks: eventIds, or entries whose text holds query (case-insensitive), within since/until. by: the thread asking; when the
    * target is another thread, it gets a thread.imported event with the copied lines so its session learns what came in.
+   * With ask, that event carries it with the picked lines whole, for the target to act on (a follow-up the user said in the
+   * wrong thread), also when the target already held the lines.
    */
-  importHistory(from: string, to: string, pick: { eventIds?: string[]; query?: string; since?: string; until?: string }, by?: string): { imported: number; already: number; lines: string[] } {
+  importHistory(from: string, to: string, pick: { eventIds?: string[]; query?: string; since?: string; until?: string; ask?: string }, by?: string): { imported: number; already: number; lines: string[] } {
     if (from === to) throw new Error("from and to are the same thread");
     if (!this.threads.has(to)) throw new Error(`no open thread ${to}`);
     const source = this.threadLog(from);
@@ -658,16 +660,23 @@ export class Orchestrator {
       const missing = [...ids].filter((id) => !picked.some((l) => l.event.id === id));
       if (missing.length > 0) throw new Error(`not in thread ${from}'s history: ${missing.join(", ")}`);
     }
+    const ask = pick.ask?.trim() || undefined;
+    if (ask !== undefined && to === by) throw new Error("ask is for another thread");
+    if (ask !== undefined && picked.length === 0) throw new Error(`nothing in thread ${from}'s history matches; the ask was not delivered`);
     let imported = 0;
     const lines: string[] = [];
     for (const l of picked) {
-      if (this.threads.holdsEvent(to, l.event.id) || !this.threads.recordEvent(to, l.event.id, l.direction, l.at ?? this.#events.locate(l.event.id), from)) continue;
-      this.#transcribe(to, l.direction, l.event);
-      imported++;
-      const text = eventText(l.event).replace(/\s+/g, " ");
-      lines.push(`${l.event.createdAt} ${l.direction === "in" ? "←" : "→"} ${l.event.type}: ${text.length > 400 ? `${text.slice(0, 400)}…` : text}`);
+      const copied = !this.threads.holdsEvent(to, l.event.id) && this.threads.recordEvent(to, l.event.id, l.direction, l.at ?? this.#events.locate(l.event.id), from);
+      if (copied) {
+        this.#transcribe(to, l.direction, l.event);
+        imported++;
+      } else if (ask === undefined) continue;
+      const text = ask === undefined ? eventText(l.event).replace(/\s+/g, " ") : eventText(l.event);
+      lines.push(`${l.event.createdAt} ${l.direction === "in" ? "←" : "→"} ${l.event.type}: ${ask === undefined && text.length > 400 ? `${text.slice(0, 400)}…` : text}`);
     }
-    if (imported > 0 && to !== by) {
+    if (ask !== undefined) {
+      this.submit(ORCHESTRATOR, { type: "thread.imported", threadId: to, payload: { from, count: picked.length, lines, ask, note: "A follow-up on this thread's work, said in another thread. The lines are the original words, ask is that thread's reading of them: where they differ, follow the lines. Act on it here and report here." } });
+    } else if (imported > 0 && to !== by) {
       this.submit(ORCHESTRATOR, { type: "thread.imported", threadId: to, payload: { from, count: imported, lines, note: "Earlier conversation copied into this thread's history so it is shown and recalled here; context only, no reply is needed." } });
     }
     return { imported, already: picked.length - imported, lines };
