@@ -740,7 +740,8 @@ try {
         assert.deepEqual([readDesks(kept).length, readDesks(kept)[0]?.[0]], [100, "n0"]);
         // The chat is a window of the canvas: between the columns, in sight together with the window in use on either side.
         const { center, chatInSight, reveal, revealBoth, revealChat, stretch, windowHome, withSeat } = await import("../../src/panel/desk.ts");
-        for (const pane of [{ w: 760, h: 700 }, { w: 1000, h: 600 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) {
+        // The second is what a low screen leaves above the form at its foot: the chat still fits in it whole.
+        for (const pane of [{ w: 760, h: 700 }, { w: 1000, h: 480 }, { w: 1000, h: 600 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) {
           const [ed, sh, br, web, chat] = (["editor", "terminal", "browser", "web", "chat"] as const).map((a) => windowHome(a, pane));
           assert.ok(ed && sh && br && web && chat && ed.x + ed.w < chat.x && sh.x + sh.w < chat.x && chat.x + chat.w < br.x, "windows start apart");
           for (const used of [ed, sh, br].map(withSeat)) {

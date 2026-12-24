@@ -55,7 +55,7 @@ function App() {
     return p ? channelOf(p.widget) : undefined;
   });
   // With the work pane open, a chat that has the page to itself ("": a new one) becomes a window on the canvas, which then
-  // takes the page. There is only ever one ThreadView: a closed window has read nothing and keeps no second draft.
+  // takes the page. There is only ever one ThreadView: closing the window hides it, and its form at the screen's foot goes on.
   const onCanvas = createMemo(() => {
     if (!workOpen()) return undefined;
     if (route() === "/") return "";
@@ -99,7 +99,7 @@ function App() {
         </Match>
       </Switch>
       </Show>
-      <Show when={workOpen()}><WorkPane chat={onCanvas()} view={(id, inSight) => (id === "" ? <ThreadView inSight={inSight} /> : <ThreadView id={id} inSight={inSight} />)} /></Show>
+      <Show when={workOpen()}><WorkPane chat={onCanvas()} view={(id, canvas) => (id === "" ? <ThreadView canvas={canvas} /> : <ThreadView id={id} canvas={canvas} />)} /></Show>
     </>
   );
 }

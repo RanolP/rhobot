@@ -2,13 +2,14 @@ import { onSettled } from "solid-js";
 import { post, refresh } from "./api.ts";
 import { type Composer, createComposer, draftOf, keepDraft } from "./composer.ts";
 
-/** Room the box takes at the canvas's foot; the camera keeps the window in use above it. */
+/** Room this box, and the chat's form in its place, take at the canvas's foot before they grow; the camera keeps the windows above it. */
 export const ASK_ROOM = 76;
+export const FORM_ROOM = 124;
 
 /** Sends go out one after another, in the order they were typed. */
 let chain = Promise.resolve();
 
-/** The box floating at the canvas's foot: says something to the conversation (thread) whose desk is up. draft: where its unsent text is kept; onSay: it is on its way; onFail: it did not arrive. */
+/** The box floating at the foot of a canvas beside a page, which has no chat window whose form would be there: says something to the conversation (thread) whose desk is up. draft: where its unsent text is kept; onSay: it is on its way; onFail: it did not arrive. */
 export function WorkAsk(props: { thread: string; draft: string; onSay: (text: string) => void; onFail: () => void }) {
   let box!: HTMLDivElement;
   let composer: Composer | undefined;
@@ -36,7 +37,7 @@ export function WorkAsk(props: { thread: string; draft: string; onSay: (text: st
       onSubmit: submit,
       onFiles: (files) => {
         if ((files?.length ?? 0) === 0) return false;
-        toast("파일은 대화 창을 열어서 보낼 수 있어");
+        toast("파일은 그 대화를 열어서 보낼 수 있어");
         return true;
       },
     });

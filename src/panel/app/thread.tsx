@@ -135,8 +135,14 @@ function Pending(props: { out: Out }) {
   );
 }
 
-/** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. inSight: whether it can be read where it is, for a chat in a window that can be moved off the screen. */
-export function ThreadView(props: { id?: string; amp?: string; cc?: string; inSight?: () => boolean }) {
+/**
+ * What the canvas gives a chat that is one of its windows: the place at the screen's foot its form goes to, leaving a window to
+ * read in; whether that window can be read where it is; and who hears what is said, also while the window is not seen.
+ */
+export type OnCanvas = { foot: HTMLElement; inSight: () => boolean; onSay: (text: string) => void; onFail: () => void };
+
+/** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. */
+export function ThreadView(props: { id?: string; amp?: string; cc?: string; canvas?: OnCanvas }) {
   // An Amp thread (amp: its T-… id) or a Claude cloud session (cc: its rt_… remote task id) shows in this same view: its log is
   // read from and its messages sent through that agent.
   const amp: Ext | undefined = props.amp ? { kind: "amp", id: props.amp } : props.cc ? { kind: "cc", id: props.cc } : undefined;
@@ -193,10 +199,10 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; inSi
   // Since when the user has been looking: a message from before that arrived while they were away.
   let backAt = Date.now();
   const atEnd = () => logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
-  const looking = () => !document.hidden && document.hasFocus() && (props.inSight?.() ?? true);
+  const looking = () => !document.hidden && document.hasFocus() && (props.canvas?.inSight() ?? true);
   /** The user came back to it or left it. */
   let look: (() => void) | undefined;
-  createEffect(() => props.inSight?.(), () => look?.());
+  createEffect(() => props.canvas?.inSight(), () => look?.());
   const said = () => items.filter((x): x is ItemOf<"msg"> & { at: string } => x.kind === "msg" && x.said === true && x.at !== undefined);
   /** Marks everything shown as read once the user is looking at the end of the log. */
   const seen = () => {
@@ -441,9 +447,16 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; inSi
     const set = (change: Partial<Out>) => setOutbox(outbox.map((o) => (o.key === key ? { ...o, ...change } : o)));
     setOutbox([...outbox, { key, text, atts: pics, thread: from, seen: sentCount(text), state: "sending", note: "보내는 중" }]);
     follow?.toEnd();
+    if (text !== "") props.canvas?.onSay(text);
     // Sends go out one after another so the thread receives them in the order they were typed.
     sendChain = sendChain.then(async () => {
-      const fail = (why: string) => set({ state: "failed", note: `보내지 못했어: ${why}` });
+      const fail = (why: string) => {
+        set({ state: "failed", note: `보내지 못했어: ${why}` });
+        if (gone || !props.canvas) return;
+        props.canvas.onFail();
+        // The bubble that says so, with the text in it, is in a window that is not seen.
+        if (!props.canvas.inSight()) toast(`보내지 못했어: ${why} (쓴 글은 대화 창에 있어)`);
+      };
       let res: Response;
       if (amp) {
         // Amp takes text only; the reply lands on its thread over the next minutes and shows as the view re-reads.
@@ -487,6 +500,66 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; inSi
       refresh();
     });
   };
+
+  const form = () => (
+    <form
+      id="send"
+      style={readOnly() ? { display: "none" } : undefined}
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        if (attach(e.dataTransfer?.files)) e.preventDefault();
+      }}
+    >
+      {/* Away from its log, the form names the chat it writes to. */}
+      <Show when={props.canvas && title()}>{(t) => <p class="to" title={t()}>{id() ? t() : "새 대화"}</p>}</Show>
+      <Show when={todoTopic()}>
+        {(t) => (
+          <p class="topic">
+            <span title={t().path}>↳ 할 일: {t().title}</span>
+            <button type="button" aria-label="할 일 떼기" title="할 일 떼기" onClick={() => setTodoTopic(undefined)}>✕</button>
+          </p>
+        )}
+      </Show>
+      <Show when={bookmarkTopic()}>
+        {(b) => (
+          <p class="topic">
+            <span title={b().text}>
+              {b().kind === "note" ? "↳ 노트: " : b().kind === "card" ? "↳ 카드: " : b().kind === "mail" ? `↳ 메일: ${b().author ?? "?"} ` : `↳ X 북마크: @${b().author ?? "?"} `}
+              {b().quote ? `“${b().quote!.slice(0, 60)}${b().quote!.length > 60 ? "…" : ""}”` : b().text.slice(0, 50)}
+            </span>
+            <button type="button" aria-label="떼기" title="떼기" onClick={() => setBookmarkTopic(undefined)}>✕</button>
+          </p>
+        )}
+      </Show>
+      <div class="attach" style={amp ? { display: "none" } : undefined}>
+        <For each={images()}>
+          {(a, i) => (
+            <button type="button" title="remove" onClick={() => setTray(images().filter((_, j) => j !== i()))}>
+              {isPic(a) ? <img src={a.url} /> : <span class="meta">📎 {a.name}</span>}
+            </button>
+          )}
+        </For>
+        <button type="button" title="파일 첨부" aria-label="파일 첨부" onClick={() => picker.click()}>📎</button>
+        <Sketch onDone={(name, url) => setTray([...(trays.get(id()) ?? []), { name, url }])} />
+        <input ref={picker} type="file" multiple style={{ display: "none" }} onChange={(e) => {
+          attach(e.currentTarget.files);
+          e.currentTarget.value = "";
+        }} />
+      </div>
+      <div class="box">
+        <div class="composer" ref={box} title="Enter to send, Shift+Enter for a new line" />
+        {/* Like T3 Code's composer: the model and usage sit inside the box, on the bottom row left of the send button. */}
+        <div class="bar">
+          <ComposerFoot info={info()} pick={pick()} onPick={(a) => setPick(a)} />
+          <button class="send" aria-label="Send" title="Send">↑</button>
+        </div>
+      </div>
+    </form>
+  );
 
   return (
     <div class="chat">
@@ -546,61 +619,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; inSi
           {(g) => <Asked group={g()} />}
         </For>
       </div>
-      <form
-        id="send"
-        style={readOnly() ? { display: "none" } : undefined}
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          if (attach(e.dataTransfer?.files)) e.preventDefault();
-        }}
-      >
-        <Show when={todoTopic()}>
-          {(t) => (
-            <p class="topic">
-              <span title={t().path}>↳ 할 일: {t().title}</span>
-              <button type="button" aria-label="할 일 떼기" title="할 일 떼기" onClick={() => setTodoTopic(undefined)}>✕</button>
-            </p>
-          )}
-        </Show>
-        <Show when={bookmarkTopic()}>
-          {(b) => (
-            <p class="topic">
-              <span title={b().text}>
-                {b().kind === "note" ? "↳ 노트: " : b().kind === "card" ? "↳ 카드: " : b().kind === "mail" ? `↳ 메일: ${b().author ?? "?"} ` : `↳ X 북마크: @${b().author ?? "?"} `}
-                {b().quote ? `“${b().quote!.slice(0, 60)}${b().quote!.length > 60 ? "…" : ""}”` : b().text.slice(0, 50)}
-              </span>
-              <button type="button" aria-label="떼기" title="떼기" onClick={() => setBookmarkTopic(undefined)}>✕</button>
-            </p>
-          )}
-        </Show>
-        <div class="attach" style={amp ? { display: "none" } : undefined}>
-          <For each={images()}>
-            {(a, i) => (
-              <button type="button" title="remove" onClick={() => setTray(images().filter((_, j) => j !== i()))}>
-                {isPic(a) ? <img src={a.url} /> : <span class="meta">📎 {a.name}</span>}
-              </button>
-            )}
-          </For>
-          <button type="button" title="파일 첨부" aria-label="파일 첨부" onClick={() => picker.click()}>📎</button>
-          <Sketch onDone={(name, url) => setTray([...(trays.get(id()) ?? []), { name, url }])} />
-          <input ref={picker} type="file" multiple style={{ display: "none" }} onChange={(e) => {
-            attach(e.currentTarget.files);
-            e.currentTarget.value = "";
-          }} />
-        </div>
-        <div>
-          <div class="composer" ref={box} title="Enter to send, Shift+Enter for a new line" />
-          {/* Like T3 Code's composer: the model and usage sit inside the box, on the bottom row left of the send button. */}
-          <div class="bar">
-            <ComposerFoot info={info()} pick={pick()} onPick={(a) => setPick(a)} />
-            <button class="send" aria-label="Send" title="Send">↑</button>
-          </div>
-        </div>
-      </form>
+      {props.canvas ? <Portal mount={props.canvas.foot}>{form()}</Portal> : form()}
     </div>
   );
 }

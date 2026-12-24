@@ -86,8 +86,8 @@ function windowSize(app: WorkApp, pane: Size): Size {
 export function windowHome(win: Win, pane: Size): Rect {
   const { w, h } = windowSize("terminal", pane);
   const chat = chatWidth(pane);
-  // As tall as the two rows beside it with their seats: nobody sits on the chat.
-  if (win === "chat") return { x: w + GAP, y: -SEAT, w: chat, h: Math.max(CHAT_MIN.h, 2 * (h + SEAT)) };
+  // As tall as the two rows beside it with their seats (nobody sits on the chat), but never more than is seen at once.
+  if (win === "chat") return { x: w + GAP, y: -SEAT, w: chat, h: Math.max(CHAT_MIN.h, Math.min(2 * (h + SEAT), Math.floor(pane.h) - 2 * EDGE)) };
   const [col, row, dx, dy] = HOME[win];
   const past = col > 0 && pane.w >= CHAT_FULL ? chat + GAP : 0;
   return { x: col * (w + GAP) + past + dx, y: row * (h + SEAT) + dy, ...windowSize(win, pane) };
@@ -120,7 +120,7 @@ export function revealBoth(cam: Cam, first: Rect, last: Rect, pane: Size): Cam {
 
 /** Below this zoom the chat's words are too small to read. */
 const LEGIBLE = 0.5;
-/** Whether the chat can be read and typed in where the camera has it: most of its width, and its foot, where the box is. */
+/** Whether the chat can be read where the camera has it: most of its width, and its foot, where the last words and the open questions are. */
 export function chatInSight(r: Rect, cam: Cam, stage: Size): boolean {
   const [left, w] = [r.x * cam.k + cam.x, r.w * cam.k];
   const foot = (r.y + r.h) * cam.k + cam.y;
