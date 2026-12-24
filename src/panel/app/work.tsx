@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, LEGIBLE, readDesks, type Rect, reveal, revealBoth, revealChat, SEAT, type Size, type Spot, stretch, type Win, windowHome, withSeat, writeDesk, zoomAt } from "../desk.ts";
+import { type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, LEGIBLE, outOfDock, readDesks, type Rect, reveal, revealBoth, revealChat, SEAT, type Size, type Spot, stretch, type Win, windowHome, withSeat, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
 import { pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { followWork, getJson, live, on, route } from "./api.ts";
@@ -49,6 +49,8 @@ const DESKS = "rhobot.desks";
 /** Whether the chat window is open ("1") or closed ("0"), the same on every desk; until the user says, open where it is a window among others. */
 const CHAT = "rhobot.chat";
 const CHAT_ICON = "M4 5h16v11H10l-4 4v-4H4zM8 9h8M8 12h5";
+/** Room the dock takes at the top of the canvas. */
+const DOCK_ROOM = 42;
 const EDGES = ["n", "e", "s", "w", "ne", "nw", "se", "sw"];
 
 function Entry(props: { entry: CallEntry }) {
@@ -187,13 +189,16 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const chatOn = () => chatHere() && (chat() === "1" || (chat() !== "0" && !full()));
   /** The chat is a window on the canvas. */
   const docked = createMemo(() => chatOn() && !full());
-  /** The part of the stage the camera works in, above what is written in at its foot. */
-  const pane = createMemo(() => ({ w: stage().w, h: Math.max(0, stage().h - (props.chat === undefined ? ASK_ROOM : FORM_ROOM)) }));
+  /** Where the camera's part of the stage starts: under the dock, which a narrow stage has in the line at its foot. */
+  const top = () => (full() ? 0 : DOCK_ROOM);
+  /** The part of the stage the camera works in, between the dock and what is written in at its foot. */
+  const pane = createMemo(() => ({ w: stage().w, h: Math.max(0, stage().h - top() - (props.chat === undefined ? ASK_ROOM : FORM_ROOM)) }));
   const [view, setView] = createSignal<Cam>({ x: 0, y: 0, k: 1 });
   const [glide, setGlide] = createSignal(false);
   /** Where the view was before all windows were shown (at: the view that shows them), to go back to while nothing has moved since. */
   const [back, setBack] = createSignal<{ at: Cam; cam: Cam; held: boolean; pinned: boolean } | undefined>(undefined);
   const [spots, setSpots] = createSignal<Desk["spots"]>({});
+  const [sorted, setSorted] = createSignal<ByHand | undefined>(undefined);
   const [stack, setStack] = createSignal<readonly Win[]>([]);
   const [tabs, setTabs] = createSignal<readonly { owner?: string }[]>([]);
   /** The user is in the middle of writing in something the canvas or the desk moves: an answer in the chat window, or words to the desk beside a page. Nothing but their own hand moves the camera or changes the desk then. */
@@ -215,6 +220,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   let cam: Cam = view();
   let gliding = false;
   let put: Desk["spots"] = {};
+  let byHand: ByHand | undefined;
   /** The user holds the camera. */
   let loose = false;
   let saving: ReturnType<typeof setTimeout> | undefined;
@@ -233,7 +239,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (saving === undefined) return;
     clearTimeout(saving);
     saving = undefined;
-    if (now !== undefined) localStorage.setItem(DESKS, writeDesk(localStorage.getItem(DESKS), now, { spots: put, ...(loose ? { cam } : {}) }));
+    if (now !== undefined) localStorage.setItem(DESKS, writeDesk(localStorage.getItem(DESKS), now, { spots: put, ...(byHand ? { hand: byHand } : {}), ...(loose ? { cam } : {}) }));
   };
   const stay = (on: boolean) => {
     pin = on;
@@ -257,6 +263,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const left = readDesks(localStorage.getItem(DESKS)).find(([k]) => k === id)?.[1];
     put = left?.spots ?? {};
     setSpots(put);
+    byHand = left?.hand;
+    setSorted(byHand);
     order = [];
     setStack(order);
     loose = left?.cam !== undefined;
@@ -306,12 +314,15 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     }
     return by;
   });
-  const wins = createMemo(() => {
-    const open = thread() !== "" && tabs().some((t) => t.owner === thread());
-    return (Object.keys(APPS) as WorkApp[]).filter((a) => feeds().has(a) || (a === "browser" && open));
-  });
-  /** The window in use: the last call's. */
-  const active = createMemo(() => calls().at(-1)?.app);
+  const tabOpen = createMemo(() => thread() !== "" && tabs().some((t) => t.owner === thread()));
+  /** The desk's windows, all in the dock; out of it (on the canvas) are the ones in out(). */
+  const wins = createMemo(() => (Object.keys(APPS) as WorkApp[]).filter((a) => feeds().has(a) || (a === "browser" && tabOpen())));
+  const placed = createMemo(() => { const h = sorted(); return outOfDock(log(), { spots: spots(), ...(h ? { hand: h } : {}) }, tabOpen()); });
+  const out = () => placed().out;
+  /** The window rhobot sits on: the last one used that is out. */
+  const active = createMemo(() => placed().active);
+  /** The one it works in, also when the user put that away. */
+  const using = () => calls().at(-1)?.app;
   const rect = (win: Win): Rect => ({ ...windowHome(win, pane()), ...spots()[win] });
   /** Open and where it can be read; otherwise the bubble stands in for it. */
   const chatSeen = createMemo(() => chatOn() && (full() || chatInSight(rect("chat"), view(), pane())));
@@ -376,7 +387,19 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const catchCam = () => {
     if (!gliding) return;
     const m = new DOMMatrixReadOnly(getComputedStyle(world).transform);
-    aim({ x: m.e, y: m.f, k: m.a }, false);
+    aim({ x: m.e, y: m.f - top(), k: m.a }, false);
+  };
+  /** Takes a window out of the dock or puts it back; put away it gives up the place it was moved to. */
+  const dockWin = (app: WorkApp, isOut: boolean) => {
+    const at = log()?.heard?.id ?? "";
+    byHand = { at, out: { ...(byHand?.at === at ? byHand.out : {}), [app]: isOut } };
+    setSorted(byHand);
+    if (!isOut) {
+      const { [app]: _, ...rest } = put;
+      put = rest;
+      setSpots(put);
+    }
+    save();
   };
   const raise = (...wins: Win[]) => {
     order = [...order.filter((a) => !wins.includes(a)), ...wins];
@@ -390,6 +413,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     // Just opened, it is brought in sight below; over the whole canvas it makes way for the window asked for.
     if (win === "chat" && !docked()) return openChat(true);
     if (win !== "chat" && chatOn() && full()) openChat(false);
+    if (win !== "chat" && !out().has(win)) dockWin(win, true);
     catchCam();
     take();
     raise(win);
@@ -415,14 +439,14 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     catchCam();
     const was = cam;
     take();
-    aim(fitAll([...wins().map((a) => withSeat(rect(a))), ...(docked() ? [rect("chat")] : [])], pane()), true);
+    aim(fitAll([...wins().filter((a) => out().has(a)).map((a) => withSeat(rect(a))), ...(docked() ? [rect("chat")] : [])], pane()), true);
     setBack({ at: cam, cam: was, held, pinned });
   };
   /** rhobot with its bubble, as far as the camera has them in sight. */
   const bot = (): Rect => ({ x: seat().x - wide(), y: seat().y - SEAT - over(), w: wide() + 72, h: SEAT + over() });
   const botSeen = createMemo(() => inSight(bot(), view(), pane()));
   const where = () => {
-    const app = active();
+    const app = using();
     return app === undefined ? "" : `${APPS[app].name} · `;
   };
   /** How many answers it waits for when what it asks is nowhere on screen: not in the chat, nor in the bubble (which a phone's chat covers). */
@@ -486,7 +510,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     () => {
       const app = active();
       const r = app === undefined ? { x: -250, y: -SEAT, w: 330, h: 110 } : withSeat(rect(app));
-      return { id: log()?.id, size: pane(), free: free(), still: writing(), at: r, over: over(), own: props.chat === talk(), chat: docked() ? rect("chat") : undefined, used: [...new Set(calls().map((c) => c.app).reverse())].reverse() };
+      return { id: log()?.id, size: pane(), free: free(), still: writing(), at: r, over: over(), own: props.chat === talk(), chat: docked() ? rect("chat") : undefined, used: [...new Set(calls().map((c) => c.app).reverse())].reverse().filter((a) => out().has(a)) };
     },
     ({ id, size, free, still, at, over, own, chat, used }) => {
       if (id === undefined || size.w === 0 || still) return;
@@ -514,7 +538,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
 
   const at = (e: { clientX: number; clientY: number }): Spot => {
     const r = desk.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top };
+    return { x: e.clientX - r.left, y: e.clientY - r.top - top() };
   };
   const inWorld = (p: Spot): Spot => ({ x: (p.x - cam.x) / cam.k, y: (p.y - cam.y) / cam.k });
   // One pointer drags the canvas, or a window by its title (the chat's is its own header), or stretches the chat by an edge; two pinch.
@@ -642,16 +666,32 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     </div>
   );
 
+  /** Every window of the desk, out on the canvas (a dot) or put away: over the canvas, or on a narrow stage in the line at its foot. */
+  const dock = () => (
+    <div class="wk-dock" role="group" aria-label="창">
+      <Show when={props.chat !== undefined}>
+        <button type="button" class={{ out: chatOn(), on: chatSeen() }} title={chatOn() ? "대화 창으로 가기" : "대화 창 열기"} aria-label={chatOn() ? "대화 창으로 가기" : "대화 창 열기"} onClick={() => goTo("chat")}><Icon d={CHAT_ICON} /><span class="wk-name">대화</span></button>
+      </Show>
+      <For each={wins()}>
+        {(app) => {
+          const does = () => `${APPS[app].name} 창${out().has(app) ? "으로 가기" : " 꺼내기"}`;
+          return <button type="button" class={{ out: out().has(app), on: app === using() }} title={does()} aria-label={does()} onClick={() => goTo(app)}><Icon d={APPS[app].icon} /><span class="wk-name">{APPS[app].name}</span></button>;
+        }}
+      </For>
+    </div>
+  );
+
   return (
     <aside id="work" ref={floor} class={{ whole: props.chat !== undefined }} aria-label="작업 화면">
       <div class="wk-stage">
+      <Show when={!full()}>{dock()}</Show>
       <div
         class={{ "wk-desk": true, glide: glide(), far: view().k < LEGIBLE }}
         ref={desk}
         tabindex="0"
         role="group"
         aria-label="rhobot의 책상"
-        style={{ "--x": `${view().x}px`, "--y": `${view().y}px`, "--k": String(view().k) }}
+        style={{ "--x": `${view().x}px`, "--y": `${view().y + top()}px`, "--k": String(view().k) }}
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
@@ -668,12 +708,12 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
           <For each={wins()}>
             {(app) => (
               <section
-                class={{ "wk-win": true, [app]: true, on: app === active() }}
+                class={{ "wk-win": true, [app]: true, on: app === active(), shut: !out().has(app) }}
                 data-win={app}
                 aria-label={APPS[app].name}
                 style={{ left: `${rect(app).x}px`, top: `${rect(app).y}px`, width: `${rect(app).w}px`, height: `${rect(app).h}px`, "z-index": String(stack().indexOf(app) + 2), "--wk-screen": `${rect(app).h - 170}px` }}
               >
-                <h2 class="wk-bar"><Icon d={APPS[app].icon} /><b>{APPS[app].name}</b><Show when={about(app)}>{(s) => <span title={s()}>{s()}</span>}</Show></h2>
+                <h2 class="wk-bar"><button type="button" class="wk-min" title="독에 넣기" aria-label={`${APPS[app].name} 창 독에 넣기`} onClick={() => dockWin(app, false)}>−</button><Icon d={APPS[app].icon} /><b>{APPS[app].name}</b><Show when={about(app)}>{(s) => <span title={s()}>{s()}</span>}</Show></h2>
                 <Show when={app === "browser"}><Screen thread={thread()} shot={feeds().get(app)?.findLast((c) => c.shot !== undefined)?.shot} /></Show>
                 <Show when={app === "tools"}><Toolbox calls={feeds().get(app) ?? []} entries={log()?.entries ?? []} /></Show>
                 <Show when={app === "memory"} fallback={<Show when={app !== "tools"}><Feed app={app} entries={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} /></Show>}>
@@ -705,13 +745,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       </div>
       {/* The chat's form is put here. It floats over the canvas, which keeps its size as the form grows; under a chat that covers the canvas it takes its own room. */}
       <div class={{ "wk-foot": true, under: chatOn() && full() }} ref={foot} />
-      <div class="wk-dock">
-        <Show when={props.chat !== undefined}>
-          <button type="button" class={{ on: chatSeen() }} title={chatOn() ? "대화 창으로 가기" : "대화 창 열기"} aria-label={chatOn() ? "대화 창으로 가기" : "대화 창 열기"} onClick={() => goTo("chat")}><Icon d={CHAT_ICON} /><span class="wk-name">대화</span></button>
-        </Show>
-        <For each={wins()}>
-          {(app) => <button type="button" class={{ on: app === active() }} title={`${APPS[app].name} 창으로 가기`} aria-label={`${APPS[app].name} 창으로 가기`} onClick={() => goTo(app)}><Icon d={APPS[app].icon} /><span class="wk-name">{APPS[app].name}</span></button>}
-        </For>
+      <div class="wk-status">
+        <Show when={full()}>{dock()}</Show>
         <Show when={unseen() > 0}><button type="button" class="wk-asks" title="답을 기다리는 질문으로 가기" onClick={toAsk}>답 기다림 {unseen()}</button></Show>
         <span class="wk-gap" />
         <Show when={pinned()}>

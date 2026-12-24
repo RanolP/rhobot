@@ -2,7 +2,7 @@
  * Where things are on the work pane's canvas: the size and home of each window, and the camera over them. Pure geometry.
  * World units are pixels at zoom 1; a point p of the world is drawn at p * k + (x, y) of the pane.
  */
-import type { WorkApp } from "./work.ts";
+import type { WorkApp, WorkLog } from "./work.ts";
 
 export type Size = { w: number; h: number };
 export type Spot = { x: number; y: number };
@@ -11,8 +11,10 @@ export type Cam = Spot & { k: number };
 
 /** A window on the canvas: one per kind of tool, and the conversation's. */
 export type Win = WorkApp | "chat";
-/** How the user left one desk: the windows they moved (with a size: stretched too), and the camera while they hold it (none: it follows the work). */
-export type Desk = { spots: Partial<Record<Win, Spot & Partial<Size>>>; cam?: Cam };
+/** Windows the user took out of the dock (true) or put in it (false) by hand; it holds until they say something new (at: their last words then). */
+export type ByHand = { at: string; out: Partial<Record<WorkApp, boolean>> };
+/** How the user left one desk: the windows they moved (with a size: stretched too), the ones they took out or put away, and the camera while they hold it (none: it follows the work). */
+export type Desk = { spots: Partial<Record<Win, Spot & Partial<Size>>>; hand?: ByHand; cam?: Cam };
 const DESKS_MAX = 100;
 const isSpot = (v: unknown): v is Spot => typeof v === "object" && v !== null && Number.isFinite((v as Spot).x) && Number.isFinite((v as Spot).y);
 
@@ -22,9 +24,10 @@ export function readDesks(raw: string | null): [string, Desk][] {
     const v = JSON.parse(raw ?? "[]") as unknown;
     return (Array.isArray(v) ? v : []).flatMap((e: unknown): [string, Desk][] => {
       if (!Array.isArray(e) || typeof e[0] !== "string" || typeof e[1] !== "object" || e[1] === null) return [];
-      const { spots, cam } = e[1] as { spots?: unknown; cam?: unknown };
+      const { spots, hand, cam } = e[1] as { spots?: unknown; hand?: Partial<ByHand> | null; cam?: unknown };
       return [[e[0], {
         spots: Object.fromEntries(Object.entries((spots ?? {}) as Record<string, Partial<Rect>>).filter(([, s]) => [s?.w, s?.h].every((n) => n === undefined || Number.isFinite(n)) && isSpot(s))),
+        ...(typeof hand?.at === "string" && typeof hand.out === "object" && hand.out !== null ? { hand: { at: hand.at, out: hand.out } } : {}),
         ...(isSpot(cam) && (cam as Cam).k >= ZOOM.min && (cam as Cam).k <= ZOOM.max ? { cam: cam as Cam } : {}),
       }]];
     });
@@ -36,8 +39,31 @@ export function readDesks(raw: string | null): [string, Desk][] {
 /** The desks with this one as it is now; one left just as it came takes no room. */
 export function writeDesk(raw: string | null, id: string, desk: Desk): string {
   const others = readDesks(raw).filter(([k]) => k !== id);
-  const touched = desk.cam !== undefined || Object.keys(desk.spots).length > 0;
+  const touched = desk.cam !== undefined || desk.hand !== undefined || Object.keys(desk.spots).length > 0;
   return JSON.stringify([...others, ...(touched ? [[id, desk] as const] : [])].slice(-DESKS_MAX));
+}
+
+/**
+ * The windows out on the canvas, and the one rhobot sits on: the last used of them. The others wait in the dock.
+ * Out are those used since the user last asked for something (an event's turn, or words into a running one, start nothing new),
+ * those they put somewhere themselves, and the last one used; what they took out or put away by hand goes before all of that.
+ */
+export function outOfDock(log: Pick<WorkLog, "entries" | "heard"> | undefined, desk: Pick<Desk, "spots" | "hand">, tab = false): { out: ReadonlySet<WorkApp>; active: WorkApp | undefined } {
+  const entries = log?.entries ?? [];
+  const heard = log?.heard;
+  const hand = desk.hand?.at === (heard?.id ?? "") ? desk.hand.out : {};
+  const start = heard === undefined ? -1 : entries.findLastIndex((e) => e.kind === "turn" && Date.parse(e.at) <= Date.parse(heard.at));
+  const out = new Set<WorkApp>();
+  let active: WorkApp | undefined;
+  entries.forEach((e, i) => {
+    if (e.kind !== "call" || hand[e.app] === false) return;
+    active = e.app;
+    if (i > start || hand[e.app] || desk.spots[e.app] !== undefined) out.add(e.app);
+  });
+  if (active !== undefined) out.add(active);
+  // A page that is still open is in use.
+  if (tab && hand.browser !== false) out.add("browser");
+  return { out, active };
 }
 
 const CHAT_MIN: Size = { w: 320, h: 260 };

@@ -804,6 +804,31 @@ try {
           assert.ok(inSight(bot, { x: 0, y: 0, k: 1 }, stage) && inSight(bot, { x: 0, y: -100, k: 1 }, stage));
           for (const c of [{ x: 0, y: -3000, k: 1 }, { x: 900, y: 0, k: 1 }, { x: 0, y: -200, k: 1 }, { x: 0, y: 0, k: 0.36 }]) assert.ok(!inSight(bot, c, stage), JSON.stringify(c));
         }
+        // Windows the user's last request has no use for wait in the dock.
+        {
+          const { outOfDock } = await import("../../src/panel/desk.ts");
+          const turn = (id: string, at: string) => ({ id: `${id}:turn`, kind: "turn" as const, at, text: id });
+          const call = (app: "editor" | "browser" | "memory" | "tools") => ({ id: app, kind: "call" as const, app, verb: "x" });
+          const words = (id: string, at: string) => ({ id, at, text: id });
+          const [t1, t2, t3] = ["2026-12-20T10:00:00+09:00", "2026-12-20T10:10:00+09:00", "2026-12-20T10:20:00+09:00"];
+          const see = (entries: Parameters<typeof outOfDock>[0] & object, desk: Parameters<typeof outOfDock>[1] = { spots: {} }) => { const r = outOfDock(entries, desk); return [[...r.out].sort().join(), r.active]; };
+          const first = [turn("m1", t1), call("memory"), call("tools")];
+          assert.deepEqual(see({ entries: first, heard: words("m1", t1) }), ["memory,tools", "tools"]);
+          const asked = { entries: [...first, turn("m2", t2), call("editor")], heard: words("m2", t2) };
+          assert.deepEqual(see(asked), ["editor", "editor"]);
+          // Asked but nothing done yet: rhobot keeps its seat.
+          assert.deepEqual(see({ entries: [...first, turn("m2", t2)], heard: words("m2", t2) }), ["tools", "tools"]);
+          // An event's turn is no new request, nor are words that went into a running turn.
+          assert.deepEqual(see({ entries: [...asked.entries, turn("e1", t3), call("browser")], heard: asked.heard }), ["browser,editor", "browser"]);
+          assert.deepEqual(see({ entries: first, heard: words("m2", t2) }), ["memory,tools", "tools"]);
+          // Moved by the user, or taken out by hand: it stays; put away by hand it goes, also the one in use, until they ask for more.
+          assert.deepEqual(see(asked, { spots: { memory: { x: 1, y: 2 } } }), ["editor,memory", "editor"]);
+          const hand = { at: "m2", out: { tools: true, editor: false } };
+          assert.deepEqual(see(asked, { spots: {}, hand }), ["tools", "tools"]);
+          assert.deepEqual(see(asked, { spots: {}, hand: { ...hand, at: "m1" } }), ["editor", "editor"]);
+          assert.deepEqual(readDesks(writeDesk(null, "t", { spots: {}, hand })), [["t", { spots: {}, hand }]]);
+          assert.deepEqual(readDesks('[["t",{"spots":{},"hand":{"at":1}}],["u",{"hand":null}]]'), [["t", { spots: {} }], ["u", { spots: {} }]]);
+        }
         // Its place and size are kept with the desk's other windows.
         assert.deepEqual(readDesks(writeDesk(null, "t", { spots: { chat: box } })), [["t", { spots: { chat: box } }]]);
         assert.deepEqual(readDesks('[["t",{"spots":{"chat":{"x":1,"y":2,"w":"9"}}}]]'), [["t", { spots: {} }]]);
