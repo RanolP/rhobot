@@ -707,7 +707,8 @@ try {
         assert.ok(file?.kind === "call" && file.target === "src/a.ts" && file.out === undefined, JSON.stringify(file));
         assert.ok(last?.kind === "call" && last.pending === true && !JSON.stringify(task).includes("Zq8Zq8"), JSON.stringify(last));
         assert.equal(task.entries.length, 4);
-        assert.deepEqual([(await read("ct_1", 1)).entries.map((x) => x.id), (await read("ct_1", 1)).more], [[last.id], 3]);
+        // However few are asked for, the toolbox's record is whole; only the other windows' older calls stay out.
+        assert.deepEqual([(await read("ct_1", 1)).entries.map((x) => x.id), (await read("ct_1", 1)).more], [[ran.id, last.id], 2]);
         // A thread's turn opens with what asked for it. Once it is over, a call that never came back is not shown as running.
         const turn = (await read("th")).entries;
         assert.ok(turn[0]?.kind === "turn" && turn[0].text === "고쳐 줘");

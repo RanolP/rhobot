@@ -296,7 +296,11 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const calls = createMemo(() => (log()?.entries ?? []).filter(isCall));
   const feeds = createMemo(() => {
     const by = new Map<WorkApp, CallEntry[]>();
-    for (const c of calls()) by.set(c.app, [...(by.get(c.app) ?? []), c]);
+    for (const c of calls()) {
+      const feed = by.get(c.app);
+      if (feed) feed.push(c);
+      else by.set(c.app, [c]);
+    }
     return by;
   });
   const wins = createMemo(() => {
@@ -634,7 +638,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
               >
                 <h2 class="wk-bar"><Icon d={APPS[app].icon} /><b>{APPS[app].name}</b><Show when={about(app)}>{(s) => <span title={s()}>{s()}</span>}</Show></h2>
                 <Show when={app === "browser"}><Screen thread={thread()} shot={feeds().get(app)?.findLast((c) => c.shot !== undefined)?.shot} /></Show>
-                <Show when={app === "tools"}><Toolbox calls={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} /></Show>
+                <Show when={app === "tools"}><Toolbox calls={feeds().get(app) ?? []} entries={log()?.entries ?? []} /></Show>
                 <Show when={app === "memory"} fallback={<Show when={app !== "tools"}><Feed app={app} entries={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} /></Show>}>
                   <Docs calls={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={() => older(() => {})} say={Entry} />
                 </Show>

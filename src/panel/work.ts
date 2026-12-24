@@ -213,9 +213,13 @@ function callEntry(id: string, c: Call, w: Wording, pending: boolean, shot: stri
   return entry;
 }
 
-/** A source's calls as entries, oldest first; only the last turn of a running source can have calls still out. */
+/**
+ * A source's calls as entries, oldest first; only the last turn of a running source can have calls still out.
+ * The toolbox's record is all there, a line each; n: how many of the other windows' calls, the latest, come with it (more: those left out).
+ */
 export function workEntries(turns: readonly Turn[], running: boolean, w: Wording, n: number): { entries: WorkEntry[]; more: number } {
-  const total = turns.reduce((sum, t) => sum + t.calls.filter((c) => !w.hidden.has(w.tool(c.name))).length, 0);
+  const boxed = (c: Call) => appOf(w.tool(c.name), (typeof c.input === "object" && c.input !== null ? c.input : {}) as Record<string, unknown>) === "tools";
+  const total = turns.reduce((sum, t) => sum + t.calls.filter((c) => !w.hidden.has(w.tool(c.name)) && !boxed(c)).length, 0);
   let skip = Math.max(0, total - n);
   const more = skip;
   const entries: WorkEntry[] = [];
@@ -223,7 +227,7 @@ export function workEntries(turns: readonly Turn[], running: boolean, w: Wording
     const last = running && k === turns.length - 1;
     const shown: WorkEntry[] = [];
     t.calls.forEach((c, i) => {
-      if (w.hidden.has(w.tool(c.name)) || skip-- > 0) return;
+      if (w.hidden.has(w.tool(c.name)) || (!boxed(c) && skip-- > 0)) return;
       shown.push(callEntry(`${t.key}:${i}`, c, w, last, c.result?.image === undefined ? undefined : t.shot?.(i)));
     });
     if (shown.length === 0 && !last) return;
