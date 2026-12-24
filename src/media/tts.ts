@@ -272,6 +272,57 @@ export async function ttsBatch(a: TtsBatchArgs, io: { refusal: TtsRefusal; fetch
   }
 }
 
+export type WavStats = { seconds: number; rate: number; channels: number; peak_db: number; rms_db: number; lead_s: number; tail_s: number; header?: string };
+
+/** Length and level of a 16-bit PCM WAV. lead_s and tail_s: the time before the first and after the last sample above -50 dBFS. */
+export function wavStats(wav: Buffer): WavStats {
+  if (wav.length < 12 || wav.toString("latin1", 0, 4) !== "RIFF" || wav.toString("latin1", 8, 12) !== "WAVE") throw new Error("not a WAV file");
+  let fmt: { format: number; channels: number; rate: number; bits: number } | undefined;
+  let data: Buffer | undefined, header: string | undefined;
+  for (let at = 12; at + 8 <= wav.length && data === undefined; ) {
+    const id = wav.toString("latin1", at, at + 4), size = wav.readUInt32LE(at + 4), body = at + 8;
+    if (id === "fmt ") fmt = { format: wav.readUInt16LE(body), channels: wav.readUInt16LE(body + 2), rate: wav.readUInt32LE(body + 4), bits: wav.readUInt16LE(body + 14) };
+    // A streamed WAV carries a placeholder size: what is there counts, and the mismatch is told.
+    if (id === "data") {
+      data = wav.subarray(body, Math.min(wav.length, body + size));
+      if (body + size > wav.length) header = `declares ${size} data bytes, holds ${data.length}`;
+    }
+    at = body + size + (size % 2);
+  }
+  if (!fmt || !data) throw new Error("WAV without a fmt or data chunk");
+  if (fmt.bits !== 16 || (fmt.format !== 1 && fmt.format !== 0xfffe)) throw new Error(`not 16-bit PCM (format ${fmt.format}, ${fmt.bits} bits)`);
+  const n = Math.floor(data.length / 2), loud = 32768 * 10 ** (-50 / 20);
+  let peak = 0, sum = 0, first = -1, last = -1;
+  for (let i = 0; i < n; i++) {
+    const v = Math.abs(data.readInt16LE(i * 2));
+    if (v > peak) peak = v;
+    sum += v * v;
+    if (v > loud) { if (first < 0) first = i; last = i; }
+  }
+  const perSecond = fmt.rate * fmt.channels;
+  const round = (x: number) => Number(x.toFixed(2));
+  // -120 stands for digital silence, which has no level in dB.
+  const db = (x: number) => (x > 0 ? round(Math.max(-120, 20 * Math.log10(x / 32768))) : -120);
+  return { seconds: round(n / perSecond), rate: fmt.rate, channels: fmt.channels, peak_db: db(peak), rms_db: db(n > 0 ? Math.sqrt(sum / n) : 0), lead_s: round((first < 0 ? n : first) / perSecond), tail_s: round((first < 0 ? 0 : n - 1 - last) / perSecond), ...(header !== undefined ? { header } : {}) };
+}
+
+/** Measures the clips a provider has made. Reads files only: no request, no spending. */
+export async function ttsMeasure(set: string, provider: TtsProvider, only?: string[], dir = setDir(set)): Promise<unknown> {
+  const out = join(dir, provider);
+  const made = (await lines(join(out, "ledger.jsonl"))).filter((l) => l.status === "ok" && (only === undefined || only.includes(l.clip)));
+  const files = [];
+  for (const l of made) {
+    const path = join(out, `${l.file}.wav`);
+    try {
+      if (!existsSync(path)) throw new Error("no .wav file (only WAV can be measured)");
+      files.push({ file: l.file, ...wavStats(await readFile(path)) });
+    } catch (e) {
+      files.push({ file: l.file, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return { dir: out, files };
+}
+
 /** The voices this key can use, so a clone made earlier can be found by name. Gemini's and Seed's preset lists are in their docs. */
 export async function ttsVoices(provider: TtsProvider, query: string | undefined): Promise<unknown> {
   const key = await keyringStore().get(TTS_SECRETS[provider]);

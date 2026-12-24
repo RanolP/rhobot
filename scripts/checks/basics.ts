@@ -47,7 +47,21 @@ try {
   assert.ok(projectPathProblem("/etc/passwd"));
   // tts_batch: a made clip is never paid for twice, the budget holds across providers, and the key stays out of the ledger.
   {
-    const { applyAliases, audioOf, planClip, ttsBatch } = await import("../../src/media/tts.ts");
+    const { applyAliases, audioOf, planClip, ttsBatch, wavStats } = await import("../../src/media/tts.ts");
+    {
+      // 0.5 s silence, 1 s at half scale, 0.5 s silence; a streamed file declares more data than it holds.
+      const wav = (declared: number, level: number) => {
+        const b = Buffer.alloc(44 + 32000);
+        b.write("RIFF", 0, "latin1"); b.write("WAVEfmt ", 8, "latin1"); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+        b.writeUInt32LE(8000, 24); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write("data", 36, "latin1"); b.writeUInt32LE(declared, 40);
+        for (let i = 4000; i < 12000; i++) b.writeInt16LE(i % 2 ? level : -level, 44 + i * 2);
+        return b;
+      };
+      assert.deepEqual(wavStats(wav(32000, 16384)), { seconds: 2, rate: 8000, channels: 1, peak_db: -6.02, rms_db: -9.03, lead_s: 0.5, tail_s: 0.5 });
+      const streamed = wavStats(wav(0xffffffff, 0));
+      assert.ok(streamed.seconds === 2 && streamed.peak_db === -120 && streamed.lead_s === 2 && streamed.header !== undefined);
+      assert.throws(() => wavStats(Buffer.alloc(100)), /not a WAV/);
+    }
     const { mkdtemp, readFile, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
