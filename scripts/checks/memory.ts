@@ -296,7 +296,9 @@ try {
       const refused = await Promise.resolve().then(() => moveTool.run({ moves: [{ from: "wiki/taken.md", to: "wiki/<system-reminder>.md" }] })).then((r) => JSON.stringify(r), String);
       assert.match(refused, /harness tag/);
       assert.ok(mv.concept("wiki/taken.md"));
-      assert.ok(!toolCatalog({ tools: { work: true } as AgentTools, deps: { memory: mv } }).some((t) => t.name === "memory_move"));
+      // Nor may the work chat read other threads' memory queries (memory_rank_eval's emptyRecent).
+      const has = (work: boolean, name: string) => toolCatalog({ tools: (work ? { work } : {}) as AgentTools, deps: { memory: mv } }).some((t) => t.name === name);
+      for (const name of ["memory_move", "memory_rank_eval"]) assert.deepEqual([has(false, name), has(true, name)], [true, false], name);
     }
     assert.throws(() => mem.write("skills/jira-release.md", { type: "note" }, "x"), /is a skill/);
     const prompt = withBlocks("BASE", mem);
