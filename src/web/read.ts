@@ -56,9 +56,9 @@ const resolveHost: Resolve = async (h) => (await lookup(h, { all: true })).map((
 /** The addresses of a public host; throws when it is, or resolves to, one on this Mac or its network. Empty: it does not resolve. */
 async function publicAddresses(hostname: string, resolve: Resolve): Promise<string[]> {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) throw new WebReadError(`web_read does not open local addresses (${host}).`, { final: true });
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) throw new WebReadError(`rhobot does not open local addresses (${host}).`, { final: true });
   const addresses = isIP(host) ? [host] : await resolve(host).catch(() => [] as string[]);
-  if (addresses.some(privateAddress)) throw new WebReadError(`web_read does not open local or private network addresses (${host}).`, { final: true });
+  if (addresses.some(privateAddress)) throw new WebReadError(`rhobot does not open local or private network addresses (${host}).`, { final: true });
   return addresses;
 }
 
@@ -104,22 +104,26 @@ type Fetched =
   | { kind: "image"; data: string; mimeType: string }
   | { kind: "markdown" | "json" | "text" | "html"; body: string; finalUrl: string };
 
-/** Fetches a public url, following redirects by hand so each hop is checked. */
+/** Fetches a url, following redirects by hand so check (assertPublicUrl) sees every hop before it is opened. */
+export async function followPublic(url: string, init: RequestInit = {}, get: typeof fetch = fetch, check: (url: string) => Promise<unknown> = assertPublicUrl): Promise<{ res: Response; finalUrl: string }> {
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    await check(current);
+    const res = await get(current, { ...init, redirect: "manual" });
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!location) return { res, finalUrl: current };
+    await res.body?.cancel();
+    current = new URL(location, current).toString();
+  }
+  throw new WebReadError(`Too many redirects from ${url}.`);
+}
+
+/** Fetches a public url and reads its body by kind. */
 async function fetchPublic(url: string, ua = UA): Promise<Fetched> {
   const abort = new AbortController();
   let timer = setTimeout(() => abort.abort(new WebReadError(`No answer from ${url} within ${TIMEOUT_MS / 1000}s.`)), TIMEOUT_MS);
   try {
-    let current = url;
-    let res: Response | undefined;
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      await assertPublicUrl(current);
-      res = await fetch(current, { redirect: "manual", signal: abort.signal, headers: { "user-agent": ua, accept: ACCEPT } });
-      const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
-      if (!location) break;
-      current = new URL(location, current).toString();
-      if (hop === MAX_REDIRECTS) throw new WebReadError(`Too many redirects from ${url}.`);
-    }
-    if (!res) throw new WebReadError(`No response for ${url}.`);
+    const { res, finalUrl: current } = await followPublic(url, { signal: abort.signal, headers: { "user-agent": ua, accept: ACCEPT } });
     if (!res.ok) throw new WebReadError(`HTTP ${res.status}`, { status: res.status, final: res.status === 404 || res.status === 410, refused: [401, 403, 406, 429, 503].includes(res.status) });
     const type = res.headers.get("content-type") ?? "";
     // A PDF served as a plain download shows in its first bytes only.
