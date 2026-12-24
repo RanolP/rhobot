@@ -21,6 +21,7 @@ import type { ScheduleRow } from "./schedules.ts";
 import type { WhatsNewIssue } from "./whats-new.ts";
 import type { NewsCard } from "../news/cards.ts";
 import type { ScrumStore } from "../scrum/store.ts";
+import type { FollowerDay } from "./followers.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
 import { deployCard, foldDeploys, type Layer } from "./deploy.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
@@ -178,6 +179,8 @@ export type PanelDeps = {
   remote?: { sessions: () => RemoteSession[]; transcript: (id: string) => unknown[]; send: (id: string, text: string) => Promise<unknown> };
   /** Weekly "What's New" issues (memory rhobot/whats-new/*.md), raw file text, newest first; absent: none. */
   whatsNew?: () => WhatsNewIssue[];
+  /** The daily follower counts the 팔로워 page draws, oldest first. */
+  followers?: () => FollowerDay[];
   /** The daily scrum board (src/scrum/store.ts) the 스크럼 page draws and edits; absent: no such page. */
   scrum?: Pick<ScrumStore, "build" | "panes" | "command" | "stamp" | "hasToday" | "carryover">;
   /** Collects my open issues and PRs onto today's board (src/scrum/sync.ts); the log lines come back. */
@@ -290,7 +293,7 @@ const countCalls = (tools: ReadonlyMap<string, ToolCall[]>): number => {
 /** How many pages one stream follows: more than there are windows to show them in. */
 const PAGES_MAX = 12;
 /** The pages /api/stream?page= follows (given once for each): the info pages, and an outside agent's conversation. */
-const PAGE_NAME = /^(?:status|bookmarks|settings|journal|news|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
+const PAGE_NAME = /^(?:status|bookmarks|settings|journal|news|followers|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
 export type StatusPage = ReturnType<typeof statusPage>;
 export type SettingsPage = Awaited<ReturnType<typeof connections>>;
 
@@ -1648,6 +1651,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
     if (kind === "notes") return stamp(options.deps.notes?.stamp(name.slice("notes/".length)));
     if (kind === "bookmarks") return stamp(options.deps.bookmarkStamp?.());
     if (kind === "news") return stamp(options.deps.whatsNew?.() ?? []);
+    if (kind === "followers") return stamp(options.deps.followers?.() ?? []);
     if (kind === "status") return stamp(statusPage(options.deps));
     if (kind === "journal") return stamp(options.deps.journal(100));
     // The sources' last poll times move every few seconds with nothing else new: they are read along with a real change.
@@ -1716,7 +1720,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
       if (!authorized(req)) return void send(res, 401, "text/plain", "unauthorized");
       // The Solid app: one page for every view; it draws the view from the path and fetches its data from /api.
-      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks|notes)?$/.test(url.pathname)) {
+      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks|notes|followers)?$/.test(url.pathname)) {
         if (url.pathname === "/threads/new") return void res.writeHead(302, { Location: "/", "Cache-Control": "no-store" }).end();
         return void send(res, 200, "text/html", appPage());
       }
@@ -2042,6 +2046,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       }
       if (req.method === "GET" && url.pathname === "/api/page/news") {
         return void send(res, 200, "application/json", JSON.stringify({ issues: options.deps.whatsNew?.() ?? [] }));
+      }
+      if (req.method === "GET" && url.pathname === "/api/page/followers") {
+        return void send(res, 200, "application/json", JSON.stringify({ days: options.deps.followers?.() ?? [] }));
       }
       if (req.method === "GET" && url.pathname === "/api/page/storybook") {
         return void send(res, 200, "application/json", JSON.stringify({ story: storybook(options.deps.tools?.() ?? [], (name, input) => handoffItem(name, [{ name, input }], false) ?? callsItem(name, [{ name, input }])) }));

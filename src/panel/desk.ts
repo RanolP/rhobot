@@ -10,7 +10,7 @@ export type Rect = Spot & Size;
 export type Cam = Spot & { k: number };
 
 /** The panel's own screens as windows (app/apps.tsx draws them), by the name a channel declares for its own. The user opens them on any conversation's canvas; no tool use brings them. */
-export const PAGE_IDS = ["bookmarks", "todo", "notes", "scrum", "news", "storybook"] as const;
+export const PAGE_IDS = ["bookmarks", "todo", "notes", "scrum", "news", "storybook", "followers"] as const;
 export type Page = (typeof PAGE_IDS)[number];
 export const isPage = (win: string | undefined): win is Page => (PAGE_IDS as readonly (string | undefined)[]).includes(win);
 /** A window on the canvas: one per kind of tool, the panel's screens, and the conversation's. */

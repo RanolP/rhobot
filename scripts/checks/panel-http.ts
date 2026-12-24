@@ -10,6 +10,7 @@ import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { type Message } from "../../src/threads/gemini-app-backend.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
 import { callGroups, describeCall, editKind, exploreSteps, FILE_MARK, groupCalls, guestTalk, IMAGE_MARK, logItems, resultView, saveBlob, saveUpload, type SettingsPage, startPanel, statusPage, type StatusPage, threadForest, titleOf } from "../../src/panel/panel.ts";
+import { followerMonth, kstToday, readDays, shiftMonth } from "../../src/panel/followers.ts";
 import { byFrequency, cadence, dayTime, frequency, monthOf, occurrences, scheduleHeadline, until as untilWords, weekOf } from "../../src/panel/schedules.ts";
 import type { Item, ItemOf } from "../../src/panel/log-types.ts";
 import { formatText } from "../../src/panel/format.ts";
@@ -501,6 +502,21 @@ try {
     const month = monthOf(weekRows, schedNow);
     const cell = month.days.find((d) => d.today);
     assert.deepEqual([month.title, month.days.length % 7, cell?.date, cell?.chips.map((c) => [c.row.id, c.times.length])], ["2026년 12월", 0, 10, [["q", 4], ["w", 1]]]);
+    // The follower calendar: whole weeks Mon–Sun, a day's count in its own cell, the month's sums its own; a broken file costs only its day.
+    {
+      const who = (handle: string) => ({ handle, name: handle });
+      const days = readDays([
+        { name: "2026-12-21.json", text: JSON.stringify({ date: "2026-12-21", x: { count: 12, added: [who("a"), who("b")], removed: [who("c")] } }) },
+        { name: "2026-12-22.json", text: "{" },
+        { name: "2026-11-30.json", text: JSON.stringify({ date: "2026-11-30", x: { count: 11, added: [who("d")] } }) },
+      ]);
+      assert.deepEqual(days.map((d) => [d.date, d.note !== undefined]), [["2026-11-30", false], ["2026-12-21", false], ["2026-12-22", true]]);
+      const dec = followerMonth(days, "2026-12");
+      assert.deepEqual([dec.title, dec.plus, dec.minus, dec.cells.length, dec.cells[0]?.date, dec.cells[0]?.out, dec.cells[0]?.found?.x?.count], ["2026년 12월", 2, 1, 35, "2026-11-30", true, 11]);
+      assert.deepEqual([dec.cells.find((c) => c.date === "2026-12-21")?.found?.x?.count, shiftMonth("2026-12", 1), shiftMonth("2026-01", -1), kstToday(Date.parse("2026-12-24T15:30:00Z"))], [12, "2027-01", "2025-12", "2026-12-25"]);
+      assert.deepEqual(await pageOf("followers"), { days: [] });
+      assert.equal((await get(panel2, "/followers")).status, 200);
+    }
     const settings = await pageOf<SettingsPage>("settings");
     assert.deepEqual([settings.mcp[0]?.lastError, settings.jira.login.state], ["boom", "idle"]);
     assert.ok((await pageOf<{ records: string[] }>("journal")).records.some((r) => r.includes('"dropped"')));
