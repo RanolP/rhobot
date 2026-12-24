@@ -1371,7 +1371,7 @@ form#send button.send{width:2.25rem;height:2.25rem;min-width:0;padding:0;border-
 .xb-quote{border:1px solid var(--border,#8884);border-radius:12px;padding:.6rem .75rem;margin:0 0 1.1rem}.xb-quote .qt{white-space:pre-wrap;word-break:break-word;margin:.25rem 0 .6rem}.xb-quote .xb-media{margin:0}
 .xb .go{display:inline-block;padding:.5rem 1rem;border:0;border-radius:8px;background:var(--accent,#2563eb);color:#fff;text-decoration:none;font:inherit;cursor:pointer}
 .xb-acts{display:flex;gap:.5rem;flex-wrap:wrap}
-@container (max-width:619px){.xb{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,2fr) minmax(0,3fr)}.xb-side{border-right:0;border-bottom:1px solid var(--border)}.xb-flow{display:none}.xb:not(:has(article)){grid-template-rows:minmax(0,1fr)}.xb:not(:has(article)) .xb-read{display:none}}
+@container (max-width:619px){.xb{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,2fr) minmax(0,3fr)}.xb-side{border-right:0;border-bottom:1px solid var(--border)}.xb-flow{order:1}.xb:not(:has(article)){grid-template-rows:minmax(0,1fr)}.xb:not(:has(article)) .xb-read{display:none}}
 .nt{position:relative;display:flex;overflow:hidden;min-width:0;min-height:0;container-type:inline-size;background:var(--surface)}
 .nt ul{list-style:none;margin:0;padding:0}.nt li{display:block;margin:0;padding:0;border:0}.nt a{text-decoration:none}.nt :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .nt-side{flex:none;box-sizing:border-box;width:248px;overflow-y:auto;padding:.5rem .4rem 2rem;background:var(--bg);border-right:1px solid var(--border)}.nt.no-side .nt-side{display:none}
