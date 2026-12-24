@@ -7,6 +7,7 @@ import { PluginDirectory } from "./plugins/loader.ts";
 import { DispatchLog } from "./threads/dispatches.ts";
 import { CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, CONTINUE_EVENT, IDLE_EVENT, TASK_DONE_EVENT, mergedSessionCalls, sdkEnv, sessionToolCalls, transcriptStamp, type AgentTools, type IdleCompaction, type TaskControl } from "./threads/agent-thread.ts";
 import { ownDirectory, toolCatalog } from "./threads/tools.ts";
+import { readDays } from "./panel/followers.ts";
 import { toolEntry } from "./panel/storybook.ts";
 import { noteTree } from "./panel/note-tree.ts";
 import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
@@ -1346,6 +1347,11 @@ const activate = async () => {
               .sort()
               .reverse()
               .map((n) => ({ path: `rhobot/whats-new/${n}`, text: readFileSync(`${dir}/${n}`, "utf8") }));
+          },
+          followers: () => {
+            const dir = `${dataDir}/followers/days`;
+            if (!existsSync(dir)) return [];
+            return readDays(readdirSync(dir).filter((n) => n.endsWith(".json")).map((name) => ({ name, text: readFileSync(`${dir}/${name}`, "utf8") })));
           },
           threadTitle: (id) => {
             if (threadTitles.has(id)) return threadTitles.get(id);

@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import type { Page } from "../desk.ts";
 import { BookmarksView } from "./bookmarks.tsx";
+import { FollowersView } from "./followers.tsx";
 import { NewsView } from "./info.tsx";
 import { NotesView } from "./notes.tsx";
 import { ScrumView } from "./scrum.tsx";
@@ -19,5 +20,6 @@ export const PAGES: readonly { path: string; label: string; widget: Page; icon: 
   { path: "/bookmarks", label: "Inbox", widget: "bookmarks", icon: "M4 13l3-8h10l3 8v6H4zM4 13h5l1.500 3h3L15 13h5", view: () => <BookmarksView /> },
   { path: "/notes", label: "노트", widget: "notes", icon: "M14 3H6v18h12V7zM14 3v4h4M9 12h6M9 16h6", view: () => <NotesView /> },
   { path: "/news", label: "What's New", widget: "news", icon: "M4 10v4h3l8 4V6l-8 4zM18.500 9.500a4 4 0 0 1 0 5", view: () => <NewsView /> },
+  { path: "/followers", label: "팔로워", widget: "followers", icon: "M4 6h16v14H4zM4 10.500h16M8.500 3.500v4M15.500 3.500v4M12 12.500v5M9.500 15h5", view: () => <FollowersView /> },
   { path: "/storybook", label: "Storybook", widget: "storybook", icon: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", view: () => <StorybookView /> },
 ];
