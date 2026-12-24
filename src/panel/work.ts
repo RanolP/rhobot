@@ -89,6 +89,11 @@ export type WorkEntry = { id: string } & (
  */
 export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number; heard?: Words; said?: Words; asks: Req[] };
 export type Words = { id: string; at: string; text: string };
+/** What the work is for: the user's last words, also when an event has started a turn since; where they said nothing, what started the last turn. */
+export function askedFor(log: Pick<WorkLog, "entries" | "heard"> | undefined): { at: string; text: string } | undefined {
+  const turn = log?.entries.findLast((e) => e.kind === "turn");
+  return log?.heard ?? (turn?.kind === "turn" ? turn : undefined);
+}
 
 type Call = { name: string; input: unknown; result?: { text?: string; image?: string; error?: true } };
 type Turn = { key: string; at?: string; text?: string; calls: readonly Call[]; shot?: (index: number) => string };

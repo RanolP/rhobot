@@ -164,6 +164,22 @@ export function revealChat(cam: Cam, r: Rect, stage: Size): Cam {
   return under > 0 ? { ...to, y: to.y - under } : to;
 }
 
+/** Wheel events closer together than this (ms) are one scroll, the glide after the fingers lift included. */
+const SCROLL_GAP = 150;
+/**
+ * Whose a scroll is, told at each of its wheel events: what it began on (undefined: the canvas) keeps it to its end. The canvas would
+ * else stop at the first window its own movement brings under the pointer. find: what the pointer is on now; still: whether it is on that yet.
+ */
+export function scrollOwner<T>(): (at: number, find: () => T | undefined, still: (own: T) => boolean) => T | undefined {
+  let own: T | undefined;
+  let last = -Infinity;
+  return (at, find, still) => {
+    if (at - last > SCROLL_GAP || (own !== undefined && !still(own))) own = find();
+    last = at;
+    return own;
+  };
+}
+
 /** The camera zoomed by a factor around a point of the pane, which stays where it is. */
 export function zoomAt(cam: Cam, at: Spot, factor: number): Cam {
   const k = clamp(cam.k * factor, ZOOM.min, ZOOM.max);

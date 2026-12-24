@@ -675,6 +675,20 @@ try {
           assert.deepEqual(z, { x: -40, y: -30, k: 1.5 });
           assert.equal(zoomAt(z, { x: 0, y: 0 }, 100).k, 2);
         }
+        {
+          // A scroll stays with what it began on: a window the canvas brings under the pointer does not take it over.
+          const { scrollOwner } = await import("../../src/panel/desk.ts");
+          const owner = scrollOwner<string>();
+          const at = (ms: number, under: string | undefined) => owner(ms, () => under, (own) => own === under);
+          assert.deepEqual([at(0, undefined), at(16, "log"), at(140, "log"), at(500, "log"), at(516, undefined), at(532, "log")], [undefined, undefined, undefined, "log", undefined, undefined]);
+        }
+        {
+          // The note keeps the user's words when an event starts the next turn.
+          const { askedFor } = await import("../../src/panel/work.ts");
+          const event = { id: "e1:turn", kind: "turn" as const, at: "2026-01-01T00:01:00.000Z", text: "배포됨" };
+          assert.equal(askedFor({ entries: [event], heard: { id: "m1", at: "2026-01-01T00:00:00.000Z", text: "고쳐 줘" } })?.text, "고쳐 줘");
+          assert.equal(askedFor({ entries: [event] })?.text, "배포됨");
+        }
         type WorkLog = import("../../src/panel/work.ts").WorkLog;
         const fake = "Zq8".repeat(12);
         for (const leak of [`ghp_${fake}`, `/?token=${fake}`, `Authorization: Bearer ${fake}`, `{\\"password\\":\\"${fake}\\"}`, `https://me:${fake}@host/x`, `curl -u me:${fake} x`, `tool --api-key ${fake}`, `rhobot_panel=${fake}`, `A_SECRET=${fake}`, `-----BEGIN ${"RSA PRIVATE"} KEY-----\n${fake}\n`, fake, "DB_PASSWORD=hunterhunter"]) {

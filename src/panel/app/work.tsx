@@ -1,8 +1,8 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, LEGIBLE, outOfDock, readDesks, type Rect, reveal, revealBoth, revealChat, SEAT, type Size, type Spot, stretch, type Win, windowHome, withSeat, writeDesk, zoomAt } from "../desk.ts";
+import { type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, LEGIBLE, outOfDock, readDesks, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Size, type Spot, stretch, type Win, windowHome, withSeat, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
-import { pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
+import { askedFor, pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { followWork, getJson, live, on, route } from "./api.ts";
 import { type AskGroup, Asked } from "./asks.tsx";
 import { Fold, reuse, Words } from "./messages.tsx";
@@ -348,7 +348,6 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const r = rect(app);
     return { x: r.x + r.w * 0.72, y: r.y + r.h - 44 };
   };
-  const turn = () => { const t = log()?.entries.findLast((e) => e.kind === "turn"); return t?.kind === "turn" ? t : undefined; };
   /** The conversation this desk belongs to; none for a desk that is not listed (a dispatch's page: words sent there would open a new chat). */
   const talk = () => source()?.threadId;
   /** Whether the chat window shows this desk's own conversation: under a new chat the desk may be another's, whose words and questions are only here. */
@@ -361,11 +360,10 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   /** Said from the canvas just now: on the note at once, until the server has heard it (after: the last words it had heard before). */
   const [said, setSaid] = createSignal<{ thread: string; after: string | undefined; at: string; text: string } | undefined>(undefined);
   const say = (thread: string, text: string) => setSaid({ thread, after: log()?.heard?.id, at: new Date().toISOString(), text });
-  /** What the note says: the latest of what started the last turn and what the user said last, which may start none. */
+  /** What the note says. */
   const ask = () => {
-    const [s, t, h] = [said(), turn(), log()?.heard];
-    if (s !== undefined && s.thread === talk() && s.after === h?.id) return s;
-    return h !== undefined && (t === undefined || h.at > t.at) ? h : t;
+    const s = said();
+    return s !== undefined && s.thread === talk() && s.after === log()?.heard?.id ? s : askedFor(log());
   };
   const asks = createMemo(() => groupAsks(log()?.asks ?? []));
   /** An answer to what the user said before is old once they have said more, also before the server has heard it. */
@@ -593,14 +591,26 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (fingers.size === 0) held = undefined;
     if (picked !== undefined) goTo(picked);
   };
+  /** What scrolls under the pointer in place of the canvas: the live page, or a window with more than it shows that way. */
+  const scroller = (t: Element, sideways: boolean): Element | undefined => {
+    const live = t.closest("#work-browser");
+    if (live) return live;
+    const body = t.closest(".wk-body,.wk-said,.wk-talk .item,#log,#reqs");
+    if (!body) return undefined;
+    if (!sideways) return body.scrollHeight > body.clientHeight ? body : undefined;
+    for (let el: Element | null = t; el !== null; el = el === body ? null : el.parentElement) if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return body;
+    return undefined;
+  };
+  const owner = scrollOwner<Element>();
   const wheel = (e: WheelEvent) => {
     const t = e.target as Element;
-    // The live page scrolls itself, and so does a window with more than it shows; the zoom gesture is always the canvas's. A dialog opened from the chat is over it all.
-    if (t.closest("#work-browser,dialog")) return;
+    // A dialog opened from the chat is over it all. The zoom gesture is always the canvas's.
+    if (t.closest("dialog")) return;
     const zoom = e.ctrlKey || e.metaKey;
-    const body = t.closest(".wk-body,.wk-said,.wk-talk .item,#log,#reqs");
-    if (!zoom && body && body.scrollHeight > body.clientHeight) return;
+    if (!zoom && owner(e.timeStamp, () => scroller(t, Math.abs(e.deltaX) > Math.abs(e.deltaY)), (own) => own.contains(t)) !== undefined) return;
     e.preventDefault();
+    // The live page listens too.
+    e.stopPropagation();
     catchCam();
     take();
     aim(zoom ? zoomAt(cam, at(e), Math.exp(-Math.max(-30, Math.min(30, e.deltaY)) * 0.01)) : { x: cam.x - e.deltaX, y: cam.y - e.deltaY, k: cam.k }, false);
@@ -624,7 +634,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const sized = new ResizeObserver(() => setStage({ w: desk.clientWidth, h: desk.clientHeight }));
     sized.observe(desk);
     // By hand: a wheel listener that may keep the page from zooming must not be passive.
-    desk.addEventListener("wheel", wheel, { passive: false });
+    desk.addEventListener("wheel", wheel, { passive: false, capture: true });
     // The place left by one box and taken by the next are told in one go; a window that only loses the focus to another program keeps its active element.
     const refocus = () => queueMicrotask(judge);
     floor.addEventListener("focusin", refocus);
@@ -645,7 +655,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       offDrafts();
       offTabs();
       sized.disconnect();
-      desk.removeEventListener("wheel", wheel);
+      desk.removeEventListener("wheel", wheel, { capture: true });
       followWork(undefined);
     };
   });
