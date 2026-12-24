@@ -461,6 +461,10 @@ try {
       await assert.rejects(run("fastmail create_event --title bad"), /no such calendar/);
       assert.deepEqual((await run("executor parallel") as unknown as { parts: unknown[] }).parts, [{ type: "image", data: "AA", mimeType: "image/png" }]);
       const before = calls.length;
+      // Regression caught: the credential gate skipped the mcp tool, so a token could go into a remote file, mail or event.
+      const token = `ghp_${"a".repeat(36)}`;
+      await assert.rejects(run("fastmail create_event", { title: "x", when: { start: `key\n${token}` } }), /credential gate/);
+      await assert.rejects(run(`fastmail create_event --title ${token}`), /credential gate/);
       for (const line of ["fastmail delete_email --id m1", 'fastmail__delete_email {"id":"m1"}']) await assert.rejects(run(line), /intent guard \(injected\)/);
       assert.equal(calls.length, before);
       const unguarded = toolCatalog({ tools: {} as never, deps: { hub: remote }, threadId: "t" }).find((t) => t.name === "mcp")!;
