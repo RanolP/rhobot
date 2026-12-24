@@ -84,7 +84,7 @@ export function placeImported<T extends { event: { createdAt: string }; imported
 export type UiRecord = { afterEventId?: string; message: unknown };
 
 /** firstIn: the first event delivered to the thread, for threads opened before causes were recorded. */
-/** widget: the custom view this topic channel declared for itself (the panel draws it beside the chat). */
+/** widget: the panel screen this topic channel declared as its own (a window that is out on its canvas from the start). */
 type Entry = { thread: Thread; file: JsonlFile; seen: Set<string>; session?: ThreadSession; ui: UiRecord[]; rollovers: Rollovers; firstIn?: string; widget?: string };
 
 /** A session record counts as a rollover when it carries a reason and is a pending handoff (no sessionId yet). */
@@ -217,7 +217,7 @@ export class ThreadRegistry {
 
   /**
    * A thread declares the custom view (widget) of its topic channel, or drops it with null. A thread with a widget is a
-   * standing channel whether or not it was split off; the panel draws the widget beside its chat.
+   * standing channel whether or not it was split off; the panel has the widget's window out on its canvas.
    */
   setWidget(id: string, widget: string | null): boolean {
     const entry = this.#threads.get(id);

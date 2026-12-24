@@ -1,8 +1,8 @@
-import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { SettingsPage, StatusPage } from "../panel.ts";
 import { ago, kst } from "../time.ts";
 import { issueParts, markdown, type WhatsNewIssue } from "../whats-new.ts";
-import { getJson, live, onPage, post, refresh } from "./api.ts";
+import { getJson, live, onPage, post, refresh, tellLine } from "./api.ts";
 import { BOX, GitCard } from "./git.tsx";
 import { Fold } from "./messages.tsx";
 import { Schedules } from "./schedules.tsx";
@@ -334,12 +334,21 @@ const PAGES: Record<string, { title: string; url: string }> = {
   status: { title: "Status", url: "/api/page/status" },
   settings: { title: "Settings", url: "/api/page/settings" },
   journal: { title: "Journal", url: "/api/page/journal" },
-  news: { title: "What's New", url: "/api/page/news" },
   amp: { title: "Amp", url: "/api/amp/threads" },
   cc: { title: "Claude 세션", url: "/api/cc/sessions" },
 };
 
-/** Status, Settings, Journal, What's New and the lists of outside conversations: the server sends data, this draws it. */
+/** Before a page's data is there: still coming, or not to be read now. */
+const Waiting = (props: { failed: boolean }) => <Show when={props.failed} fallback={<div class="skeleton" aria-label="읽는 중"><i /><i /><i /></div>}><p class="meta">지금은 읽지 못했어. 다시 해 보는 중이야.</p></Show>;
+
+/** What's New, as its window shows it. */
+export function NewsView() {
+  const { data, failed } = usePage<{ issues: WhatsNewIssue[] }>("news", "/api/page/news");
+  createEffect(() => data()?.issues[0]?.path.replace(/^.*\/|\.md$/g, ""), (line) => tellLine("news", line));
+  return <div class="app-scroll"><Show when={data()} fallback={<Waiting failed={failed()} />}>{(d) => <News issues={d().issues} />}</Show></div>;
+}
+
+/** Status, Settings, Journal and the lists of outside conversations: the server sends data, this draws it. */
 export function InfoView(props: { page: string }) {
   // The page is fixed for a mount: another one mounts its own view.
   const name = props.page;
@@ -354,11 +363,10 @@ export function InfoView(props: { page: string }) {
     <div class="chat">
       <header><h1>{page.title}</h1></header>
       <main id="content">
-        <Switch fallback={<Show when={failed()} fallback={<div class="skeleton" aria-label="읽는 중"><i /><i /><i /></div>}><p class="meta">지금은 읽지 못했어. 다시 해 보는 중이야.</p></Show>}>
+        <Switch fallback={<Waiting failed={failed()} />}>
           <Match when={as<StatusPage>("status")}>{(d) => <Status data={d()} now={now()} />}</Match>
           <Match when={as<SettingsPage>("settings")}>{(d) => <Settings data={d()} />}</Match>
           <Match when={as<{ records: string[] }>("journal")}>{(d) => <Journal records={d().records} />}</Match>
-          <Match when={as<{ issues: WhatsNewIssue[] }>("news")}>{(d) => <News issues={d().issues} />}</Match>
           <Match when={as<{ threads: Outside[]; error?: string }>("amp")}>{(d) => <OutsideList base="amp" data={d()} />}</Match>
           <Match when={as<{ threads: Outside[] }>("cc")}>{(d) => <OutsideList base="cc" data={d()} />}</Match>
         </Switch>

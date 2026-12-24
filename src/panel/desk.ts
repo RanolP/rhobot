@@ -9,12 +9,19 @@ export type Spot = { x: number; y: number };
 export type Rect = Spot & Size;
 export type Cam = Spot & { k: number };
 
-/** A window on the canvas: one per kind of tool, and the conversation's. */
-export type Win = WorkApp | "chat";
+/** The panel's own screens as windows (app/apps.tsx draws them), by the name a channel declares for its own. The user opens them on any conversation's canvas; no tool use brings them. */
+export const PAGE_IDS = ["bookmarks", "todo", "notes", "scrum", "news", "storybook"] as const;
+export type Page = (typeof PAGE_IDS)[number];
+export const isPage = (win: string | undefined): win is Page => (PAGE_IDS as readonly (string | undefined)[]).includes(win);
+/** A window on the canvas: one per kind of tool, the panel's screens, and the conversation's. */
+export type Win = WorkApp | Page | "chat";
 /** Windows the user took out of the dock (true) or put in it (false) by hand; it holds until they say something new (at: their last words then). */
 export type ByHand = { at: string; out: Partial<Record<WorkApp, boolean>> };
-/** How the user left one desk: the windows they moved (with a size: stretched too), the ones they took out or put away, and the camera while they hold it (none: it follows the work). */
-export type Desk = { spots: Partial<Record<Win, Spot & Partial<Size>>>; hand?: ByHand; cam?: Cam };
+/**
+ * How the user left one desk: the windows they moved (with a size: stretched too), the ones they took out or put away, and the camera while they hold it (none: it follows the work).
+ * pages: the screens out, in the order they were opened; none said: a channel's own. They are kept by conversation, whose desks (its own, its coding tasks') all show them.
+ */
+export type Desk = { spots: Partial<Record<Win, Spot & Partial<Size>>>; hand?: ByHand; cam?: Cam; pages?: Page[] };
 const DESKS_MAX = 100;
 const isSpot = (v: unknown): v is Spot => typeof v === "object" && v !== null && Number.isFinite((v as Spot).x) && Number.isFinite((v as Spot).y);
 
@@ -24,11 +31,12 @@ export function readDesks(raw: string | null): [string, Desk][] {
     const v = JSON.parse(raw ?? "[]") as unknown;
     return (Array.isArray(v) ? v : []).flatMap((e: unknown): [string, Desk][] => {
       if (!Array.isArray(e) || typeof e[0] !== "string" || typeof e[1] !== "object" || e[1] === null) return [];
-      const { spots, hand, cam } = e[1] as { spots?: unknown; hand?: Partial<ByHand> | null; cam?: unknown };
+      const { spots, hand, cam, pages } = e[1] as { spots?: unknown; hand?: Partial<ByHand> | null; cam?: unknown; pages?: unknown };
       return [[e[0], {
         spots: Object.fromEntries(Object.entries((spots ?? {}) as Record<string, Partial<Rect>>).filter(([, s]) => [s?.w, s?.h].every((n) => n === undefined || Number.isFinite(n)) && isSpot(s))),
         ...(typeof hand?.at === "string" && typeof hand.out === "object" && hand.out !== null ? { hand: { at: hand.at, out: hand.out } } : {}),
         ...(isSpot(cam) && (cam as Cam).k >= ZOOM.min && (cam as Cam).k <= ZOOM.max ? { cam: cam as Cam } : {}),
+        ...(Array.isArray(pages) ? { pages: [...new Set(pages.filter(isPage))] } : {}),
       }]];
     });
   } catch {
@@ -39,7 +47,7 @@ export function readDesks(raw: string | null): [string, Desk][] {
 /** The desks with this one as it is now; one left just as it came takes no room. */
 export function writeDesk(raw: string | null, id: string, desk: Desk): string {
   const others = readDesks(raw).filter(([k]) => k !== id);
-  const touched = desk.cam !== undefined || desk.hand !== undefined || Object.keys(desk.spots).length > 0;
+  const touched = desk.cam !== undefined || desk.hand !== undefined || desk.pages !== undefined || Object.keys(desk.spots).length > 0;
   return JSON.stringify([...others, ...(touched ? [[id, desk] as const] : [])].slice(-DESKS_MAX));
 }
 
@@ -109,13 +117,23 @@ function windowSize(app: WorkApp, pane: Size): Size {
   return { w, h: app === "browser" || app === "memory" || app === "tools" ? Math.round(clamp(w * 0.625 + 200, h, 2 * h + SEAT)) : h };
 }
 
-export function windowHome(win: Win, pane: Size): Rect {
+/** A screen's size: what the chat leaves of the pane, so the two are read side by side (a pane too narrow for that: all of it). */
+const pageSize = (pane: Size): Size => ({
+  w: Math.round(pane.w < CHAT_FULL ? pane.w - 2 * EDGE : clamp(pane.w - chatWidth(pane) - GAP - 2 * EDGE, 360, 1100)),
+  h: Math.floor(clamp(pane.h - 2 * EDGE, 320, 900)),
+});
+
+/** pages: the screens out. They stand in a row right of the chat, and the tools' windows on that side make room for them. */
+export function windowHome(win: Win, pane: Size, pages: readonly Page[] = []): Rect {
   const { w, h } = windowSize("terminal", pane);
   const chat = chatWidth(pane);
+  const beside = pane.w >= CHAT_FULL ? chat + GAP : 0;
+  const page = pageSize(pane);
+  if (isPage(win)) return { x: w + GAP + beside + Math.max(0, pages.indexOf(win)) * (page.w + GAP), y: -SEAT, ...page };
   // As tall as the two rows beside it with their seats (nobody sits on the chat), but never more than is seen at once.
   if (win === "chat") return { x: w + GAP, y: -SEAT, w: chat, h: Math.max(CHAT_MIN.h, Math.min(2 * (h + SEAT), Math.floor(pane.h) - 2 * EDGE)) };
   const [col, row, dx, dy] = HOME[win];
-  const past = col > 0 && pane.w >= CHAT_FULL ? chat + GAP : 0;
+  const past = col > 0 ? beside + pages.length * (page.w + GAP) : 0;
   return { x: col * (w + GAP) + past + dx, y: row * (h + SEAT) + dy, ...windowSize(win, pane) };
 }
 

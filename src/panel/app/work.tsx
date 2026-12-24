@@ -1,13 +1,15 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, LEGIBLE, outOfDock, readDesks, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Size, type Spot, stretch, type Win, windowHome, withSeat, writeDesk, zoomAt } from "../desk.ts";
+import { type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, isPage, LEGIBLE, outOfDock, type Page, readDesks, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Size, type Spot, stretch, type Win, windowHome, withSeat, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
 import { askedFor, pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
-import { followWork, getJson, live, on, route } from "./api.ts";
+import { appLines, followWork, getJson, live, on, route } from "./api.ts";
+import { PAGES } from "./apps.tsx";
 import { type AskGroup, Asked } from "./asks.tsx";
 import { Fold, reuse, Words } from "./messages.tsx";
 import { draftOf, onDraft } from "./composer.ts";
 import { type Follow, followEnd } from "./scroll.ts";
+import { widgetOf } from "./sidebar.tsx";
 import type { OnCanvas } from "./thread.tsx";
 import { ASK_ROOM, FORM_ROOM, WorkAsk } from "./work-ask.tsx";
 import { Docs } from "./work-docs.tsx";
@@ -24,6 +26,12 @@ export function showWork(open: boolean) {
   setOpen(open);
 }
 document.body.classList.toggle("work-open", localStorage.getItem(KEY) === "1");
+/** One of the panel's screens asked for from outside the canvas (a link, its own address): the canvas brings it out and looks at it once it can. */
+const [wanted, setWanted] = createSignal<Page | undefined>(undefined);
+export function openApp(page: Page) {
+  showWork(true);
+  setWanted(page);
+}
 
 const PAGE = 120;
 const clock = (at: string) => new Date(at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" });
@@ -46,6 +54,10 @@ const isCall = (e: WorkEntry): e is CallEntry => e.kind === "call";
 
 /** Each source's desk as the user left it, across reloads. */
 const DESKS = "rhobot.desks";
+/** The panel's screens out beside each conversation ("": a new one), and where: apart from the desks, as a conversation has several. */
+const SCREENS = "rhobot.screens";
+const readScreens = (chat: string): Desk | undefined => readDesks(localStorage.getItem(SCREENS)).find(([k]) => k === chat)?.[1];
+const BARE: Desk = { spots: {} };
 /** Whether the chat window is open ("1") or closed ("0"), the same on every desk; until the user says, open where it is a window among others. */
 const CHAT = "rhobot.chat";
 const CHAT_ICON = "M4 5h16v11H10l-4 4v-4H4zM8 9h8M8 12h5";
@@ -172,11 +184,12 @@ function Say(props: { doing: string | undefined; said: string | undefined; asks:
 }
 
 /**
- * The work pane beside the chat: rhobot's desks, one per thing it works on, the chat on screen choosing which. A desk is a canvas to drag and zoom, with
+ * The work pane: rhobot's desks, one per thing it works on, the chat on screen choosing which. A desk is a canvas to drag and zoom, with
  * a window for each kind of tool used there and rhobot sitting on the one in use. Opening a chat brings its own desk, as
  * the user left it. The camera follows the running work until the user takes hold (the canvas, a window);
- * "따라가기" gives it back.
- * chat: the conversation on screen when it has no page of its own beside it ("": a new one). The canvas then takes the page
+ * "따라가기" gives it back. The panel's own screens (apps.tsx) are windows too: the user takes them out of the dock beside
+ * any conversation, and no work moves the view off them.
+ * chat: the conversation on screen ("": a new one). The canvas then takes the page
  * and the chat (view) is one of its windows, to read in: what is said is written in its form at the screen's foot, which stays
  * there wherever the canvas goes. With the window closed or out of sight, the bubble says what comes back.
  */
@@ -207,7 +220,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const [sorted, setSorted] = createSignal<ByHand | undefined>(undefined);
   const [stack, setStack] = createSignal<readonly Win[]>([]);
   const [tabs, setTabs] = createSignal<readonly { owner?: string }[]>([]);
-  /** The user is in the middle of writing in something the canvas or the desk moves: an answer in the chat window, or words to the desk beside a page. Nothing but their own hand moves the camera or changes the desk then. */
+  /** The user is in the middle of writing in something the canvas or the desk moves: an answer in the chat window, a field of one of the screens, or words to the desk beside a page. Nothing but their own hand moves the camera or changes the desk then. */
   const [writing, setWriting] = createSignal(false);
   /** The keyboard is in the chat, its window or its form: the camera follows the work only as far as the chat stays in sight. */
   let talking = false;
@@ -233,6 +246,31 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   let order: readonly Win[] = [];
   /** The desk the camera was last set up for: another one starts centered, without a flight across. */
   let seen: string | undefined;
+  /** The desk that has shown the screens that were out when it came. */
+  let greeted: string | undefined;
+  /** Said from the canvas just now: on the note at once, until the server has heard it (after: the last words it had heard before). */
+  const [said, setSaid] = createSignal<{ thread: string; after: string | undefined; at: string; text: string } | undefined>(undefined);
+  /** The screens beside this conversation as last changed here; another conversation's are read as they were left. */
+  let laid: { chat: string | undefined; desk: Desk } = { chat: undefined, desk: BARE };
+  const [laying, setLaying] = createSignal(laid);
+  /** The first message of a new chat takes what was open beside it along to the thread it starts. */
+  const screensOf = (by: typeof laid, chat: string | undefined): Desk =>
+    chat === undefined ? BARE : by.chat === chat ? by.desk : readScreens(chat) ?? (said()?.thread === "" ? readScreens("") : undefined) ?? BARE;
+  /** Until the user says, a channel has the screen it declared out. */
+  const pagesOf = (desk: Desk): readonly Page[] => {
+    const own = props.chat ? widgetOf(props.chat) : undefined;
+    return desk.pages ?? (isPage(own) ? [own] : []);
+  };
+  const screens = createMemo(() => screensOf(laying(), props.chat));
+  const pages = createMemo(() => pagesOf(screens()), { equals: (a, b) => a.join() === b.join() });
+  /** Changes them; keep: writes it down too, which a drag does at its end. */
+  const lay = (desk: Desk, keep = true) => {
+    const chat = props.chat;
+    if (chat === undefined) return;
+    laid = { chat, desk };
+    setLaying(laid);
+    if (keep) localStorage.setItem(SCREENS, writeDesk(localStorage.getItem(SCREENS), chat, desk));
+  };
 
   const source = () => sources().find((s) => s.id === current());
   const thread = () => { const s = source(); return s?.kind === "thread" ? s.threadId : ""; };
@@ -264,7 +302,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     now = id;
     count = PAGE;
     shown = undefined;
-    seen = undefined;
+    seen = greeted = undefined;
     setBack(undefined);
     const left = readDesks(localStorage.getItem(DESKS)).find(([k]) => k === id)?.[1];
     put = left?.spots ?? {};
@@ -287,6 +325,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     hold(false);
     repick();
     hold(false);
+    greeted = now;
     stay(false);
   };
   /** The user moves the desk by hand: it stays theirs, and this desk stays on screen. */
@@ -329,7 +368,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const active = createMemo(() => placed().active);
   /** The one it works in, also when the user put that away. */
   const using = () => calls().at(-1)?.app;
-  const rect = (win: Win): Rect => ({ ...windowHome(win, pane()), ...spots()[win] });
+  const rect = (win: Win): Rect => ({ ...windowHome(win, pane(), pages()), ...(isPage(win) ? screens() : { spots: spots() }).spots[win] });
   /** Open and where it can be read; otherwise the bubble stands in for it. */
   const chatSeen = createMemo(() => chatOn() && (full() || chatInSight(rect("chat"), view(), pane())));
   const doing = (): { mood: Mood; text: string } => {
@@ -363,8 +402,6 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const t = talk();
     return t !== undefined && props.chat === undefined ? `canvas:${t}` : undefined;
   };
-  /** Said from the canvas just now: on the note at once, until the server has heard it (after: the last words it had heard before). */
-  const [said, setSaid] = createSignal<{ thread: string; after: string | undefined; at: string; text: string } | undefined>(undefined);
   const say = (thread: string, text: string) => setSaid({ thread, after: log()?.heard?.id, at: new Date().toISOString(), text });
   /** What the note says. */
   const ask = () => {
@@ -413,7 +450,26 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     localStorage.setItem(CHAT, open ? "1" : "0");
     setChat(open ? "1" : "0");
   };
+  /** Takes a screen out beside the others, or puts it away: then it gives up its place, and what was open in it is off the next message. */
+  const layPage = (page: Page, isOut: boolean) => {
+    const desk = screensOf(laid, props.chat);
+    const others = pagesOf(desk).filter((p) => p !== page);
+    const { [page]: at, ...spots } = desk.spots;
+    lay({ spots: isOut && at ? { ...spots, [page]: at } : spots, pages: isOut ? [...others, page] : others });
+  };
+  /** Shows a screen with the chat beside it, where both fit. */
+  const lookAt = (r: Rect, smooth: boolean) => aim(docked() ? revealBoth(center(r, pane()), rect("chat"), r, pane()) : center(r, pane()), smooth);
   const goTo = (win: Win) => {
+    if (isPage(win)) {
+      if (chatOn() && full()) openChat(false);
+      const desk = () => screensOf(laid, props.chat);
+      if (!pagesOf(desk()).includes(win)) layPage(win, true);
+      catchCam();
+      take();
+      raise(win);
+      // Its place among the others as they are now, which rect tells only from the next flush on.
+      return lookAt({ ...windowHome(win, pane(), pagesOf(desk())), ...desk().spots[win] }, true);
+    }
     // Just opened, it is brought in sight below; over the whole canvas it makes way for the window asked for.
     if (win === "chat" && !docked()) return openChat(true);
     if (win !== "chat" && chatOn() && full()) openChat(false);
@@ -443,7 +499,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     catchCam();
     const was = cam;
     take();
-    aim(fitAll([...wins().filter((a) => out().has(a)).map((a) => withSeat(rect(a))), ...(docked() ? [rect("chat")] : [])], pane()), true);
+    aim(fitAll([...wins().filter((a) => out().has(a)).map((a) => withSeat(rect(a))), ...pages().map(rect), ...(docked() ? [rect("chat")] : [])], pane()), true);
     setBack({ at: cam, cam: was, held, pinned });
   };
   /** rhobot with its bubble, as far as the camera has them in sight. */
@@ -478,6 +534,10 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   createEffect(() => props.chat, (id) => {
     if (id === "" && mounted) openChat(true);
     mounted = true;
+    const brought = id && said()?.thread === "" && readScreens(id) === undefined ? readScreens("") : undefined;
+    if (brought === undefined) return;
+    lay(brought);
+    localStorage.setItem(SCREENS, writeDesk(localStorage.getItem(SCREENS), "", BARE));
   });
   // A conversation that is opened is there to be read: its window comes in sight, also on a desk left looking elsewhere. After that the canvas is the user's to move.
   let met: string | undefined;
@@ -502,7 +562,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const el = document.activeElement;
     talking = el?.closest(".chat-win,.wk-foot") != null;
     const box = el?.closest(".wk-ask") ? draft() : undefined;
-    setWriting(box !== undefined ? draftOf(box) !== "" : el?.matches(".chat-win :is(input,select,textarea)") === true);
+    setWriting(box !== undefined ? draftOf(box) !== "" : el?.matches(":is(.chat-win,.app-body) :is(input,select,textarea)") === true);
   };
   // What the writing held back (this chat's other desk coming up) happens once it is over.
   let wrote = false;
@@ -514,14 +574,22 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     () => {
       const app = active();
       const r = app === undefined ? { x: -250, y: -SEAT, w: 330, h: 110 } : withSeat(rect(app));
-      return { id: log()?.id, size: pane(), free: free(), still: writing(), at: r, over: over(), own: props.chat === talk(), chat: docked() ? rect("chat") : undefined, used: [...new Set(calls().map((c) => c.app).reverse())].reverse().filter((a) => out().has(a)) };
+      const last = pages().at(-1);
+      return { id: log()?.id, size: pane(), free: free(), still: writing(), at: r, over: over(), own: props.chat === talk(), chat: docked() ? rect("chat") : undefined, screen: last === undefined ? undefined : rect(last), used:[...new Set(calls().map((c) => c.app).reverse())].reverse().filter((a) => out().has(a)) };
     },
-    ({ id, size, free, still, at, over, own, chat, used }) => {
+    ({ id, size, free, still, at, over, own, chat, screen, used }) => {
       if (id === undefined || size.w === 0 || still) return;
       const fresh = seen !== id;
       seen = id;
       if (fresh) raise(...used, ...(chat ? (["chat"] as const) : []));
       if (free) return;
+      if (screen !== undefined && greeted !== id) {
+        // The user left a screen out here (or the channel is for it): that is what they come to, and work does not take the view off it until they ask to follow it.
+        greeted = id;
+        if (chat) catchCam();
+        take();
+        return lookAt(screen, chat !== undefined);
+      }
       const watch = (c: Cam): Cam => {
         const see = (r: Rect) => (chat === undefined ? reveal(c, r, size) : talking ? revealBoth(c, r, chat, size) : revealBoth(c, chat, r, size));
         const to = see(at);
@@ -537,6 +605,18 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       catchCam();
       const next = watch(cam.k === 1 ? cam : center(at, size));
       if (next !== cam) aim(next, true);
+    },
+  );
+  // A screen asked for from outside is out at once, and looked at when this conversation's desk has come: that sets the view up first.
+  createEffect(
+    () => ({ page: wanted(), chat: props.chat, id: log()?.id, w: stage().w }),
+    ({ page, chat, id, w }) => {
+      if (page === undefined || chat === undefined) return;
+      if (!pagesOf(screensOf(laid, chat)).includes(page)) layPage(page, true);
+      // As last set: another conversation's desk may just have been let go.
+      if (w === 0 || id === undefined || shown === undefined) return;
+      setWanted(undefined);
+      goTo(page);
     },
   );
 
@@ -586,20 +666,23 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       const from = (held.grab ??= inWorld(held.from));
       const to = inWorld(is);
       const d = { x: to.x - from.x, y: to.y - from.y };
-      put = { ...put, [win]: edge === undefined ? { ...put[win], x: r.x + d.x, y: r.y + d.y } : stretch(r, edge, d) };
-      setSpots(put);
+      const desk = isPage(win) ? screensOf(laid, props.chat) : { spots: put };
+      const spots = { ...desk.spots, [win]: edge === undefined ? { ...desk.spots[win], x: r.x + d.x, y: r.y + d.y } : stretch(r, edge, d) };
+      if (isPage(win)) lay({ ...desk, spots }, false);
+      else setSpots((put = spots));
     } else aim({ x: cam.x + is.x - was.x, y: cam.y + is.y - was.y, k: cam.k }, false);
   };
   const up = (e: PointerEvent) => {
     if (!fingers.delete(e.pointerId)) return;
-    if (held?.win !== undefined && held.moving) save();
+    if (held?.moving && isPage(held.win)) lay(screensOf(laid, props.chat));
+    else if (held?.win !== undefined && held.moving) save();
     const picked = e.type === "pointerup" && held?.moving === false && cam.k < LEGIBLE ? held.win : undefined;
     if (fingers.size === 0) held = undefined;
     if (picked !== undefined) goTo(picked);
   };
-  /** What scrolls under the pointer in place of the canvas: the live page, or a window with more than it shows that way. */
+  /** What scrolls under the pointer in place of the canvas: the live page, a screen, or a window with more than it shows that way. */
   const scroller = (t: Element, sideways: boolean): Element | undefined => {
-    const live = t.closest("#work-browser");
+    const live = t.closest("#work-browser,.app-body");
     if (live) return live;
     const body = t.closest(".wk-body,.wk-said,.wk-talk .item,#log,#reqs");
     if (!body) return undefined;
@@ -689,7 +772,22 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     </div>
   );
 
-  /** Every window of the desk, out on the canvas (a dot) or put away: over the canvas, or on a narrow stage in the line at its foot. */
+  /** One of the panel's screens. Put away it is gone, not hidden: what it had open leaves the next message with it. */
+  const pageWindow = (page: Page) => {
+    const app = PAGES.find((p) => p.widget === page) as (typeof PAGES)[number];
+    return (
+      <div class="chat-at" data-win={page} style={{ left: `${rect(page).x}px`, top: `${rect(page).y}px`, width: `${rect(page).w}px`, height: `${rect(page).h}px`, "z-index": String(stack().indexOf(page) + 2) }}>
+        <section class="wk-win app-win" aria-label={app.label} tabindex="-1">
+          <h2 class="wk-bar"><button type="button" class="wk-min" title="독에 넣기" aria-label={`${app.label} 창 독에 넣기`} onClick={() => layPage(page, false)}>−</button><Icon d={app.icon} /><b>{app.label}</b></h2>
+          <div class="app-body">{app.view()}</div>
+          <Far icon={app.icon} name={app.label} last={appLines()[page]} />
+        </section>
+        <For each={EDGES}>{(edge) => <i class={`chat-edge ${edge}`} data-edge={edge} />}</For>
+      </div>
+    );
+  };
+
+  /** Every window of the desk and, beside a conversation, the panel's screens, out on the canvas (a dot) or put away: over the canvas, or on a narrow stage in the line at its foot. */
   const dock = () => (
     <div class="wk-dock" role="group" aria-label="창">
       <Show when={props.chat !== undefined}>
@@ -701,6 +799,16 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
           return <button type="button" class={{ out: out().has(app), on: app === using() }} title={does()} aria-label={does()} onClick={() => goTo(app)}><Icon d={APPS[app].icon} /><span class="wk-name">{APPS[app].name}</span></button>;
         }}
       </For>
+      <Show when={props.chat !== undefined}>
+        <i class="wk-sep" aria-hidden="true" />
+        <For each={PAGES}>
+          {(p) => {
+            const isOut = () => pages().includes(p.widget);
+            const does = () => `${p.label} 창${isOut() ? "으로 가기" : " 꺼내기"}`;
+            return <button type="button" class={{ out: isOut() }} title={does()} aria-label={does()} onClick={() => goTo(p.widget)}><Icon d={p.icon} /><Show when={isOut()}><span class="wk-name">{p.label}</span></Show></button>;
+          }}
+        </For>
+      </Show>
     </div>
   );
 
@@ -746,6 +854,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
               </section>
             )}
           </For>
+          <For each={stage().w > 0 ? pages() : []}>{pageWindow}</For>
           <Show when={chatHere() && !full()}>{chatWindow()}</Show>
           <Show when={log() !== undefined || sources().length === 0}>
             <div class="wk-who" style={{ transform: `translate(${seat().x}px,${seat().y - 63}px)`, "--wk-wide": `${wide()}px` }}>

@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import type { Page } from "../desk.ts";
 
 /** Where the app lives; every app path is BASE + the view path ("/", "/threads/x", "/status"). */
 export const BASE: string = "";
@@ -209,8 +210,8 @@ export const debugHref = () => `${pathOf(route())}?debug=1`;
 export const [todoTopic, setTodoTopic] = createSignal<{ path: string; title: string } | undefined>(undefined);
 
 /**
- * The X bookmark open in the bookmarks view (and the part of it dragged over, if any): the chat beside it shows it on the
- * composer and each message opens with its link, id and quote, so the thread can read, archive or file it without asking which.
+ * The X bookmark open in the Inbox window (and the part of it dragged over, if any): the composer shows it
+ * and each message opens with its link, id and quote, so the thread can read, archive or file it without asking which.
  */
 export type BookmarkTopic = { id: string; url: string; author?: string; text: string; quote?: string; kind?: "mail" | "card" | "note" };
 export const [bookmarkTopic, setBookmarkTopic] = createSignal<BookmarkTopic | undefined>(undefined);
@@ -225,6 +226,15 @@ export function navigate(view: string) {
   setRoute(view);
   syncStream();
 }
+/** The address on screen stands for this view: put in its place, with the document it names (its hash) kept. */
+export function replaceView(view: string) {
+  history.replaceState(null, "", href(view) + location.hash);
+  setRoute(view);
+  syncStream();
+}
+/** What each of the panel's screens has open, in a line: what its window says from afar (work.tsx). */
+export const [appLines, setAppLines] = createSignal<Partial<Record<Page, string>>>({});
+export const tellLine = (page: Page, line: string | undefined) => void setAppLines((all) => ({ ...all, [page]: line }));
 addEventListener("popstate", () => {
   setRoute(strip(location.pathname));
   syncStream();

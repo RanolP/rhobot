@@ -815,6 +815,23 @@ try {
           const watching = revealBoth(talking, chat, far, pane);
           assert.ok(!chatInSight(chat, watching, pane) && reveal(watching, far, pane) === watching && revealBoth(watching, chat, far, pane) === watching, JSON.stringify(watching));
         }
+        // The panel's screens are windows too: each stands clear of the chat, of the others and of the tools' windows, and is read with the chat beside it.
+        const pages = ["bookmarks", "notes"] as const;
+        for (const pane of [{ w: 1000, h: 480 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) {
+          const [first, second, chat, ...tools] = ([...pages, "chat", "editor", "terminal", "browser", "web", "memory", "tools"] as const).map((a) => windowHome(a, pane, pages));
+          assert.ok(first && second && chat);
+          const row = [chat, first, second];
+          row.forEach((r, i) => assert.ok(i === 0 || (row[i - 1]?.x ?? 0) + (row[i - 1]?.w ?? 0) < r.x, "screens stand in a row"));
+          for (const t of tools) assert.ok(row.every((r) => t.x + t.w <= r.x || t.x >= r.x + r.w), JSON.stringify({ pane, t }));
+          const cam = revealBoth(center(first, pane), chat, first, pane);
+          assert.ok(chatInSight(chat, cam, pane) && reveal(cam, first, pane) === cam, JSON.stringify({ pane, first, cam }));
+        }
+        const phone = { w: 390, h: 640 };
+        assert.ok(windowHome("notes", phone, ["notes"]).w <= phone.w && windowHome("notes", phone, ["notes"]).h <= phone.h);
+        // Which are out is kept, in their order; none at all is a choice too, and what is no screen is left out.
+        assert.deepEqual(readDesks(writeDesk(null, "t", { spots: {}, pages: [...pages] })), [["t", { spots: {}, pages: [...pages] }]]);
+        assert.deepEqual(readDesks(writeDesk(null, "t", { spots: {}, pages: [] })), [["t", { spots: {}, pages: [] }]]);
+        assert.deepEqual(readDesks('[["t",{"spots":{},"pages":["todo","todo","editor",7]}]]'), [["t", { spots: {}, pages: ["todo"] }]]);
         const box = { x: 500, y: 100, w: 400, h: 500 };
         const stage = { w: 1200, h: 800 };
         // Off to a side, its foot below the stage or above it, or too small to read: not in sight, until it is brought there.

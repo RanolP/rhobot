@@ -1,5 +1,5 @@
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import { getJson, onPage, setBookmarkTopic } from "./api.ts";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { bookmarkTopic, getJson, onPage, setBookmarkTopic, tellLine } from "./api.ts";
 
 /** One untriaged bookmark from the local copy (inboxBookmarks): ko is rhobot's Korean draft of a foreign post. */
 type Bookmark = { id: string; url: string; author?: string; name?: string; date?: string; text: string; ko?: string };
@@ -153,7 +153,7 @@ const fromName = (from: string) => from.replace(/\s*<[^>]*>$/, "") || from;
 
 /**
  * Inbox: the X bookmarks and the mail inbox, one tab each, read the same way (list left, item right, the open item rides
- * on every chat message beside it so the thread can archive or file it without asking which).
+ * on every message said on its canvas so the thread can archive or file it without asking which).
  *
  * X 북마크: the bookmarks still on X (not yet triaged into the wiki and news notes), read like a mail inbox: the list on
  * the left (search, sort, more on scroll), the post on the right with its Korean draft over the original. Same data as
@@ -181,10 +181,15 @@ export function BookmarksView() {
     const body = r?.ok ? ((await r.json().catch(() => undefined)) as { rows?: Mail[] } | undefined) : undefined;
     setMails(body?.rows ?? "failed");
   };
+  /** Takes the open item off the next message; what another window put there stays. */
+  const detach = () => {
+    const on = bookmarkTopic();
+    if (on !== undefined && (on.kind === undefined || on.kind === "mail")) setBookmarkTopic(undefined);
+  };
   const pick = (t: "x" | "mail") => {
     setTab(t);
     localStorage.setItem("inbox-tab", t);
-    setBookmarkTopic(undefined);
+    detach();
     if (t === "mail" && mails() === undefined) void loadMail();
   };
   const openMail = (m: Mail) => {
@@ -219,6 +224,10 @@ export function BookmarksView() {
     if (page.grokBot) setGrokBot(page.grokBot);
     if (rows().length <= 50) setRows(page.rows);
   };
+  createEffect(
+    () => (tab() === "mail" ? curMail()?.subject ?? (Array.isArray(mails()) ? `메일 ${mailList().length}개` : undefined) : cur()?.ko || cur()?.text || (info() && `정리 안 된 북마크 ${info()!.left}개`)),
+    (line) => tellLine("bookmarks", line),
+  );
   let unfollow: (() => void) | undefined;
   onCleanup(() => unfollow?.());
   onSettled(() => {
@@ -226,12 +235,12 @@ export function BookmarksView() {
     if (tab() === "mail") void loadMail();
     unfollow = onPage("bookmarks", () => void renew());
   });
-  // The open post (and the part dragged over, if any) is the context of the chat beside it: the composer shows it and
-  // every message sent while it is open carries its link, id and quote, with nothing to press.
+  // The open post (and the part dragged over, if any) is the context of the conversation on this canvas: the composer shows it
+  // and every message sent while it is open carries its link, id and quote, with nothing to press.
   const urlOf = (b: Bookmark) => b.url || `https://x.com/${b.author ?? "i"}/status/${b.id}`;
-  const show = (b: Bookmark | undefined, quote?: string) =>
-    setBookmarkTopic(b ? { id: b.id, url: urlOf(b), author: b.author, text: b.ko || b.text, ...(quote ? { quote } : {}) } : undefined);
-  onCleanup(() => setBookmarkTopic(undefined));
+  const show = (b: Bookmark, quote?: string) =>
+    setBookmarkTopic({ id: b.id, url: urlOf(b), author: b.author, text: b.ko || b.text, ...(quote ? { quote } : {}) });
+  onCleanup(detach);
   const readSel = (post: HTMLElement, b: Bookmark) => {
     const s = window.getSelection();
     const text = s?.toString().trim() ?? "";
@@ -244,7 +253,7 @@ export function BookmarksView() {
   };
 
   return (
-    <main id="main" class="xb">
+    <div class="xb">
       <Show when={tab() === "x"} fallback={<MailPane mails={mails()} list={mailList()} cur={curMail()} open={openMail} reload={() => void loadMail()} pick={pick} />}>
       <section class="xb-side" onScroll={onScroll}>
         <header>
@@ -338,7 +347,7 @@ export function BookmarksView() {
         </Show>
       </section>
       </Show>
-    </main>
+    </div>
   );
 }
 
@@ -346,7 +355,6 @@ export function BookmarksView() {
 function Tabs(props: { tab: "x" | "mail"; pick: (t: "x" | "mail") => void }) {
   return (
     <div class="xb-tabs" role="tablist" aria-label="Inbox">
-      <h1>Inbox</h1>
       <button type="button" role="tab" aria-selected={props.tab === "x" ? "true" : "false"} class={{ on: props.tab === "x" }} onClick={() => props.pick("x")}>X 북마크</button>
       <button type="button" role="tab" aria-selected={props.tab === "mail" ? "true" : "false"} class={{ on: props.tab === "mail" }} onClick={() => props.pick("mail")}>메일</button>
     </div>
@@ -398,7 +406,7 @@ function MailPane(props: { mails: Mail[] | "failed" | "none" | undefined; list: 
                 </div>
               </div>
               <div class="rb">{m.preview}</div>
-              <p class="meta">본문 앞부분만 보여. 옆 대화에 말하면 이 메일을 두고 읽거나 정리할게.</p>
+              <p class="meta">본문 앞부분만 보여. 아래 입력창에 말하면 이 메일을 두고 읽거나 정리할게.</p>
               <div class="xb-acts">
                 <a class="go" href="https://app.fastmail.com/mail/Inbox/" target="_blank" rel="noreferrer">
                   Fastmail 열기

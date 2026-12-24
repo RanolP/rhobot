@@ -1,10 +1,9 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { getJson, live, on, post } from "./api.ts";
-import { ThreadView } from "./thread.tsx";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { getJson, live, on, post, tellLine } from "./api.ts";
 
 type Row = { kind: "item" | "subgroup"; id: string; entity: string; depth: number; text: string; big3: boolean; deferred: boolean; done: boolean; url: string | null; count?: number; meta?: Record<string, unknown> };
 type BoardNode = { key: string; name: string; header: string; stats: string; rows: Row[] };
-type Data = { board: { date: string; empty: boolean; nodes: BoardNode[] }; panes: { today: { date: string; text: string }; last: { date: string; text: string } }; thread: string | null };
+type Data = { board: { date: string; empty: boolean; nodes: BoardNode[] }; panes: { today: { date: string; text: string }; last: { date: string; text: string } } };
 
 const HELP: [string, string][] = [
   ["j / k", "아래 / 위"],
@@ -68,37 +67,10 @@ function Chips(props: { row: Row }) {
   );
 }
 
-/** Drag a split line; the share is kept in localStorage, clamped to 10–90% so a pane never vanishes with its handle. */
-function splitter(axis: "x" | "y", key: string, set: (v: number) => void) {
-  return (e: PointerEvent) => {
-    const gutter = e.currentTarget as HTMLElement;
-    const box = gutter.parentElement!.getBoundingClientRect();
-    e.preventDefault();
-    gutter.setPointerCapture(e.pointerId);
-    gutter.classList.add("drag");
-    let last = 50;
-    const move = (ev: PointerEvent) => {
-      const raw = axis === "x" ? (ev.clientX - box.left) / box.width : (ev.clientY - box.top) / box.height;
-      last = Math.min(90, Math.max(10, raw * 100));
-      set(last);
-    };
-    const up = () => {
-      gutter.classList.remove("drag");
-      gutter.removeEventListener("pointermove", move);
-      gutter.removeEventListener("pointerup", up);
-      localStorage.setItem(key, String(last));
-    };
-    gutter.addEventListener("pointermove", move);
-    gutter.addEventListener("pointerup", up);
-  };
-}
-
 const STYLE = `
 .sb{--ok:#1a7f37;--prog:var(--accent,#0071e3);--attn:#9a6700;--epic:#7d3ec3}
-.sb.outer{display:grid;grid-template-columns:minmax(0,var(--z,68%)) 7px minmax(16rem,1fr);height:100%;min-width:0;min-height:0}
-.sb .scrum-board{position:relative}
-@media (max-width:640px){.sb.outer{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr)}.sb.outer>.gutter{display:none}.sb.outer>section{border-top:1px solid var(--border)}}
-.sb .board{height:100%;padding-top:2.2rem;padding-bottom:3rem}
+.sb{position:relative;min-width:0;min-height:0;overflow:hidden}
+.sb .board{box-sizing:border-box;height:100%;padding-top:2.2rem;padding-bottom:3rem}
 .sb .drawer{position:absolute;right:.25rem;width:50%;min-width:min(20rem,100%);display:flex;flex-direction:column;align-items:stretch;z-index:5;pointer-events:none}
 .sb .drawer.top{top:0}.sb .drawer.bottom{bottom:0;flex-direction:column-reverse}
 .sb .drawer>*{pointer-events:auto}
@@ -114,14 +86,6 @@ const STYLE = `
 .sb .drawer.top .tab{border-top:none;border-radius:0 0 10px 10px}
 .sb .drawer.bottom .tab{border-bottom:none;border-radius:10px 10px 0 0}
 .sb .pane{overflow:auto;overscroll-behavior:contain;min-width:0;min-height:0;padding:1rem 1.25rem}
-.sb .gutter{position:relative}
-.sb .gutter::before{content:"";position:absolute;inset:-3px;z-index:1}
-.sb .gutter::after{content:"";position:absolute;background:var(--border);transition:background .18s,transform .18s}
-.sb .gutter.v{cursor:col-resize}.sb .gutter.h{cursor:row-resize}
-.sb .gutter.v::after{top:0;bottom:0;left:3px;width:1px}.sb .gutter.h::after{left:0;right:0;top:3px;height:1px}
-.sb .gutter:hover::after,.sb .gutter.drag::after{background:var(--prog)}
-.sb .gutter.v:hover::after,.sb .gutter.v.drag::after{transform:scaleX(3)}
-.sb .gutter.h:hover::after,.sb .gutter.h.drag::after{transform:scaleY(3)}
 .sb .pane h2{position:sticky;top:-1rem;margin:-1rem -1.25rem .6rem;padding:1rem 1.25rem .4rem;font-size:.75rem;font-weight:600;letter-spacing:.05em;color:var(--muted,#6e6e73);background:color-mix(in srgb,var(--bg,#fff) 88%,transparent);backdrop-filter:blur(12px);z-index:2}
 .sb .pane pre{margin:0;white-space:pre-wrap;font-size:.82rem;line-height:1.8}
 .sb .stale pre{opacity:.7}
@@ -172,7 +136,7 @@ const STYLE = `
  * defers, finishes and groups here. Keys act only while the board has focus, so typing elsewhere never fires them.
  * Each key goes straight to the store (/api/scrum/cmd); the stream's scrum stamp brings the new board back.
  */
-export function ScrumView(props: { thread?: string }) {
+export function ScrumView() {
   const [data, setData] = createSignal<Data | undefined>();
   // The cursor is kept by entity, so after an edit redraws the board the hand stays on the same item.
   const [curId, setCurId] = createSignal<string | undefined>();
@@ -187,7 +151,6 @@ export function ScrumView(props: { thread?: string }) {
   };
   const [last, setLast] = drawer("scrum.peek.last");
   const [today, setToday] = drawer("scrum.peek.today");
-  const [z, setZ] = createSignal(Number(localStorage.getItem("scrum.split.z")) || 68);
   let dialog!: HTMLDialogElement;
   let boardEl!: HTMLElement;
   onSettled(() =>
@@ -204,6 +167,7 @@ export function ScrumView(props: { thread?: string }) {
     const i = rows().findIndex((r) => r.entity === curId());
     return i >= 0 ? i : 0;
   });
+  createEffect(() => { const b = data()?.board; return b && `${b.date} 보드 · ${b.empty ? "아직 비어 있어" : `항목 ${rows().length}개`}`; }, (line) => tellLine("scrum", line));
   const row = () => rows()[cur()];
   const moveTo = (i: number) => setCurId(rows()[Math.max(0, Math.min(i, rows().length - 1))]?.entity);
   const targets = () => (sel().size ? [...sel()] : row() ? [row()!.id] : []);
@@ -271,9 +235,8 @@ export function ScrumView(props: { thread?: string }) {
   };
   const toggleSel = (id: string) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   return (
-    <div class="sb outer" style={{ "--z": `${z()}%` }}>
+    <div class="sb">
       <style>{STYLE}</style>
-      <main id="main" class="scrum-board" style={{ "min-width": "0", "min-height": "0", overflow: "hidden" }}>
         {/* The board takes the full width; the submitted copies float over its right side only while opened. */}
         <section ref={boardEl} class="pane board" tabindex="0" onKeyDown={key} aria-label="스크럼 보드 (단축키는 ?)" style={{ outline: "none" }}>
             <h1 style={{ margin: "0 0 1rem" }}>
@@ -368,15 +331,6 @@ export function ScrumView(props: { thread?: string }) {
           </ul>
           <p class="meta"><b>Enter</b> / <b>y</b> 실행 · <b>Esc</b> / <b>n</b> 취소</p>
         </dialog>
-      </main>
-      {/* The board's three panes and the chat compete for width, so the chat's edge drags like the inner splits. */}
-      <div class="gutter v" onPointerDown={splitter("x", "scrum.split.z", setZ)} />
-      {/* The board is a widget of the scrum channel (the thread that owns the daily scrum schedule), drawn beside its chat. */}
-      <section aria-label="스크럼 세션" style={{ "min-width": "0", "min-height": "0", display: "grid", "grid-template-rows": "minmax(0,1fr)" }}>
-        <Show when={props.thread ?? data()?.thread} keyed fallback={<p class="meta" style={{ padding: "1rem" }}>{data() ? "스크럼 세션이 아직 없어. 평일 스크럼 예약을 건 스레드가 여기 붙는다." : ""}</p>}>
-          {(t: string) => <ThreadView id={t} />}
-        </Show>
-      </section>
     </div>
   );
 }

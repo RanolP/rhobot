@@ -1,5 +1,5 @@
-import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import { getJson, onPage, post, setBookmarkTopic } from "./api.ts";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { bookmarkTopic, getJson, onPage, post, setBookmarkTopic, tellLine } from "./api.ts";
 import { BlockEditor, type Leave } from "./note-edit.tsx";
 import { autolink } from "../format.ts";
 import { bareMark, linkNotes, nextMark, type NoteBlock, noteBlocks, noteHash, type NoteHit, type NoteNode, type NotePage, notePaths, type NoteRef, shortTitle } from "../notes.ts";
@@ -10,7 +10,7 @@ const STEP = 50;
 /** Under this width the tree lies over the page instead of beside it. */
 const NARROW = 620;
 
-/** The document in the address: its uuid, or its place in the tree (#wiki/asset-gen/3d). The view's own path stays, so a channel keeps its chat beside it. */
+/** The document in the address: its uuid, or its place in the tree (#wiki/asset-gen/3d). The path stays that of the conversation whose canvas the window is on. */
 const idInHash = () => {
   try {
     return decodeURIComponent(location.hash.slice(1));
@@ -102,7 +102,7 @@ const headingOf = (b: NoteBlock) => /^(#{1,4})\s+(.*)$/.exec(b.text);
 /**
  * 노트: the wiki and notes rhobot keeps in the shared memory as a tree of documents, read by both of us (after Notion:
  * documents inside documents, folded in the side list; the place of the open one above it; its headings at the right
- * edge). The part dragged over rides on the next message in the chat beside it, with its document, so "fix this
+ * edge). The part dragged over rides on the next message said on its canvas, with its document, so "fix this
  * part" needs no path; a document merely open does not. What rhobot writes shows in the tree and on the page by itself. A click on a block writes in it
  * where it stands; each block is saved as it is left, as a change of that part alone.
  */
@@ -325,9 +325,12 @@ export function NotesView() {
   onCleanup(() => {
     clearTimeout(timer);
     unfollow?.();
-    setBookmarkTopic(undefined);
+    detach();
+    // The document's address goes with its window: a reload would else look for it on a canvas without one.
+    if (location.hash !== "") history.replaceState(null, "", location.pathname + location.search);
   });
 
+  createEffect(() => { const n = page(); return n && shortTitle(n.title); }, (line) => tellLine("notes", line));
   // A text that opens with its own "# title" says the page's title twice: that line is left out.
   const blocks = createMemo(() => noteBlocks(page()?.body ?? "").filter((b) => !titled(b)));
   const heads = createMemo(() => blocks().flatMap((b) => {
@@ -344,13 +347,18 @@ export function NotesView() {
     return p.children.filter((c) => !linked.has(c.id));
   });
 
+  /** Takes the dragged part off the next message; what another window put there stays. */
+  const detach = () => {
+    if (bookmarkTopic()?.kind === "note") setBookmarkTopic(undefined);
+  };
   const readSel = (el: HTMLElement) => {
     const n = page();
     if (!n) return;
     const s = window.getSelection();
     const text = s?.toString().trim() ?? "";
     const inside = !!s && s.rangeCount > 0 && text !== "" && el.contains(s.getRangeAt(0).commonAncestorContainer);
-    setBookmarkTopic(inside ? { kind: "note", id: n.file ?? `${n.id}/`, url: "", text: shortTitle(n.title), quote: text.slice(0, 600) } : undefined);
+    if (inside) setBookmarkTopic({ kind: "note", id: n.file ?? `${n.id}/`, url: "", text: shortTitle(n.title), quote: text.slice(0, 600) });
+    else detach();
   };
   const headEls = () => [...(pane?.querySelectorAll<HTMLElement>("[data-h]") ?? [])];
   /** The arrow keys of a tree: up and down over the shown rows, right opens a document, left closes it or goes to the one above. */
@@ -381,7 +389,7 @@ export function NotesView() {
   };
 
   return (
-    <main id="main" class={{ nt: true, "no-side": !side() }} ref={(el: HTMLElement) => { root = el; }}>
+    <div class={{ nt: true, "no-side": !side() }} ref={(el: HTMLElement) => { root = el; }}>
       <div role="navigation" class="nt-side" aria-label="문서">
         <input
           type="search"
@@ -485,7 +493,7 @@ export function NotesView() {
                   </For>
                   {/* A document with nothing shown yet: its first block. */}
                   <Show when={blocks().length === 0 && writing()?.after === true && writing()} keyed>{editor}</Show>
-                  <button type="button" class="nt-end" onClick={startEnd}>{blocks().length === 0 && writing() === undefined ? "눌러서 쓰거나, 옆 대화에서 써 달라고 해." : ""}<span class="sr">끝에 쓰기</span></button>
+                  <button type="button" class="nt-end" onClick={startEnd}>{blocks().length === 0 && writing() === undefined ? "눌러서 쓰거나, 아래 입력창에서 써 달라고 해." : ""}<span class="sr">끝에 쓰기</span></button>
                 </div>
                 <Show when={rest().length > 0}>
                   <ul class="nt-sub" aria-label="하위 문서">
@@ -508,7 +516,7 @@ export function NotesView() {
           </div>
         </Show>
       </div>
-    </main>
+    </div>
   );
 }
 

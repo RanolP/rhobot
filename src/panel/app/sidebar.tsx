@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { debug, debugHref, getJson, href, navigate, on, post, refresh, route } from "./api.ts";
-import { type Mine, todoCount } from "./todo.tsx";
+import { PAGES } from "./apps.tsx";
+import { chatView, type Mine, todoCount } from "./todo.tsx";
 import type { Req } from "../log-types.ts";
 import { tooltip } from "./tooltip.ts";
 
@@ -81,21 +82,13 @@ const PLATFORM: Record<string, Platform> = {
   WebChat: { name: "웹챗", color: "currentColor", stroke: true, path: "M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0ZM12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20" },
 };
 
-/**
- * The custom views, each a topic channel's widget. A page whose widget a live channel declared is that channel (listed
- * under 채널, opened as widget beside chat); until one does, it stays a page row here so it is never out of reach.
- */
-export const PAGES = [
-  { path: "/todo", label: "할 일", widget: "todo" },
-  { path: "/scrum", label: "스크럼", widget: "scrum" },
-  { path: "/bookmarks", label: "Inbox", widget: "bookmarks" },
-  { path: "/notes", label: "노트", widget: "notes" },
-  { path: "/news", label: "What's New", widget: "news" },
-  { path: "/storybook", label: "Storybook", widget: "storybook" },
-];
-
 // The sidebar's list lives at module level: the router reads from it which channel declared a widget.
-const [data, setData] = createSignal<Side>({ live: [], ended: [], waiting: {}, busy: [] });
+const NONE: Side = { live: [], ended: [], waiting: {}, busy: [] };
+const [data, setData] = createSignal<Side>(NONE);
+/** Whether the list has come: until then no channel is known. */
+export const listed = (): boolean => data() !== NONE;
+/** The web main conversation's view (the new chat that starts it while there is none). */
+export const mainView = (): string => chatView(data());
 /** The live channel that declared this widget as its own (the newest, when several did). */
 /** A channel is named by its fixed topic (the title it was split off with, else its widget's page); the conversation's own title goes under it. */
 const channelName = (n: Node): string => n.topic ?? PAGES.find((p) => p.widget === n.widget)?.label ?? n.title ?? n.id;
@@ -237,11 +230,11 @@ export function Sidebar() {
     <nav id="side">
       {/* The pages are sidebar rows like the conversations below (one column, one hit area, the badge at the row's right end), not a wrapping row of tabs. */}
       <ul class="tree pages">
-        {/* 할 일 is its own page (a dashboard); the row carries how many ask for the user now. */}
+        {/* The screens no live channel declared (one that did is listed under 채널): a click opens the window on the canvas. 할 일 carries how many ask for the user now. */}
         <For each={PAGES.filter((p) => channelOf(p.widget) === undefined)}>
           {(p) => (
             <li>
-              <a href={href(p.path)} class={{ current: route() === p.path }} aria-current={route() === p.path ? "page" : undefined}>
+              <a href={href(p.path)}>
                 <span class="tt">
                   <Show when={p.path === "/todo" && todoCount(data()) > 0}>
                     <span class="marks">

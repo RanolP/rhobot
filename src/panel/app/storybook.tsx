@@ -1,39 +1,39 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { Story, StoryTool } from "../storybook.ts";
-import { getJson } from "./api.ts";
+import { getJson, tellLine } from "./api.ts";
 import { Row } from "./messages.tsx";
 
 /** Every sample surface and tool call as a chat draws it, through the chat's own rows. */
 export function StorybookView() {
   const [story, setStory] = createSignal<Story | undefined>(undefined);
+  let box!: HTMLDivElement;
   onSettled(() => {
-    delete document.body.dataset.thread;
-    document.title = "Storybook · rhobot";
-    void getJson<{ story: Story }>("/api/page/storybook").then((v) => v && setStory(v.story));
+    void getJson<{ story: Story }>("/api/page/storybook").then((v) => {
+      if (!v) return;
+      setStory(v.story);
+      tellLine("storybook", `UI 샘플 ${v.story.samples.length}개 · 툴 ${v.story.count}개`);
+    });
   });
   return (
-    <div class="chat">
-      <header><h1>Storybook</h1></header>
-      <main id="content">
-        <Show when={story()}>
-          {(s) => (
-            <>
-              <h2>UI 샘플 (show_ui)</h2>
-              <For each={s().samples}>{(x) => <section class="item"><h3>{x.title}</h3><p class="meta">{x.note}</p><Row item={x.item} /></section>}</For>
-              <h2>툴 {s().count}개 (채팅 렌더링)</h2>
-              <p class="meta"><For each={s().groups}>{(g) => <><a href={`#tools-${g.name}`}>{g.name} {g.tools.length}</a>{" "}</>}</For></p>
-              <For each={s().groups}>
-                {(g) => (
-                  <>
-                    <h3 id={`tools-${g.name}`}>{g.name} <span class="meta">{g.tools.length}개</span></h3>
-                    <For each={g.tools}>{(t) => <Tool tool={t} />}</For>
-                  </>
-                )}
-              </For>
-            </>
-          )}
-        </Show>
-      </main>
+    <div class="app-scroll" ref={box}>
+      <Show when={story()}>
+        {(s) => (
+          <>
+            <h2>UI 샘플 (show_ui)</h2>
+            <For each={s().samples}>{(x) => <section class="item"><h3>{x.title}</h3><p class="meta">{x.note}</p><Row item={x.item} /></section>}</For>
+            <h2>툴 {s().count}개 (채팅 렌더링)</h2>
+            <p class="meta"><For each={s().groups}>{(g) => <><button type="button" class="quiet" onClick={() => box.querySelector(`[data-tools="${g.name}"]`)?.scrollIntoView({ block: "start" })}>{g.name} {g.tools.length}</button>{" "}</>}</For></p>
+            <For each={s().groups}>
+              {(g) => (
+                <>
+                  <h3 data-tools={g.name}>{g.name} <span class="meta">{g.tools.length}개</span></h3>
+                  <For each={g.tools}>{(t) => <Tool tool={t} />}</For>
+                </>
+              )}
+            </For>
+          </>
+        )}
+      </Show>
     </div>
   );
 }
