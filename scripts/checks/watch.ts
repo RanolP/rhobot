@@ -171,6 +171,15 @@ try {
     for (let i = 0; i < 2; i++) await restarted(true).poll(page);
     assert.deepEqual(got, ["watch.failed", "watch.recovered"]);
   }
+  // bk1c. Regression caught: subscribing to a JavaScript-built page looks like a working watch, though the fetched text is only its title.
+  {
+    site["/shell"] = { type: "text/html", body: "<title>App</title><div id=root></div><script>render('notice')</script>" };
+    const sw = new Watch({ stateFile: join(tmp, "durable-watch", "shell-state.json"), subscriptionsFile: join(tmp, "durable-watch", "shell-subs.json"), emit: () => undefined, log: () => undefined });
+    const shell = await sw.subscribe({ url: `${siteBase}/shell`, kind: "page", everyMin: 60 });
+    assert.deepEqual(shell.sees, { chars: 3, start: "App" });
+    assert.equal("sees" in (sw.subscriptions()[0] ?? {}), false);
+    sw.stop();
+  }
   siteServer.close();
   siteServer.closeAllConnections();
 

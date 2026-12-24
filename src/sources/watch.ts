@@ -259,9 +259,10 @@ export class Watch {
   /**
    * Subscribes to a url (replacing an earlier subscription of it). An rss subscription to an HTML page follows the page's
    * feed link (<link rel="alternate" type="application/rss+xml|atom+xml">). Checks the url once before saving: a feed must
-   * parse. The first poll only records the baseline, so nothing old is emitted.
+   * parse. The first poll only records the baseline, so nothing old is emitted. A page answers with the text the watch
+   * sees: a page built by JavaScript answers 200 with an empty shell, and only that text tells it will never change.
    */
-  async subscribe(entry: WatchSource & { note?: string } & SubscriptionLabel): Promise<Subscription & { items?: number }> {
+  async subscribe(entry: WatchSource & { note?: string } & SubscriptionLabel): Promise<Subscription & { items?: number; sees?: { chars: number; start: string } }> {
     if (this.#subsFile === undefined) throw new Error("subscriptions are not set up here");
     if (!/^https?:\/\//.test(entry.url)) throw new Error("url must be http(s)");
     let url = entry.url;
@@ -290,6 +291,10 @@ export class Watch {
     this.#subs = [...this.#subs.filter((s) => s.url !== url), saved];
     this.#saveSubs();
     this.configure(this.#configured);
+    if (entry.kind === "page") {
+      const seen = htmlToText(body);
+      return { ...saved, sees: { chars: seen.length, start: seen.slice(0, 300) } };
+    }
     return { ...saved, ...(items === undefined ? {} : { items }) };
   }
 
