@@ -99,7 +99,7 @@ function App() {
         </Match>
       </Switch>
       </Show>
-      <Show when={workOpen()}><WorkPane chat={onCanvas()} view={(id) => (id === "" ? <ThreadView /> : <ThreadView id={id} />)} /></Show>
+      <Show when={workOpen()}><WorkPane chat={onCanvas()} view={(id, inSight) => (id === "" ? <ThreadView inSight={inSight} /> : <ThreadView id={id} inSight={inSight} />)} /></Show>
     </>
   );
 }

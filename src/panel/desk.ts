@@ -9,8 +9,10 @@ export type Spot = { x: number; y: number };
 export type Rect = Spot & Size;
 export type Cam = Spot & { k: number };
 
-/** How the user left one desk: the windows they moved, and the camera while they hold it (none: it follows the work). */
-export type Desk = { spots: Partial<Record<WorkApp, Spot>>; cam?: Cam };
+/** A window on the canvas: one per kind of tool, and the conversation's. */
+export type Win = WorkApp | "chat";
+/** How the user left one desk: the windows they moved (with a size: stretched too), and the camera while they hold it (none: it follows the work). */
+export type Desk = { spots: Partial<Record<Win, Spot & Partial<Size>>>; cam?: Cam };
 const DESKS_MAX = 100;
 const isSpot = (v: unknown): v is Spot => typeof v === "object" && v !== null && Number.isFinite((v as Spot).x) && Number.isFinite((v as Spot).y);
 
@@ -22,7 +24,7 @@ export function readDesks(raw: string | null): [string, Desk][] {
       if (!Array.isArray(e) || typeof e[0] !== "string" || typeof e[1] !== "object" || e[1] === null) return [];
       const { spots, cam } = e[1] as { spots?: unknown; cam?: unknown };
       return [[e[0], {
-        spots: Object.fromEntries(Object.entries(spots ?? {}).filter(([, s]) => isSpot(s))),
+        spots: Object.fromEntries(Object.entries((spots ?? {}) as Record<string, Partial<Rect>>).filter(([, s]) => [s?.w, s?.h].every((n) => n === undefined || Number.isFinite(n)) && isSpot(s))),
         ...(isSpot(cam) && (cam as Cam).k >= ZOOM.min && (cam as Cam).k <= ZOOM.max ? { cam: cam as Cam } : {}),
       }]];
     });
@@ -38,48 +40,16 @@ export function writeDesk(raw: string | null, id: string, desk: Desk): string {
   return JSON.stringify([...others, ...(touched ? [[id, desk] as const] : [])].slice(-DESKS_MAX));
 }
 
-/**
- * The chat window as the user left it (one for every desk). It floats over the canvas in the pane's own pixels, so it stays
- * readable and in sight while the canvas moves and zooms under it. open: undefined until they first open or close it.
- */
-export type ChatWindow = { open?: boolean; at?: Rect };
-export function readChat(raw: string | null): ChatWindow {
-  try {
-    const { open, at } = (JSON.parse(raw ?? "{}") ?? {}) as { open?: unknown; at?: unknown };
-    const { w, h } = (at ?? {}) as Partial<Size>;
-    return { ...(typeof open === "boolean" ? { open } : {}), ...(isSpot(at) && Number.isFinite(w) && Number.isFinite(h) ? { at: at as Rect } : {}) };
-  } catch {
-    return {};
-  }
-}
 const CHAT_MIN: Size = { w: 320, h: 260 };
-/** A stage narrower than this has no room for two things side by side: the chat takes all of it. */
+/** A stage narrower than this has no room for two things side by side: there the chat is no window but takes all of it. */
 export const CHAT_FULL = 640;
-/** Where the chat window is on a stage this big: where it was left, kept inside; at first along the right side. */
-export function chatRect(at: Rect | undefined, stage: Size): Rect {
-  if (stage.w < CHAT_FULL) return { x: 0, y: 0, ...stage };
-  const w = Math.min(at?.w ?? Math.round(clamp(stage.w * 0.4, 360, 480)), stage.w);
-  const h = Math.min(at?.h ?? stage.h - 2 * EDGE, stage.h);
-  return { x: clamp(at?.x ?? stage.w - w - EDGE, 0, stage.w - w), y: clamp(at?.y ?? EDGE, 0, stage.h - h), w, h };
-}
+const chatWidth = (pane: Size) => Math.round(clamp(pane.w * 0.4, CHAT_MIN.w, 480));
+
 /** r with the edges named in edge ("n", "se") dragged by d; the opposite ones stay where they are. */
-export function stretch(r: Rect, edge: string, d: Spot, stage: Size): Rect {
-  const [right, bottom] = [r.x + r.w, r.y + r.h];
-  const x = edge.includes("w") ? clamp(r.x + d.x, 0, right - CHAT_MIN.w) : r.x;
-  const y = edge.includes("n") ? clamp(r.y + d.y, 0, bottom - CHAT_MIN.h) : r.y;
-  return {
-    x,
-    y,
-    w: (edge.includes("e") ? clamp(right + d.x, x + CHAT_MIN.w, stage.w) : right) - x,
-    h: (edge.includes("s") ? clamp(bottom + d.y, y + CHAT_MIN.h, stage.h) : bottom) - y,
-  };
-}
-/** The strip of the stage the camera works in: the wider side beside the chat window, or all of it when neither side holds a window. */
-export function beside(chat: Rect | undefined, stage: Size): { x: number; w: number } {
-  if (chat === undefined) return { x: 0, w: stage.w };
-  const right = stage.w - chat.x - chat.w;
-  const side = right > chat.x ? { x: chat.x + chat.w, w: right } : { x: 0, w: chat.x };
-  return side.w < 320 ? { x: 0, w: stage.w } : side;
+export function stretch(r: Rect, edge: string, d: Spot): Rect {
+  const w = Math.max(CHAT_MIN.w, r.w + (edge.includes("e") ? d.x : edge.includes("w") ? -d.x : 0));
+  const h = Math.max(CHAT_MIN.h, r.h + (edge.includes("s") ? d.y : edge.includes("n") ? -d.y : 0));
+  return { x: edge.includes("w") ? r.x + r.w - w : r.x, y: edge.includes("n") ? r.y + r.h - h : r.y, w, h };
 }
 
 /** Room kept above a window for rhobot, who sits on its top edge. */
@@ -91,7 +61,10 @@ const GAP = 32;
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
-/** Column, row, and a nudge off the grid: windows someone put down, not tiles. The two used most share a column, so both stay in sight. */
+/**
+ * Column, row, and a nudge off the grid: windows someone put down, not tiles. The two used most share a column, so both stay in sight.
+ * The chat stands between columns 0 and 1, next to the windows used most.
+ */
 const HOME: Record<WorkApp, readonly [number, number, number, number]> = {
   editor: [0, 0, 0, 0],
   terminal: [0, 1, 22, 0],
@@ -101,19 +74,23 @@ const HOME: Record<WorkApp, readonly [number, number, number, number]> = {
   tools: [-1, 1, -18, 8],
 };
 
-/** A window's size on a pane this big: narrower than the pane, so the ones beside it show, and two rows (with their seats) fit its height. */
-export function windowSize(app: WorkApp, pane: Size): Size {
-  const w = Math.round(clamp(pane.w * 0.8, 300, 640));
-  const h = Math.round(clamp((pane.h - 2 * SEAT - 2 * EDGE) / 2, 200, 380));
+/** A window's size on a pane this big: one column and the chat fit its width (a pane too narrow for that: a little less than all of it, so the ones beside it show), and two rows (with their seats) its height. */
+function windowSize(app: WorkApp, pane: Size): Size {
+  const w = Math.round(clamp(pane.w < CHAT_FULL ? pane.w * 0.8 : pane.w - chatWidth(pane) - GAP - 2 * EDGE, 300, 640));
+  const h = Math.floor(clamp((pane.h - 2 * SEAT - 2 * EDGE) / 2, 200, 380));
   // A browser is as tall as its page (1280×800) and a few steps under it need.
   // The memory's documents get the same height to be read in.
   return { w, h: app === "browser" || app === "memory" ? Math.round(clamp(w * 0.625 + 200, h, 2 * h + SEAT)) : h };
 }
 
-export function windowHome(app: WorkApp, pane: Size): Rect {
+export function windowHome(win: Win, pane: Size): Rect {
   const { w, h } = windowSize("terminal", pane);
-  const [col, row, dx, dy] = HOME[app];
-  return { x: col * (w + GAP) + dx, y: row * (h + SEAT) + dy, ...windowSize(app, pane) };
+  const chat = chatWidth(pane);
+  // As tall as the two rows beside it with their seats: nobody sits on the chat.
+  if (win === "chat") return { x: w + GAP, y: -SEAT, w: chat, h: Math.max(CHAT_MIN.h, 2 * (h + SEAT)) };
+  const [col, row, dx, dy] = HOME[win];
+  const past = col > 0 && pane.w >= CHAT_FULL ? chat + GAP : 0;
+  return { x: col * (w + GAP) + past + dx, y: row * (h + SEAT) + dy, ...windowSize(win, pane) };
 }
 
 /** What must be in sight to watch a window: itself and the seat above it. */
@@ -133,6 +110,27 @@ export function reveal(cam: Cam, r: Rect, pane: Size): Cam {
   const x = axis(r.x, r.w, cam.x, pane.w);
   const y = axis(r.y, r.h, cam.y, pane.h);
   return Math.abs(x - cam.x) < 1 && Math.abs(y - cam.y) < 1 ? cam : { x, y, k: cam.k };
+}
+
+/** The camera moved to have both in sight, or where they do not fit together, last and as much of first as goes with it; the same object when that is what it shows. */
+export function revealBoth(cam: Cam, first: Rect, last: Rect, pane: Size): Cam {
+  const to = reveal(reveal(cam, first, pane), last, pane);
+  return Math.abs(to.x - cam.x) < 1 && Math.abs(to.y - cam.y) < 1 ? cam : to;
+}
+
+/** Below this zoom the chat's words are too small to read. */
+const LEGIBLE = 0.5;
+/** Whether the chat can be read and typed in where the camera has it: most of its width, and its foot, where the box is. */
+export function chatInSight(r: Rect, cam: Cam, stage: Size): boolean {
+  const [left, w] = [r.x * cam.k + cam.x, r.w * cam.k];
+  const foot = (r.y + r.h) * cam.k + cam.y;
+  return cam.k >= LEGIBLE && Math.min(left + w, stage.w) - Math.max(left, 0) >= 0.7 * Math.min(w, stage.w) && foot <= stage.h + 1 && foot >= CHAT_MIN.h * cam.k;
+}
+/** The camera moved to where chatInSight holds; of a chat taller than the stage it shows the foot. */
+export function revealChat(cam: Cam, r: Rect, stage: Size): Cam {
+  const to = reveal(cam.k < LEGIBLE ? center(r, stage) : cam, r, stage);
+  const under = (r.y + r.h) * to.k + to.y - (stage.h - EDGE);
+  return under > 0 ? { ...to, y: to.y - under } : to;
 }
 
 /** The camera zoomed by a factor around a point of the pane, which stays where it is. */

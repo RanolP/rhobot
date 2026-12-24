@@ -1,8 +1,9 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { Portal } from "@solidjs/web";
 import { bookmarkLines, bookmarkTopic, debug, getJson, live, navigate, on, onPage, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
 import type { Hint } from "../feedforward.ts";
 import type { HeadPart, Item, ItemOf, Log, Req } from "../log-types.ts";
-import { type Composer, createComposer, drafts } from "./composer.ts";
+import { type Composer, createComposer } from "./composer.ts";
 import { Head, reuse, Rows, Working } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
 import { anyBusy } from "./sidebar.tsx";
@@ -134,8 +135,8 @@ function Pending(props: { out: Out }) {
   );
 }
 
-/** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. */
-export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
+/** One chat: a thread's log, its open requests and the composer; without id, a new chat whose first send opens the thread. inSight: whether it can be read where it is, for a chat in a window that can be moved off the screen. */
+export function ThreadView(props: { id?: string; amp?: string; cc?: string; inSight?: () => boolean }) {
   // An Amp thread (amp: its T-… id) or a Claude cloud session (cc: its rt_… remote task id) shows in this same view: its log is
   // read from and its messages sent through that agent.
   const amp: Ext | undefined = props.amp ? { kind: "amp", id: props.amp } : props.cc ? { kind: "cc", id: props.cc } : undefined;
@@ -192,7 +193,10 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
   // Since when the user has been looking: a message from before that arrived while they were away.
   let backAt = Date.now();
   const atEnd = () => logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
-  const looking = () => !document.hidden && document.hasFocus();
+  const looking = () => !document.hidden && document.hasFocus() && (props.inSight?.() ?? true);
+  /** The user came back to it or left it. */
+  let look: (() => void) | undefined;
+  createEffect(() => props.inSight?.(), () => look?.());
   const said = () => items.filter((x): x is ItemOf<"msg"> & { at: string } => x.kind === "msg" && x.said === true && x.at !== undefined);
   /** Marks everything shown as read once the user is looking at the end of the log. */
   const seen = () => {
@@ -275,11 +279,9 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     const known = views.get(id())?.title ?? (id() ? undefined : "New chat");
     if (known !== undefined) document.title = `${known} · rhobot`;
     follow = followEnd(logEl, rowsEl, setAway);
-    const draftOf = id();
     composer = createComposer(box, {
-      value: drafts.get(draftOf) ?? "",
+      draft: id(),
       placeholder: amp ? (amp.kind === "amp" ? "Message Amp…" : "Message Claude…") : "Message rhobot…",
-      onChange: (text) => drafts.set(draftOf, text),
       onSubmit: () => submit(),
       onFiles: (files) => attach(files),
       // An outside agent's thread is left alone: its unsent text goes nowhere but to that agent.
@@ -300,22 +302,22 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
       run();
     })));
     let away = !looking();
-    const look = () => {
+    const onLook = (look = () => {
       if (!looking()) return void (away = true);
       if (away) backAt = Date.now();
       away = false;
       seen();
-    };
+    });
     logEl.addEventListener("scroll", seen, { passive: true });
-    addEventListener("focus", look);
-    addEventListener("blur", look);
-    document.addEventListener("visibilitychange", look);
+    addEventListener("focus", onLook);
+    addEventListener("blur", onLook);
+    document.addEventListener("visibilitychange", onLook);
     return () => {
       gone = true;
       stop();
-      removeEventListener("focus", look);
-      removeEventListener("blur", look);
-      document.removeEventListener("visibilitychange", look);
+      removeEventListener("focus", onLook);
+      removeEventListener("blur", onLook);
+      document.removeEventListener("visibilitychange", onLook);
       follow?.stop();
       composer?.dispose();
     };
@@ -370,7 +372,6 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
     }
     setTray([]);
     composer?.set("");
-    drafts.set(id(), "");
     composer?.focus();
     dispatch(text, pics, topic?.path);
   };
@@ -517,7 +518,9 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
       </div>
       <Show when={quote()}>
         {(q) => (
+          // On the page itself: inside a window on the canvas "fixed" would mean fixed to the canvas, moved and zoomed with it.
           // The input sits on top and the replies grow below it, so the input never moves when they arrive.
+          <Portal>
           <div class="quote-bar" ref={quoteBar} style={{ left: `${q().x}px`, top: `${Math.min(q().y, window.innerHeight - 96)}px` }}>
             <input
               ref={quoteInput}
@@ -535,6 +538,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string }) {
               </Show>
             </div>
           </div>
+          </Portal>
         )}
       </Show>
       <div id="reqs">

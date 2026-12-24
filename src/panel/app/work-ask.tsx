@@ -1,6 +1,6 @@
 import { onSettled } from "solid-js";
 import { post, refresh } from "./api.ts";
-import { type Composer, createComposer, drafts } from "./composer.ts";
+import { type Composer, createComposer, draftOf, keepDraft } from "./composer.ts";
 
 /** Room the box takes at the canvas's foot; the camera keeps the window in use above it. */
 export const ASK_ROOM = 76;
@@ -18,28 +18,21 @@ export function WorkAsk(props: { thread: string; draft: string; onSay: (text: st
     const text = (composer?.value ?? "").trim();
     if (text === "") return;
     composer?.set("");
-    drafts.delete(draft);
     composer?.focus();
     props.onSay(text);
     chain = chain.then(async () => {
       const why = await post("/api/chat/send", { threadId: thread, text, images: [], uploads: [] }).then(async (r) => (r.ok ? undefined : (await r.text()) || `HTTP ${r.status}`), (e: unknown) => String(e));
       if (why === undefined) return refresh();
       // The words come back, in front of whatever was typed since.
-      const back = [text, drafts.get(draft) ?? ""].filter((s) => s !== "").join("\n");
-      drafts.set(draft, back);
-      if (!gone) {
-        composer?.set(back);
-        props.onFail();
-      }
+      keepDraft(draft, [text, draftOf(draft)].filter((s) => s !== "").join("\n"));
+      if (!gone) props.onFail();
       toast(`보내지 못했어: ${why}`);
     });
   };
   onSettled(() => {
-    const draft = props.draft;
     composer = createComposer(box, {
-      value: drafts.get(draft) ?? "",
+      draft: props.draft,
       placeholder: "rhobot에게 말하기",
-      onChange: (text) => drafts.set(draft, text),
       onSubmit: submit,
       onFiles: (files) => {
         if ((files?.length ?? 0) === 0) return false;

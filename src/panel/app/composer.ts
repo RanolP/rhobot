@@ -10,7 +10,7 @@ import { defaultKeymap, history, historyKeymap, insertNewline } from "@codemirro
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorState, Prec } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, keymap, MatchDecorator, placeholder, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { Decoration, type DecorationSet, EditorView, keymap, MatchDecorator, placeholder, tooltips, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import type { Hint } from "../feedforward.ts";
 import { feedforward } from "./hints.ts";
@@ -113,8 +113,21 @@ const theme = EditorView.theme({
   ".cm-completionDetail": { opacity: "0.6", fontStyle: "normal", marginLeft: ".5em" },
 });
 
-/** Unsent text by thread ("" for a new chat), kept outside the views: it waits while another thread is shown, and is the same in the chat and in the canvas's box, which take turns (beside a page, where both can be up, the box keeps its own under "canvas:" and the id). */
-export const drafts = new Map<string, string>();
+/** Unsent text by thread ("" for a new chat), kept outside the views: it waits while another thread is shown, and is the same in the chat window and in the canvas's box, which take over from each other (beside a page the box keeps its own under "canvas:" and the id). */
+const drafts = new Map<string, string>();
+const hearing = new Set<(id: string, text: string) => void>();
+export const draftOf = (id: string) => drafts.get(id) ?? "";
+export function keepDraft(id: string, text: string) {
+  if (draftOf(id) === text) return;
+  if (text === "") drafts.delete(id);
+  else drafts.set(id, text);
+  for (const hear of [...hearing]) hear(id, text);
+}
+/** Calls hear with every change of a draft, whichever box it was typed in; returns what stops it. */
+export function onDraft(hear: (id: string, text: string) => void): () => void {
+  hearing.add(hear);
+  return () => void hearing.delete(hear);
+}
 
 export type Composer = {
   readonly value: string;
@@ -124,10 +137,17 @@ export type Composer = {
   dispose(): void;
 };
 
+/** Where the mention list and the hint cards may open: on the screen, and in a chat window inside it, which would cut them off. */
+const listRoom = (view: EditorView) => {
+  const page = document.documentElement;
+  const win = view.dom.closest(".chat-win")?.getBoundingClientRect();
+  return { left: Math.max(0, win?.left ?? 0), top: Math.max(0, win?.top ?? 0), right: Math.min(page.clientWidth, win?.right ?? Infinity), bottom: Math.min(page.clientHeight, win?.bottom ?? Infinity) };
+};
+
 export function createComposer(host: HTMLElement, opts: {
-  value: string;
+  /** Which draft (keepDraft) it shows and writes. */
+  draft: string;
   placeholder: string;
-  onChange(text: string): void;
   onSubmit(): void;
   /** Files pasted or dropped into the editor; true when they were taken (the editor then ignores the event). */
   onFiles(files: FileList | null | undefined): boolean;
@@ -136,11 +156,12 @@ export function createComposer(host: HTMLElement, opts: {
 }): Composer {
   void loadRepos();
   void loadThreads();
+  const start = draftOf(opts.draft);
   const view = new EditorView({
     parent: host,
     state: EditorState.create({
-      doc: opts.value,
-      selection: { anchor: opts.value.length },
+      doc: start,
+      selection: { anchor: start.length },
       extensions: [
         history(),
         EditorView.lineWrapping,
@@ -172,24 +193,29 @@ export function createComposer(host: HTMLElement, opts: {
           },
         }),
         EditorView.updateListener.of((u) => {
-          if (u.docChanged) opts.onChange(u.state.doc.toString());
+          if (u.docChanged) keepDraft(opts.draft, u.state.doc.toString());
         }),
+        tooltips({ tooltipSpace: listRoom }),
         EditorView.contentAttributes.of({ "aria-label": opts.placeholder }),
         theme,
       ],
     }),
   });
+  const set = (text: string) => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: text.length } });
+  // The same draft typed in the other box, sent from there, or put back after a send that failed.
+  const deaf = onDraft((id, text) => {
+    if (id === opts.draft && view.state.doc.toString() !== text) set(text);
+  });
   return {
     get value() {
       return view.state.doc.toString();
     },
-    set(text) {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: text.length } });
-    },
+    set,
     focus() {
       view.focus();
     },
     dispose() {
+      deaf();
       view.destroy();
     },
   };

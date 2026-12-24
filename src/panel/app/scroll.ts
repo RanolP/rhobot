@@ -32,7 +32,9 @@ export function followEnd(box: HTMLElement, content: HTMLElement, onAway: (away:
     const line = toLine ? content.querySelector(".new-rule") : null;
     if (line) {
       toLine = false;
-      const over = line.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+      // Rects are measured on the screen, scrolling in the box's own pixels: on the canvas the two differ by the zoom.
+      const at = box.getBoundingClientRect();
+      const over = ((line.getBoundingClientRect().top - at.top) * box.offsetHeight) / (at.height || 1) - 16;
       if (over < 0) {
         box.scrollTop += over;
         follow = gap() <= NEAR;

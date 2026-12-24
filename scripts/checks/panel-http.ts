@@ -738,19 +738,35 @@ try {
         assert.deepEqual(readDesks(kept).map(([id]) => id), ["t1"]);
         for (let i = 0; i < 100; i++) kept = writeDesk(kept, `n${i}`, { spots: {}, cam });
         assert.deepEqual([readDesks(kept).length, readDesks(kept)[0]?.[0]], [100, "n0"]);
-        // The chat window: inside the stage wherever it was left, all of a small one, and the camera's room is beside it.
-        const { beside, chatRect, readChat, stretch } = await import("../../src/panel/desk.ts");
-        const wide = { w: 1200, h: 800 };
-        const first = chatRect(undefined, wide);
-        assert.ok(first.x > 600 && first.x + first.w < 1200 && first.y + first.h < 800, JSON.stringify(first));
-        assert.deepEqual(beside(first, wide), { x: 0, w: first.x });
-        assert.deepEqual(beside({ x: 20, y: 0, w: 400, h: 300 }, wide), { x: 420, w: 780 });
-        assert.deepEqual([beside({ x: 300, y: 0, w: 700, h: 300 }, wide), beside(undefined, wide)], [{ x: 0, w: 1200 }, { x: 0, w: 1200 }]);
-        assert.deepEqual(chatRect({ x: 1100, y: -50, w: 400, h: 900 }, wide), { x: 800, y: 0, w: 400, h: 800 });
-        assert.deepEqual(chatRect(first, { w: 390, h: 700 }), { x: 0, y: 0, w: 390, h: 700 });
+        // The chat is a window of the canvas: between the columns, in sight together with the window in use on either side.
+        const { center, chatInSight, reveal, revealBoth, revealChat, stretch, windowHome, withSeat } = await import("../../src/panel/desk.ts");
+        for (const pane of [{ w: 760, h: 700 }, { w: 1000, h: 600 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) {
+          const [ed, sh, br, web, chat] = (["editor", "terminal", "browser", "web", "chat"] as const).map((a) => windowHome(a, pane));
+          assert.ok(ed && sh && br && web && chat && ed.x + ed.w < chat.x && sh.x + sh.w < chat.x && chat.x + chat.w < br.x, "windows start apart");
+          for (const used of [ed, sh, br].map(withSeat)) {
+            const cam = revealBoth(center(used, pane), chat, used, pane);
+            assert.ok(chatInSight(chat, cam, pane) && (used.x + used.w) * cam.k + cam.x <= pane.w && used.x + cam.x >= 0, JSON.stringify({ pane, used, cam }));
+            assert.equal(revealBoth(cam, chat, used, pane), cam);
+          }
+          // One that does not fit beside it: the last named wins, and asked again the camera stays put. (The widest pane holds even these.)
+          if (pane.w > 2000) continue;
+          const far = withSeat(web);
+          const talking = revealBoth(center(ed, pane), far, chat, pane);
+          assert.ok(chatInSight(chat, talking, pane) && revealBoth(talking, far, chat, pane) === talking, JSON.stringify(talking));
+          const watching = revealBoth(talking, chat, far, pane);
+          assert.ok(!chatInSight(chat, watching, pane) && reveal(watching, far, pane) === watching && revealBoth(watching, chat, far, pane) === watching, JSON.stringify(watching));
+        }
         const box = { x: 500, y: 100, w: 400, h: 500 };
-        assert.deepEqual([stretch(box, "w", { x: -100, y: 9 }, wide), stretch(box, "nw", { x: 999, y: 999 }, wide), stretch(box, "se", { x: 999, y: 999 }, wide)], [{ x: 400, y: 100, w: 500, h: 500 }, { x: 580, y: 340, w: 320, h: 260 }, { x: 500, y: 100, w: 700, h: 700 }]);
-        assert.deepEqual([readChat(null), readChat("null"), readChat("nope"), readChat('{"open":false,"at":{"x":1,"y":2}}'), readChat(JSON.stringify({ open: true, at: box }))], [{}, {}, {}, { open: false }, { open: true, at: box }]);
+        const stage = { w: 1200, h: 800 };
+        // Off to a side, its foot below the stage or above it, or too small to read: not in sight, until it is brought there.
+        for (const c of [{ x: -700, y: 0, k: 1 }, { x: 0, y: 250, k: 1 }, { x: 0, y: -400, k: 1 }, { x: 300, y: 200, k: 0.4 }]) {
+          assert.ok(!chatInSight(box, c, stage) && chatInSight(box, revealChat(c, box, stage), stage), JSON.stringify(c));
+        }
+        assert.ok(chatInSight(box, { x: 0, y: 0, k: 1 }, stage) && chatInSight({ ...box, h: 2000 }, revealChat({ x: 0, y: 0, k: 1 }, { ...box, h: 2000 }, stage), stage));
+        assert.deepEqual([stretch(box, "w", { x: -100, y: 9 }), stretch(box, "nw", { x: 999, y: 999 }), stretch(box, "se", { x: 50, y: -999 })], [{ x: 400, y: 100, w: 500, h: 500 }, { x: 580, y: 340, w: 320, h: 260 }, { x: 500, y: 100, w: 450, h: 260 }]);
+        // Its place and size are kept with the desk's other windows.
+        assert.deepEqual(readDesks(writeDesk(null, "t", { spots: { chat: box } })), [["t", { spots: { chat: box } }]]);
+        assert.deepEqual(readDesks('[["t",{"spots":{"chat":{"x":1,"y":2,"w":"9"}}}]]'), [["t", { spots: {} }]]);
         assert.deepEqual([readDesks("nope"), readDesks('{"a":1}'), readDesks('[["t",{"spots":{"editor":{"x":"1"}},"cam":{"x":1,"y":1,"k":0}}]]')], [[], [], [["t", { spots: {} }]]]);
       }
       // Regression caught: a thread with more sessions than the per-session cache read all of them again at every step.
