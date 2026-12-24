@@ -348,8 +348,8 @@ export function ScrumView(props: { thread?: string }) {
                 <pre innerHTML={mdlite(stripHeader(data()?.panes.today.text ?? ""))} />
               </div>
             </div>
-            <button class="tab" aria-expanded={today() ? "true" : "false"} title="오늘 제출본 (o)" onClick={() => (setToday(!today()), boardEl.focus())}>
-              {today() ? "▾" : "▴"} 오늘 제출본 — 미제출{data()?.panes.today.date ? ` ${data()!.panes.today.date}` : ""}
+            <button class="tab" aria-expanded={today() ? "true" : "false"} title="지금 보드로 만든 오늘 제출본 미리보기 (o)" onClick={() => (setToday(!today()), boardEl.focus())}>
+              {today() ? "▾" : "▴"} 오늘 제출본 미리보기{data()?.panes.today.date ? ` ${data()!.panes.today.date}` : ""}
             </button>
           </div>
         <dialog
