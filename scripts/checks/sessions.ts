@@ -361,6 +361,13 @@ try {
     assert.deepEqual(fresh.search({ query: "없는말" }), []);
     assert.deepEqual(fresh.search({ around: hit[0]?.eventId ?? "", radius: 1 }).map((e) => e.text), ["배포 키워드 기억해", "답: 알았어"]);
     assert.deepEqual(fresh.search({ query: "키워드", threadId: "../x" }), []);
+    // Regression caught: bounds were compared as letters, so a +09:00 bound was off by nine hours without an error.
+    const tz = new Transcript(join(tmp, "tz-transcripts"));
+    tz.record("tz", "in", { id: "z1", type: "stdin", source: "t", payload: "자정", createdAt: "2026-01-01T00:00:00.000Z" } as unknown as Event);
+    const within = (bounds: { since?: string; until?: string }) => tz.search({ threadId: "tz", ...bounds }).length;
+    assert.deepEqual([within({ since: "2026-01-01T08:59:00+09:00" }), within({ since: "2026-01-01T09:01:00+09:00" })], [1, 0]);
+    assert.deepEqual([within({ until: "2026-01-01T09:01:00+09:00" }), within({ until: "2026-01-01T08:59:00+09:00" })], [1, 0]);
+    assert.throws(() => within({ since: "어제" }), /ISO times/);
     // A redelivered event is archived once.
     const first = all.at(-1);
     assert.ok(first);

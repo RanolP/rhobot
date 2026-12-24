@@ -58,12 +58,20 @@ export function eventText(event: Pick<Event, "type" | "payload">): string {
   return clip(parts.join(" "), MAX_TEXT);
 }
 
+/** A search bound in the archive's own form (UTC ISO), so a bound given with another offset compares by time, not by letters. */
+function utcBound(bound: string | undefined): string | undefined {
+  if (bound === undefined) return undefined;
+  const t = Date.parse(bound);
+  if (Number.isNaN(t)) throw new Error(`since/until must be ISO times: ${bound}`);
+  return new Date(t).toISOString();
+}
+
 export type RecallQuery = {
   /** Words that must all appear (case-insensitive); empty or absent: every entry. */
   query?: string;
   /** One thread; absent: every thread. */
   threadId?: string;
-  /** ISO bounds on the entry time, inclusive. */
+  /** ISO bounds on the entry time, inclusive; any offset (none: the host's time zone). */
   since?: string;
   until?: string;
   /** The entries around this event id (radius each side) instead of a search. */
@@ -175,13 +183,15 @@ export class Transcript {
       }
       return [];
     }
+    const since = utcBound(q.since);
+    const until = utcBound(q.until);
     const words = (q.query ?? "").toLowerCase().split(/\s+/).filter((w) => w !== "");
     const limit = Math.max(1, Math.min(q.limit ?? 20, 100));
     const hits: { e: TranscriptEntry; n: number }[] = [];
     for (const id of ids) {
       for (const e of this.#read(id)) {
-        if (q.since !== undefined && e.at < q.since) continue;
-        if (q.until !== undefined && e.at > q.until) continue;
+        if (since !== undefined && e.at < since) continue;
+        if (until !== undefined && e.at > until) continue;
         // Message ids are searchable too: a query of a bare id finds the message and its replies.
         const hay = `${e.type} ${e.text} ${(e.messageIds ?? []).join(" ")} ${e.replyTo ?? ""}`.toLowerCase();
         if (words.every((w) => hay.includes(w))) hits.push({ e, n: hits.length });
