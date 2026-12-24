@@ -20,6 +20,23 @@ import { createAgentThread, type AgentBackend, type AgentTools } from "../../src
 import { toolCatalog } from "../../src/threads/tools.ts";
 import { tmp, unspecifiedFile, logs, until, routed, router, plugins, finish } from "./fixture.ts";
 
+/**
+ * Resolves once the directory's watcher delivers events. macOS FSEvents starts its stream asynchronously, so an edit right after
+ * start() can be lost for good (no wait is long enough); a probe plugin is rewritten until it loads, then removed.
+ */
+async function watching(dir: string, loaded: PluginDirectory): Promise<void> {
+  const seen = () => loaded.rules.some((r) => r.name === "watch-probe");
+  const deadline = Date.now() + 15_000;
+  for (let n = 0; !seen(); n++) {
+    if (Date.now() > deadline) assert.fail(`no watch events from ${dir}`);
+    await writeFile(join(tmp, "watch-probe.new"), `export default { name: "watch-probe", evaluate() { return "pass"; } }; // ${n}`);
+    await rename(join(tmp, "watch-probe.new"), join(dir, "99-watch-probe.js"));
+    for (let i = 0; i < 25 && !seen(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await rm(join(dir, "99-watch-probe.js"));
+  await until(() => !seen(), "watch probe to unload");
+}
+
 let passed = false;
 try {
   // ba. Regression caught: rule plugins do not load in file-name order or do not hot reload, or the first non-pass verdict does not win.
@@ -35,6 +52,7 @@ try {
   assert.deepEqual(rulePlugins.rules.map((r) => r.name), ["first", "debounce", "drop"]);
   const probe = { id: "p", type: "x", source: "s", payload: null, createdAt: "" };
   assert.deepEqual(rulePlugins.rules.map((r) => r.evaluate(probe)), ["pass", { key: "k", quietMs: 5, maxWaitMs: 50 }, "drop"]);
+  await watching(rulesDir, rulePlugins);
   // Written aside and renamed in: a watcher that read a half-written file would log a load failure.
   await writeFile(join(tmp, "20-debounce.js.new"), rulePlugin("debounce", '"drop"'));
   await rename(join(tmp, "20-debounce.js.new"), join(rulesDir, "20-debounce.js"));
@@ -58,6 +76,7 @@ try {
   const lifePlugins = new PluginDirectory(lifeDir, (m) => logs.push(m));
   await lifePlugins.start();
   await until(() => lifePlugins.rules.length === 2 && life.includes("start v1"), "lifecycle plugins to load");
+  await watching(lifeDir, lifePlugins);
   await writeAside("life.js", lifePlugin("v2"));
   await until(() => life.includes("start v2"), "lifecycle reload");
   assert.deepEqual(life, ["start v1", "dispose v1", "start v2"]);
