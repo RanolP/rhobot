@@ -3,6 +3,7 @@
  * window for each kind of tool it used there.
  * Pure functions only: the app bundles this file too, so what needs the server's own code comes in as an argument.
  */
+import type { Layout } from "./desk.ts";
 import type { Req } from "./log-types.ts";
 import { noteId, noteOpens } from "./notes.ts";
 import { type ToolFile, toolUse, type ToolUse } from "./tool-fs.ts";
@@ -86,8 +87,9 @@ export type WorkEntry = { id: string } & (
 /**
  * heard: the user's last words in the conversation the source belongs to; they may start no turn (sent into a running one)
  * and never show in a coding task's own log. said: rhobot's last words since then, in full; asks: what it waits on the user for.
+ * layout: how rhobot laid that conversation's windows out.
  */
-export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number; heard?: Words; said?: Words; asks: Req[] };
+export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number; heard?: Words; said?: Words; asks: Req[]; layout?: Layout };
 export type Words = { id: string; at: string; text: string };
 /** What the work is for: the user's last words, also when an event has started a turn since; where they said nothing, what started the last turn. */
 export function askedFor(log: Pick<WorkLog, "entries" | "heard"> | undefined): { at: string; text: string } | undefined {

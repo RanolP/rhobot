@@ -16,7 +16,7 @@ const HOMES: readonly [string, RegExp][] = [
   ["schedule", /^schedule$/],
   ["deploy", /^(self_(deploy\w*|check|rm)|review_bench)$/],
   ["thread", /^(exit|handoff|(split|close)_thread|mark_channel|thread_import|delegate_task|remote_task)$/],
-  ["chat", /^(send_\w+|start_message|react|progress|request_(input|decision|withdraw)|show_(ui|widget)|pin_message|topic_manage|telegram_\w+|panel_login_send|work_share)$/],
+  ["chat", /^(send_\w+|start_message|react|progress|request_(input|decision|withdraw)|show_(ui|widget)|arrange_windows|pin_message|topic_manage|telegram_\w+|panel_login_send|work_share)$/],
   ["initiative", /^drive_(status|dial)$/],
   ["route", /^inbox_\w+$/],
   ["memory", /^recall$/],

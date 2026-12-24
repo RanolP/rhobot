@@ -827,6 +827,26 @@ try {
           assert.ok(chatInSight(chat, cam, pane) && reveal(cam, first, pane) === cam, JSON.stringify({ pane, first, cam }));
         }
         const phone = { w: 390, h: 640 };
+        {
+          // rhobot's own layout: its columns stand clear of each other around a chat that stays put, and the rest makes way.
+          const { columnsFault, windowPlace } = await import("../../src/panel/desk.ts");
+          const columns = [{ windows: ["memory" as const] }, { windows: ["chat" as const] }, { windows: ["notes" as const, "todo" as const] }, { windows: ["scrum" as const, "editor" as const], width: "wide" as const }];
+          const out = ["bookmarks", "notes", "todo", "scrum"] as const;
+          for (const pane of [{ w: 1000, h: 480 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) {
+            const place = (win: Parameters<typeof windowPlace>[0]) => windowPlace(win, pane, out, columns);
+            assert.deepEqual(place("chat"), windowHome("chat", pane));
+            const all = (["chat", "memory", "notes", "todo", "scrum", "editor", "bookmarks", "terminal", "browser", "web", "tools"] as const).map((a) => ({ a, r: place(a) }));
+            for (const [i, { a, r }] of all.entries()) for (const { a: b, r: s } of all.slice(i + 1)) assert.ok(r.x + r.w <= s.x || s.x + s.w <= r.x || r.y + r.h <= s.y || s.y + s.h <= r.y, `${a} and ${b} overlap: ${JSON.stringify({ pane, r, s })}`);
+            assert.ok(place("memory").x < place("chat").x && place("notes").x > place("chat").x && place("scrum").x > place("notes").x && place("todo").y > place("notes").y);
+            assert.deepEqual(windowPlace("todo", pane, out), windowHome("todo", pane, out));
+          }
+          const small = windowPlace("notes", phone, ["notes"], [{ windows: ["notes"], width: "wide" }]);
+          assert.ok(small.w <= phone.w && small.h <= phone.h);
+          assert.equal(columnsFault(columns), undefined);
+          assert.match(columnsFault([{ windows: ["notes"] }, { windows: ["notes"] }]) ?? "", /two places/);
+          assert.match(columnsFault([{ windows: ["chat", "notes"] }]) ?? "", /column of its own/);
+          assert.deepEqual(readDesks(writeDesk(null, "t", { spots: {}, laid: "a1" })), [["t", { spots: {}, laid: "a1" }]]);
+        }
         assert.ok(windowHome("notes", phone, ["notes"]).w <= phone.w && windowHome("notes", phone, ["notes"]).h <= phone.h);
         // Which are out is kept, in their order; none at all is a choice too, and what is no screen is left out.
         assert.deepEqual(readDesks(writeDesk(null, "t", { spots: {}, pages: [...pages] })), [["t", { spots: {}, pages: [...pages] }]]);

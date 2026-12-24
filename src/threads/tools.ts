@@ -1,5 +1,6 @@
 import { z, type ZodRawShape } from "zod";
 import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
+import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, WIN_IDS } from "../panel/desk.ts";
 import type { AgentTools } from "./agent-thread.ts";
 import { GUEST_TOOLS, improveRequests, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED, workHubTool } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
@@ -529,6 +530,13 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly N
     ...(deps.watch ? watchTools(deps.watch) : []),
     ...(deps.routing ? routingTools(deps.routing, threadId) : []),
     ...(tools.threadHolds && tools.closeThread ? [closeThreadTool(tools, deps)] : []),
+    ...(tools.arrangeWindows ? [def("arrange_windows", `Lay out the windows on this conversation's canvas in the web panel (작업 화면), unasked, when what the user is about to do reads better with certain windows side by side: the notes next to the scrum board while writing it up, the Inbox next to the browser while sorting links. Not at every step, and not when the windows out already serve: each time it moves what they look at. columns: left to right, each with its windows from top to bottom; width: narrow (a list), normal, wide (a board, a long document). One or two windows beside the chat is what a screen shows at once; more is a row to pan along. The panel's screens (${PAGE_IDS.join(", ")}) come out when named; the windows of your own tools (editor, terminal, browser, web, memory, tools) only once you have used them here. chat stays where it is and the columns before and after it go to its left and right (chat not named: all to the right). Windows you leave out stay as they are, further out. The user's view is not moved while they hold it, and what they move or put away afterwards stands until you call this again. No columns: back to the usual places.`, { columns: z.array(z.object({ windows: z.array(z.enum(WIN_IDS)).min(1).max(3), width: z.enum(COLUMN_WIDTHS).optional() })).max(6) }, ({ columns }) => {
+      const cols = columns.map(({ windows, width }) => ({ windows, ...(width === undefined ? {} : { width }) }));
+      const fault = columnsFault(cols);
+      if (fault !== undefined) throw new Error(fault);
+      tools.arrangeWindows?.(cols);
+      return cols.length === 0 ? "The windows are back in their usual places." : "Laid out. It shows wherever the panel has this conversation open, now or later.";
+    })] : []),
     ...(tools.markChannel ? [def("mark_channel", `Mark an open thread split off earlier (split_thread) as a standing topic channel, listed under 채널 in the panel, when the user agreed it is one after it opened. Same effect as split_thread channel: true, without reopening it (its schedules, routing and session stay). widget: the panel screen that is out as a window on the channel's canvas from the start (${CHANNEL_WIDGETS.join(", ")}; the user can take any of them out beside any conversation too; cards has no window: the weekly card news comes to that channel as a message); a thread that declares one becomes a channel even if it was not split off, and that panel page opens it. One channel per widget: the newest declaration wins. null drops it.`, { id: STR, widget: z.enum(CHANNEL_WIDGETS).nullable().optional() }, ({ id, widget }) => {
       if (!tools.markChannel?.(id, widget)) throw new Error(widget === undefined ? `no open split-off thread ${id}` : `no open thread ${id}`);
       return { id, channel: true, ...(widget === undefined ? {} : { widget }) };

@@ -11,6 +11,7 @@ import { validateA2ui } from "./a2ui.ts";
 import { GUEST_PROMPT, WORK_PERSONA, isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK } from "./guest.ts";
 import type { CodeChannelRequest } from "../interfaces/slack.ts";
 import { keepNothing, type Keep } from "../durable/kept.ts";
+import type { Column } from "../panel/desk.ts";
 import { TELEGRAM_PERSONA } from "./persona.ts";
 
 /** The Telegram DM interface's name (src/interfaces/telegram-dm.ts). */
@@ -105,6 +106,8 @@ export type AgentTools = {
   closeThread?(id: string): "archived" | "after-turn" | undefined;
   /** Marks an open split-off thread as a standing topic channel (listed under 채널 in the panel); with widget, declares (or with null drops) the channel's custom view. */
   markChannel?(id: string, widget?: string | null): boolean;
+  /** Lays this conversation's windows out on the panel's canvas; no columns: back to where they stand by themselves. */
+  arrangeWindows?(columns: Column[]): void;
   /** Copies part of one thread's history into another open thread (thread_import); ask: what that thread should do with it; by: the thread asking. */
   importHistory?(from: string, to: string, pick: { eventIds?: string[]; query?: string; since?: string; until?: string; ask?: string }, by?: string): { imported: number; already: number; lines: string[] };
   /** A one-time panel login link on the configured public host (expires in minutes); undefined when the panel is off or no host is set. */
@@ -383,7 +386,7 @@ const DOMAINS: readonly [string, RegExp][] = [
   ["browser", /^(browser_|device_run$|ego_browser$)/],
   ["code", /^code_(?!run$)/],
   ["github", /^github_/],
-  ["chat", /^(send_file|send_chart|send_blocks|send_sticker|show_ui|pin_message|topic_manage|telegram_)/],
+  ["chat", /^(send_file|send_chart|send_blocks|send_sticker|show_ui|arrange_windows|pin_message|topic_manage|telegram_)/],
   ["research", /^watch_/],
   ["re", /^revng(_file)?$/],
   ["routing", /^(route_|inbox_)/],
@@ -1259,7 +1262,7 @@ export function codeChannelTool(event: Pick<RhobotEvent, "type" | "payload">, op
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; comesToMind?: (text: string) => { id: string; what: string; condition?: string; ageDays: number } | undefined; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search">; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[]; /** Where the per-thread counts below outlive a restart. */ keep?: Keep; /** Moves code tasks to a thread split off for them. */ adoptCodeTasks?: AdoptCodeTasks; /** Opens a Slack code channel for a mention (src/interfaces/slack.ts). */ openCodeChannel?: (request: CodeChannelRequest) => Promise<{ channel: string }> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; comesToMind?: (text: string) => { id: string; what: string; condition?: string; ageDays: number } | undefined; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; annotator?: Pick<Annotator, "forPrompt">; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search">; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[]; /** Lays a conversation's windows out on the panel's canvas. */ arrangeWindows?: (threadId: string, columns: Column[]) => void; /** Where the per-thread counts below outlive a restart. */ keep?: Keep; /** Moves code tasks to a thread split off for them. */ adoptCodeTasks?: AdoptCodeTasks; /** Opens a Slack code channel for a mention (src/interfaces/slack.ts). */ openCodeChannel?: (request: CodeChannelRequest) => Promise<{ channel: string }> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   const selfWithdraw = options.selfWithdraw;
   const causeOf = (threadId: string) => options.threads?.list().find((t) => t.id === threadId)?.cause;
@@ -1688,7 +1691,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
                     return options.threads?.close?.(id);
                   },
                   ...(options.threads?.markChannel ? { markChannel: options.threads.markChannel } : {}),
-                  ...(options.threads?.importHistory ? { importHistory: options.threads.importHistory } : {}),
+                  ...(options.arrangeWindows ? { arrangeWindows: (columns: Column[]) => options.arrangeWindows?.(threadId, columns) } : {}),
+                  ...(options.threads?.importHistory ?{ importHistory: options.threads.importHistory } : {}),
                   ...(options.threads?.panelLoginLink ? { panelLoginLink: options.threads.panelLoginLink } : {}),
                 }
               : {}),

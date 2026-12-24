@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, isPage, LEGIBLE, outOfDock, type Page, readDesks, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Size, type Spot, stretch, type Win, windowHome, withSeat, writeDesk, zoomAt } from "../desk.ts";
+import { type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, isPage, LEGIBLE, outOfDock, type Page, readDesks, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Size, type Spot, stretch, type Win, windowPlace, withSeat, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
 import { askedFor, pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { appLines, followWork, getJson, live, on, route } from "./api.ts";
@@ -368,7 +368,14 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const active = createMemo(() => placed().active);
   /** The one it works in, also when the user put that away. */
   const using = () => calls().at(-1)?.app;
-  const rect = (win: Win): Rect => ({ ...windowHome(win, pane(), pages()), ...(isPage(win) ? screens() : { spots: spots() }).spots[win] });
+  /** The conversation this desk belongs to; none for a desk that is not listed (a dispatch's page: words sent there would open a new chat). */
+  const talk = () => source()?.threadId;
+  /** rhobot's columns, of the windows that are out; not beside another conversation, whose screens these are not. */
+  const columnsWith = (pages: readonly Page[]) => (props.chat !== undefined && props.chat !== talk() ? [] : (log()?.layout?.columns ?? []))
+    .map((c) => ({ ...c, windows: c.windows.filter((w) => w === "chat" || (isPage(w) ? pages.includes(w) : out().has(w))) }))
+    .filter((c) => c.windows.length > 0);
+  const columns = createMemo(() => columnsWith(pages()));
+  const rect = (win: Win): Rect => ({ ...windowPlace(win, pane(), pages(), columns()), ...(isPage(win) ? screens() : { spots: spots() }).spots[win] });
   /** Open and where it can be read; otherwise the bubble stands in for it. */
   const chatSeen = createMemo(() => chatOn() && (full() || chatInSight(rect("chat"), view(), pane())));
   const doing = (): { mood: Mood; text: string } => {
@@ -393,8 +400,6 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const r = rect(app);
     return { x: r.x + r.w * 0.72, y: r.y + r.h - 44 };
   };
-  /** The conversation this desk belongs to; none for a desk that is not listed (a dispatch's page: words sent there would open a new chat). */
-  const talk = () => source()?.threadId;
   /** Whether the chat window shows this desk's own conversation: under a new chat the desk may be another's, whose words and questions are only here. */
   const told = () => chatSeen() && props.chat === talk();
   /** Beside a page the canvas has a box of its own, with its own unsent text: the page may have that chat open. */
@@ -455,7 +460,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const desk = screensOf(laid, props.chat);
     const others = pagesOf(desk).filter((p) => p !== page);
     const { [page]: at, ...spots } = desk.spots;
-    lay({ spots: isOut && at ? { ...spots, [page]: at } : spots, pages: isOut ? [...others, page] : others });
+    lay({ ...desk, spots: isOut && at ?{ ...spots, [page]: at } : spots, pages: isOut ? [...others, page] : others });
   };
   /** Shows a screen with the chat beside it, where both fit. */
   const lookAt = (r: Rect, smooth: boolean) => aim(docked() ? revealBoth(center(r, pane()), rect("chat"), r, pane()) : center(r, pane()), smooth);
@@ -468,7 +473,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       take();
       raise(win);
       // Its place among the others as they are now, which rect tells only from the next flush on.
-      return lookAt({ ...windowHome(win, pane(), pagesOf(desk())), ...desk().spots[win] }, true);
+      return lookAt({ ...windowPlace(win, pane(), pagesOf(desk()), columnsWith(pagesOf(desk()))), ...desk().spots[win] }, true);
     }
     // Just opened, it is brought in sight below; over the whole canvas it makes way for the window asked for.
     if (win === "chat" && !docked()) return openChat(true);
@@ -605,6 +610,33 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       catchCam();
       const next = watch(cam.k === 1 ? cam : center(at, size));
       if (next !== cam) aim(next, true);
+    },
+  );
+  // A layout of rhobot's is taken over once: its windows come out and give up where the user had them. The view goes along only while nobody holds it.
+  createEffect(
+    () => ({ layout: log()?.layout, chat: props.chat, own: props.chat === talk(), w: stage().w }),
+    ({ layout, chat, own, w }) => {
+      if (layout === undefined || chat === undefined || chat === "" || !own || w === 0) return;
+      const desk = screensOf(laid, chat);
+      if (desk.laid === layout.id) return;
+      const named = new Set(layout.columns.flatMap((c) => c.windows));
+      const less = (spots: Desk["spots"]) => Object.fromEntries(Object.entries(spots).filter(([win]) => named.size > 0 && !named.has(win as Win)));
+      const brought = [...named].filter(isPage);
+      lay({ ...desk, spots: less(desk.spots), pages: [...pagesOf(desk).filter((p) => !named.has(p)), ...brought], laid: layout.id });
+      put = less(put);
+      setSpots(put);
+      const at = log()?.heard?.id ?? "";
+      const tools = [...named].filter((win): win is WorkApp => win !== "chat" && !isPage(win));
+      if (tools.length > 0) setSorted((byHand = { at, out: { ...(byHand?.at === at ? byHand.out : {}), ...Object.fromEntries(tools.map((app) => [app, true])) } }));
+      save();
+      const first = brought[0];
+      if (loose || writing() || first === undefined) return;
+      greeted = now;
+      const all = pagesOf(screensOf(laid, chat));
+      catchCam();
+      take();
+      raise(...brought);
+      lookAt(windowPlace(first, pane(), all, columnsWith(all)), true);
     },
   );
   // A screen asked for from outside is out at once, and looked at when this conversation's desk has come: that sets the view up first.

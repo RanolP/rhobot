@@ -20,8 +20,9 @@ export type ByHand = { at: string; out: Partial<Record<WorkApp, boolean>> };
 /**
  * How the user left one desk: the windows they moved (with a size: stretched too), the ones they took out or put away, and the camera while they hold it (none: it follows the work).
  * pages: the screens out, in the order they were opened; none said: a channel's own. They are kept by conversation, whose desks (its own, its coding tasks') all show them.
+ * laid: the layout of rhobot's (its id) taken over last; what the user changed since stands against it.
  */
-export type Desk = { spots: Partial<Record<Win, Spot & Partial<Size>>>; hand?: ByHand; cam?: Cam; pages?: Page[] };
+export type Desk = { spots: Partial<Record<Win, Spot & Partial<Size>>>; hand?: ByHand; cam?: Cam; pages?: Page[]; laid?: string };
 const DESKS_MAX = 100;
 const isSpot = (v: unknown): v is Spot => typeof v === "object" && v !== null && Number.isFinite((v as Spot).x) && Number.isFinite((v as Spot).y);
 
@@ -31,12 +32,13 @@ export function readDesks(raw: string | null): [string, Desk][] {
     const v = JSON.parse(raw ?? "[]") as unknown;
     return (Array.isArray(v) ? v : []).flatMap((e: unknown): [string, Desk][] => {
       if (!Array.isArray(e) || typeof e[0] !== "string" || typeof e[1] !== "object" || e[1] === null) return [];
-      const { spots, hand, cam, pages } = e[1] as { spots?: unknown; hand?: Partial<ByHand> | null; cam?: unknown; pages?: unknown };
+      const { spots, hand, cam, pages, laid } = e[1] as { spots?: unknown; hand?: Partial<ByHand> | null; cam?: unknown; pages?: unknown; laid?: unknown };
       return [[e[0], {
         spots: Object.fromEntries(Object.entries((spots ?? {}) as Record<string, Partial<Rect>>).filter(([, s]) => [s?.w, s?.h].every((n) => n === undefined || Number.isFinite(n)) && isSpot(s))),
         ...(typeof hand?.at === "string" && typeof hand.out === "object" && hand.out !== null ? { hand: { at: hand.at, out: hand.out } } : {}),
         ...(isSpot(cam) && (cam as Cam).k >= ZOOM.min && (cam as Cam).k <= ZOOM.max ? { cam: cam as Cam } : {}),
         ...(Array.isArray(pages) ? { pages: [...new Set(pages.filter(isPage))] } : {}),
+        ...(typeof laid === "string" ? { laid } : {}),
       }]];
     });
   } catch {
@@ -47,7 +49,7 @@ export function readDesks(raw: string | null): [string, Desk][] {
 /** The desks with this one as it is now; one left just as it came takes no room. */
 export function writeDesk(raw: string | null, id: string, desk: Desk): string {
   const others = readDesks(raw).filter(([k]) => k !== id);
-  const touched = desk.cam !== undefined || desk.hand !== undefined || desk.pages !== undefined || Object.keys(desk.spots).length > 0;
+  const touched = desk.cam !== undefined || desk.hand !== undefined || desk.pages !== undefined || desk.laid !== undefined || Object.keys(desk.spots).length > 0;
   return JSON.stringify([...others, ...(touched ? [[id, desk] as const] : [])].slice(-DESKS_MAX));
 }
 
@@ -135,6 +137,57 @@ export function windowHome(win: Win, pane: Size, pages: readonly Page[] = []): R
   const [col, row, dx, dy] = HOME[win];
   const past = col > 0 ? beside + pages.length * (page.w + GAP) : 0;
   return { x: col * (w + GAP) + past + dx, y: row * (h + SEAT) + dy, ...windowSize(win, pane) };
+}
+
+/** The windows rhobot can place; a new WorkApp has to be named here. */
+export const WIN_IDS = ["chat", ...PAGE_IDS, ...(Object.keys(HOME) as WorkApp[])] as const;
+export const COLUMN_WIDTHS = ["narrow", "normal", "wide"] as const;
+/** Windows one above the other. */
+export type Column = { windows: Win[]; width?: (typeof COLUMN_WIDTHS)[number] };
+/** How rhobot laid a conversation's windows out (arrange_windows), left to right. id: this time it did. */
+export type Layout = { id: string; columns: Column[] };
+
+/** What is wrong with these columns; undefined: nothing. */
+export function columnsFault(columns: readonly Column[]): string | undefined {
+  const all = columns.flatMap((c) => c.windows);
+  if (new Set(all).size < all.length) return "a window stands in two places";
+  if (columns.some((c) => c.windows.includes("chat") && c.windows.length > 1)) return "the chat has a column of its own";
+  return undefined;
+}
+
+/** Where the columns put their windows. The chat does not move, so neither does what is read: they are set to its left and right (to the right, where they do not name it). */
+function columnRects(columns: readonly Column[], pane: Size): Partial<Record<Win, Rect>> {
+  const chat = windowHome("chat", pane);
+  const full = pageSize(pane);
+  const at = columns.findIndex((c) => c.windows.includes("chat"));
+  const rects: Partial<Record<Win, Rect>> = {};
+  const stand = (c: Column, x: (w: number) => number): number => {
+    const usual = c.windows.some(isPage) ? full.w : windowSize("terminal", pane).w;
+    const w = c.width === "narrow" ? Math.min(380, usual) : c.width === "wide" ? Math.round(clamp(pane.w - 2 * EDGE, usual, 1100)) : usual;
+    const h = Math.max(CHAT_MIN.h + SEAT, Math.floor((full.h - (c.windows.length - 1) * GAP) / c.windows.length));
+    // rhobot sits on the tools' windows: these leave it the seat.
+    c.windows.forEach((win, i) => { const seat = isPage(win) ? 0 : SEAT; rects[win] = { x: x(w), y: chat.y + i * (h + GAP) + seat, w, h: h - seat }; });
+    return w;
+  };
+  let left = chat.x - GAP;
+  for (const c of columns.slice(0, Math.max(0, at)).reverse()) left -= stand(c, (w) => left - w) + GAP;
+  let right = pane.w < CHAT_FULL ? chat.x : chat.x + chat.w + GAP;
+  for (const c of columns.slice(at + 1)) right += stand(c, () => right) + GAP;
+  return rects;
+}
+
+/** Where a window stands until the user moves it: where rhobot put it, else its home, made way for the ones rhobot put on that side. */
+export function windowPlace(win: Win, pane: Size, pages: readonly Page[], columns: readonly Column[] = []): Rect {
+  const rects = columnRects(columns, pane);
+  const own = rects[win];
+  if (own) return own;
+  const home = windowHome(win, pane, pages.filter((p) => rects[p] === undefined));
+  if (win === "chat") return home;
+  const chat = windowHome("chat", pane);
+  const placed = Object.values(rects);
+  if (home.x < chat.x) return { ...home, x: home.x - Math.max(0, chat.x - Math.min(chat.x, ...placed.map((r) => r.x))) };
+  const from = pane.w < CHAT_FULL ? chat.x : chat.x + chat.w + GAP;
+  return { ...home, x: home.x + Math.max(0, Math.max(from, ...placed.filter((r) => r.x >= from).map((r) => r.x + r.w + GAP)) - from) };
 }
 
 /** What must be in sight to watch a window: itself and the seat above it. */

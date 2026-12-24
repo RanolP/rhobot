@@ -36,6 +36,7 @@ import { isGuestOrigin } from "../threads/guest.ts";
 import type { GitStatus } from "./git.ts";
 import { firstSentence } from "../sandbox/mcpcli.ts";
 import { placeOf, toolDirs, type ToolFile } from "./tool-fs.ts";
+import type { Layout } from "./desk.ts";
 import { maskSecrets, slip, workEntries, type WorkLog, type WorkSource } from "./work.ts";
 import { xMedia } from "../relay/x-media.ts";
 
@@ -183,6 +184,8 @@ export type PanelDeps = {
   scrumSync?: () => Promise<string[]>;
   /** The scrum as actually submitted to LAS for a date (header line dropped); undefined when none was written or LAS is unreachable. */
   scrumSubmitted?: (date: string) => Promise<string | undefined>;
+  /** How rhobot laid a conversation's windows out (arrange_windows); undefined: it has not. */
+  layout?: (threadId: string) => Layout | undefined;
   /** The X bookmarks not yet triaged (src/relay/x-bookmarks-import.ts inboxBookmarks), one page; absent: no such page. */
   bookmarks?: (page: { offset: number; query: string; sort: string }) => unknown;
   /** What moves when that page would look different. */
@@ -1582,19 +1585,20 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       .map(({ at: _at, ...s }) => s);
   };
   /** Where a conversation stands: the user's last words, rhobot's last since then (a question is among asks, not said twice), and what waits on the user. */
-  const talkIn = (threadId: string): Pick<WorkLog, "heard" | "said" | "asks"> => {
+  const talkIn = (threadId: string): Pick<WorkLog, "heard" | "said" | "asks" | "layout"> => {
     const log = options.deps.conversation(threadId)?.log ?? [];
     const words = (e: Event | undefined, as: (text: string) => string) => (e === undefined ? undefined : { id: e.id, at: new Date(e.createdAt).toISOString(), text: as(textOf(e.payload) ?? "") });
     const from = log.findLastIndex((x) => x.direction === "in" && USER_TYPES.has(x.event.type) && textOf(x.event.payload) !== undefined);
     const heard = words(log[from]?.event, slip);
     const said = words(log.slice(from + 1).findLast((x) => readable(x) && (textOf(x.event.payload) ?? "") !== "" && (x.event.payload as { request?: unknown }).request === undefined)?.event, maskSecrets);
     const here = askedHere(log, threadId);
-    return { ...(heard === undefined ? {} : { heard }), ...(said === undefined ? {} : { said }), asks: options.deps.requests().filter((r) => r.threadId !== undefined && here.has(r.threadId)) };
+    const layout = options.deps.layout?.(threadId);
+    return { ...(heard === undefined ? {} : { heard }), ...(said === undefined ? {} : { said }), ...(layout === undefined ? {} : { layout }), asks: options.deps.requests().filter((r) => r.threadId !== undefined && here.has(r.threadId)) };
   };
   /** Moves when a source's calls do, or when its conversation does. */
   const workStamp = async (s: WorkSource): Promise<string> => {
-    const { heard, said, asks } = talkIn(s.threadId);
-    const talk = [heard?.id, said?.id, ...asks.flatMap((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)])].join();
+    const { heard, said, asks, layout } = talkIn(s.threadId);
+    const talk = [heard?.id, said?.id, layout?.id,...asks.flatMap((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)])].join();
     if (s.kind === "task") return `${s.running}:${options.deps.codeTaskStamp?.(s.id) ?? ""}:${talk}`;
     const last = options.deps.conversation(s.id)?.log.at(-1)?.event.id ?? "";
     return `${s.running}:${last}:${talk}:${s.running ? countCalls(await options.deps.toolCalls(s.id).catch(() => new Map<string, ToolCall[]>())) : ""}`;
