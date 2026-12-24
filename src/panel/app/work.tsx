@@ -84,6 +84,12 @@ function Entry(props: { entry: CallEntry }) {
   );
 }
 
+/** What a window is seen as from afar, where its words are too small to read: its name and the last thing in it, in letters that keep their size on screen. */
+const Far = (props: { icon: string; name: string; last: string | undefined }) => (
+  <div class="wk-far" aria-hidden="true"><p><Icon d={props.icon} /><b>{props.name}</b></p><Show when={props.last}>{(l) => <p>{l()}</p>}</Show></div>
+);
+const lastDone = (c: CallEntry | undefined) => (c === undefined ? undefined : [c.verb, c.cmd ?? c.find ?? c.target].filter(Boolean).join(" "));
+
 /** What was done in one window, growing at its end. */
 function Feed(props: { app: WorkApp; entries: readonly CallEntry[]; more: boolean; older: (hold: () => void) => void }) {
   const [away, setAway] = createSignal(false);
@@ -671,6 +677,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       <section class="wk-win chat-win" aria-label="대화" tabindex="-1">
         <Show when={`/${props.chat ?? ""}`} keyed>{(at: string) => props.view(at.slice(1), { foot, inSight: chatSeen, onSay: (text) => say(at.slice(1), text), onFail: () => setSaid(undefined) })}</Show>
         <button type="button" class="chat-close" title="대화 창 닫기" aria-label="대화 창 닫기" onClick={() => openChat(false)}>×</button>
+        <Far icon={CHAT_ICON} name="대화" last={props.chat === talk() ? ask()?.text : undefined} />
       </section>
       <For each={EDGES}>{(edge) => <i class={`chat-edge ${edge}`} data-edge={edge} />}</For>
     </div>
@@ -729,6 +736,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
                 <Show when={app === "memory"} fallback={<Show when={app !== "tools"}><Feed app={app} entries={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} /></Show>}>
                   <Docs calls={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={() => older(() => {})} say={Entry} />
                 </Show>
+                <Far icon={APPS[app].icon} name={APPS[app].name} last={lastDone(feeds().get(app)?.at(-1))} />
               </section>
             )}
           </For>
