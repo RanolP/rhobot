@@ -852,6 +852,14 @@ try {
         assert.deepEqual(readDesks(writeDesk(null, "t", { spots: {}, pages: [...pages] })), [["t", { spots: {}, pages: [...pages] }]]);
         assert.deepEqual(readDesks(writeDesk(null, "t", { spots: {}, pages: [] })), [["t", { spots: {}, pages: [] }]]);
         assert.deepEqual(readDesks('[["t",{"spots":{},"pages":["todo","todo","editor",7]}]]'), [["t", { spots: {}, pages: ["todo"] }]]);
+        {
+          // The dock holds what the user keeps there, none at all included; the rest is opened by a few letters of its name or id.
+          const { findWins, readDock, WIN_IDS } = await import("../../src/panel/desk.ts");
+          assert.deepEqual([readDock(null), readDock("nope"), readDock("[]"), readDock('["scrum","chat","gone",7]')], [["chat", "todo", "bookmarks", "notes"], ["chat", "todo", "bookmarks", "notes"], [], ["chat", "scrum"]]);
+          const all = [{ win: "scrum" as const, name: "스크럼" }, { win: "news" as const, name: "What's New" }, { win: "notes" as const, name: "노트" }];
+          assert.deepEqual(["", " 스크", "NEW", "not", "없음"].map((q) => findWins(all, q).map((w) => w.win)), [["scrum", "news", "notes"], ["scrum"], ["news"], ["notes"], []]);
+          assert.equal(new Set(WIN_IDS).size, WIN_IDS.length);
+        }
         const box = { x: 500, y: 100, w: 400, h: 500 };
         const stage = { w: 1200, h: 800 };
         // Off to a side, its foot below the stage or above it, or too small to read: not in sight, until it is brought there.

@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, isPage, LEGIBLE, outOfDock, type Page, readDesks, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Size, type Spot, stretch, type Win, windowPlace, withSeat, writeDesk, zoomAt } from "../desk.ts";
+import { type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, isPage, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Size, type Spot, stretch, type Win, windowPlace, withSeat, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
 import { askedFor, pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { appLines, followWork, getJson, live, on, route } from "./api.ts";
@@ -13,6 +13,7 @@ import { widgetOf } from "./sidebar.tsx";
 import type { OnCanvas } from "./thread.tsx";
 import { ASK_ROOM, FORM_ROOM, WorkAsk } from "./work-ask.tsx";
 import { Docs } from "./work-docs.tsx";
+import { FIND_KEY, type Found, WorkFind } from "./work-find.tsx";
 import { Toolbox } from "./work-tools.tsx";
 
 const KEY = "rhobot.work";
@@ -61,6 +62,9 @@ const BARE: Desk = { spots: {} };
 /** Whether the chat window is open ("1") or closed ("0"), the same on every desk; until the user says, open where it is a window among others. */
 const CHAT = "rhobot.chat";
 const CHAT_ICON = "M4 5h16v11H10l-4 4v-4H4zM8 9h8M8 12h5";
+/** The windows the user keeps in the dock, the same on every desk. */
+const DOCKED = "rhobot.dock";
+const [dockWins, setDockWins] = createSignal(readDock(localStorage.getItem(DOCKED)));
 /** Room the dock takes at the top of the canvas. */
 const DOCK_ROOM = 42;
 const EDGES = ["n", "e", "s", "w", "ne", "nw", "se", "sw"];
@@ -187,8 +191,8 @@ function Say(props: { doing: string | undefined; said: string | undefined; asks:
  * The work pane: rhobot's desks, one per thing it works on, the chat on screen choosing which. A desk is a canvas to drag and zoom, with
  * a window for each kind of tool used there and rhobot sitting on the one in use. Opening a chat brings its own desk, as
  * the user left it. The camera follows the running work until the user takes hold (the canvas, a window);
- * "따라가기" gives it back. The panel's own screens (apps.tsx) are windows too: the user takes them out of the dock beside
- * any conversation, and no work moves the view off them.
+ * "따라가기" gives it back. The panel's own screens (apps.tsx) are windows too: the user opens them beside
+ * any conversation, from the dock or by name (work-find.tsx), and no work moves the view off them.
  * chat: the conversation on screen ("": a new one). The canvas then takes the page
  * and the chat (view) is one of its windows, to read in: what is said is written in its form at the screen's foot, which stays
  * there wherever the canvas goes. With the window closed or out of sight, the bubble says what comes back.
@@ -360,7 +364,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     return by;
   });
   const tabOpen = createMemo(() => thread() !== "" && tabs().some((t) => t.owner === thread()));
-  /** The desk's windows, all in the dock; out of it (on the canvas) are the ones in out(). */
+  /** The desk's windows; on the canvas are the ones in out(). */
   const wins = createMemo(() => (Object.keys(APPS) as WorkApp[]).filter((a) => feeds().has(a) || (a === "browser" && tabOpen())));
   const placed = createMemo(() => { const h = sorted(); return outOfDock(log(), { spots: spots(), ...(h ? { hand: h } : {}) }, tabOpen()); });
   const out = () => placed().out;
@@ -565,6 +569,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   /** Reads where the keyboard is, and whether something is half written there. */
   const judge = () => {
     const el = document.activeElement;
+    // Looking for a window is a step aside: what was being written still is.
+    if (el?.closest(".win-find")) return;
     talking = el?.closest(".chat-win,.wk-foot") != null;
     const box = el?.closest(".wk-ask") ? draft() : undefined;
     setWriting(box !== undefined ? draftOf(box) !== "" : el?.matches(":is(.chat-win,.app-body) :is(input,select,textarea)") === true);
@@ -810,7 +816,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     return (
       <div class="chat-at" data-win={page} style={{ left: `${rect(page).x}px`, top: `${rect(page).y}px`, width: `${rect(page).w}px`, height: `${rect(page).h}px`, "z-index": String(stack().indexOf(page) + 2) }}>
         <section class="wk-win app-win" aria-label={app.label} tabindex="-1">
-          <h2 class="wk-bar"><button type="button" class="wk-min" title="독에 넣기" aria-label={`${app.label} 창 독에 넣기`} onClick={() => layPage(page, false)}>−</button><Icon d={app.icon} /><b>{app.label}</b></h2>
+          <h2 class="wk-bar"><button type="button" class="wk-min" title="창 닫기" aria-label={`${app.label} 창 닫기`} onClick={() => layPage(page, false)}>−</button><Icon d={app.icon} /><b>{app.label}</b></h2>
           <div class="app-body">{app.view()}</div>
           <Far icon={app.icon} name={app.label} last={appLines()[page]} />
         </section>
@@ -819,33 +825,34 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     );
   };
 
-  /** Every window of the desk and, beside a conversation, the panel's screens, out on the canvas (a dot) or put away: over the canvas, or on a narrow stage in the line at its foot. */
+  /** Every window there is to open here: the chat and the panel's screens beside a conversation, and the tools' used on this desk. */
+  const all = createMemo((): Found[] => [
+    ...(props.chat === undefined ? [] : [{ win: "chat" as Win, name: "대화", icon: CHAT_ICON, out: chatOn() }, ...PAGES.map((p) => ({ win: p.widget as Win, name: p.label, icon: p.icon, out: pages().includes(p.widget) }))]),
+    ...wins().map((app) => ({ win: app as Win, name: APPS[app].name, icon: APPS[app].icon, out: out().has(app) })),
+  ].map((w) => ({ ...w, pinned: dockWins().includes(w.win) })));
+  const pinWin = (win: Win, on: boolean) => {
+    const next = on ? [...dockWins(), win] : dockWins().filter((w) => w !== win);
+    localStorage.setItem(DOCKED, JSON.stringify(next));
+    setDockWins(next);
+  };
+  let find = () => {};
+  /** The windows the user keeps at hand, out on the canvas (a dot) or not, and the way to all others: over the canvas, or on a narrow stage in the line at its foot. */
   const dock = () => (
     <div class="wk-dock" role="group" aria-label="창">
-      <Show when={props.chat !== undefined}>
-        <button type="button" class={{ out: chatOn(), on: chatSeen() }} title={chatOn() ? "대화 창으로 가기" : "대화 창 열기"} aria-label={chatOn() ? "대화 창으로 가기" : "대화 창 열기"} onClick={() => goTo("chat")}><Icon d={CHAT_ICON} /><span class="wk-name">대화</span></button>
-      </Show>
-      <For each={wins()}>
-        {(app) => {
-          const does = () => `${APPS[app].name} 창${out().has(app) ? "으로 가기" : " 꺼내기"}`;
-          return <button type="button" class={{ out: out().has(app), on: app === using() }} title={does()} aria-label={does()} onClick={() => goTo(app)}><Icon d={APPS[app].icon} /><span class="wk-name">{APPS[app].name}</span></button>;
+      <For each={all().filter((w) => w.pinned)} keyed={(w: Found) => w.win}>
+        {(w) => {
+          const does = () => `${w().name} 창${w().out ? "으로 가기" : " 열기"}`;
+          return <button type="button" class={{ out: w().out, on: w().win === "chat" ? chatSeen() : w().win === using() }} title={does()} aria-label={does()} onClick={() => goTo(w().win)}><Icon d={w().icon} /><span class="wk-name">{w().name}</span></button>;
         }}
       </For>
-      <Show when={props.chat !== undefined}>
-        <i class="wk-sep" aria-hidden="true" />
-        <For each={PAGES}>
-          {(p) => {
-            const isOut = () => pages().includes(p.widget);
-            const does = () => `${p.label} 창${isOut() ? "으로 가기" : " 꺼내기"}`;
-            return <button type="button" class={{ out: isOut() }} title={does()} aria-label={does()} onClick={() => goTo(p.widget)}><Icon d={p.icon} /><Show when={isOut()}><span class="wk-name">{p.label}</span></Show></button>;
-          }}
-        </For>
-      </Show>
+      <i class="wk-sep" aria-hidden="true" />
+      <button type="button" title={`다른 창 열기 (${FIND_KEY})`} aria-label="다른 창 열기" onClick={() => find()}><Icon d={APPS.web.icon} /><span class="wk-name">{FIND_KEY}</span></button>
     </div>
   );
 
   return (
     <aside id="work" ref={floor} class={{ whole: props.chat !== undefined }} aria-label="작업 화면">
+      <WorkFind wins={all()} opener={(open) => (find = open)} onOpen={goTo} onPin={pinWin} />
       <div class="wk-stage">
       <Show when={!full()}>{dock()}</Show>
       <div
@@ -876,7 +883,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
                 aria-label={APPS[app].name}
                 style={{ left: `${rect(app).x}px`, top: `${rect(app).y}px`, width: `${rect(app).w}px`, height: `${rect(app).h}px`, "z-index": String(stack().indexOf(app) + 2), "--wk-screen": `${rect(app).h - 170}px` }}
               >
-                <h2 class="wk-bar"><button type="button" class="wk-min" title="독에 넣기" aria-label={`${APPS[app].name} 창 독에 넣기`} onClick={() => dockWin(app, false)}>−</button><Icon d={APPS[app].icon} /><b>{APPS[app].name}</b><Show when={about(app)}>{(s) => <span title={s()}>{s()}</span>}</Show></h2>
+                <h2 class="wk-bar"><button type="button" class="wk-min" title="창 닫기" aria-label={`${APPS[app].name} 창 닫기`} onClick={() => dockWin(app, false)}>−</button><Icon d={APPS[app].icon} /><b>{APPS[app].name}</b><Show when={about(app)}>{(s) => <span title={s()}>{s()}</span>}</Show></h2>
                 <Show when={app === "browser"}><Screen thread={thread()} shot={feeds().get(app)?.findLast((c) => c.shot !== undefined)?.shot} /></Show>
                 <Show when={app === "tools"}><Toolbox calls={feeds().get(app) ?? []} entries={log()?.entries ?? []} /></Show>
                 <Show when={app === "memory"} fallback={<Show when={app !== "tools"}><Feed app={app} entries={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} /></Show>}>

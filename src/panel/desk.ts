@@ -142,6 +142,22 @@ export function windowHome(win: Win, pane: Size, pages: readonly Page[] = []): R
 /** The windows rhobot can place; a new WorkApp has to be named here. */
 export const WIN_IDS = ["chat", ...PAGE_IDS, ...(Object.keys(HOME) as WorkApp[])] as const;
 export const COLUMN_WIDTHS = ["narrow", "normal", "wide"] as const;
+/** The windows kept in the dock until the user says otherwise: those of every day. All others are opened by name (app/work-find.tsx). */
+const DOCK: readonly Win[] = ["chat", "todo", "bookmarks", "notes"];
+/** The windows this browser keeps in the dock. */
+export function readDock(raw: string | null): readonly Win[] {
+  try {
+    const v = JSON.parse(raw ?? "null") as unknown;
+    return Array.isArray(v) ? WIN_IDS.filter((w) => v.includes(w)) : DOCK;
+  } catch {
+    return DOCK;
+  }
+}
+/** The windows a few typed letters mean, by the name shown or the id. */
+export function findWins<T extends { win: Win; name: string }>(all: readonly T[], typed: string): T[] {
+  const q = typed.trim().toLowerCase();
+  return all.filter((w) => w.name.toLowerCase().includes(q) || w.win.includes(q));
+}
 /** Windows one above the other. */
 export type Column = { windows: Win[]; width?: (typeof COLUMN_WIDTHS)[number] };
 /** How rhobot laid a conversation's windows out (arrange_windows), left to right. id: this time it did. */

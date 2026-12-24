@@ -8,8 +8,8 @@ import { StorybookView } from "./storybook.tsx";
 import { TodoView } from "./todo.tsx";
 
 /**
- * The panel's own screens, each a window of the canvas (work.tsx): its address opens it, the dock of any conversation takes it
- * out, and a channel that declared one as its widget has it out from the start. view draws what is in the window; its name and
+ * The panel's own screens, each a window of the canvas (work.tsx): its address opens it, the user takes it out beside any
+ * conversation (from the dock or by name), and a channel that declared one as its widget has it out from the start. view draws what is in the window; its name and
  * frame are the window's. What the user has open in one (a mail, a passage of a note) goes with their next message by
  * setBookmarkTopic or setTodoTopic, which the view takes back when it goes.
  */
