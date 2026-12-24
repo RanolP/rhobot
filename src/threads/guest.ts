@@ -76,6 +76,8 @@ export const WORK_DROPPED: ReadonlySet<string> = new Set([
   "memory_move",
   // memory_import would bring the user's personal repository into memory from the work chat.
   "memory_import",
+  // memory_rank_eval shows other threads' latest memory queries word for word.
+  "memory_rank_eval",
   // thread_import would copy other threads' (personal) conversation into the work thread's history and session.
   "thread_import", "mail_unsubscribe", "x_bookmarks", "x_bookmark_edit", "grokbot",
 ]);

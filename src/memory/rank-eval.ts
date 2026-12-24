@@ -62,6 +62,35 @@ export function trials(rows: AccessRow[], windowMs = 30 * 60_000): { trials: Tri
   return { trials: out, searches, unopened, empty };
 }
 
+/**
+ * What ranking by coverage saved over matching every word (the older search): partial counts searches whose best hit
+ * holds only some of the words, which that search answered with nothing; partialOpened, those where the agent then opened
+ * a hit. emptyByWords splits the searches that still find nothing by word count; emptyRecent is the latest such queries.
+ */
+export function coverage(raw: unknown[]): { partial: number; partialOpened: number; emptyByWords: Record<string, number>; emptyRecent: string[] } {
+  const rows = parseRows(raw);
+  const words = (query: string) => new Set(query.toLowerCase().split(/\s+/).filter((w) => w !== "")).size;
+  const opened = new Set(trials(rows).trials.map((t) => t.hits));
+  const emptyByWords: Record<string, number> = {};
+  const empties: string[] = [];
+  let partial = 0;
+  let partialOpened = 0;
+  for (const row of rows) {
+    if (row.kind !== "search" || row.threadId === undefined) continue;
+    const n = words(row.query);
+    const best = row.hits[0];
+    if (best === undefined) {
+      const key = n >= 4 ? "4+" : String(n);
+      emptyByWords[key] = (emptyByWords[key] ?? 0) + 1;
+      empties.push(row.query);
+    } else if (best.covered < n) {
+      partial++;
+      if (opened.has(row.hits)) partialOpened++;
+    }
+  }
+  return { partial, partialOpened, emptyByWords, emptyRecent: empties.slice(-40) };
+}
+
 /** What a ranker may know at search time: every row before it. */
 type Past = { reads: Map<string, number[]>; selections: Map<string, number> };
 
