@@ -319,10 +319,10 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string) =
   const talk = () => source()?.threadId;
   /** Whether the chat window shows this desk's own conversation: under a new chat the desk may be another's, whose words and questions are only here. */
   const told = () => chatOn() && props.chat === talk();
-  /** Where the box at the canvas's foot keeps its unsent text: with the chat's, unless that chat is open beside the canvas with a box of its own. */
+  /** Where the box at the canvas's foot keeps its unsent text: with the chat's, unless a page is beside the canvas, which may have that chat open with a box of its own. */
   const draft = () => {
     const t = talk();
-    return t !== undefined && props.chat === undefined && threadOnScreen() === t ? `canvas:${t}` : t;
+    return t !== undefined && props.chat === undefined ? `canvas:${t}` : t;
   };
   /** Said from the canvas just now: on the note at once, until the server has heard it (after: the last words it had heard before). */
   const [said, setSaid] = createSignal<{ thread: string; after: string | undefined; at: string; text: string } | undefined>(undefined);

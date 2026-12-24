@@ -113,7 +113,7 @@ const theme = EditorView.theme({
   ".cm-completionDetail": { opacity: "0.6", fontStyle: "normal", marginLeft: ".5em" },
 });
 
-/** Unsent text by thread ("" for a new chat), kept outside the views: it waits while another thread is shown, and is the same in the chat and in the canvas's box, which take turns (both up at once, the box keeps its own under "canvas:" and the id). */
+/** Unsent text by thread ("" for a new chat), kept outside the views: it waits while another thread is shown, and is the same in the chat and in the canvas's box, which take turns (beside a page, where both can be up, the box keeps its own under "canvas:" and the id). */
 export const drafts = new Map<string, string>();
 
 export type Composer = {
