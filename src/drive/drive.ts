@@ -158,12 +158,14 @@ export const DIGEST_AGENDA_MAX = 30;
 export const DIGEST_IMPLEMENTABLE_MAX = 5;
 export const DIGEST_TEXT_MAX = 160;
 const clip = (text: string): string => (text.length > DIGEST_TEXT_MAX ? `${text.slice(0, DIGEST_TEXT_MAX - 1)}…` : text);
-/** Word overlap (Jaccard) at or above this makes a past initiative a precedent. */
+/** Overlap of two-letter pieces (Jaccard) at or above this makes a past initiative a precedent. */
 export const PRECEDENT_MIN = 0.2;
 /** Situated trust needs at least this many precedents before it moves the gate. */
 export const SITUATED_MIN = 2;
 
 const words = (text: string): Set<string> => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2));
+/** Two-letter pieces of each word: Korean particles and endings change the word, not most of its pieces. */
+const pieces = (text: string): Set<string> => new Set([...words(text)].flatMap((w) => Array.from({ length: w.length - 1 }, (_, n) => w.slice(n, n + 2))));
 function jaccard(a: Set<string>, b: Set<string>): number {
   if (a.size === 0 || b.size === 0) return 0;
   let both = 0;
@@ -547,17 +549,17 @@ export class Drive {
   }
 
   /**
-   * Past initiatives with an outcome whose situation (and what) resembles this one, most similar first; the same category
-   * breaks ties. Contrastive evidence in the spirit of Coco's prompt evolution: what landed and what did not in a similar moment.
+   * Past initiatives with an outcome whose situation (what, when none was given) resembles this one, most similar first; the
+   * same category breaks ties. A long what must not water down a matching situation, so the two are not compared together. Contrastive evidence in the spirit of Coco's prompt evolution: what landed and what did not in a similar moment.
    */
   precedents(situation: string, category?: string, limit = 5): Precedent[] {
     const now = this.#now();
-    const query = words(situation);
+    const query = pieces(situation);
     const found: (Precedent & { score: number })[] = [];
     for (const i of this.#initiatives.values()) {
       const outcome = this.#outcomeOf(i, now);
       if (outcome === undefined) continue;
-      const similarity = jaccard(query, words(`${i.situation ?? ""} ${i.what}`));
+      const similarity = jaccard(query, pieces(i.situation ?? i.what));
       if (similarity < PRECEDENT_MIN) continue;
       found.push({ id: i.id, category: i.category, mode: i.mode, what: i.what, ...(i.situation === undefined ? {} : { situation: i.situation }), outcome, at: kst(i.at), similarity: Math.round(similarity * 100) / 100, score: similarity + (i.category === category ? 0.05 : 0) });
     }
