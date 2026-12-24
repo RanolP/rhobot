@@ -156,9 +156,9 @@ function Say(props: { doing: string | undefined; said: string | undefined; asks:
 }
 
 /**
- * The work pane beside the chat: rhobot's desks, one tab per thing it works on. A desk is a canvas to drag and zoom, with
+ * The work pane beside the chat: rhobot's desks, one per thing it works on, the chat on screen choosing which. A desk is a canvas to drag and zoom, with
  * a window for each kind of tool used there and rhobot sitting on the one in use. Opening a chat brings its own desk, as
- * the user left it. The camera follows the running work until the user takes hold (a tab, the canvas, a window);
+ * the user left it. The camera follows the running work until the user takes hold (the canvas, a window);
  * "따라가기" gives it back.
  */
 export function WorkPane() {
@@ -244,12 +244,6 @@ export function WorkPane() {
     repick();
     hold(false);
     stay(false);
-  };
-  const pick = (id: string) => {
-    // The tab on screen pressed again: back to what is being done there.
-    if (id === now) hold(false);
-    choose(id);
-    stay(true);
   };
   /** The user moves the desk by hand: it stays theirs, and this desk stays on screen. */
   const take = () => {
@@ -361,7 +355,7 @@ export function WorkPane() {
     aim(fitAll(wins().map((a) => withSeat(rect(a))), pane()), true);
   };
 
-  // Another chat brings its own desk, over a tab held for the last one; a page without a chat leaves the desk be.
+  // Another chat brings its own desk, over the last one's, held or not; a page without a chat leaves the desk be.
   createEffect(route, () => {
     if (threadOnScreen() !== undefined) repick();
   });
@@ -470,11 +464,8 @@ export function WorkPane() {
     const offTabs = on("tabs", (d) => setTabs(d as { owner?: string }[]));
     const stop = live(() => load(), (run) => ((kick = run), on("work", (d) => {
       const { sources: next, id, stamp } = d as { sources: WorkSource[]; id?: string; stamp?: string };
-      // A tab keeps its place while it is listed; new ones come after it.
-      const place = new Map(list.map((s, i) => [s.id, i]));
-      list = [...next].sort((a, b) => (place.get(a.id) ?? 99) - (place.get(b.id) ?? 99));
-      setSources(list);
-      // Picked from the server's order (running first, then the latest), not the tabs'.
+      list = next;
+      setSources(next);
       if (!pin || !next.some((s) => s.id === now)) choose(pickSource(next, now, threadOnScreen()));
       if (id !== undefined && id === now && stamp !== shown?.stamp) run();
     })));
@@ -491,19 +482,6 @@ export function WorkPane() {
 
   return (
     <aside id="work" aria-label="작업 화면">
-      <div class="wk-top">
-        <div class="wk-tabs">
-          <For each={sources()} keyed={(s: WorkSource) => s.id}>
-            {(s) => (
-              <button type="button" aria-pressed={s().id === current() ? "true" : "false"} title={s().title} onClick={() => pick(s().id)}>
-                <Show when={s().running}><i class="wk-dot" role="img" aria-label="도는 중" /></Show>
-                <span>{s().kind === "task" ? "🛠️ " : ""}{s().title}</span>
-              </button>
-            )}
-          </For>
-        </div>
-        <button type="button" class="wk-close" title="작업 화면 닫기" aria-label="작업 화면 닫기" onClick={() => showWork(false)}>×</button>
-      </div>
       <div class="wk-stage">
       <div
         class={{ "wk-desk": true, glide: glide() }}
@@ -565,9 +543,10 @@ export function WorkPane() {
         </For>
         <span class="wk-gap" />
         <Show when={pinned()}><button type="button" class="wk-follow" title="도는 일을 저절로 따라간다" onClick={follow}>따라가기</button></Show>
-        <button type="button" title="작게" aria-label="작게" onClick={() => zoomBy(0.8)}>−</button>
+        <button type="button" class="wk-zoom" title="작게" aria-label="작게" onClick={() => zoomBy(0.8)}>−</button>
         <button type="button" title="창 모두 보기" onClick={showAll}>{Math.round(view().k * 100)}%</button>
-        <button type="button" title="크게" aria-label="크게" onClick={() => zoomBy(1.25)}>+</button>
+        <button type="button" class="wk-zoom" title="크게" aria-label="크게" onClick={() => zoomBy(1.25)}>+</button>
+        <button type="button" class="wk-close" title="작업 화면 닫기" aria-label="작업 화면 닫기" onClick={() => showWork(false)}>×</button>
       </div>
     </aside>
   );
