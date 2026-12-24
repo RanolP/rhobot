@@ -1409,8 +1409,9 @@ body.work-open{grid-template-columns:16rem minmax(0,1fr) minmax(22rem,42%)}
 .wk-cursor{display:inline-block;width:.55em;height:1.1em;margin-left:.35em;vertical-align:-.2em;background:currentColor;animation:wk-blink 1.1s steps(2,jump-none) infinite}@keyframes wk-blink{to{opacity:0}}
 .wk-note{position:absolute;box-sizing:border-box;width:230px;height:104px;margin:0;padding:.5rem .7rem;overflow:hidden;background:#ffe9a3;color:#4a3b10;border-radius:2px 2px 10px 2px;box-shadow:0 3px 8px #0003;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}.wk-note time{display:block;font-size:11px;opacity:.75}
 .wk-hand{position:absolute;top:0;left:0;z-index:91;pointer-events:none;fill:#fff;stroke:#111;stroke-width:1.5;stroke-linejoin:round;filter:drop-shadow(0 2px 2px #0005);transition:transform .26s cubic-bezier(.3,.7,.2,1)}
-/* As long as PULL in app/work.tsx. The hand has a window by its corner, so both move alike. */
-.wk-desk.arrange :is(.wk-hand,.wk-win.hers){transition:left .56s cubic-bezier(.4,.1,.2,1),top .56s cubic-bezier(.4,.1,.2,1),width .56s cubic-bezier(.4,.1,.2,1),height .56s cubic-bezier(.4,.1,.2,1),transform .56s cubic-bezier(.4,.1,.2,1),opacity .25s}
+/* As long as PULL in app/work.tsx. The hand has a window by its corner, so both move alike. The windows have it at all times: given with .arrange it comes too late, as whatever measures the page before that has them jump. */
+.wk-desk.arrange .wk-hand{transition:transform .56s cubic-bezier(.4,.1,.2,1)}
+.wk-win.hers{transition:left .56s cubic-bezier(.4,.1,.2,1),top .56s cubic-bezier(.4,.1,.2,1),width .56s cubic-bezier(.4,.1,.2,1),height .56s cubic-bezier(.4,.1,.2,1),transform .25s,opacity .25s,visibility .25s}
 /* The form in front of her hides her legs: she sits on its edge, whatever its height. */
 .wk-who{flex:none;order:-1;box-sizing:border-box;width:min(46rem,calc(100% - 28px));margin:0 auto -34px;padding-left:12px;display:flex;align-items:flex-end;gap:10px;pointer-events:none}.wk-foot:has(>.wk-ask)>.wk-who{width:min(34rem,calc(100% - 28px))}
 .wk-say{box-sizing:border-box;max-width:min(260px,calc(100% - 112px));margin-bottom:46px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:.2rem .65rem;border-radius:12px 12px 12px 2px;background:var(--surface);color:var(--text);border:1px solid var(--border-strong);font-size:12px}

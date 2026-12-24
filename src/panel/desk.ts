@@ -127,7 +127,7 @@ function workRect(i: number, n: number, pane: Size): Rect {
   const { w, h } = workColumn(pane);
   const small = Math.floor(clamp(h * 0.26, 110, 200));
   if (i <= 0) return { x: 0, y: 0, w, h: n > 1 ? h - small - TILE_GAP : h };
-  const each = Math.floor(clamp((w - (n - 2) * TILE_GAP) / (n - 1), 170, 312));
+  const each = Math.floor(clamp((w - (n - 2) * TILE_GAP) / (n - 1), 96, 312));
   return { x: w - i * each - (i - 1) * TILE_GAP, y: h - small, w: each, h: small };
 }
 

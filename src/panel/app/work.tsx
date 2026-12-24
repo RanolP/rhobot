@@ -466,6 +466,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
         // The work may have gone on to another window, or the user come to one, while she reached for this one.
         if (wants() !== app || busyThere()) return tend();
         tended = performance.now();
+        // Together, or the hand sets off faster than the window it has.
+        setGrip((g) => g && { ...g, pull: true });
         setArranged(broughtUp(order(), app));
       }, GRAB);
     };

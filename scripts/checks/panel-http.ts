@@ -784,6 +784,8 @@ try {
               const order = all.slice(0, n);
               const [big, ...small] = order.map((a) => windowHome(a, pane, [], order));
               assert.ok(big && apart([big, ...small, windowHome("chat", pane)]) && small.every((s) => s.w < big.w + 1 && s.h < big.h && s.y > big.y), JSON.stringify({ pane, big, small }));
+              // Beside the chat there is no room left of the column: a row wider than it would be cut off.
+              if (pane.w >= 1184) assert.ok(small.every((s) => s.x >= big.x), JSON.stringify({ pane, big, small }));
             }
             // Going on to another window moves the windows, not the view: the next one takes the very place of the last.
             const order: Apps = ["editor", "terminal", "browser"];
