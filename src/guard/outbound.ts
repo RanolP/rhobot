@@ -12,6 +12,8 @@ export const OUTBOUND_GATED: ReadonlySet<string> = new Set([
   "send_message", "send_file", "send_chart", "send_blocks", "open_code_channel", "show_ui", "show_widget", "request_input", "request_decision", "progress", "topic_manage",
   // places other people or services read
   "jira_comment_add", "jira_edit", "code_ship", "code_task", "code_send", "code_review", "remote_task", "watch_add", "delegate_task", "x_search",
+  // every connected MCP server (Drive files, mail, calendar); reads too, since a search query also leaves the machine
+  "mcp",
   // memory, which every thread recalls and shows
   "memory_write", "memory_patch", "memory_move", "memory_block_append", "memory_block_replace", "memory_block_rethink", "skill_write", "skill_patch", "agenda_add", "agenda_assess",
 ]);
