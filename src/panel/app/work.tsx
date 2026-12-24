@@ -296,6 +296,11 @@ export function WorkPane() {
     const r = rect(app);
     return { x: r.x + r.w - 88, y: r.y };
   };
+  /** The bubble goes no further left than the window it sits on (or the room the camera keeps without one): a phone shows no more than that. */
+  const wide = () => {
+    const app = active();
+    return Math.min(290, (app === undefined ? 330 : rect(app).w) - 96);
+  };
   const hand = (): Spot => {
     const app = active();
     if (app === undefined) return { x: 0, y: 0 };
@@ -537,7 +542,7 @@ export function WorkPane() {
             )}
           </For>
           <Show when={log() !== undefined || sources().length === 0}>
-            <div class="wk-who" style={{ transform: `translate(${seat().x}px,${seat().y - 63}px)` }}>
+            <div class="wk-who" style={{ transform: `translate(${seat().x}px,${seat().y - 63}px)`, "--wk-wide": `${wide()}px` }}>
               <Show when={answer() !== undefined || asks().length > 0} fallback={<span class="wk-say">{doing().text}</span>}>
                 <Say doing={doing().mood === "rest" ? undefined : doing().text} said={answer()} asks={asks()} onTall={setTall} />
               </Show>
