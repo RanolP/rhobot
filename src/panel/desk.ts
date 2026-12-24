@@ -79,8 +79,8 @@ function windowSize(app: WorkApp, pane: Size): Size {
   const w = Math.round(clamp(pane.w < CHAT_FULL ? pane.w * 0.8 : pane.w - chatWidth(pane) - GAP - 2 * EDGE, 300, 640));
   const h = Math.floor(clamp((pane.h - 2 * SEAT - 2 * EDGE) / 2, 200, 380));
   // A browser is as tall as its page (1280×800) and a few steps under it need.
-  // The memory's documents get the same height to be read in.
-  return { w, h: app === "browser" || app === "memory" ? Math.round(clamp(w * 0.625 + 200, h, 2 * h + SEAT)) : h };
+  // The memory's documents get the same height to be read in, and so do the toolbox's folders.
+  return { w, h: app === "browser" || app === "memory" || app === "tools" ? Math.round(clamp(w * 0.625 + 200, h, 2 * h + SEAT)) : h };
 }
 
 export function windowHome(win: Win, pane: Size): Rect {

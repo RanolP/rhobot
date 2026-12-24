@@ -11,6 +11,7 @@ import { type Follow, followEnd } from "./scroll.ts";
 import type { OnCanvas } from "./thread.tsx";
 import { ASK_ROOM, FORM_ROOM, WorkAsk } from "./work-ask.tsx";
 import { Docs } from "./work-docs.tsx";
+import { Toolbox } from "./work-tools.tsx";
 
 const KEY = "rhobot.work";
 const [workOpen, setOpen] = createSignal(localStorage.getItem(KEY) === "1");
@@ -633,7 +634,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
               >
                 <h2 class="wk-bar"><Icon d={APPS[app].icon} /><b>{APPS[app].name}</b><Show when={about(app)}>{(s) => <span title={s()}>{s()}</span>}</Show></h2>
                 <Show when={app === "browser"}><Screen thread={thread()} shot={feeds().get(app)?.findLast((c) => c.shot !== undefined)?.shot} /></Show>
-                <Show when={app === "memory"} fallback={<Feed app={app} entries={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} />}>
+                <Show when={app === "tools"}><Toolbox calls={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} /></Show>
+                <Show when={app === "memory"} fallback={<Show when={app !== "tools"}><Feed app={app} entries={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} /></Show>}>
                   <Docs calls={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={() => older(() => {})} say={Entry} />
                 </Show>
               </section>

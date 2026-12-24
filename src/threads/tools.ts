@@ -204,7 +204,7 @@ export function toolCatalog(run: ToolRun): NeutralTool[] {
  * rhobot's own tool families that `mcp` shows as directories beside the servers (jira_search is `jira search`). Tools that
  * speak to the user stay out: the turn's Stop hook knows them by their own names. code_run is no code task.
  */
-const ownDirectory = (name: string): string | undefined => (name === "code_run" ? undefined : /^(jira|github|browser|code)_/.exec(name)?.[1]);
+export const ownDirectory = (name: string): string | undefined => (name === "code_run" ? undefined : /^(jira|github|browser|code)_/.exec(name)?.[1]);
 
 function gatedCatalog(run: ToolRun, own: readonly NeutralTool[]): NeutralTool[] {
   // A guest thread (src/threads/guest.ts) keeps only the read tools, and code_run is built from those alone.

@@ -5,6 +5,7 @@
  */
 import type { Req } from "./log-types.ts";
 import { noteId, noteOpens } from "./notes.ts";
+import { type ToolFile, toolUse, type ToolUse } from "./tool-fs.ts";
 
 /** The windows a desk can have. A call belongs to exactly one. */
 export type WorkApp = "terminal" | "editor" | "browser" | "web" | "memory" | "tools";
@@ -78,8 +79,9 @@ export type WorkEntry = { id: string } & (
    * diff: the lines an edit took out and put in, with a little around them. out: what came back, its first lines, with
    * the remaining lines in rest; cut: the stored result itself was cut short. pending: it has not come back.
    * doc, find, wrote: what a memory call opens, looks for, changes (docOf); find is also a code search's words.
+   * use: what a call of the toolbox does there (tool-fs.ts), its cmd being the command line it amounts to.
    */
-  | { kind: "call"; app: WorkApp; verb: string; target?: string; doc?: string; find?: string; wrote?: true; cmd?: string; diff?: string; out?: string; rest?: string; cut?: true; failed?: true; shot?: string; pending?: true }
+  | { kind: "call"; app: WorkApp; verb: string; target?: string; doc?: string; find?: string; wrote?: true; use?: ToolUse; cmd?: string; diff?: string; out?: string; rest?: string; cut?: true; failed?: true; shot?: string; pending?: true }
 );
 /**
  * heard: the user's last words in the conversation the source belongs to; they may start no turn (sent into a running one)
@@ -98,6 +100,8 @@ type Wording = {
   hidden: ReadonlySet<string>;
   /** Where a document named by a uuid or an old place is now. */
   place?: (doc: string) => string;
+  /** Every tool known, for what a search among them finds. */
+  tools?: () => readonly ToolFile[];
 };
 
 const HIDE = "••••";
@@ -167,7 +171,11 @@ function callEntry(id: string, c: Call, w: Wording, pending: boolean, shot: stri
   if (search !== undefined) entry.find = clip(tidy(search), 300);
   else if (tool === "Bash" && typeof input["command"] === "string") entry.cmd = clip(tidy(input["command"]), CMD_MAX);
   else if (tool === "git") entry.cmd = clip(tidy(["git", input["command"], ...(Array.isArray(input["args"]) ? input["args"] : [])].join(" ")), CMD_MAX);
-  else {
+  else if (app === "tools") {
+    const { cmd, use } = toolUse(c.name, deep(input) as Record<string, unknown>, c.result?.text, w.tools ?? (() => []));
+    entry.cmd = clip(tidy(cmd), CMD_MAX);
+    entry.use = c.result === undefined ? use : { ...use, done: true };
+  } else {
     if (said.target) entry.target = clip(tidy(said.target), 300);
     const words = (key: string) => (typeof input[key] === "string" ? tidy(input[key]) : "");
     let diff = tool === "Edit" ? editDiff(words("old_string"), words("new_string")) : tool === "Write" ? editDiff("", words("content")) : undefined;

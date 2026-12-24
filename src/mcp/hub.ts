@@ -166,6 +166,11 @@ export class McpHub {
     return [...this.#live.keys()];
   }
 
+  /** The tools of the servers listed so far, without opening any. */
+  knownTools(): HubTool[] {
+    return [...this.#tools.values()].flat();
+  }
+
   /** Every server's tools as server__tool; a server that cannot be reached is logged and left out. */
   async listTools(): Promise<HubTool[]> {
     const lists = await Promise.all(

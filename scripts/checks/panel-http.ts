@@ -627,6 +627,34 @@ try {
           assert.ok(open?.kind === "call" && open.diff === "- one\n+ two" && open.doc === "notes/a", JSON.stringify(open));
           for (const e of [shut, moved]) assert.ok(e?.kind === "call" && e.diff === undefined && e.doc === "private/terms", JSON.stringify(e));
         }
+        // The toolbox: one tool is one file whichever way it is called, and every line of the mcp tool is a search, a manual or a run.
+        {
+          const { placeOf, readLine, readToolSearch, toolDirs, toolRows, toolUse } = await import("../../src/panel/tool-fs.ts");
+          const { CORE_TOOLS } = await import("../../src/threads/agent-thread.ts");
+          for (const name of ["mcp__rhobot-hub__las__check_in", "mcp__las__check_in", "las__check_in"]) assert.equal(placeOf(name), "las/check_in");
+          assert.deepEqual(["mcp__rhobot-jira__jira_search", "agenda_add", "report_schedule", "schedule", "self_deploy", "progress", "code_run", "code_task", "slack_read"].map(placeOf), ["jira/search", "agenda/add", "schedule/schedule", "schedule/schedule", "deploy/self_deploy", "chat/progress", "self/code_run", "code/task", "slack/read"]);
+          // Nothing of rhobot's own is left lying outside a folder, but the command line itself.
+          assert.deepEqual([...CORE_TOOLS].filter((t) => !placeOf(t).includes("/")), ["mcp"]);
+          const files = [["las/check_in", "Clock in. For work."], ["las/list_members", "Members."], ["jira/search", "Find cards."]].map(([path, text]) => ({ path: path as string, about: (text as string).split(".")[0] as string, text: text as string, cli: true as const }));
+          const all = [...files, { path: "agenda/add", about: "Members too", text: "Members too" }];
+          const line = (l: string) => readLine(l, () => all);
+          for (const l of ["jira search --jql 'a | b' | head 3", "jira_search --jql x", "jira/search", "jira__search --max 3", 'jira search {"jql": "x"}']) assert.deepEqual(line(l), { op: "run", at: ["jira/search"] }, l);
+          assert.deepEqual(line("las check in"), { op: "run", at: ["las/check_in"] });
+          assert.deepEqual(line("las list_members --help"), { op: "open", at: ["las/list_members"] });
+          assert.deepEqual([line("ls"), line("ls las/")], [{ op: "find", at: [] }, { op: "find", at: ["las"] }]);
+          assert.deepEqual(line("ls las | grep -i MEMBERS"), { op: "find", at: ["las"], find: "MEMBERS", hits: ["las/list_members"] });
+          assert.deepEqual([line("search work clock").hits, line("grep -i members").hits, line("grep (").hits], [["las/check_in"], ["las/list_members"], []]);
+          assert.deepEqual(line("jira search --jql 'unclosed"), { op: "run", at: ["jira/search"] });
+          assert.deepEqual(readToolSearch("select:mcp__rhobot-jira__jira_search,WebSearch", undefined), { op: "open", at: ["jira/search", "web/WebSearch"] });
+          assert.deepEqual(readToolSearch("jira", '{"name": "mcp__rhobot-jira__jira_show"}'), { op: "find", at: [], find: "jira", hits: ["jira/show"] });
+          // What a call carries stays out of its command line; what it is about is said.
+          assert.equal(toolUse("mcp__rhobot-chat__send_file", { path: "/a b", caption: "private words", as_photo: true }, undefined, () => []).cmd, "chat send_file --path '/a b' --caption … --as_photo true");
+          const dirs = toolDirs(all, ["las", "drive"]);
+          const rows = toolRows(dirs, [line("jira search"), line("jira search"), line("ls las | grep -i members")], undefined);
+          assert.deepEqual(rows.map((r) => (r.kind === "tool" ? [r.id, r.n, r.hit] : r.kind === "dir" ? [r.id, r.live, r.all] : [r.id, r.more])), [["jira", true, 1], ["jira/search", 2, false], ["las", true, 2], ["las/list_members", 0, true], ["las/…", 1], ["agenda", false, 1], ["drive", false, 0]]);
+          // Once a tool runs the search is over; a folder the user opens lists all of it.
+          assert.deepEqual(toolRows(dirs, [line("search members"), line("jira search")], "las").map((r) => r.id), ["jira", "jira/search", "agenda", "drive", "las", "las/check_in", "las/list_members"]);
+        }
         assert.equal(editDiff("a\nb\nc\nd\ne\nf","a\nb\nc\nX\ne\nf"), "  b\n  c\n- d\n+ X\n  e\n  f");
         assert.equal(editDiff("a\na", "a\na\na"), "  a\n  a\n+ a");
         assert.deepEqual([editDiff("same", "same"), editDiff("", "new")], [undefined, "+ new"]);
@@ -660,6 +688,7 @@ try {
           { name: "Bash", input: { command: `cd "${root}"; ./go.sh ${root}/a.ts` }, result: { text: Array.from({ length: 14 }, (_, i) => `l${i}`).join("\n") } },
           { name: "Read", input: { file_path: `${root}/src/a.ts` }, result: { text: "the file's words" } },
           { name: "mcp__r__send_message", input: { text: "hi" }, result: { text: "sent" } },
+          { name: "mcp__rhobot-core__mcp", input: { line: `las check_in --token ${fake} --note x`, input: { note: "private words" } }, result: { text: "what came back" } },
           { name: "Bash", input: { command: `X_TOKEN=${fake} go` } },
         ];
         const busy = new Set<string>(["th"]);
@@ -669,14 +698,16 @@ try {
         const pw = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), requests: () => asked, threads: () => [{ id: "th", origin: { interface: "WebChat" }, lastActivity: "2026-12-20T01:00:00.000Z" }], endedThreads: () => [], busy: () => busy, conversation: (id: string) => (id === "th" ? { open: true, log, ui: [] } : undefined), toolCalls: async () => new Map([["m1", calls]]), codeTasks: () => [{ id: "ct_1", threadId: "th", title: "job", startedAt: "2026-12-20T02:00:00.000Z", running: true }], codeTaskStamp: () => stamp, codeTaskCalls: async () => calls }, log: (m) => logs.push(m) });
         const read = async (id: string, n = 120) => (await (await get(pw, `/api/work?id=${id}&n=${n}`)).json()) as WorkLog;
         const task = await read("ct_1");
-        const [sh, file, last] = task.entries;
+        const [sh, file, ran, last] = task.entries;
+        // A tool run from the command line: the line without its secret, never what was nested in it or came back.
+        assert.ok(ran?.kind === "call" && ran.app === "tools" && ran.cmd === "las check_in --token •••• --note x --note …" && ran.use?.at[0] === "las/check_in" && ran.use.done && !/private words|came back/.test(JSON.stringify(task)), JSON.stringify(ran));
         // The checkout's path and the cd into it go; a script run from it keeps its own "./".
         assert.ok(sh?.kind === "call" && sh.cmd === "./go.sh a.ts" && sh.out?.split("\n").length === 10 && sh.rest === "l10\nl11\nl12\nl13", JSON.stringify(sh));
         // A read shows which file, never what is in it; messages are the chat's.
         assert.ok(file?.kind === "call" && file.target === "src/a.ts" && file.out === undefined, JSON.stringify(file));
         assert.ok(last?.kind === "call" && last.pending === true && !JSON.stringify(task).includes("Zq8Zq8"), JSON.stringify(last));
-        assert.equal(task.entries.length, 3);
-        assert.deepEqual([(await read("ct_1", 1)).entries.map((x) => x.id), (await read("ct_1", 1)).more], [[last.id], 2]);
+        assert.equal(task.entries.length, 4);
+        assert.deepEqual([(await read("ct_1", 1)).entries.map((x) => x.id), (await read("ct_1", 1)).more], [[last.id], 3]);
         // A thread's turn opens with what asked for it. Once it is over, a call that never came back is not shown as running.
         const turn = (await read("th")).entries;
         assert.ok(turn[0]?.kind === "turn" && turn[0].text === "고쳐 줘");

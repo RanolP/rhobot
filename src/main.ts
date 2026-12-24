@@ -6,7 +6,7 @@ import { OWNER_CHAT } from "./orchestrator/chat.ts";
 import { PluginDirectory } from "./plugins/loader.ts";
 import { DispatchLog } from "./threads/dispatches.ts";
 import { CORE_TOOLS, DEPLOY_CHOICES, checkClaudeToken, domainServer, claudeAgentSdkBackend, createAgentThread, CONTINUE_EVENT, IDLE_EVENT, TASK_DONE_EVENT, mergedSessionCalls, sdkEnv, sessionToolCalls, transcriptStamp, type AgentTools, type IdleCompaction, type TaskControl } from "./threads/agent-thread.ts";
-import { toolCatalog } from "./threads/tools.ts";
+import { ownDirectory, toolCatalog } from "./threads/tools.ts";
 import { toolEntry } from "./panel/storybook.ts";
 import { noteTree } from "./panel/note-tree.ts";
 import { WEB_CHAT, createWebChat } from "./interfaces/web-chat.ts";
@@ -1227,6 +1227,16 @@ const activate = async () => {
     relay.stop();
     relay.start();
   });
+  /** The catalog as a thread would see it (core tools are stubs; only names and schemas are read), for the panel to list. */
+  const listedTools = () => {
+    const no = (): never => {
+      throw new Error("the panel only lists tools");
+    };
+    const stub: AgentTools = { handoff: no, exit: no, startMessage: no, sendMessage: no, sendFile: no, react: no, sendSticker: no, schedule: no, listSchedules: no, cancelSchedule: no, listThreads: no, requestInput: no, requestDecision: no, showUi: no };
+    return toolCatalog({ tools: stub, deps: toolDeps, threadId: "storybook" });
+  };
+  /** Read once: rhobot's own tools change only with a deploy. */
+  let ownTools: { name: string; description: string; cli: boolean }[] | undefined;
   // The panel is the user's own door to the host: loopback only, and the token in this URL is the key.
   const panel = settings.panel.enabled
     ? await startPanel({
@@ -1308,15 +1318,9 @@ const activate = async () => {
             return account === undefined ? status : { ...status, account };
           },
           conversation: (id) => orchestrator.threadLog(id),
-          // Storybook: the catalog as a thread would see it (core tools are stubs; only names and schemas are read).
-          tools: () => {
-            const no = (): never => {
-              throw new Error("storybook only lists tools");
-            };
-            const stub: AgentTools = { handoff: no, exit: no, startMessage: no, sendMessage: no, sendFile: no, react: no, sendSticker: no, schedule: no, listSchedules: no, cancelSchedule: no, listThreads: no, requestInput: no, requestDecision: no, showUi: no };
-            // Grouped by the MCP server a thread sees the tool under (rhobot-core, rhobot-jira, ...).
-            return toolCatalog({ tools: stub, deps: toolDeps, threadId: "storybook" }).map((t) => ({ ...toolEntry(t), group: CORE_TOOLS.has(t.name) ? "core" : domainServer(t.name).replace(/^rhobot-/, "") }));
-          },
+          // Storybook. Grouped by the MCP server a thread sees the tool under (rhobot-core, rhobot-jira, ...).
+          tools: () => listedTools().map((t) => ({ ...toolEntry(t), group: CORE_TOOLS.has(t.name) ? "core" : domainServer(t.name).replace(/^rhobot-/, "") })),
+          toolbox: () => ({ own: (ownTools ??= listedTools().map((t) => ({ name: t.name, description: t.description, cli: ownDirectory(t.name) !== undefined }))), servers: hub.serverNames(), remote: hub.knownTools() }),
           // What's New: the weekly issues rhobot writes to the shared memory (whats-new-weekly skill), newest first.
           scrum,
           scrumSync,

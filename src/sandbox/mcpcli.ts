@@ -72,7 +72,7 @@ export function stages(line: string): string[] {
   return out.map((s) => s.trim());
 }
 
-const firstSentence = (text: string) => (/^[\s\S]*?[.!?](\s|$)/.exec(text)?.[0] ?? text).replace(/\s+/g, " ").trim().slice(0, 160);
+export const firstSentence = (text: string) => (/^[\s\S]*?[.!?](\s|$)/.exec(text)?.[0] ?? text).replace(/\s+/g, " ").trim().slice(0, 160);
 
 /** A field whose one-line type says everything: a scalar, or a list of them. Any other needs its schema shown. */
 const plain = (p: Prop): boolean => p.enum !== undefined || (p.type !== undefined && ![p.type].flat().some((t) => t === "object" || (t === "array" && !(p.items !== undefined && plain(p.items as Prop)))));
