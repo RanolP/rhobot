@@ -598,15 +598,102 @@ try {
       assert.equal(fires, 1);
       // A message nobody @mentioned is the bot's only when the judge says so; an unclear answer keeps the bot quiet.
       const { parseAddressed, addressedPrompt, claudeAddressed } = await import("../../src/interfaces/slack-addressed.ts");
-      assert.equal(parseAddressed('{"addressed": true}'), true);
-      assert.equal(parseAddressed('{"addressed": false}'), false);
-      assert.equal(parseAddressed("yes"), false);
-      const judgePrompt = addressedPrompt([{ from: "마리", text: "배포는 금요일이에요", self: true }, { from: "kim", text: "그럼 롤백은요?" }], "이오치 마리");
-      assert.ok(judgePrompt.includes("이오치 마리 (the bot): 배포는 금요일이에요") && judgePrompt.trimEnd().endsWith("kim: 그럼 롤백은요?"));
+      const judged = [{ from: "마리", text: "배포는 금요일이에요", self: true }, { from: "kim", text: "그럼 롤백은요?", fresh: true }];
+      assert.equal(parseAddressed('{"addressed": 2}', judged), 1);
+      // None, a message already read, one that is not there, no JSON.
+      for (const unclear of ['{"addressed": 0}', '{"addressed": 1}', '{"addressed": 9}', "yes"]) assert.equal(parseAddressed(unclear, judged), undefined);
+      const judgePrompt = addressedPrompt(judged, "이오치 마리");
+      assert.ok(judgePrompt.includes("이오치 마리 (the bot): 배포는 금요일이에요") && judgePrompt.trimEnd().endsWith("[2] kim: 그럼 롤백은요?"));
       let judgeBody = "";
-      const judge = claudeAddressed({ oauthToken: "t", fetchImpl: (async (_url: unknown, init?: { body?: unknown }) => { judgeBody = String(init?.body); return new Response(JSON.stringify({ content: [{ type: "text", text: '{"addressed": true}' }] })); }) as typeof fetch });
-      assert.equal(await judge([{ from: "kim", text: "마리야 이거 알아?" }], "이오치 마리"), true);
+      const judge = claudeAddressed({ oauthToken: "t", fetchImpl: (async (_url: unknown, init?: { body?: unknown }) => { judgeBody = String(init?.body); return new Response(JSON.stringify({ content: [{ type: "text", text: '{"addressed": 1}' }] })); }) as typeof fetch });
+      assert.equal(await judge([{ from: "kim", text: "마리야 이거 알아?", fresh: true }], "이오치 마리"), 0);
       assert.ok(judgeBody.includes("마리야 이거 알아?"));
+      // A channel is a live chat: the bot answers a talk once it has gone quiet, having read all of it, not each message.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const { dueAt, QUIET } = await import("../../src/interfaces/slack-quiet.ts");
+        const { KeptMap } = await import("../../src/durable/kept.ts");
+        const line = (user: string, ts: string) => ({ ts, user, text: "t" });
+        assert.equal(dueAt({ channel: "C", since: 0, last: 1000, said: [line("a", "1"), line("a", "2")] }), 1000 + QUIET.solo);
+        assert.equal(dueAt({ channel: "C", since: 0, last: 1000, said: [line("a", "1"), line("b", "2")] }), 1000 + QUIET.group);
+        assert.equal(dueAt({ channel: "C", since: 0, last: QUIET.max, said: [line("a", "1"), line("b", "2")] }), QUIET.max);
+
+        const [realFetch, realSocket] = [globalThis.fetch, globalThis.WebSocket];
+        let hear: ((msg: { data: string }) => void) | undefined;
+        const thread: Record<string, unknown>[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          const body = new URLSearchParams(String(init?.body));
+          const method = String(url).split("/").pop();
+          // Two pages: the latest messages are on the last one.
+          const messages = method !== "conversations.replies" ? [] : body.get("cursor") === "p2" ? thread.slice(1) : thread.slice(0, 1);
+          return new Response(JSON.stringify({ ok: true, url: "wss://x.test/", user_id: "UBOT", messages, ...(method === "conversations.replies" && body.get("cursor") === null ? { response_metadata: { next_cursor: "p2" } } : {}) }));
+        }) as typeof fetch;
+        globalThis.WebSocket = class {
+          addEventListener(type: string, fn: (msg: { data: string }) => void) {
+            if (type === "message") hear = fn;
+          }
+          send() {}
+          close() {}
+        } as unknown as typeof WebSocket;
+        const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+        const maps = new Map<string, InstanceType<typeof KeptMap>>();
+        const keep = ((name: string) => maps.get(name) ?? maps.set(name, new KeptMap(name)).get(name)) as never;
+        type Got = { messageId: string; text: string; threadTs: string; addressed?: boolean; threadContext?: { text: string; new?: boolean }[] };
+        const got: Got[] = [];
+        let judgedNow: number | undefined;
+        let judgements = 0;
+        const open = () => createSlack({ botToken: "t", appToken: "a", ownerId: "U1", keep, log: () => {}, quiet: { solo: 60, group: 60, max: 5_000 }, addressed: async () => (judgements++, judgedNow) });
+        const submit = (_s: string, e: { payload?: unknown }) => void got.push(e.payload as Got);
+        const say = (user: string, ts: string, text: string) => {
+          const event = { user, ts, text, channel: "C1", thread_ts: "1.0" };
+          thread.push(event);
+          hear?.({ data: JSON.stringify({ type: "events_api", payload: { event: { ...event, type: text.includes("<@UBOT>") ? "app_mention" : "message", channel_type: "channel" } } }) });
+        };
+        let slack = open();
+        try {
+          await slack.start(submit as never);
+          thread.push({ user: "U9", ts: "1.0", text: "첫 글" });
+          say("U1", "2.0", "<@UBOT> 이거 봐 줘");
+          await wait(20);
+          say("U2", "3.0", "아 그거 말고");
+          await wait(20);
+          say("U1", "4.0", "두 번째 거");
+          await wait(30);
+          assert.equal(got.length, 0);
+          await wait(120);
+          // One answer for three messages, to the mention, with the whole thread, what is unread marked.
+          assert.deepEqual(got.map((g) => [g.messageId, g.text.trim(), g.threadTs]), [["2.0", "이거 봐 줘", "1.0"]]);
+          assert.deepEqual(got[0]?.threadContext?.map((l) => [l.text.trim(), l.new === true]), [["첫 글", false], ["이거 봐 줘", true], ["아 그거 말고", true], ["두 번째 거", true]]);
+          // People go on among themselves in a thread the bot spoke in: one judgement for all of it, and no answer.
+          thread.push({ user: "UBOT", ts: "5.0", text: "답" });
+          got.length = 0;
+          say("U1", "6.0", "점심?");
+          say("U2", "7.0", "좋아");
+          await wait(150);
+          assert.deepEqual([got.length, judgements], [0, 1]);
+          // The judge names the message said to the bot, not simply the last one.
+          judgedNow = 7;
+          say("U1", "8.0", "마리야 근거는?");
+          say("U2", "9.0", "나도 궁금");
+          await wait(150);
+          assert.deepEqual(got.map((g) => [g.messageId, g.addressed]), [["8.0", true]]);
+          // A restart while the talk was still going: the next process answers it, once.
+          got.length = 0;
+          say("U1", "10.0", "<@UBOT> 하나 더");
+          await wait(10);
+          slack.stop();
+          await wait(120);
+          assert.equal(got.length, 0);
+          slack = open();
+          await slack.start(submit as never);
+          await wait(150);
+          assert.deepEqual(got.map((g) => g.messageId), ["10.0"]);
+        } finally {
+          slack.stop();
+          globalThis.fetch = realFetch;
+          globalThis.WebSocket = realSocket;
+        }
+      }
       // 01:00 UTC Monday is 10:00 Monday in Seoul.
       assert.deepEqual(seoulClock(Date.UTC(2026, 11, 14, 1)), { day: "2026-12-14", hour: 10, minute: 600, weekday: 1 });
       // A lounge post without a thread goes to the channel itself.
