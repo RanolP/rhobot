@@ -114,7 +114,7 @@ export function Toolbox(props: { calls: readonly CallEntry[]; more: boolean; old
             <Show when={picked()}>{(p) => <p class="wk-only"><b>{p()}</b><button type="button" onClick={() => { setPicked(undefined); setWide(undefined); }}>전체 기록 보기</button><Show when={about()}>{(a) => <span>{a()}</span>}</Show></p>}</Show>
             <Show when={props.more}><button type="button" class="wk-older" onClick={() => props.older(() => follow?.hold())}>이전 기록 더 보기</button></Show>
             <For each={shown()} keyed={(e: CallEntry) => e.id}>{(e) => <Run entry={e()} pick={pick} />}</For>
-            <Show when={shown().length === 0}><p class="wk-none">이 책상에서는 아직 안 썼어.</p></Show>
+            <Show when={shown().length === 0}><p class="wk-none">{props.more ? "지금 불러온 기록에는 없어." : "이 책상에서는 아직 안 썼어."}</p></Show>
           </div>
         </div>
         <Show when={away()}><button type="button" class="to-end" title="맨 아래로" aria-label="맨 아래로" onClick={() => follow?.toEnd()}>↓</button></Show>
