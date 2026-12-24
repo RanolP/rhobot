@@ -774,29 +774,35 @@ try {
         assert.equal(editDiff("a\na", "a\na\na"), "  a\n  a\n+ a");
         assert.deepEqual([editDiff("same", "same"), editDiff("", "new")], [undefined, "+ new"]);
         {
-          const { center, fitAll, reveal, windowHome, withSeat, zoomAt } = await import("../../src/panel/desk.ts");
-          for (const pane of [{ w: 390, h: 720 }, { w: 600, h: 800 }, { w: 1100, h: 1300 }]) {
-            const [ed, sh, br] = (["editor", "terminal", "browser"] as const).map((a) => withSeat(windowHome(a, pane)));
-            assert.ok(ed && sh && br && ed.y + ed.h <= sh.y && ed.x + ed.w < br.x, "windows start apart");
-            // Going back and forth between the editor and the terminal does not swing the camera each time.
-            const both = reveal(reveal(center(ed, pane), sh, pane), ed, pane);
-            assert.equal(reveal(both, sh, pane), both);
-            const there = reveal(both, br, pane);
-            assert.ok(there !== both && br.x + there.x >= 0 && br.x + br.w + there.x <= pane.w, JSON.stringify(there));
-            const all = fitAll([ed, sh, br], pane);
-            assert.ok(ed.x * all.k + all.x >= 0 && (br.x + br.w) * all.k + all.x <= pane.w);
+          const { broughtUp, center, fitAll, inOrder, reveal, windowHome, zoomAt } = await import("../../src/panel/desk.ts");
+          type Apps = Parameters<typeof inOrder>[0];
+          const apart = (rs: { x: number; y: number; w: number; h: number }[]) => rs.every((r, i) => rs.slice(i + 1).every((s) => r.x + r.w <= s.x || s.x + s.w <= r.x || r.y + r.h <= s.y || s.y + s.h <= r.y));
+          for (const pane of [{ w: 390, h: 580 }, { w: 600, h: 800 }, { w: 1000, h: 400 }, { w: 1184, h: 610 }, { w: 2200, h: 1300 }]) {
+            // However many are out, the one in use is the big one, and all stand apart, the chat too.
+            const all: Apps = ["editor", "terminal", "browser", "web", "memory", "tools"];
+            for (let n = 1; n <= all.length; n++) {
+              const order = all.slice(0, n);
+              const [big, ...small] = order.map((a) => windowHome(a, pane, [], order));
+              assert.ok(big && apart([big, ...small, windowHome("chat", pane)]) && small.every((s) => s.w < big.w + 1 && s.h < big.h && s.y > big.y), JSON.stringify({ pane, big, small }));
+            }
+            // Going on to another window moves the windows, not the view: the next one takes the very place of the last.
+            const order: Apps = ["editor", "terminal", "browser"];
+            const next = broughtUp(order, "browser");
+            assert.deepEqual([next, windowHome("browser", pane, [], next)], [["browser", "editor", "terminal"], windowHome("editor", pane, [], order)]);
+            const ed = windowHome("editor", pane, [], order);
+            const cam = reveal(center(ed, pane), ed, pane);
+            assert.ok(ed.x + cam.x >= 0 && ed.x + ed.w + cam.x <= pane.w, JSON.stringify(cam));
+            const rs = order.map((a) => windowHome(a, pane, [], order));
+            const fit = fitAll(rs, pane);
+            assert.ok(rs.every((r) => r.x * fit.k + fit.x >= 0 && (r.x + r.w) * fit.k + fit.x <= pane.w));
           }
+          // What the user takes away or moves leaves the arrangement; what comes stands last until it is brought up.
+          assert.deepEqual([inOrder(["editor", "terminal", "web"], ["web", "editor"]), inOrder(["editor"], ["terminal", "editor"]), inOrder([], ["web", "editor"])], [["editor", "web"], ["editor", "terminal"], ["web", "editor"]]);
+          const same: Apps = ["web", "editor"];
+          assert.equal(broughtUp(same, "web"), same);
           const z = zoomAt({ x: 10, y: 20, k: 1 }, { x: 110, y: 120 }, 1.5);
           assert.deepEqual(z, { x: -40, y: -30, k: 1.5 });
           assert.equal(zoomAt(z, { x: 0, y: 0 }, 100).k, 2);
-        }
-        {
-          // rhobot walks between windows, goes along with one that is moved, and is simply there on another desk.
-          const { stepTo } = await import("../../src/panel/desk.ts");
-          const here = stepTo(undefined, "a", "editor", { x: 500, y: 0 });
-          const there = stepTo(here, "a", "terminal", { x: 0, y: 0 });
-          assert.deepEqual([here.ms, there.ms, there.left, stepTo(there, "a", "terminal", { x: 0, y: 0 }) === there], [0, 800, true, true]);
-          assert.deepEqual([stepTo(there, "a", "terminal", { x: 9, y: 0 }).ms, stepTo(there, "b", "browser", { x: 900, y: 0 }).ms], [0, 0]);
         }
         {
           // A scroll stays with what it began on: a window the canvas brings under the pointer does not take it over.
@@ -907,20 +913,18 @@ try {
         assert.deepEqual(readDesks(kept).map(([id]) => id), ["t1"]);
         for (let i = 0; i < 100; i++) kept = writeDesk(kept, `n${i}`, { spots: {}, cam });
         assert.deepEqual([readDesks(kept).length, readDesks(kept)[0]?.[0]], [100, "n0"]);
-        // The chat is a window of the canvas: between the columns, in sight together with the window in use on either side.
-        const { center, chatInSight, reveal, revealBoth, revealChat, stretch, windowHome, withSeat } = await import("../../src/panel/desk.ts");
+        // The chat is a window of the canvas, in sight together with the window in use.
+        const { center, chatInSight, reveal, revealBoth, revealChat, stretch, windowHome } = await import("../../src/panel/desk.ts");
         // The second is what a low screen leaves above the form at its foot: the chat still fits in it whole.
         for (const pane of [{ w: 760, h: 700 }, { w: 1000, h: 480 }, { w: 1000, h: 600 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) {
-          const [ed, sh, br, web, chat] = (["editor", "terminal", "browser", "web", "chat"] as const).map((a) => windowHome(a, pane));
-          assert.ok(ed && sh && br && web && chat && ed.x + ed.w < chat.x && sh.x + sh.w < chat.x && chat.x + chat.w < br.x, "windows start apart");
-          for (const used of [ed, sh, br].map(withSeat)) {
-            const cam = revealBoth(center(used, pane), chat, used, pane);
-            assert.ok(chatInSight(chat, cam, pane) && (used.x + used.w) * cam.k + cam.x <= pane.w && used.x + cam.x >= 0, JSON.stringify({ pane, used, cam }));
-            assert.equal(revealBoth(cam, chat, used, pane), cam);
-          }
-          // One that does not fit beside it: the last named wins, and asked again the camera stays put. (The widest pane holds even these.)
+          const [ed, chat] = (["editor", "chat"] as const).map((a) => windowHome(a, pane, [], ["editor"]));
+          assert.ok(ed && chat);
+          const cam = revealBoth(center(ed, pane), chat, ed, pane);
+          assert.ok(chatInSight(chat, cam, pane) && (ed.x + ed.w) * cam.k + cam.x <= pane.w && ed.x + cam.x >= 0, JSON.stringify({ pane, ed, cam }));
+          assert.equal(revealBoth(cam, chat, ed, pane), cam);
+          // One the user put where it does not fit beside it: the last named wins, and asked again the camera stays put. (The widest pane holds even this.)
           if (pane.w > 2000) continue;
-          const far = withSeat(web);
+          const far = { ...ed, x: ed.x - ed.w - 60 };
           const talking = revealBoth(center(ed, pane), far, chat, pane);
           assert.ok(chatInSight(chat, talking, pane) && revealBoth(talking, far, chat, pane) === talking, JSON.stringify(talking));
           const watching = revealBoth(talking, chat, far, pane);
@@ -929,7 +933,8 @@ try {
         // The panel's screens are windows too: each stands clear of the chat, of the others and of the tools' windows, and is read with the chat beside it.
         const pages = ["bookmarks", "notes"] as const;
         for (const pane of [{ w: 1000, h: 480 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) {
-          const [first, second, chat, ...tools] = ([...pages, "chat", "editor", "terminal", "browser", "web", "memory", "tools"] as const).map((a) => windowHome(a, pane, pages));
+          const apps = ["editor", "terminal", "browser", "web", "memory", "tools"] as const;
+          const [first, second, chat, ...tools] = ([...pages, "chat", ...apps] as const).map((a) => windowHome(a, pane, pages, apps));
           assert.ok(first && second && chat);
           const row = [chat, first, second];
           row.forEach((r, i) => assert.ok(i === 0 || (row[i - 1]?.x ?? 0) + (row[i - 1]?.w ?? 0) < r.x, "screens stand in a row"));
@@ -944,7 +949,7 @@ try {
           const columns = [{ windows: ["memory" as const] }, { windows: ["chat" as const] }, { windows: ["notes" as const, "todo" as const] }, { windows: ["scrum" as const, "editor" as const], width: "wide" as const }];
           const out = ["bookmarks", "notes", "todo", "scrum"] as const;
           for (const pane of [{ w: 1000, h: 480 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) {
-            const place = (win: Parameters<typeof windowPlace>[0]) => windowPlace(win, pane, out, columns);
+            const place = (win: Parameters<typeof windowPlace>[0]) => windowPlace(win, pane, out, columns, ["terminal", "browser", "web", "tools"]);
             assert.deepEqual(place("chat"), windowHome("chat", pane));
             const all = (["chat", "memory", "notes", "todo", "scrum", "editor", "bookmarks", "terminal", "browser", "web", "tools"] as const).map((a) => ({ a, r: place(a) }));
             for (const [i, { a, r }] of all.entries()) for (const { a: b, r: s } of all.slice(i + 1)) assert.ok(r.x + r.w <= s.x || s.x + s.w <= r.x || r.y + r.h <= s.y || s.y + s.h <= r.y, `${a} and ${b} overlap: ${JSON.stringify({ pane, r, s })}`);
@@ -983,7 +988,7 @@ try {
           assert.deepEqual(readDock('["ui:plan","chat","ui:"]'), ["chat", plan]);
           const out = [plan, "notes", vote] as const;
           for (const pane of [{ w: 1000, h: 480 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) for (const columns of [[], [{ windows: ["chat" as const] }, { windows: [vote, "todo" as const] }]]) {
-            const all = (["chat", ...out, "editor", "browser", "memory", "web"] as const).map((a) => ({ a, r: windowPlace(a, pane, out, columns) }));
+            const all = (["chat", ...out, "editor", "browser", "memory", "web"] as const).map((a) => ({ a, r: windowPlace(a, pane, out, columns, ["editor", "browser", "memory", "web"]) }));
             for (const [i, { a, r }] of all.entries()) for (const { a: b, r: s } of all.slice(i + 1)) assert.ok(r.x + r.w <= s.x || s.x + s.w <= r.x || r.y + r.h <= s.y || s.y + s.h <= r.y, `${a} and ${b} overlap: ${JSON.stringify({ pane, r, s })}`);
           }
           assert.ok(windowHome(plan, phone, [plan]).w <= phone.w);
@@ -996,13 +1001,6 @@ try {
         }
         assert.ok(chatInSight(box, { x: 0, y: 0, k: 1 }, stage) && chatInSight({ ...box, h: 2000 }, revealChat({ x: 0, y: 0, k: 1 }, { ...box, h: 2000 }, stage), stage));
         assert.deepEqual([stretch(box, "w", { x: -100, y: 9 }), stretch(box, "nw", { x: 999, y: 999 }), stretch(box, "se", { x: 50, y: -999 })], [{ x: 400, y: 100, w: 500, h: 500 }, { x: 580, y: 340, w: 320, h: 260 }, { x: 500, y: 100, w: 450, h: 260 }]);
-        // Regression caught: with the canvas pushed away, a question in rhobot's bubble was nowhere on screen and nothing said so.
-        {
-          const { inSight } = await import("../../src/panel/desk.ts");
-          const bot = { x: 300, y: 50, w: 360, h: 200 };
-          assert.ok(inSight(bot, { x: 0, y: 0, k: 1 }, stage) && inSight(bot, { x: 0, y: -100, k: 1 }, stage));
-          for (const c of [{ x: 0, y: -3000, k: 1 }, { x: 900, y: 0, k: 1 }, { x: 0, y: -200, k: 1 }, { x: 0, y: 0, k: 0.36 }]) assert.ok(!inSight(bot, c, stage), JSON.stringify(c));
-        }
         // Windows the user's last request has no use for wait in the dock.
         {
           const { outOfDock } = await import("../../src/panel/desk.ts");

@@ -2,7 +2,7 @@ import { onSettled } from "solid-js";
 import { post, refresh } from "./api.ts";
 import { type Composer, createComposer, draftOf, keepDraft } from "./composer.ts";
 
-/** Room this box, and the chat's form in its place, take at the canvas's foot before they grow; the camera keeps the windows above it. */
+/** Room this box, and the chat's form in its place, take at the canvas's foot before they grow; the camera keeps the windows above it (and above rhobot, who sits on it). */
 export const ASK_ROOM = 76;
 export const FORM_ROOM = 124;
 

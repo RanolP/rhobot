@@ -1,21 +1,21 @@
 import { For, Show } from "solid-js";
 
-/** What she is seen doing. Each says something true of rhobot: a tool in use, thinking, an open question to the user, nothing; walk: on her way to the window it uses next. */
-export type Pose = "work" | "think" | "ask" | "rest" | "walk";
+/** What she is seen doing. Each says something true of rhobot: a tool in use, thinking, an open question to the user, nothing; move: arranging the windows. */
+export type Pose = "work" | "think" | "ask" | "rest" | "move";
 
-/** The size she is shown at. She is drawn on 240 x 320, so she stays sharp when the canvas is zoomed in. */
-export const ARA_W = 102;
-/** The line of the drawing she sits on, from its top: a window's upper edge goes there and her legs hang below it. */
-export const ARA_EDGE = 102;
+/** The size she is shown at; she is drawn on 240 x 320. The form she sits on hides the lowest quarter, her legs (panel.ts .wk-who). */
+const ARA_W = 102;
 
 /** An arm as two bones, in degrees: the upper one from hanging straight down, the lower one from the upper; + is away from her body. */
 type Arm = readonly [shoulder: number, elbow: number];
 const LAP: Arm = [24, -64];
 /** By pose: the arm on the left of the picture, then the one on the right. */
-const ARMS: Record<Pose, readonly [Arm, Arm]> = { work: [LAP, LAP], think: [LAP, [14, -166]], ask: [LAP, [60, 80]], rest: [LAP, LAP], walk: [[38, 10], [38, 10]] };
-/** How far her head leans, in degrees, and where she looks: down at the window's work, up in thought, else at the user. */
-const LEAN: Partial<Record<Pose, number>> = { work: -1, think: 4, ask: -3 };
-const LOOK: Partial<Record<Pose, readonly [number, number]>> = { work: [-3, 3], think: [4, -4] };
+const ARMS: Record<Pose, readonly [Arm, Arm]> = { work: [LAP, LAP], think: [LAP, [14, -166]], ask: [LAP, [60, 80]], rest: [LAP, LAP], move: [LAP, LAP] };
+/** Reaching for a window: the arm on its side stretched out to it. Higher up her short arm would be lost against her face, further down behind the form. */
+const reach = (to: number): Arm => [Math.min(112, Math.max(80, Math.abs(to))), 8];
+/** How far her head leans, in degrees, and where she looks: at the windows' work, up in thought, to where she reaches, else at the user. */
+const LEAN: Partial<Record<Pose, number>> = { work: -1, think: 4, ask: -3, move: 5 };
+const LOOK: Partial<Record<Pose, readonly [number, number]>> = { work: [-3, -3], think: [4, -4], move: [5, -4] };
 
 const FACE = "M57 108C55 140 80 168 120 169C160 168 185 140 183 108C180 70 152 50 120 50S60 70 57 108z";
 const EYE = "M76 124C78 112 90 108 102 112C109 115 110 126 106 137C100 145 86 145 80 138C77 134 76 129 76 124z";
@@ -66,15 +66,24 @@ function Sleeve(props: { arm: Arm }) {
  * A chibi, two heads tall: a round head wider than her body, big low eyes, short limbs that taper to small round hands
  * and shoes. Put together as a Live2D or Spine figure is, in parts that turn at their joints: a pose is a set of angles
  * the parts ease to, breath runs from her body to her head, and her hair comes after both.
+ *
+ * arm: while she moves a window, the way to it in degrees from straight down, less than 0 to the left.
  */
-export function Ara(props: { pose: Pose; left: boolean; onClick: () => void }) {
-  const lean = () => ({ transform: `rotate(${LEAN[props.pose] ?? 0}deg)` });
+export function Ara(props: { pose: Pose; arm: number | undefined; onClick: () => void }) {
+  /** Which side she turns to: the left only while the window she moves is there. */
+  const turn = () => (props.pose === "move" && (props.arm ?? 0) < 0 ? -1 : 1);
+  const arms = () => {
+    const [left, right] = ARMS[props.pose];
+    const to = props.arm;
+    return props.pose !== "move" || to === undefined ? [left, right] as const : to < 0 ? [reach(to), right] as const : [left, reach(to)] as const;
+  };
+  const lean = () => ({ transform: `rotate(${(LEAN[props.pose] ?? 0) * turn()}deg)` });
   const look = (by: number) => {
     const [x, y] = LOOK[props.pose] ?? [0, 0];
-    return { transform: `translate(${x * by}px,${y * by}px)` };
+    return { transform: `translate(${x * by * turn()}px,${y * by}px)` };
   };
   return (
-    <svg class={`wk-bot ${props.pose}${props.left ? " left" : ""}`} viewBox="0 0 240 320" width={ARA_W} height={(ARA_W * 4) / 3} aria-hidden="true" onClick={() => props.onClick()}>
+    <svg class={`wk-bot ${props.pose}${turn() < 0 ? " left" : ""}`} viewBox="0 0 240 320" width={ARA_W} height={(ARA_W * 4) / 3} aria-hidden="true" onClick={() => props.onClick()}>
       <defs>
         <For each={FILLS}>
           {([name, [x1, y1, x2, y2], stops]) => (
@@ -96,11 +105,11 @@ export function Ara(props: { pose: Pose; left: boolean; onClick: () => void }) {
       <path class="lining ink" d="M100 176C80 192 70 218 68 238Q120 254 172 238C170 218 160 192 140 176z" />
       <For each={SIDES}>
         {(side) => (
-          <g transform={side}><g class="leg">
+          <g transform={side}>
             <path class="tights ink" d="M94 230C90 246 97 260 99 274H113C115 260 120 248 118 230z" />
             <path class="white ink" d="M98 272C91 276 85 283 85 289C85 296 94 297 102 297C111 297 117 295 116 287C116 281 115 276 114 272Q106 277 98 272z" />
             <path class="fold" d="M87 290Q101 294 114.5 289Q114 295 102 295.5Q88 295.5 87 290z" /><path class="line strap" d="M96 278Q106 284 115 279" />
-          </g></g>
+          </g>
         )}
       </For>
       <g class="body">
@@ -169,7 +178,7 @@ export function Ara(props: { pose: Pose; left: boolean; onClick: () => void }) {
       </g>
       {/* Her arms go over her face, for the hand at her chin; the hood lies over her shoulders. */}
       <g class="body">
-        <Sleeve arm={ARMS[props.pose][0]} /><g transform={FLIP}><Sleeve arm={ARMS[props.pose][1]} /></g>
+        <Sleeve arm={arms()[0]} /><g transform={FLIP}><Sleeve arm={arms()[1]} /></g>
         <path class="white ink" d="M92 168C80 172 78 182 84 188C96 192 108 194 120 202C132 194 144 192 156 188C162 182 160 172 148 168C142 178 130 184 120 188C110 184 98 178 92 168z" />
         <path class="line hem" d="M93 169.5C99 179 110 184.5 120 188.5C130 184.5 141 179 147 169.5" /><path class="line cord" d="M88 188Q104 206 120 201Q136 206 152 188" />
         <path class="gold" d="M120 189l3 6.700 6.700-3.800-2.300 7.300 7.300 2.400-7.300 2.900 2.900 6.700-6.700-2.900-3.600 10.900-3.600-10.900-6.700 2.900 2.900-6.700-7.300-2.900 7.300-2.400-2.300-7.300 6.700 3.800z" />

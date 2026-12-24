@@ -1,11 +1,11 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type AppWin, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, isApp, isPage, isSheet, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Sheet, sheetsOut, type Size, type Spot, type Step, stepTo, stretch, type Win, windowPlace, withSeat, writeDesk, zoomAt } from "../desk.ts";
+import { type AppWin, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, isApp, isPage, isSheet, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
 import { askedFor, type MadeApp, pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { appLines, followWork, getJson, live, on, route, setMadeOpener } from "./api.ts";
 import { PAGES } from "./apps.tsx";
-import { Ara, ARA_EDGE, ARA_W, type Pose } from "./ara.tsx";
+import { Ara, type Pose } from "./ara.tsx";
 import { type AskGroup, Asked } from "./asks.tsx";
 import { Fold, reuse, Surface, Words } from "./messages.tsx";
 import { draftOf, onDraft } from "./composer.ts";
@@ -70,7 +70,18 @@ const DOCKED = "rhobot.dock";
 const [dockWins, setDockWins] = createSignal(readDock(localStorage.getItem(DOCKED)));
 /** Room the dock takes at the top of the canvas. */
 const DOCK_ROOM = 42;
+/** Room rhobot, sitting on the form, takes above it; a stage lower than this needs it for its windows, and she is in front of them. */
+const ARA_ROOM = 94;
+const LOW = 620;
+/** Moving the windows: her hand goes to the one she wants, then pulls it (ms; panel.ts .wk-desk.arrange takes as long), and leaves them be for a while. */
+const GRAB = 300;
+const PULL = 560;
+const PACE = 2500;
+/** A window the pointer moved in this lately (ms) is being read. */
+const TOUCH = 3000;
 const EDGES = ["n", "e", "s", "w", "ne", "nw", "se", "sw"];
+/** The size one of the small windows gets when the user takes it out from among them. */
+const READABLE: Size = { w: 420, h: 300 };
 
 function Entry(props: { entry: CallEntry }) {
   const c = () => props.entry;
@@ -151,19 +162,10 @@ function Screen(props: { thread: string; shot: string | undefined }) {
 
 type Mood = "work" | "think" | "rest";
 
-/** What rhobot says beside itself: its last answer and what it waits on the user for, under what it is doing while it works. onTall: its height, as it changes. */
-function Say(props: { doing: string | undefined; said: string | undefined; asks: AskGroup[]; onTall: (h: number) => void }) {
-  let box!: HTMLDivElement;
-  onSettled(() => {
-    const sized = new ResizeObserver(() => props.onTall(box.offsetHeight));
-    sized.observe(box);
-    return () => {
-      sized.disconnect();
-      props.onTall(0);
-    };
-  });
+/** What rhobot says beside itself: its last answer and what it waits on the user for, under what it is doing while it works. */
+function Say(props: { doing: string | undefined; said: string | undefined; asks: AskGroup[] }) {
   return (
-    <div class="wk-talk" ref={box}>
+    <div class="wk-talk">
       <Show when={props.doing}>{(d) => <p class="wk-doing">{d()}</p>}</Show>
       <Show when={props.said}>{(t) => <div class="wk-said" tabindex="0" aria-label="rhobot의 답"><Words text={t()} format="telegram" /></div>}</Show>
       <For each={props.asks} keyed={(g: AskGroup) => g.key}>{(g) => <Asked group={g()} />}</For>
@@ -173,8 +175,9 @@ function Say(props: { doing: string | undefined; said: string | undefined; asks:
 
 /**
  * The work pane: rhobot's desks, one per thing it works on, the chat on screen choosing which. A desk is a canvas to drag and zoom, with
- * a window for each kind of tool used there and rhobot (ara.tsx) sitting on the one in use, walking to the next. Opening a chat brings its own desk, as
- * the user left it. The camera follows the running work until the user takes hold (the canvas, a window);
+ * a window for each kind of tool used there. rhobot (ara.tsx) sits on the form at its foot, wherever the canvas goes, and works by the windows:
+ * she pulls the one in use up beside the chat and makes it big, and has the others small under it (desk.ts workRect). What the user moved, sized or
+ * is busy in she leaves alone. Opening a chat brings its own desk, as the user left it. The camera follows the running work until the user takes hold (the canvas, a window);
  * "따라가기" gives it back. The panel's own screens (apps.tsx) are windows too: the user opens them beside
  * any conversation, from the dock or by name (work-find.tsx), and no work moves the view off them. So are the apps rhobot
  * makes in a conversation (show_ui): each is out there from when it is made until the user puts it away.
@@ -199,11 +202,10 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const docked = createMemo(() => chatOn() && !full());
   /** Where the camera's part of the stage starts: under the dock, which a narrow stage has in the line at its foot. */
   const top = () => (full() ? 0 : DOCK_ROOM);
-  /** The part of the stage the camera works in, between the dock and what is written in at its foot. */
-  const pane = createMemo(() => ({ w: stage().w, h: Math.max(0, stage().h - top() - (props.chat === undefined ? ASK_ROOM : FORM_ROOM)) }));
+  /** The part of the stage the camera works in, between the dock and what is written in at its foot, with her on it. */
+  const pane = createMemo(() => ({ w: stage().w, h: Math.max(0, stage().h - top() - (props.chat === undefined ? ASK_ROOM : FORM_ROOM) - (stage().h < LOW ? 0 : ARA_ROOM)) }));
   const [view, setView] = createSignal<Cam>({ x: 0, y: 0, k: 1 });
   const [glide, setGlide] = createSignal(false);
-  const [flight, setFlight] = createSignal(600);
   /** Where the view was before all windows were shown (at: the view that shows them), to go back to while nothing has moved since. */
   const [back, setBack] = createSignal<{ at: Cam; cam: Cam; held: boolean; pinned: boolean } | undefined>(undefined);
   const [spots, setSpots] = createSignal<Desk["spots"]>({});
@@ -233,7 +235,19 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   /** The user holds the camera. */
   let loose = false;
   let saving: ReturnType<typeof setTimeout> | undefined;
-  let order: readonly Win[] = [];
+  let layers: readonly Win[] = [];
+  /** The tools' windows as rhobot last arranged them, the one in use first; the desk that was for. */
+  const [arranged, setArranged] = createSignal<readonly WorkApp[]>([]);
+  let arrangedFor: string | undefined;
+  /** The window the user asked to see: it stays the big one until they say something new or follow the work again. */
+  let picked: { app: WorkApp; at: string | undefined } | undefined;
+  /** The window she has her hand on (pull: and moves), and her arm's way to it: see Ara. */
+  const [grip, setGrip] = createSignal<{ win: Win; pull: boolean; arm: number } | undefined>(undefined);
+  let letGo: ReturnType<typeof setTimeout> | undefined;
+  let tending: ReturnType<typeof setTimeout> | undefined;
+  let tended = -Infinity;
+  /** When the user's pointer last moved in a tool's window. */
+  let touched = -Infinity;
   /** The desk the camera was last set up for: another one starts centered, without a flight across. */
   let seen: string | undefined;
   /** The desk that has shown the screens that were out when it came. */
@@ -302,8 +316,13 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     setSpots(put);
     byHand = left?.hand;
     setSorted(byHand);
-    order = [];
-    setStack(order);
+    layers = [];
+    setStack(layers);
+    arrangedFor = picked = undefined;
+    setArranged([]);
+    clearTimeout(tending);
+    tending = undefined;
+    release();
     loose = left?.cam !== undefined;
     setFree(loose);
     stay(loose);
@@ -320,6 +339,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     hold(false);
     greeted = now;
     stay(false);
+    picked = undefined;
+    tend();
   };
   /** The user moves the desk by hand: it stays theirs, and this desk stays on screen. */
   const take = () => {
@@ -360,7 +381,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const wins = createMemo(() => (Object.keys(APPS) as WorkApp[]).filter((a) => feeds().has(a) || (a === "browser" && tabOpen())));
   const placed = createMemo(() => { const h = sorted(); return outOfDock(log(), { spots: spots(), ...(h ? { hand: h } : {}) }, tabOpen()); });
   const out = () => placed().out;
-  /** The window rhobot sits on: the last one used that is out. */
+  /** The window rhobot works in: the last one used that is out. */
   const active = createMemo(() => placed().active);
   /** The one it works in, also when the user put that away. */
   const using = () => calls().at(-1)?.app;
@@ -371,7 +392,22 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     .map((c) => ({ ...c, windows: c.windows.filter((w) => w === "chat" || (isSheet(w) ? pages.includes(w) : out().has(w))) }))
     .filter((c) => c.windows.length > 0);
   const columns = createMemo(() => columnsWith(pages()));
-  const rect = (win: Win): Rect => ({ ...windowPlace(win, pane(), pages(), columns()), ...(isSheet(win) ? screens() : { spots: spots() }).spots[win] });
+  /** The apps by when they were last used, the latest first. */
+  const recent = createMemo(() => [...new Set(calls().map((c) => c.app).reverse())]);
+  /** The windows that are hers to arrange, as she has them: not one the user moved, nor one in a layout of its own. */
+  const order = createMemo(() => {
+    const fixed = new Set<Win>(columns().flatMap((c) => c.windows));
+    const last = recent();
+    return inOrder(arranged(), [...last, ...[...out()].filter((a) => !last.includes(a))].filter((a) => out().has(a) && spots()[a] === undefined && !fixed.has(a)));
+  }, { equals: (a, b) => a.join() === b.join() });
+  const rect = (win: Win): Rect => ({ ...windowPlace(win, pane(), pages(), columns(), order()), ...(isSheet(win) ? screens() : { spots: spots() }).spots[win] });
+  /** Where she arranges them: the big one and the ones under it. */
+  const bench = (): Rect => {
+    const [first, second] = order();
+    const big = first === undefined ? windowPlace("editor", pane(), pages(), columns()) : rect(first);
+    const small = second === undefined ? undefined : rect(second);
+    return small === undefined ? big : { ...big, h: small.y + small.h - big.y };
+  };
   /** Open and where it can be read; otherwise the bubble stands in for it. */
   const chatSeen = createMemo(() => chatOn() && (full() || chatInSight(rect("chat"), view(), pane())));
   const doing = (): { mood: Mood; text: string } => {
@@ -379,38 +415,61 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (source()?.running !== true) return { mood: "rest", text: sources().length === 0 ? "아직 한 일이 없어" : "쉬는 중" };
     return last?.pending ? { mood: "work", text: last.verb } : { mood: "think", text: "생각하는 중" };
   };
-  const seat = (): Spot => {
-    const app = active();
-    if (app === undefined) return { x: 0, y: 0 };
-    const r = rect(app);
-    return { x: r.x + r.w - ARA_W - 16, y: r.y };
-  };
-  const step = createMemo((was?: Step): Step => stepTo(was, log()?.id, active(), seat()));
-  /** The walk she is on, until she is there. */
-  const [walk, setWalk] = createSignal<Step | undefined>(undefined);
-  let arrives = 0;
-  createEffect(step, (s) => {
-    if (s.ms === 0) return void setWalk(undefined);
-    arrives = performance.now() + s.ms;
-    setWalk(s);
-    const there = setTimeout(() => setWalk(undefined), s.ms);
-    return () => clearTimeout(there);
-  });
   const pose = (): Pose => {
-    if (walk() !== undefined) return "walk";
+    if (grip() !== undefined) return "move";
     const { mood } = doing();
     return mood === "rest" && asks().length > 0 ? "ask" : mood;
   };
-  /** The bubble goes no further left than the window it sits on (or the room the camera keeps without one): a phone shows no more than that. */
-  const wide = () => {
+  /** A window is moved and sized by its lower right corner. */
+  const corner = (r: Rect): Spot => ({ x: r.x + r.w - 9, y: r.y + r.h - 10 });
+  /** Her hand on the canvas: at a corner to move a window, else at work in the one in use. */
+  const hand = (): Spot | undefined => {
+    const g = grip();
+    if (g !== undefined) return corner(rect(g.win));
     const app = active();
-    return Math.min(290, (app === undefined ? 360 : rect(app).w) - 136);
-  };
-  const hand = (): Spot => {
-    const app = active();
-    if (app === undefined) return { x: 0, y: 0 };
+    if (app === undefined || doing().mood === "rest") return undefined;
     const r = rect(app);
     return { x: r.x + r.w * 0.72, y: r.y + r.h - 44 };
+  };
+  const release = () => {
+    clearTimeout(letGo);
+    setGrip(undefined);
+  };
+  const grab = (win: Win, pull: boolean, ms: number) => {
+    const her = floor.querySelector(".wk-bot")?.getBoundingClientRect();
+    const box = desk.getBoundingClientRect();
+    const to = corner(rect(win));
+    // From her shoulders to that corner, both on the screen; 0 is straight down, less than 0 to the left.
+    const [dx, dy] = her === undefined ? [-1, -1] : [box.left + to.x * cam.k + cam.x - (her.left + her.width / 2), box.top + top() + to.y * cam.k + cam.y - (her.top + her.height * 0.57)];
+    clearTimeout(letGo);
+    setGrip({ win, pull, arm: (Math.atan2(dx, dy) * 180) / Math.PI });
+    letGo = setTimeout(() => setGrip(undefined), ms);
+  };
+  /** The user is in one of the tools' windows: dragging, reading along with the pointer, or with the keyboard or marked words in it. */
+  const busyThere = () => {
+    const inTool = (n: Node | null | undefined) => (n instanceof Element ? n : n?.parentElement)?.closest(".wk-win:not(.chat-win,.app-win)") != null;
+    const sel = getSelection();
+    return held !== undefined || performance.now() - touched < TOUCH || inTool(document.activeElement) || (sel !== null && !sel.isCollapsed && inTool(sel.anchorNode));
+  };
+  /** Sees to it that the window in use is the big one: soon, but no more often than the eye can follow, and only once the user is out of the tools' windows. */
+  const tend = () => {
+    if (tending !== undefined || gone) return;
+    const wants = () => { const app = active(); return picked === undefined && app !== undefined && order().includes(app) && order()[0] !== app ? app : undefined; };
+    const look = () => {
+      tending = undefined;
+      const app = wants();
+      if (app === undefined) return;
+      if (busyThere()) return void (tending = setTimeout(look, 700));
+      grab(app, false, GRAB + PULL);
+      tending = setTimeout(() => {
+        tending = undefined;
+        // The work may have gone on to another window, or the user come to one, while she reached for this one.
+        if (wants() !== app || busyThere()) return tend();
+        tended = performance.now();
+        setArranged(broughtUp(order(), app));
+      }, GRAB);
+    };
+    tending = setTimeout(look, Math.max(50, tended + PACE - performance.now()));
   };
   /** Whether the chat window shows this desk's own conversation: under a new chat the desk may be another's, whose words and questions are only here. */
   const told = () => chatSeen() && props.chat === talk();
@@ -428,17 +487,12 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const asks = createMemo(() => groupAsks(log()?.asks ?? []));
   /** An answer to what the user said before is old once they have said more, also before the server has heard it. */
   const answer = () => (said() !== undefined && ask() === said() ? undefined : log()?.said?.text);
-  const [tall, setTall] = createSignal(0);
-  /** How far the bubble stands out above the seat: the camera and the note leave it that room. */
-  const over = () => Math.max(0, tall() + 16 - SEAT);
   /** The address of the last page opened, the file last touched: what the window's title says after its name. */
   const about = (app: WorkApp) => feeds().get(app)?.findLast((c) => c.target !== undefined && (app === "editor" || (app === "browser" && /^https?:/.test(c.target))))?.target;
 
-  /** ms: how long a smooth one takes. */
-  const aim = (c: Cam, smooth: boolean, ms = 600) => {
+  const aim = (c: Cam, smooth: boolean) => {
     cam = c;
     gliding = smooth;
-    setFlight(ms);
     setView(c);
     setGlide(smooth);
     if (loose) save();
@@ -462,8 +516,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     save();
   };
   const raise = (...wins: Win[]) => {
-    order = [...order.filter((a) => !wins.includes(a)), ...wins];
-    setStack(order);
+    layers = [...layers.filter((a) => !wins.includes(a)), ...wins];
+    setStack(layers);
   };
   const openChat = (open: boolean) => {
     localStorage.setItem(CHAT, open ? "1" : "0");
@@ -477,7 +531,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const away = (desk.away ?? []).filter((a) => a !== page);
     lay({ ...desk, spots: isOut && at ? { ...spots, [page]: at } : spots, pages: isOut ? [...others, page] : others, away: isApp(page) && !isOut ? [...away, page] : away });
   };
-  /** Shows a screen with the chat beside it, where both fit. */
+  /** Shows a window with the chat beside it, where both fit. */
   const lookAt = (r: Rect, smooth: boolean) => aim(docked() ? revealBoth(center(r, pane()), rect("chat"), r, pane()) : center(r, pane()), smooth);
   const goTo = (win: Win) => {
     if (isSheet(win)) {
@@ -492,12 +546,20 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     }
     // Just opened, it is brought in sight below; over the whole canvas it makes way for the window asked for.
     if (win === "chat" && !docked()) return openChat(true);
-    if (win !== "chat" && chatOn() && full()) openChat(false);
-    if (win !== "chat" && !out().has(win)) dockWin(win, true);
     catchCam();
     take();
     raise(win);
-    aim(win === "chat" ? revealChat(center(rect(win), pane()), rect(win), pane()) : center(withSeat(rect(win)), pane()), true);
+    if (win === "chat") return aim(revealChat(center(rect(win), pane()), rect(win), pane()), true);
+    if (chatOn() && full()) openChat(false);
+    if (!out().has(win)) dockWin(win, true);
+    // Hers to arrange, it becomes the big one. As with the sheets, rect tells that only from the next flush on.
+    const others = order().filter((a) => a !== win);
+    const hers = put[win] === undefined && !columns().some((c) => c.windows.includes(win));
+    if (hers) {
+      picked = { app: win, at: log()?.heard?.id };
+      setArranged([win, ...others]);
+    }
+    lookAt(hers ? windowPlace(win, pane(), pages(), columns(), [win, ...others]) : rect(win), true);
   };
   const zoomBy = (f: number) => {
     catchCam();
@@ -519,27 +581,13 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     catchCam();
     const was = cam;
     take();
-    aim(fitAll([...wins().filter((a) => out().has(a)).map((a) => withSeat(rect(a))), ...pages().map(rect), ...(docked() ? [rect("chat")] : [])], pane()), true);
+    aim(fitAll([...wins().filter((a) => out().has(a)).map(rect), ...pages().map(rect), ...(docked() ? [rect("chat")] : [])], pane()), true);
     setBack({ at: cam, cam: was, held, pinned });
   };
-  /** rhobot with its bubble, as far as the camera has them in sight. */
-  const bot = (): Rect => ({ x: seat().x - wide() - 14, y: seat().y - SEAT - over(), w: wide() + 14 + ARA_W, h: SEAT + over() });
-  const botSeen = createMemo(() => inSight(bot(), view(), pane()));
-  const where = () => {
-    const app = using();
-    return app === undefined ? "" : `${APPS[app].name} · `;
-  };
-  /** How many answers it waits for when what it asks is nowhere on screen: not in the chat, nor in the bubble (which a phone's chat covers). */
-  const unseen = () => (told() || (botSeen() && !(chatOn() && full())) ? 0 : asks().length);
-  /** To what is asked, on this desk whatever runs elsewhere: in its own chat, else in the bubble, which another chat may cover on a phone. */
-  const toAsk = () => {
-    if (props.chat !== undefined && props.chat === talk()) return goTo("chat");
-    if (chatOn() && full()) openChat(false);
-    catchCam();
-    take();
-    // As with the chat, the foot is what has to show: the questions stand last.
-    aim(revealChat(center(bot(), pane()), bot(), pane()), true);
-  };
+  /** On a phone the open chat takes the whole canvas, and there is no room for her over its words. */
+  const covered = () => chatOn() && full();
+  /** How many answers it waits for when what it asks is nowhere on screen: another conversation's chat covers the bubble. */
+  const unseen = () => (covered() && !told() ? asks().length : 0);
 
   // Another chat brings its own desk, over the last one's, held or not; a page without a chat leaves the desk be.
   createEffect(route, () => {
@@ -549,6 +597,34 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     // An answer being written stays on top of what the work opens.
     if (app !== undefined) raise(app, ...(writing() ? (["chat"] as const) : []));
   });
+  // A desk comes with its windows arranged; from then on she does it where it is seen.
+  createEffect(
+    () => ({ id: log()?.id, order: order(), app: active(), heard: log()?.heard?.id }),
+    ({ id, order, app, heard }) => {
+      if (id === undefined) return;
+      if (arrangedFor !== id) {
+        arrangedFor = id;
+        setArranged(order);
+      }
+      if (picked !== undefined && (picked.at !== heard || !order.includes(picked.app))) picked = undefined;
+      if (app !== order[0]) tend();
+    },
+  );
+  // However another window came to be the big one, it is by her hand.
+  createEffect(
+    () => ({ id: log()?.id, big: order()[0] }),
+    ({ id, big }, was) => {
+      if (big !== undefined && was?.big !== undefined && was.id === id && was.big !== big) grab(big, true, PULL + 60);
+    },
+  );
+  // So it is with an app she makes.
+  createEffect(
+    () => ({ chat: made()?.chat, wins: apps().map(winOf) }),
+    ({ chat, wins }, was) => {
+      const fresh = was !== undefined && was.chat === chat ? wins.find((w) => !was.wins.includes(w)) : undefined;
+      if (fresh !== undefined && pages().includes(fresh)) grab(fresh, false, GRAB + PULL);
+    },
+  );
   // "New chat" is asked for to be typed in: its window opens, unless the pane itself has only just opened on one.
   let mounted = false;
   createEffect(() => props.chat, (id) => {
@@ -563,7 +639,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   let met: string | undefined;
   let metOn: string | null | undefined = null;
   createEffect(
-    () => ({ key: docked() ? `${current() ?? ""} ${props.chat}` : undefined, on: current(), at: rect("chat"), work: withSeat(rect("editor")), size: pane() }),
+    () => ({ key: docked() ? `${current() ?? ""} ${props.chat}` : undefined, on: current(), at: rect("chat"), work: bench(), size: pane() }),
     ({ key, on, at, work, size }) => {
       if (key === met) return;
       // Opened again on the desk that is up it is flown to; a desk that has just come starts there.
@@ -595,11 +671,13 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   createEffect(
     () => {
       const app = active();
-      const r = app === undefined ? { x: -250, y: -SEAT, w: 360, h: SEAT + 34 } : withSeat(rect(app));
       const last = pages().at(-1);
-      return { id: log()?.id, size: pane(), free: free(), still: writing(), at: r, over: over(), own: props.chat === talk(), chat: docked() ? rect("chat") : undefined, screen: last === undefined ? undefined : rect(last), used:[...new Set(calls().map((c) => c.app).reverse())].reverse().filter((a) => out().has(a)) };
+      const chat = docked() ? rect("chat") : undefined;
+      // One of hers is on its way to the big place, or there. The view goes only to one that stands elsewhere.
+      const at = app === undefined ? (chat ?? bench()) : order().includes(app) ? bench() : rect(app);
+      return { id: log()?.id, size: pane(), free: free(), still: writing(), at, chat, screen: last === undefined ? undefined : rect(last), used: recent().toReversed().filter((a) => out().has(a)) };
     },
-    ({ id, size, free, still, at, over, own, chat, screen, used }) => {
+    ({ id, size, free, still, at, chat, screen, used }) => {
       if (id === undefined || size.w === 0 || still) return;
       const fresh = seen !== id;
       seen = id;
@@ -613,22 +691,15 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
         take();
         return lookAt(screen, chat !== undefined);
       }
-      const watch = (c: Cam): Cam => {
-        const see = (r: Rect) => (chat === undefined ? reveal(c, r, size) : talking ? revealBoth(c, r, chat, size) : revealBoth(c, chat, r, size));
-        const to = see(at);
-        // With this conversation in sight the bubble says no more than what is being done, and needs no room above.
-        return over === 0 || (own && chat !== undefined && chatInSight(chat, to, size)) ? to : see({ ...at, y: at.y - over, h: at.h + over });
-      };
+      const watch = (c: Cam): Cam => (chat === undefined ? reveal(c, at, size) : talking ? revealBoth(c, at, chat, size) : revealBoth(c, chat, at, size));
       if (fresh) {
-        // Around the window in use, leaning towards the ones used just before it. The chat may be there already, and is not to jump.
+        // The chat may be there already, and is not to jump.
         if (chat) catchCam();
-        const next = watch(used.reduce((c, a) => reveal(c, withSeat(rect(a)), size), center(at, size)));
-        return aim(next, chat !== undefined);
+        return aim(watch(center(at, size)), chat !== undefined);
       }
       catchCam();
       const next = watch(cam.k === 1 ? cam : center(at, size));
-      // It goes at her pace, and is there when she is.
-      if (next !== cam) aim(next, true, Math.max(600, arrives - performance.now()));
+      if (next !== cam) aim(next, true);
     },
   );
   // A layout of rhobot's is taken over once: its windows come out and give up where the user had them. The view goes along only while nobody holds it.
@@ -649,6 +720,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       if (tools.length > 0) setSorted((byHand = { at, out: { ...(byHand?.at === at ? byHand.out : {}), ...Object.fromEntries(tools.map((app) => [app, true])) } }));
       save();
       const first = brought[0];
+      const hers = first ?? tools[0];
+      if (hers !== undefined) queueMicrotask(() => grab(hers, false, GRAB + PULL));
       if (loose || writing() || first === undefined) return;
       greeted = now;
       const all = pagesOf(screensOf(laid, chat));
@@ -676,7 +749,11 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     return { x: e.clientX - r.left, y: e.clientY - r.top - top() };
   };
   const inWorld = (p: Spot): Spot => ({ x: (p.x - cam.x) / cam.k, y: (p.y - cam.y) / cam.k });
-  // One pointer drags the canvas, or a window by its title (the chat's is its own header), or stretches the chat by an edge; two pinch.
+  /** One of the small windows under the one in use: seen as from afar, to pick or take out. */
+  const small = (win: Win | undefined) => win !== undefined && order().indexOf(win as WorkApp) > 0;
+  /** Whether a window is now something to pick, not to read. */
+  const pickable = (win: Win | undefined) => cam.k < LEGIBLE || small(win);
+  // One pointer drags the canvas, or a window by its title (the chat's is its own header), or stretches a window by an edge; two pinch.
   const fingers = new Map<number, Spot>();
   /** was: the window as it was taken, grab: the point of the canvas it was taken at. */
   let held: { win: Win | undefined; edge: string | undefined; from: Spot; moving: boolean; was?: Rect; grab?: Spot } | undefined;
@@ -685,18 +762,18 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const t = e.target as Element;
     // What the chat draws elsewhere on the page (its form, the bar over a selection) still tells its events here.
     if (!desk.contains(t)) return;
-    // A click on her is hers: the view goes with her again.
-    if (t.closest(".wk-bot")) return;
     const win = t.closest<HTMLElement>("[data-win]")?.dataset["win"] as Win | undefined;
     const edge = t.closest<HTMLElement>("[data-edge]")?.dataset["edge"];
     if (win !== undefined) raise(win);
     // Seen from afar a window is picked or moved whole, by any part of it.
-    if (t.closest(".wk-talk") || (win !== undefined && edge === undefined && cam.k >= LEGIBLE && (!t.closest(".wk-bar,.chat-win>.chat>header") || t.closest("a,button,input,select,summary")))) return;
+    if (win !== undefined && edge === undefined && (t.closest(".wk-min") || (!pickable(win) && (!t.closest(".wk-bar,.chat-win>.chat>header") || t.closest("a,button,input,select,summary"))))) return;
     desk.setPointerCapture(e.pointerId);
     fingers.set(e.pointerId, at(e));
     held = { win: fingers.size === 1 ? win : undefined, edge, from: at(e), moving: fingers.size > 1 };
   };
   const move = (e: PointerEvent) => {
+    // A window that moves under a pointer at rest is not touched.
+    if ((e.movementX !== 0 || e.movementY !== 0) && (e.target as Element).closest(".wk-win:not(.chat-win,.app-win,.small)")) touched = performance.now();
     const was = fingers.get(e.pointerId);
     if (was === undefined || held === undefined) return;
     const is = at(e);
@@ -715,12 +792,13 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       aim({ x: z.x + (is.x - was.x) / 2, y: z.y + (is.y - was.y) / 2, k: z.k }, false);
     } else if (held.win !== undefined) {
       const { win, edge } = held;
-      const r = (held.was ??= rect(win));
+      // Taken from hers, a tool's window keeps the size it had there, a small one enough to be read.
+      const r = (held.was ??= small(win) ? { ...rect(win), ...READABLE } : rect(win));
       const from = (held.grab ??= inWorld(held.from));
       const to = inWorld(is);
       const d = { x: to.x - from.x, y: to.y - from.y };
       const desk = isSheet(win) ? screensOf(laid, props.chat) : { spots: put };
-      const spots = { ...desk.spots, [win]: edge === undefined ? { ...desk.spots[win], x: r.x + d.x, y: r.y + d.y } : stretch(r, edge, d) };
+      const spots = { ...desk.spots, [win]: edge !== undefined ? stretch(r, edge, d) : { ...(isSheet(win) || win === "chat" ? desk.spots[win] : { w: r.w, h: r.h }), x: r.x + d.x, y: r.y + d.y } };
       if (isSheet(win)) lay({ ...desk, spots }, false);
       else setSpots((put = spots));
     } else aim({ x: cam.x + is.x - was.x, y: cam.y + is.y - was.y, k: cam.k }, false);
@@ -729,15 +807,15 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (!fingers.delete(e.pointerId)) return;
     if (held?.moving && isSheet(held.win)) lay(screensOf(laid, props.chat));
     else if (held?.win !== undefined && held.moving) save();
-    const picked = e.type === "pointerup" && held?.moving === false && cam.k < LEGIBLE ? held.win : undefined;
+    const clicked = e.type === "pointerup" && held?.moving === false && pickable(held.win) ? held.win : undefined;
     if (fingers.size === 0) held = undefined;
-    if (picked !== undefined) goTo(picked);
+    if (clicked !== undefined) goTo(clicked);
   };
   /** What scrolls under the pointer in place of the canvas: the live page, a screen, or a window with more than it shows that way. */
   const scroller = (t: Element, sideways: boolean): Element | undefined => {
     const live = t.closest("#work-browser,.app-body");
     if (live) return live;
-    const body = t.closest(".wk-body,.wk-said,.wk-talk .item,#log,#reqs");
+    const body = t.closest(".wk-body,#log,#reqs");
     if (!body) return undefined;
     if (!sideways) return body.scrollHeight > body.clientHeight ? body : undefined;
     for (let el: Element | null = t; el !== null; el = el === body ? null : el.parentElement) if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return body;
@@ -748,6 +826,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const t = e.target as Element;
     // A dialog opened from the chat is over it all. The zoom gesture is always the canvas's.
     if (t.closest("dialog")) return;
+    if (t.closest(".wk-win:not(.chat-win,.app-win,.small)")) touched = performance.now();
     const zoom = e.ctrlKey || e.metaKey;
     if (!zoom && owner(e.timeStamp, () => scroller(t, Math.abs(e.deltaX) > Math.abs(e.deltaY)), (own) => own.contains(t)) !== undefined) return;
     e.preventDefault();
@@ -800,6 +879,8 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     })));
     return () => {
       gone = true;
+      clearTimeout(tending);
+      clearTimeout(letGo);
       flush();
       stop();
       setMadeOpener(undefined);
@@ -878,12 +959,12 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       <div class="wk-stage">
       <Show when={!full()}>{dock()}</Show>
       <div
-        class={{ "wk-desk": true, glide: glide(), far: view().k < LEGIBLE }}
+        class={{ "wk-desk": true, glide: glide(), arrange: grip()?.pull === true, far: view().k < LEGIBLE }}
         ref={desk}
         tabindex="0"
         role="group"
         aria-label="rhobot의 책상"
-        style={{ "--x": `${view().x}px`, "--y": `${view().y + top()}px`, "--k": String(view().k), "--flight": `${flight()}ms` }}
+        style={{ "--x": `${view().x}px`, "--y": `${view().y + top()}px`, "--k": String(view().k) }}
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
@@ -892,18 +973,15 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       >
         <div class="wk-world" ref={world}>
           <Show when={ask()}>
-            {(t) => {
-              const home = () => rect("editor");
-              return <p class="wk-note" title={t().text} style={{ transform: `translate(${home().x + 6}px,${home().y - SEAT - 120 - (active() === "editor" ? over() : 0)}px) rotate(-1.5deg)` }}><time>{clock(t().at)}</time>{t().text}</p>;
-            }}
+            {(t) => <p class="wk-note" title={t().text} style={{ transform: `translate(${bench().x + 6}px,${bench().y - 120}px) rotate(-1.5deg)` }}><time>{clock(t().at)}</time>{t().text}</p>}
           </Show>
           <For each={wins()}>
             {(app) => (
               <section
-                class={{ "wk-win": true, [app]: true, on: app === active(), shut: !out().has(app) }}
+                class={{ "wk-win": true, [app]: true, on: app === active(), shut: !out().has(app), hers: order().includes(app), small: small(app) }}
                 data-win={app}
                 aria-label={APPS[app].name}
-                style={{ left: `${rect(app).x}px`, top: `${rect(app).y}px`, width: `${rect(app).w}px`, height: `${rect(app).h}px`, "z-index": String(stack().indexOf(app) + 2), "--wk-screen": `${rect(app).h - 170}px` }}
+                style={{ left: `${rect(app).x}px`, top: `${rect(app).y}px`, width: `${rect(app).w}px`, height: `${rect(app).h}px`, "z-index": String(stack().indexOf(app) + 2), "--wk-screen": `${small(app) ? rect(app).h - 36 : Math.max(120, rect(app).h - 170)}px` }}
               >
                 <h2 class="wk-bar"><button type="button" class="wk-min" title="창 닫기" aria-label={`${APPS[app].name} 창 닫기`} onClick={() => dockWin(app, false)}>−</button><Icon d={APPS[app].icon} /><b>{APPS[app].name}</b><Show when={about(app)}>{(s) => <span title={s()}>{s()}</span>}</Show></h2>
                 <Show when={app === "browser"}><Screen thread={thread()} shot={feeds().get(app)?.findLast((c) => c.shot !== undefined)?.shot} /></Show>
@@ -912,41 +990,41 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
                   <Docs calls={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={() => older(() => {})} say={Entry} />
                 </Show>
                 <Far icon={APPS[app].icon} name={APPS[app].name} last={lastDone(feeds().get(app)?.at(-1))} />
+                <For each={EDGES}>{(edge) => <i class={`chat-edge ${edge}`} data-edge={edge} />}</For>
               </section>
             )}
           </For>
           <For each={stage().w > 0 ? pages() : []}>{pageWindow}</For>
           <Show when={chatHere() && !full()}>{chatWindow()}</Show>
-          <Show when={log() !== undefined || sources().length === 0}>
-            <div class="wk-who" style={{ transform: `translate(${seat().x}px,${seat().y - ARA_EDGE}px)`, "--wk-wide": `${wide()}px`, "--go": `${step().ms}ms` }}>
-              {/* The chat window already shows its own answer and questions. */}
-              <Show when={!told() && (answer() !== undefined || asks().length > 0)} fallback={<span class="wk-say">{pose() === "ask" ? "답을 기다리는 중" : doing().text}</span>}>
-                <Say doing={doing().mood === "rest" ? undefined : doing().text} said={answer()} asks={asks()} onTall={setTall} />
-              </Show>
-              <Ara pose={pose()} left={walk()?.left === true} onClick={follow} />
-            </div>
-          </Show>
-          <Show when={active() !== undefined && doing().mood !== "rest" && walk() === undefined}>
-            <svg class="wk-hand" viewBox="0 0 20 24" width="20" height="24" aria-hidden="true" style={{ transform: `translate(${hand().x}px,${hand().y}px)` }}><path d="M3 2v17l4.500-4 3 7 3.500-1.500-3-6.800H17z" /></svg>
+          <Show when={hand()}>
+            {(at) => <svg class="wk-hand" viewBox="0 0 20 24" width="20" height="24" aria-hidden="true" style={{ transform: `translate(${at().x}px,${at().y}px)` }}><path d="M3 2v17l4.500-4 3 7 3.500-1.500-3-6.800H17z" /></svg>}
           </Show>
         </div>
       </div>
       <Show when={chatHere() && full()}>{chatWindow()}</Show>
-      {/* Beside the desk, not in it: the canvas moves and zooms under it, and typing never drags the canvas. */}
-      <Show when={draft()} keyed>
-        {(d: string) => <WorkAsk thread={talk() ?? ""} draft={d} onSay={(text) => say(talk() ?? "", text)} onFail={() => setSaid(undefined)} />}
-      </Show>
       </div>
-      {/* The chat's form is put here. It floats over the canvas, which keeps its size as the form grows; under a chat that covers the canvas it takes its own room. */}
-      <div class={{ "wk-foot": true, under: chatOn() && full() }} ref={foot} />
+      {/* The chat's form is put here, beside the desk and not in it: the canvas moves and zooms under it, and typing never drags the canvas. It floats over the canvas, which keeps its size as the form grows; under a chat that covers the canvas it takes its own room. */}
+      <div class={{ "wk-foot": true, under: covered() }} ref={foot}>
+        {/* She sits on the form's upper edge, so she goes up with it as it grows. */}
+        <Show when={!covered() && (log() !== undefined || sources().length === 0)}>
+          <div class="wk-who">
+            <Ara pose={pose()} arm={grip()?.arm} onClick={follow} />
+            {/* The chat window already shows its own answer and questions. */}
+            <Show when={!told() && (answer() !== undefined || asks().length > 0)} fallback={<span class="wk-say">{pose() === "ask" ? "답을 기다리는 중" : doing().text}</span>}>
+              <Say doing={doing().mood === "rest" ? undefined : doing().text} said={answer()} asks={asks()} />
+            </Show>
+          </div>
+        </Show>
+        <Show when={draft()} keyed>
+          {(d: string) => <WorkAsk thread={talk() ?? ""} draft={d} onSay={(text) => say(talk() ?? "", text)} onFail={() => setSaid(undefined)} />}
+        </Show>
+      </div>
       <div class="wk-status">
         <Show when={full()}>{dock()}</Show>
-        <Show when={unseen() > 0}><button type="button" class="wk-asks" title="답을 기다리는 질문으로 가기" onClick={toAsk}>답 기다림 {unseen()}</button></Show>
+        <Show when={unseen() > 0}><button type="button" class="wk-asks" title="답을 기다리는 질문으로 가기" onClick={() => openChat(false)}>답 기다림 {unseen()}</button></Show>
         <span class="wk-gap" />
         <Show when={pinned()}>
           <button type="button" class="wk-follow" title="도는 일을 저절로 따라간다" onClick={follow}>
-            {/* What goes on out of sight, and where. */}
-            <Show when={doing().mood !== "rest" && !botSeen()}><span class="wk-where">{where()}{doing().text}</span></Show>
             따라가기
           </button>
         </Show>

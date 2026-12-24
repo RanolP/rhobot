@@ -67,7 +67,7 @@ export function sheetsOut(desk: Pick<Desk, "pages" | "away">, own: readonly Page
 }
 
 /**
- * The windows out on the canvas, and the one rhobot sits on: the last used of them. The others wait in the dock.
+ * The windows out on the canvas, and the one rhobot has its hand on: the last used of them. The others wait in the dock.
  * Out are those used since the user last asked for something (an event's turn, or words into a running one, start nothing new),
  * those they put somewhere themselves, and the last one used; what they took out or put away by hand goes before all of that.
  */
@@ -101,45 +101,43 @@ export function stretch(r: Rect, edge: string, d: Spot): Rect {
   return { x: edge.includes("w") ? r.x + r.w - w : r.x, y: edge.includes("n") ? r.y + r.h - h : r.y, w, h };
 }
 
-/** Room kept above a window for rhobot, who sits on its top edge. */
-export const SEAT = 102;
-/** Where rhobot is on a desk: at a window, and how it got there (ms: the time the walk takes, 0 for none; left: which way it went). */
-export type Step = { desk: string | undefined; win: Win | undefined; at: Spot; ms: number; left: boolean };
-/** Its next step. It walks from window to window, longer the further they are; with a window that is moved under it it just goes along, and on another desk it is simply there. */
-export function stepTo(was: Step | undefined, desk: string | undefined, win: Win | undefined, at: Spot): Step {
-  if (was === undefined || was.desk !== desk) return { desk, win, at, ms: 0, left: false };
-  const far = Math.hypot(at.x - was.at.x, at.y - was.at.y);
-  if (was.win === win) return far === 0 ? was : { ...was, at, ms: 0 };
-  return { desk, win, at, ms: Math.round(clamp(far * 1.6, 500, 1300)), left: at.x < was.at.x };
-}
 export const ZOOM = { min: 0.25, max: 2 };
 /** How near the pane's edge a followed window may come. */
 const EDGE = 14;
 const GAP = 32;
+/** Between a window in use and the small ones under it, and between those. */
+const TILE_GAP = 16;
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
-/**
- * Column, row, and a nudge off the grid: windows someone put down, not tiles. The two used most share a column, so both stay in sight.
- * The chat stands between columns 0 and 1, next to the windows used most.
- */
-const HOME: Record<WorkApp, readonly [number, number, number, number]> = {
-  editor: [0, 0, 0, 0],
-  terminal: [0, 1, 22, 0],
-  browser: [1, 0, 0, 10],
-  web: [-1, 0, 0, 14],
-  memory: [2, 0, 0, 0],
-  tools: [-1, 1, -18, 8],
-};
+/** Every tool's window; the Record makes a new WorkApp be named here. */
+const TOOLS = Object.keys({ editor: 0, terminal: 0, browser: 0, web: 0, memory: 0, tools: 0 } satisfies Record<WorkApp, 0>) as WorkApp[];
 
-/** A window's size on a pane this big: one column and the chat fit its width (a pane too narrow for that: a little less than all of it, so the ones beside it show), and two rows (with their seats) its height. */
-function windowSize(app: WorkApp, pane: Size): Size {
-  const w = Math.round(clamp(pane.w < CHAT_FULL ? pane.w * 0.8 : pane.w - chatWidth(pane) - GAP - 2 * EDGE, 300, 640));
-  const h = Math.floor(clamp((pane.h - 2 * SEAT - 2 * EDGE) / 2, 200, 380));
-  // A browser is as tall as its page (1280×800) and a few steps under it need.
-  // The memory's documents get the same height to be read in, and so do the toolbox's folders.
-  return { w, h: app === "browser" || app === "memory" || app === "tools" ? Math.round(clamp(w * 0.625 + 200, h, 2 * h + SEAT)) : h };
+/** The column left of the chat, where rhobot keeps the tools' windows: with the chat it fits the pane's width (a pane too narrow for that: a little less than all of it), and it is as tall as is seen at once. */
+const workColumn = (pane: Size): Size => ({
+  w: Math.round(clamp(pane.w < CHAT_FULL ? pane.w * 0.8 : pane.w - chatWidth(pane) - GAP - 2 * EDGE, 300, 640)),
+  h: Math.floor(clamp(pane.h - 2 * EDGE, 320, 900)),
+});
+
+/**
+ * How rhobot has the tools' windows, by when they were last used: the first is the one in use and has the column, the others are made
+ * small and stand in a row under it, the more recent nearer to the chat. So the work comes to where the user looks, not the view to it.
+ */
+function workRect(i: number, n: number, pane: Size): Rect {
+  const { w, h } = workColumn(pane);
+  const small = Math.floor(clamp(h * 0.26, 110, 200));
+  if (i <= 0) return { x: 0, y: 0, w, h: n > 1 ? h - small - TILE_GAP : h };
+  const each = Math.floor(clamp((w - (n - 2) * TILE_GAP) / (n - 1), 170, 312));
+  return { x: w - i * each - (i - 1) * TILE_GAP, y: h - small, w: each, h: small };
 }
+
+/** The order to have them in now: as it was last arranged (was), without what is gone; what came since stands last, until it is brought up. */
+export function inOrder(was: readonly WorkApp[], there: readonly WorkApp[]): readonly WorkApp[] {
+  const kept = was.filter((a) => there.includes(a));
+  return [...kept, ...there.filter((a) => !kept.includes(a))];
+}
+/** That order with one brought up to the column; the one that had it is the most recent of the small ones. */
+export const broughtUp = (order: readonly WorkApp[], app: WorkApp): readonly WorkApp[] => (order[0] === app ? order : [app, ...order.filter((a) => a !== app)]);
 
 /** A screen's size: what the chat leaves of the pane, so the two are read side by side (a pane too narrow for that: all of it). */
 const pageSize = (pane: Size): Size => ({
@@ -153,22 +151,19 @@ const sheetSize = (win: Sheet, pane: Size): Size => {
   return isApp(win) ? { w: Math.min(page.w, 520), h: Math.min(page.h, 640) } : page;
 };
 
-/** pages: the sheets out. They stand in a row right of the chat, and the tools' windows on that side make room for them. */
-export function windowHome(win: Win, pane: Size, pages: readonly Sheet[] = []): Rect {
-  const { w, h } = windowSize("terminal", pane);
+/** pages: the sheets out, in a row right of the chat. order: the tools' windows as rhobot has them (workRect), left of it. */
+export function windowHome(win: Win, pane: Size, pages: readonly Sheet[] = [], order: readonly WorkApp[] = []): Rect {
+  const { w, h } = workColumn(pane);
   const chat = chatWidth(pane);
   const beside = pane.w >= CHAT_FULL ? chat + GAP : 0;
   const room = (sheets: readonly Sheet[]) => sheets.reduce((sum, s) => sum + sheetSize(s, pane).w + GAP, 0);
-  if (isSheet(win)) return { x: w + GAP + beside + room(pages.slice(0, Math.max(0, pages.indexOf(win)))), y: -SEAT, ...sheetSize(win, pane) };
-  // As tall as the two rows beside it with their seats (nobody sits on the chat), but never more than is seen at once.
-  if (win === "chat") return { x: w + GAP, y: -SEAT, w: chat, h: Math.max(CHAT_MIN.h, Math.min(2 * (h + SEAT), Math.floor(pane.h) - 2 * EDGE)) };
-  const [col, row, dx, dy] = HOME[win];
-  const past = col > 0 ? beside + room(pages) : 0;
-  return { x: col * (w + GAP) + past + dx, y: row * (h + SEAT) + dy, ...windowSize(win, pane) };
+  if (isSheet(win)) return { x: w + GAP + beside + room(pages.slice(0, Math.max(0, pages.indexOf(win)))), y: 0, ...sheetSize(win, pane) };
+  if (win === "chat") return { x: w + GAP, y: 0, w: chat, h: Math.max(CHAT_MIN.h, Math.min(h, Math.floor(pane.h) - 2 * EDGE)) };
+  return workRect(order.indexOf(win), order.length, pane);
 }
 
-/** The windows rhobot can place besides its apps; a new WorkApp has to be named here. */
-export const WIN_IDS = ["chat", ...PAGE_IDS, ...(Object.keys(HOME) as WorkApp[])] as const;
+/** The windows rhobot can place besides its apps. */
+export const WIN_IDS = ["chat", ...PAGE_IDS, ...TOOLS] as const;
 export const COLUMN_WIDTHS = ["narrow", "normal", "wide"] as const;
 /** The windows kept in the dock until the user says otherwise: those of every day. All others are opened by name (app/work-find.tsx). */
 const DOCK: readonly Win[] = ["chat", "todo", "bookmarks", "notes"];
@@ -206,11 +201,10 @@ function columnRects(columns: readonly Column[], pane: Size): Partial<Record<Win
   const at = columns.findIndex((c) => c.windows.includes("chat"));
   const rects: Partial<Record<Win, Rect>> = {};
   const stand = (c: Column, x: (w: number) => number): number => {
-    const usual = Math.max(...c.windows.map((win) => (isSheet(win) ? sheetSize(win, pane) : windowSize("terminal", pane)).w));
+    const usual = Math.max(...c.windows.map((win) => (isSheet(win) ? sheetSize(win, pane) : workColumn(pane)).w));
     const w = c.width === "narrow" ? Math.min(380, usual) : c.width === "wide" ? Math.round(clamp(pane.w - 2 * EDGE, usual, 1100)) : usual;
-    const h = Math.max(CHAT_MIN.h + SEAT, Math.floor((full.h - (c.windows.length - 1) * GAP) / c.windows.length));
-    // rhobot sits on the tools' windows: these leave it the seat.
-    c.windows.forEach((win, i) => { const seat = isSheet(win) ? 0 : SEAT; rects[win] = { x: x(w), y: chat.y + i * (h + GAP) + seat, w, h: h - seat }; });
+    const h = Math.max(CHAT_MIN.h, Math.floor((full.h - (c.windows.length - 1) * GAP) / c.windows.length));
+    c.windows.forEach((win, i) => { rects[win] = { x: x(w), y: chat.y + i * (h + GAP), w, h }; });
     return w;
   };
   let left = chat.x - GAP;
@@ -221,11 +215,11 @@ function columnRects(columns: readonly Column[], pane: Size): Partial<Record<Win
 }
 
 /** Where a window stands until the user moves it: where rhobot put it, else its home, made way for the ones rhobot put on that side. */
-export function windowPlace(win: Win, pane: Size, pages: readonly Sheet[], columns: readonly Column[] = []): Rect {
+export function windowPlace(win: Win, pane: Size, pages: readonly Sheet[], columns: readonly Column[] = [], order: readonly WorkApp[] = []): Rect {
   const rects = columnRects(columns, pane);
   const own = rects[win];
   if (own) return own;
-  const home = windowHome(win, pane, pages.filter((p) => rects[p] === undefined));
+  const home = windowHome(win, pane, pages.filter((p) => rects[p] === undefined), order);
   if (win === "chat") return home;
   const chat = windowHome("chat", pane);
   const placed = Object.values(rects).filter((r) => r !== undefined);
@@ -233,9 +227,6 @@ export function windowPlace(win: Win, pane: Size, pages: readonly Sheet[], colum
   const from = pane.w < CHAT_FULL ? chat.x : chat.x + chat.w + GAP;
   return { ...home, x: home.x + Math.max(0, Math.max(from, ...placed.filter((r) => r.x >= from).map((r) => r.x + r.w + GAP)) - from) };
 }
-
-/** What must be in sight to watch a window: itself and the seat above it. */
-export const withSeat = (r: Rect): Rect => ({ x: r.x, y: r.y - SEAT, w: r.w, h: r.h + SEAT });
 
 /** The camera that puts r in the middle of the pane at zoom 1. */
 export const center = (r: Rect, pane: Size): Cam => ({ x: Math.round((pane.w - r.w) / 2 - r.x), y: Math.round((pane.h - r.h) / 2 - r.y), k: 1 });
@@ -261,11 +252,6 @@ export function revealBoth(cam: Cam, first: Rect, last: Rect, pane: Size): Cam {
 
 /** Below this zoom words are too small to read: windows are then only things to pick from. */
 export const LEGIBLE = 0.5;
-/** Whether something small on the canvas (rhobot and its bubble) can be seen and read where the camera is: most of it, both ways. */
-export function inSight(r: Rect, cam: Cam, stage: Size): boolean {
-  const most = (from: number, len: number, off: number, room: number) => Math.min((from + len) * cam.k + off, room) - Math.max(from * cam.k + off, 0) >= 0.7 * Math.min(len * cam.k, room);
-  return cam.k >= LEGIBLE && most(r.x, r.w, cam.x, stage.w) && most(r.y, r.h, cam.y, stage.h);
-}
 /** Whether the chat can be read where the camera has it: most of its width, and its foot, where the last words and the open questions are. */
 export function chatInSight(r: Rect, cam: Cam, stage: Size): boolean {
   const [left, w] = [r.x * cam.k + cam.x, r.w * cam.k];
