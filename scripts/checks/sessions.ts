@@ -368,6 +368,10 @@ try {
     assert.deepEqual([within({ since: "2026-01-01T08:59:00+09:00" }), within({ since: "2026-01-01T09:01:00+09:00" })], [1, 0]);
     assert.deepEqual([within({ until: "2026-01-01T09:01:00+09:00" }), within({ until: "2026-01-01T08:59:00+09:00" })], [1, 0]);
     assert.throws(() => within({ since: "어제" }), /ISO times/);
+    // Regression caught: a long background result was cut at 4000 characters when archived, so a handoff lost the rest of it.
+    const long = `${"가".repeat(10_000)}끝`;
+    for (const id of ["l1", "l2"]) tz.record("long", "in", { id, type: "task.done", source: "t", payload: { text: long }, createdAt: "2026-01-01T00:00:00.000Z" } as unknown as Event);
+    assert.deepEqual(tz.search({ around: "l1", radius: 1 }).map((e) => e.text.length), [long.length, 4001]);
     // A redelivered event is archived once.
     const first = all.at(-1);
     assert.ok(first);
