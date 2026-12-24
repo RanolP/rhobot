@@ -797,6 +797,13 @@ try {
         }
         assert.ok(chatInSight(box, { x: 0, y: 0, k: 1 }, stage) && chatInSight({ ...box, h: 2000 }, revealChat({ x: 0, y: 0, k: 1 }, { ...box, h: 2000 }, stage), stage));
         assert.deepEqual([stretch(box, "w", { x: -100, y: 9 }), stretch(box, "nw", { x: 999, y: 999 }), stretch(box, "se", { x: 50, y: -999 })], [{ x: 400, y: 100, w: 500, h: 500 }, { x: 580, y: 340, w: 320, h: 260 }, { x: 500, y: 100, w: 450, h: 260 }]);
+        // Regression caught: with the canvas pushed away, a question in rhobot's bubble was nowhere on screen and nothing said so.
+        {
+          const { inSight } = await import("../../src/panel/desk.ts");
+          const bot = { x: 300, y: 50, w: 360, h: 200 };
+          assert.ok(inSight(bot, { x: 0, y: 0, k: 1 }, stage) && inSight(bot, { x: 0, y: -100, k: 1 }, stage));
+          for (const c of [{ x: 0, y: -3000, k: 1 }, { x: 900, y: 0, k: 1 }, { x: 0, y: -200, k: 1 }, { x: 0, y: 0, k: 0.36 }]) assert.ok(!inSight(bot, c, stage), JSON.stringify(c));
+        }
         // Its place and size are kept with the desk's other windows.
         assert.deepEqual(readDesks(writeDesk(null, "t", { spots: { chat: box } })), [["t", { spots: { chat: box } }]]);
         assert.deepEqual(readDesks('[["t",{"spots":{"chat":{"x":1,"y":2,"w":"9"}}}]]'), [["t", { spots: {} }]]);

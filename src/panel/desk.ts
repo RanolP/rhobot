@@ -118,8 +118,13 @@ export function revealBoth(cam: Cam, first: Rect, last: Rect, pane: Size): Cam {
   return Math.abs(to.x - cam.x) < 1 && Math.abs(to.y - cam.y) < 1 ? cam : to;
 }
 
-/** Below this zoom the chat's words are too small to read. */
-const LEGIBLE = 0.5;
+/** Below this zoom words are too small to read: windows are then only things to pick from. */
+export const LEGIBLE = 0.5;
+/** Whether something small on the canvas (rhobot and its bubble) can be seen and read where the camera is: most of it, both ways. */
+export function inSight(r: Rect, cam: Cam, stage: Size): boolean {
+  const most = (from: number, len: number, off: number, room: number) => Math.min((from + len) * cam.k + off, room) - Math.max(from * cam.k + off, 0) >= 0.7 * Math.min(len * cam.k, room);
+  return cam.k >= LEGIBLE && most(r.x, r.w, cam.x, stage.w) && most(r.y, r.h, cam.y, stage.h);
+}
 /** Whether the chat can be read where the camera has it: most of its width, and its foot, where the last words and the open questions are. */
 export function chatInSight(r: Rect, cam: Cam, stage: Size): boolean {
   const [left, w] = [r.x * cam.k + cam.x, r.w * cam.k];
