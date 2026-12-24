@@ -637,7 +637,13 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
 
   onSettled(() => {
     followWork("");
-    const sized = new ResizeObserver(() => setStage({ w: desk.clientWidth, h: desk.clientHeight }));
+    let wide = 0;
+    const sized = new ResizeObserver(() => {
+      // The view to go back to was one of the old width; on another it may show nothing.
+      if (desk.clientWidth !== wide) setBack(undefined);
+      wide = desk.clientWidth;
+      setStage({ w: wide, h: desk.clientHeight });
+    });
     sized.observe(desk);
     // By hand: a wheel listener that may keep the page from zooming must not be passive.
     desk.addEventListener("wheel", wheel, { passive: false, capture: true });
