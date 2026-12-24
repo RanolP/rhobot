@@ -541,6 +541,8 @@ try {
     assert.deepEqual(selectJq(doc, '.tag == "h2"'), ["/3", "/5"]);
     assert.deepEqual(selectJq(doc, '.attrs["data-local-id"] == "a2" and .text == "제목"'), ["/1"]);
     assert.throws(() => selectJq(doc, "(("), /jq exited/);
+    // jq quits on a bad expression without reading its input; more input than a pipe holds makes that an EPIPE every time.
+    assert.throws(() => selectJq(parse(`<p>${"x".repeat(4_000_000)}</p>`), "(("), /jq exited \d+:\n.*error/);
     assert.ok(annotated(html).includes('<h2 data-local-id="a4" ptr="/3">첫째</h2>'));
     assert.equal(annotated(html, "/3"), '<h2 data-local-id="a4" ptr="/3">첫째</h2>');
     assert.ok(!serialize(doc).includes("ptr="), "the ptr attribute exists in the shown copy only");

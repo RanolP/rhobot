@@ -68,8 +68,10 @@ export function selectJq(doc: Document, expr: string): string[] {
   });
   walk(doc.children);
   const proc = spawnSync("jq", ["-c", `select(.node | (${expr})) | .ptr`], { input: lines.join("\n"), encoding: "utf8" });
-  if ((proc.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") throw new JiraError("--jq needs the `jq` binary on PATH");
-  if (proc.error) throw new JiraError(`jq failed: ${proc.error.message}`);
+  const code = (proc.error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ENOENT") throw new JiraError("--jq needs the `jq` binary on PATH");
+  // A jq that refuses the expression may quit before it is written to (EPIPE): its own exit and message say why.
+  if (proc.error && !(code === "EPIPE" && proc.status)) throw new JiraError(`jq failed: ${proc.error.message}`);
   if (proc.status !== 0) throw new JiraError(`jq exited ${proc.status}:\n${proc.stderr.trim()}`);
   return proc.stdout.split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as string);
 }
