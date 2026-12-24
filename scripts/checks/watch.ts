@@ -158,7 +158,7 @@ try {
     const subscriptionsFile = join(tmp, "durable-watch", "noted-subs.json");
     await writeFile(subscriptionsFile, JSON.stringify([{ ...feed, note: "only the release", addedAt: "2026-12-01T00:00:00Z" }]));
     const noted: EventInput[] = [];
-    const nw = new Watch({ stateFile: join(tmp, "durable-watch", "noted-state.json"), subscriptionsFile, emit: (i) => noted.push(i), log: () => undefined });
+    const nw = new Watch({ stateFile: join(tmp, "durable-watch", "noted-state.json"), subscriptionsFile, checkUrl: async () => undefined, emit: (i) => noted.push(i), log: () => undefined });
     await nw.poll(feed);
     site["/feed"] = { type: "application/rss+xml", body: rss(["5", "4", "3", "2", "1"]) };
     await nw.poll(feed);
@@ -188,6 +188,32 @@ try {
     assert.deepEqual(got, ["watch.failed"]);
     for (let i = 0; i < 2; i++) await restarted(true).poll(page);
     assert.deepEqual(got, ["watch.failed", "watch.recovered"]);
+  }
+  // bk1c. Regression caught: subscribing to a JavaScript-built page looks like a working watch, though the fetched text is only its title.
+  {
+    site["/shell"] = { type: "text/html", body: "<title>App</title><div id=root></div><script>render('notice')</script>" };
+    const sw = new Watch({ stateFile: join(tmp, "durable-watch", "shell-state.json"), subscriptionsFile: join(tmp, "durable-watch", "shell-subs.json"), checkUrl: async () => undefined, emit: () => undefined, log: () => undefined });
+    const shell = await sw.subscribe({ url: `${siteBase}/shell`, kind: "page", everyMin: 60 });
+    assert.deepEqual(shell.sees, { chars: 3, start: "App" });
+    assert.equal("sees" in (sw.subscriptions()[0] ?? {}), false);
+    sw.stop();
+  }
+  // bk1d. Regression caught: watch_add (or a later poll of what it added) opens an address on this Mac, directly or through a public page's redirect, and its text reaches the conversation.
+  {
+    const subscriptionsFile = join(tmp, "durable-watch", "local-subs.json");
+    const opened: string[] = [];
+    const hop = (async (input: string | URL | Request) => {
+      opened.push(String(input));
+      return String(input).startsWith("http://93.184.215.14/") ? new Response(null, { status: 302, headers: { location: `${siteBase}/page` } }) : new Response("<p>local secret</p>");
+    }) as typeof fetch;
+    const make = () => new Watch({ stateFile: join(tmp, "durable-watch", "local-state.json"), subscriptionsFile, fetch: hop, emit: () => undefined, log: () => undefined });
+    const lw = make();
+    await assert.rejects(lw.subscribe({ url: `${siteBase}/page`, kind: "page", everyMin: 60 }), /does not open local/);
+    await assert.rejects(lw.subscribe({ url: "http://93.184.215.14/", kind: "page", everyMin: 60 }), /does not open local/);
+    assert.deepEqual([opened, lw.subscriptions()], [["http://93.184.215.14/"], []]);
+    await writeFile(subscriptionsFile, JSON.stringify([{ url: "http://93.184.215.14/", kind: "page", everyMin: 60, addedAt: "2026-12-01T00:00:00Z" }]));
+    await make().poll({ url: "http://93.184.215.14/", kind: "page", everyMin: 60 });
+    assert.deepEqual(opened, ["http://93.184.215.14/", "http://93.184.215.14/"]);
   }
   siteServer.close();
   siteServer.closeAllConnections();

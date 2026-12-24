@@ -11,7 +11,7 @@ export const OUTBOUND_GATED: ReadonlySet<string> = new Set([
   // the chat
   "send_message", "send_file", "send_chart", "send_blocks", "open_code_channel", "show_ui", "show_widget", "request_input", "request_decision", "progress", "topic_manage",
   // places other people or services read
-  "jira_comment_add", "jira_edit", "code_ship", "code_task", "code_send", "code_review", "remote_task", "watch_add", "delegate_task", "x_search",
+  "jira_comment_add", "jira_edit", "code_ship", "code_task", "code_send", "code_review", "remote_task", "watch_add", "delegate_task", "x_search", "tts_batch",
   // every connected MCP server (Drive files, mail, calendar); reads too, since a search query also leaves the machine
   "mcp",
   // memory, which every thread recalls and shows
@@ -22,10 +22,10 @@ const mask = (s: string) => `${s.slice(0, 4)}…`;
 
 /**
  * Tools that carry text outside the operator's workplace (a cloud session, a public widget page, a watched third-party
- * URL). Work details never go there, even on the user's own request: the operator set it as a standing rule, so the
+ * URL, a speech API). Work details never go there, even on the user's own request: the operator set it as a standing rule, so the
  * refusal offers no override. The operator's work words live in private/terms.md, never in code.
  */
-export const OUTSIDE_WORK: ReadonlySet<string> = new Set(["remote_task", "show_widget", "watch_add", "x_search"]);
+export const OUTSIDE_WORK: ReadonlySet<string> = new Set(["remote_task", "show_widget", "watch_add", "x_search", "tts_batch"]);
 
 let termsCache: { at: number; terms: string[] } | undefined;
 /** private/terms.md, re-read at most every 30 s so a term rhobot just added counts at once. */
