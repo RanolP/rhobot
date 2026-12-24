@@ -97,6 +97,7 @@ const STYLE = `
 .sb{--ok:#1a7f37;--prog:var(--accent,#0071e3);--attn:#9a6700;--epic:#7d3ec3}
 .sb.outer{display:grid;grid-template-columns:minmax(0,var(--z,68%)) 7px minmax(16rem,1fr);height:100%;min-width:0;min-height:0}
 .sb .scrum-board{position:relative}
+@media (max-width:640px){.sb.outer{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr)}.sb.outer>.gutter{display:none}.sb.outer>section{border-top:1px solid var(--border)}}
 .sb .board{height:100%;padding-top:2.2rem;padding-bottom:3rem}
 .sb .drawer{position:absolute;right:.25rem;width:50%;min-width:min(20rem,100%);display:flex;flex-direction:column;align-items:stretch;z-index:5;pointer-events:none}
 .sb .drawer.top{top:0}.sb .drawer.bottom{bottom:0;flex-direction:column-reverse}
