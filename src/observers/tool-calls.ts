@@ -104,9 +104,48 @@ export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
   };
 }
 
+/** A wait a person would notice. */
+const FELT_MS = 20_000;
+const FELT_DAYS = 7;
+/** Successful calls needed before a tool has a usual time. */
+const FELT_MIN_CALLS = 5;
+
+export type ToolUsual = { calls: number; totalMs: number; p50Ms: number };
+
+/** Per tool since a time: calls and time spent on all of them, and the median of the successful ones (0 while there are too few). */
+export function usualTimes(rows: ToolCallRow[], sinceMs: number): Map<string, ToolUsual> {
+  const by = new Map<string, ToolCallRow[]>();
+  for (const r of rows) {
+    if (Date.parse(r.at) < sinceMs) continue;
+    const list = by.get(r.tool);
+    if (list === undefined) by.set(r.tool, [r]);
+    else list.push(r);
+  }
+  return new Map([...by].map(([tool, list]) => {
+    const ok = list.filter((r) => r.ok).map((r) => r.ms).sort((a, b) => a - b);
+    return [tool, { calls: list.length, totalMs: list.reduce((a, r) => a + r.ms, 0), p50Ms: ok.length < FELT_MIN_CALLS ? 0 : pct(ok, 0.5) }];
+  }));
+}
+
+/**
+ * The reaction to one action: a model does not feel waiting, so a slow call says what it cost and what the tool has cost
+ * lately, and a call far quicker than a usually slow tool says so too. Cost only, never whether the work was good: an
+ * agent scored on cost alone would drop its checks first.
+ */
+export function feltCost(tool: string, ms: number, usual: ToolUsual | undefined): string | undefined {
+  const sec = (n: number) => `${Math.round(n / 1000)}s`;
+  if (ms >= FELT_MS) {
+    const total = usual === undefined ? "" : ` · last ${FELT_DAYS} days: ${usual.calls} calls, ${Math.round(usual.totalMs / 60_000)} min in all${usual.p50Ms > 0 ? `, usually ${sec(usual.p50Ms)}` : ""}`;
+    return `[cost] ${tool} took ${sec(ms)}${total}`;
+  }
+  if (usual !== undefined && usual.p50Ms >= FELT_MS && ms <= usual.p50Ms / 2) return `[cost] ${tool} took ${sec(ms)}, usually ${sec(usual.p50Ms)}: if it did the whole job, what you did differently is worth keeping`;
+  return undefined;
+}
+
 /** Append-only tool-calls.jsonl in the data dir: one row per tool call an agent made. */
 export class ToolCallLedger {
   readonly #file: JsonlFile;
+  #usual: { at: number; byTool: Map<string, ToolUsual> } | undefined;
 
   constructor(file: string) {
     this.#file = new JsonlFile(file);
@@ -116,8 +155,17 @@ export class ToolCallLedger {
     this.#file.append({ ...row, at: new Date().toISOString() });
   }
 
+  #rows(): ToolCallRow[] {
+    return (this.#file.read(() => {}) as ToolCallRow[]).filter((r) => typeof r.at === "string" && typeof r.tool === "string" && typeof r.ms === "number");
+  }
+
   summary(days: number, now = Date.now()): ReturnType<typeof summarizeToolCalls> {
-    const rows = (this.#file.read(() => {}) as ToolCallRow[]).filter((r) => typeof r.at === "string" && typeof r.tool === "string" && typeof r.ms === "number");
-    return summarizeToolCalls(rows, now - days * 86_400_000);
+    return summarizeToolCalls(this.#rows(), now - days * 86_400_000);
+  }
+
+  /** The [cost] line of a call that just ended (feltCost); the usual times are read again at most every 10 minutes. */
+  felt(tool: string, ms: number, now = Date.now()): string | undefined {
+    if (this.#usual === undefined || now - this.#usual.at > 600_000) this.#usual = { at: now, byTool: usualTimes(this.#rows(), now - FELT_DAYS * 86_400_000) };
+    return feltCost(tool, ms, this.#usual.byTool.get(tool));
   }
 }

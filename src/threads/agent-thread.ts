@@ -666,10 +666,17 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       // tool results reach the stream (they are in the session by then), so a resumed run neither loses nor repeats a call.
       let toolsInFlight = 0;
       let suspendAsked = false;
+      // Reaction to each action: a slow (or unusually quick) call comes back with its [cost] line. A guest's run gets none.
+      const startedAt = new Map<string, number>();
+      const cost = (id: string, name: string): string | undefined => {
+        const at = startedAt.get(id);
+        startedAt.delete(id);
+        return at === undefined || guest ? undefined : options.review?.felt?.(name.replace(/^mcp__.+?__/, ""), Date.now() - at);
+      };
       const turnHooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
         // Activity: the tool in flight, for the main session's status answers while this turn runs.
         PreToolUse: [
-          { hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") { toolsInFlight += 1; tools.activity?.({ tool: input.tool_name }); } return {}; }] },
+          { hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") { startedAt.set(input.tool_use_id, Date.now()); toolsInFlight += 1; tools.activity?.({ tool: input.tool_name }); } return {}; }] },
         ],
         PostToolUseFailure: [{ hooks: [async () => { toolsInFlight = Math.max(0, toolsInFlight - 1); tools.activity?.({ tool: null }); return {}; }] }],
         PostToolUse: [
@@ -678,7 +685,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           // Steering: user messages that arrived mid-turn reach the model after the next tool call.
           { hooks: [async (input) => {
             if (input.hook_event_name !== "PostToolUse") return {};
-            const text = [steerText(tools.steer?.() ?? []), meter()].filter((t): t is string => t !== undefined).join("\n\n");
+            const text = [steerText(tools.steer?.() ?? []), cost(input.tool_use_id, input.tool_name), meter()].filter((t): t is string => t !== undefined).join("\n\n");
             return text !== "" ? { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext: text } } : {};
           }] },
         ],

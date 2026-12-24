@@ -6,6 +6,7 @@ import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 import type { EventInput } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import { decodeBody } from "../web/charset.ts";
+import { assertPublicUrl, followPublic } from "../web/read.ts";
 import { stripInvisible } from "./invisible.ts";
 import type { SourceStatus } from "./status.ts";
 
@@ -203,6 +204,7 @@ export class Watch {
   readonly #emit: (input: EventInput) => void;
   readonly #log: (message: string) => void;
   readonly #fetch: typeof fetch;
+  readonly #checkUrl: (url: string) => Promise<unknown>;
   readonly #timers = new Map<string, ReturnType<typeof setInterval>>();
   readonly #last = new Map<string, { at: string; error?: string }>();
   /** Per failing url: failed polls in a row, when the last one was counted, and whether watch.failed was reported. Gone on success. */
@@ -217,13 +219,15 @@ export class Watch {
 
   readonly #itemLog: string | undefined;
 
-  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; subscriptionsFile?: string; itemLogFile?: string; keep?: Keep }) {
+  /** checkUrl: refuses an address the agent may not watch, asked on every redirect hop (default: anything not on the public web). */
+  constructor(options: { stateFile: string; emit: (input: EventInput) => void; log: (message: string) => void; fetch?: typeof fetch; checkUrl?: (url: string) => Promise<unknown>;subscriptionsFile?: string; itemLogFile?: string; keep?: Keep }) {
     this.#file = options.stateFile;
     this.#failing = (options.keep ?? keepNothing)("watch-failing");
     this.#itemLog = options.itemLogFile;
     this.#emit = options.emit;
     this.#log = options.log;
     this.#fetch = options.fetch ?? fetch;
+    this.#checkUrl = options.checkUrl ?? ((url) => assertPublicUrl(url));
     this.#subsFile = options.subscriptionsFile;
     try {
       this.#state = JSON.parse(readFileSync(this.#file, "utf8")) as State;
@@ -256,17 +260,23 @@ export class Watch {
     return true;
   }
 
+  /** Fetches an address the agent chose: its text goes into the conversation, so it may not reach this Mac or its network. */
+  async #fetchChosen(url: string): Promise<Response> {
+    return (await followPublic(url, {}, this.#fetch, this.#checkUrl)).res;
+  }
+
   /**
    * Subscribes to a url (replacing an earlier subscription of it). An rss subscription to an HTML page follows the page's
    * feed link (<link rel="alternate" type="application/rss+xml|atom+xml">). Checks the url once before saving: a feed must
-   * parse. The first poll only records the baseline, so nothing old is emitted.
+   * parse. The first poll only records the baseline, so nothing old is emitted. A page answers with the text the watch
+   * sees: a page built by JavaScript answers 200 with an empty shell, and only that text tells it will never change.
    */
-  async subscribe(entry: WatchSource & { note?: string } & SubscriptionLabel): Promise<Subscription & { items?: number }> {
+  async subscribe(entry: WatchSource & { note?: string } & SubscriptionLabel): Promise<Subscription & { items?: number; sees?: { chars: number; start: string } }> {
     if (this.#subsFile === undefined) throw new Error("subscriptions are not set up here");
     if (!/^https?:\/\//.test(entry.url)) throw new Error("url must be http(s)");
     let url = entry.url;
     let items: number | undefined;
-    const response = await this.#fetch(url);
+    const response = await this.#fetchChosen(url);
     let body = await bodyText(response);
     if (!response.ok) throw new Error(`${url} answered ${response.status}`);
     if (entry.kind === "rss") {
@@ -276,7 +286,7 @@ export class Watch {
         const found = discoverFeed(body, url);
         if (found === undefined) throw new Error(`${url} is not an RSS/Atom feed and links to none`);
         url = found;
-        const again = await this.#fetch(url);
+        const again = await this.#fetchChosen(url);
         body = await bodyText(again);
         if (!again.ok) throw new Error(`feed ${url} answered ${again.status}`);
         items = parseFeed(body).length;
@@ -290,6 +300,10 @@ export class Watch {
     this.#subs = [...this.#subs.filter((s) => s.url !== url), saved];
     this.#saveSubs();
     this.configure(this.#configured);
+    if (entry.kind === "page") {
+      const seen = htmlToText(body);
+      return { ...saved, sees: { chars: seen.length, start: seen.slice(0, 300) } };
+    }
     return { ...saved, ...(items === undefined ? {} : { items }) };
   }
 
@@ -373,7 +387,9 @@ export class Watch {
       this.#failing.set(entry.url, { polls: streak, at: Date.now(), told: told || streak >= FAIL_STREAK });
     };
     try {
-      const response = await this.#fetch(entry.url);
+      // An address the user wrote in settings.json may be a local one.
+      const chosen = this.#subs.some((s) => s.url === entry.url) && !this.#configured.some((c) => c.url === entry.url);
+      const response = await (chosen ? this.#fetchChosen(entry.url) : this.#fetch(entry.url));
       const body = await bodyText(response);
       if (!response.ok) {
         const message = `fetch failed with status ${response.status}: ${body.slice(0, 200)}`;

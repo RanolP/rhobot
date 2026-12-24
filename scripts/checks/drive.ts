@@ -190,6 +190,10 @@ try {
     assert.equal(elsewhere.trust, d2.trust("reminder"));
     const ms = d2.feedback({ threadId: "t1", outcome: "missed", category: "pr-review", what: "리뷰 요청 놓침", situation: "PR 리뷰 요청 받고 안 봄" });
     assert.equal(d2.precedents("PR 리뷰 요청 받고 안 봄")[0]?.id, ms.id);
+    // The same kind of moment in other words and particles is found, however long the past message was; an unrelated one is not.
+    const lunch = d2.feedback({ threadId: "t1", outcome: "missed", category: "reminder", what: "학회 공고에서 초록 마감과 본문 마감, 온라인 발표 가능 여부, 멘토링 신청 기한을 정리해 알림", situation: "화요일 낮 회사에서 근무 중, 조금 전까지 배포 대화를 함" });
+    assert.equal(d2.precedents("수요일 낮 회사에서 일하는 중, 방금 배포 이야기를 함")[0]?.id, lunch.id);
+    assert.deepEqual(d2.precedents("주말 저녁 집에서 게임 추천을 받은 뒤"), []);
     d2.stop();
 
     // Tick: fires at its cron time, never a stale one after downtime, never when mayTick says no.

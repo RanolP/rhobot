@@ -105,7 +105,7 @@ const run = async (locked: boolean, otherSpace = false, blank = false, pages: st
       return { text: `snapshot_id=s2\n- [0] AXWindow "${title}"`, isError: false };
     }
     return { text: "ok", isError: false };
-  });
+  }, async () => {});
   return { result, calls };
 };
 
