@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { formatText } from "../format.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, ItemOf, Step, ThreadRef } from "../log-types.ts";
-import { post } from "./api.ts";
+import { madeOpener, post } from "./api.ts";
 import { CardDeck } from "./cards.tsx";
 
 /**
@@ -70,10 +70,10 @@ export function Words(props: { text: string; format: "telegram" | "user" | "mark
   return <div class={`text${props.format === "markdown" ? " md" : ""}`} ref={el} />;
 }
 
-/** An A2UI surface (show_ui), painted by the shared surface script. What is being typed in it is not painted over. */
-function Surface(props: { id: string; components: unknown[]; dataModel: unknown }) {
+/** An A2UI surface (show_ui), painted by the shared surface script. What is being typed in it is not painted over. rev: none for a sample, whose values are not kept. */
+export function Surface(props: { id: string; rev: number | undefined; components: unknown[]; dataModel: unknown }) {
   let el!: HTMLDivElement;
-  const json = createMemo(() => JSON.stringify({ components: props.components, dataModel: props.dataModel }));
+  const json = createMemo(() => JSON.stringify({ rev: props.rev, components: props.components, dataModel: props.dataModel }));
   const paint = (next: string) => {
     if (el.dataset.json === next) return;
     el.dataset.json = next;
@@ -335,7 +335,15 @@ export function Row(props: { item: Item } & RowActs) {
     case "calls": return <Calls count={as<"calls">().count} failed={as<"calls">().failed} groups={as<"calls">().groups} />;
     case "job": return <Job item={as<"job">()} />;
     case "handoff": return <div class={`sys ${as<"handoff">().state === "failed" ? "bad" : ""}`}><span class="pill"><Show when={as<"handoff">().state === "running"}><i class="spin" /></Show>{HANDOFF[as<"handoff">().state]}</span></div>;
-    case "surface": return <Surface id={as<"surface">().surface} components={as<"surface">().components} dataModel={as<"surface">().dataModel} />;
+    case "surface": return (
+      // One with a window is there, not here too: two of the same would each hold their own half of what is set in them.
+      <Show
+        when={as<"surface">().window !== undefined ? madeOpener() : undefined}
+        fallback={<Surface id={as<"surface">().surface} rev={as<"surface">().rev} components={as<"surface">().components} dataModel={as<"surface">().dataModel} />}
+      >
+        {(o) => <p class="made"><button type="button" onClick={() => o().open(as<"surface">().surface)}>{as<"surface">().window} 창으로 가기</button></p>}
+      </Show>
+    );
     case "note": return <p class="meta">{as<"note">().text}</p>;
   }
 }

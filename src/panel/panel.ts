@@ -33,6 +33,7 @@ import type { Parked } from "../orchestrator/sinks.ts";
 import type { SourceStatus } from "../sources/status.ts";
 import type { DeployQueueItem, DeployRecord, DeployState } from "../supervisor/state.ts";
 import type { Dispatch } from "../threads/dispatches.ts";
+import { foldSurfaces, type Surface, type UiEntry, validateA2ui } from "../threads/a2ui.ts";
 import { isGuestOrigin } from "../threads/guest.ts";
 import type { GitStatus } from "./git.ts";
 import { firstSentence } from "../sandbox/mcpcli.ts";
@@ -132,6 +133,8 @@ export type PanelDeps = {
   conversation: (threadId: string) => { open: boolean; agent?: string; auto?: boolean; session?: { sessionId?: string; agent?: { id: string; model: string } }; log: { direction: "in" | "out"; event: Event }[]; ui: { afterEventId?: string; message: unknown }[] } | undefined;
   /** A user action on an A2UI surface, sent to the thread as a ui.action event; false when no open thread has that id (answered 409). */
   uiAction: (threadId: string, action: { surfaceId: string; action: unknown; dataModel: unknown }) => boolean;
+  /** Keeps what the user set in a surface (an updateDataModel message) without starting a turn; false when no open thread has that id (answered 409). */
+  uiEdit?: (threadId: string, message: unknown) => boolean;
   /** Threads that ended, most recent first. */
   endedThreads: () => { id: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string }[];
   /** Ends an open thread on the user's say (now, or after its running turn); undefined when no open thread has that id (answered 409). */
@@ -406,64 +409,7 @@ export function scrumThread(schedules: readonly ScheduleRow[]): string | null {
 const textOf = (payload: unknown): string | undefined =>
   typeof payload === "object" && payload !== null && "text" in payload && typeof payload.text === "string" ? payload.text : undefined;
 
-type UiEntry = { afterEventId?: string; message: unknown };
-type Surface = { id: string; anchor?: string; components: Map<string, unknown>; dataModel: unknown };
-
-const pointer = (path: string | undefined): string[] =>
-  path === undefined || path === "" || path === "/" ? [] : path.replace(/^\//, "").split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
-
-const setAt = (root: unknown, path: string[], value: unknown): unknown => {
-  if (path.length === 0) return value === null ? {} : value;
-  const key = path[0] as string;
-  const container: Record<string, unknown> | unknown[] = typeof root === "object" && root !== null ? (Array.isArray(root) ? [...root] : { ...root }) : {};
-  const rest = path.slice(1);
-  if (Array.isArray(container)) {
-    const index = key === "-" ? container.length : Number(key);
-    if (!Number.isInteger(index) || index < 0) return container;
-    if (rest.length === 0 && value === null) container.splice(index, 1);
-    else container[index] = setAt(container[index], rest, value);
-    return container;
-  }
-  if (rest.length === 0 && value === null) delete container[key];
-  else container[key] = setAt(container[key], rest, value);
-  return container;
-};
-
-/** Folds a thread's A2UI messages per surface: createSurface opens, updateComponents replaces by id, updateDataModel sets at a JSON Pointer (null removes), deleteSurface drops. */
-export function foldSurfaces(ui: UiEntry[]): Surface[] {
-  const surfaces = new Map<string, Surface>();
-  for (const { afterEventId, message } of ui) {
-    if (typeof message !== "object" || message === null) continue;
-    const record = message as Record<string, unknown>;
-    const body = (key: string) => (typeof record[key] === "object" && record[key] !== null ? (record[key] as Record<string, unknown>) : undefined);
-    const create = body("createSurface");
-    const update = body("updateComponents");
-    const data = body("updateDataModel");
-    const del = body("deleteSurface");
-    const components = (list: unknown, into: Map<string, unknown>) => {
-      if (!Array.isArray(list)) return;
-      for (const c of list) if (typeof c === "object" && c !== null && typeof (c as { id?: unknown }).id === "string") into.set((c as { id: string }).id, c);
-    };
-    if (create && typeof create["surfaceId"] === "string") {
-      const surface: Surface = { id: create["surfaceId"], components: new Map(), dataModel: create["dataModel"] ?? {} };
-      if (afterEventId !== undefined) surface.anchor = afterEventId;
-      components(create["components"], surface.components);
-      surfaces.delete(surface.id);
-      surfaces.set(surface.id, surface);
-    } else if (update && typeof update["surfaceId"] === "string") {
-      const surface = surfaces.get(update["surfaceId"]);
-      if (surface) components(update["components"], surface.components);
-    } else if (data && typeof data["surfaceId"] === "string") {
-      const surface = surfaces.get(data["surfaceId"]);
-      if (surface) surface.dataModel = setAt(surface.dataModel, pointer(typeof data["path"] === "string" ? data["path"] : undefined), data["value"]);
-    } else if (del && typeof del["surfaceId"] === "string") {
-      surfaces.delete(del["surfaceId"]);
-    }
-  }
-  return [...surfaces.values()];
-}
-
-const surfaceItem = (s: Surface): Item => ({ id: `ui:${s.id}`, kind: "surface", surface: s.id, components: [...s.components.values()], dataModel: s.dataModel });
+const surfaceItem = (s: Surface): Item => ({ id: `ui:${s.id}`, kind: "surface", surface: s.id, rev: s.rev, ...(s.window === undefined ? {} : { window: s.window }), components: [...s.components.values()], dataModel: s.dataModel });
 
 /** A long absolute path keeps its last three segments, so a call's card stays one line. */
 const shortPath = (s: string): string => (s.startsWith("/") && s.length > 48 && !s.includes("\n") ? `…/${s.split("/").slice(-3).join("/")}` : s);
@@ -1488,6 +1434,9 @@ body.work-open:has(#work.whole){--wk-w:0px;grid-template-columns:16rem minmax(0,
 .chat-close{position:absolute;right:.6rem;top:.6rem;width:1.8rem;height:1.8rem;padding:0;border:0;background:none;color:var(--muted);font-size:18px;line-height:1}.chat-close:hover{background:#8882;color:var(--text)}
 .chat-edge{position:absolute;touch-action:none}.chat-at.full>.chat-edge{display:none}.chat-edge:is(.n,.s){left:8px;right:8px;height:7px;cursor:ns-resize}.chat-edge:is(.e,.w){top:8px;bottom:8px;width:7px;cursor:ew-resize}.chat-edge.n{top:-6px}.chat-edge.s{bottom:-6px}.chat-edge.e{right:-6px}.chat-edge.w{left:-6px}.chat-edge:is(.ne,.nw,.se,.sw){width:14px;height:14px}.chat-edge:is(.ne,.nw){top:-6px}.chat-edge:is(.se,.sw){bottom:-6px}.chat-edge:is(.ne,.se){right:-6px}.chat-edge:is(.nw,.sw){left:-6px}.chat-edge:is(.nw,.se){cursor:nwse-resize}.chat-edge:is(.ne,.sw){cursor:nesw-resize}
 .app-win{inset:0;outline:none;cursor:auto;user-select:text;font-size:14.5px}.app-body{flex:1;min-width:0;min-height:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);overflow:hidden;background:var(--bg);container-type:inline-size}.app-win .wk-bar{user-select:none}
+/* The window is an app's frame. What it opens over itself stays in it: fixed would be fixed to the canvas, which moves. */
+.app-body{position:relative}.app-body>.surface{margin:0;max-width:none;padding:.9rem 1rem;overflow:auto;border:0;border-radius:0;box-shadow:none}.app-body>.surface>:first-child{margin-top:0}.wk-win .ui-overlay{position:absolute}.wk-win .ui-dialog{max-width:90%;max-height:90%;box-sizing:border-box}
+.made{margin:.75rem 0}
 .app-scroll{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:1rem 1.25rem 1.5rem}.app-scroll h2{margin:1.5rem 0 .5rem}.app-scroll h2:first-child{margin-top:0}
 .wk-sep{flex:none;align-self:center;width:1px;height:18px;margin:0 4px;background:var(--border-strong)}
 .win-find{box-sizing:border-box;width:min(34rem,calc(100vw - 28px));max-height:70dvh;margin:16dvh auto auto;padding:0;overflow:hidden;border:1px solid var(--border-strong);border-radius:14px;background:var(--surface);color:var(--text);box-shadow:0 16px 48px #0005}.win-find::backdrop{background:#0003}.win-find>div{display:flex;flex-direction:column;max-height:70dvh}
@@ -1591,20 +1540,23 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       .map(({ at: _at, ...s }) => s);
   };
   /** Where a conversation stands: the user's last words, rhobot's last since then (a question is among asks, not said twice), and what waits on the user. */
-  const talkIn = (threadId: string): Pick<WorkLog, "heard" | "said" | "asks" | "layout"> => {
-    const log = options.deps.conversation(threadId)?.log ?? [];
+  const talkIn = (threadId: string): Pick<WorkLog, "heard" | "said" | "asks" | "layout" | "apps"> => {
+    const conversation = options.deps.conversation(threadId);
+    const log = conversation?.log ?? [];
     const words = (e: Event | undefined, as: (text: string) => string) => (e === undefined ? undefined : { id: e.id, at: new Date(e.createdAt).toISOString(), text: as(textOf(e.payload) ?? "") });
     const from = log.findLastIndex((x) => x.direction === "in" && USER_TYPES.has(x.event.type) && textOf(x.event.payload) !== undefined);
     const heard = words(log[from]?.event, slip);
     const said = words(log.slice(from + 1).findLast((x) => readable(x) && (textOf(x.event.payload) ?? "") !== "" && (x.event.payload as { request?: unknown }).request === undefined)?.event, maskSecrets);
     const here = askedHere(log, threadId);
     const layout = options.deps.layout?.(threadId);
-    return { ...(heard === undefined ? {} : { heard }), ...(said === undefined ? {} : { said }), ...(layout === undefined ? {} : { layout }), asks: options.deps.requests().filter((r) => r.threadId !== undefined && here.has(r.threadId)) };
+    // Not before it has a root: createSurface may come ahead of what is in it.
+    const apps = foldSurfaces(conversation?.ui ?? []).flatMap((s) => (s.window === undefined || !s.components.has("root") ? [] : [{ id: s.id, title: s.window, rev: s.rev, components: [...s.components.values()], dataModel: s.dataModel }]));
+    return { apps, ...(heard === undefined ? {} : { heard }), ...(said === undefined ? {} : { said }), ...(layout === undefined ? {} : { layout }), asks: options.deps.requests().filter((r) => r.threadId !== undefined && here.has(r.threadId)) };
   };
   /** Moves when a source's calls do, or when its conversation does. */
   const workStamp = async (s: WorkSource): Promise<string> => {
-    const { heard, said, asks, layout } = talkIn(s.threadId);
-    const talk = [heard?.id, said?.id, layout?.id,...asks.flatMap((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)])].join();
+    const { heard, said, asks, layout, apps = [] } = talkIn(s.threadId);
+    const talk = [heard?.id, said?.id, layout?.id, ...apps.map((a) => `${a.id}@${a.rev}`), ...asks.flatMap((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)])].join();
     if (s.kind === "task") return `${s.running}:${options.deps.codeTaskStamp?.(s.id) ?? ""}:${talk}`;
     const last = options.deps.conversation(s.id)?.log.at(-1)?.event.id ?? "";
     return `${s.running}:${last}:${talk}:${s.running ? countCalls(await options.deps.toolCalls(s.id).catch(() => new Map<string, ToolCall[]>())) : ""}`;
@@ -2111,7 +2063,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
         uploads.set(token, line);
         return void send(res, 200, "application/json", JSON.stringify({ token }));
       }
-      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/note", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/note", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/ui/edit","/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
         const body = await readJson(req, url.pathname === "/api/chat/send" ? MAX_UPLOAD : MAX_BODY);
@@ -2166,6 +2118,20 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             if (typeof threadId !== "string" || typeof surfaceId !== "string") return void send(res, 400, "text/plain", "threadId and surfaceId are required");
             if (!options.deps.uiAction(threadId, { surfaceId, action: body["action"], dataModel: body["dataModel"] })) return void send(res, 409, "text/plain", `thread ${threadId} is not open`);
             return void ok();
+          }
+          if (url.pathname === "/api/ui/edit") {
+            // One value per path, not the whole model: what the agent changed meanwhile stays.
+            const { threadId, surfaceId, edits } = body;
+            if (typeof threadId !== "string" || typeof surfaceId !== "string" || !Array.isArray(edits) || edits.length > 200) return void send(res, 400, "text/plain", "threadId, surfaceId and edits are required");
+            const surface = () => foldSurfaces(options.deps.conversation(threadId)?.ui ?? []).find((s) => s.id === surfaceId);
+            if (surface() === undefined) return void send(res, 404, "text/plain", `no surface ${surfaceId}`);
+            const messages: unknown[] = [];
+            for (const e of edits as ({ path?: unknown; value?: unknown } | null)[]) {
+              if (typeof e?.path !== "string" || !e.path.startsWith("/") || e.value === undefined) return void send(res, 400, "text/plain", "an edit has a path and a value");
+              messages.push(validateA2ui({ version: "1.0", updateDataModel: { surfaceId, path: e.path, value: e.value } }));
+            }
+            if (!messages.every((m) => options.deps.uiEdit?.(threadId, m) === true)) return void send(res, 409, "text/plain", "끝난 대화라 바꾼 값이 저장되지 않아");
+            return void ok({ rev: surface()?.rev });
           }
           if (url.pathname === "/api/git/push") {
             if (!options.deps.git) return void send(res, 409, "text/plain", "no git card here");

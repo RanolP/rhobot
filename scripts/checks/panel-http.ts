@@ -14,7 +14,9 @@ import { followerMonth, kstToday, readDays, shiftMonth } from "../../src/panel/f
 import { byFrequency, cadence, dayTime, frequency, monthOf, occurrences, scheduleHeadline, until as untilWords, weekOf } from "../../src/panel/schedules.ts";
 import type { Item, ItemOf } from "../../src/panel/log-types.ts";
 import { formatText } from "../../src/panel/format.ts";
-import { validateA2ui } from "../../src/threads/a2ui.ts";
+import { SURFACE_SCRIPT } from "../../src/panel/surface-client.ts";
+import type { WorkLog } from "../../src/panel/work.ts";
+import { foldSurfaces, showSurfaces, validateA2ui } from "../../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../../src/threads/message-lint.ts";
 import { answersNag, refusalLine, stopDecision, stopSpent } from "../../src/threads/agent-thread.ts";
 import { ANNOTATE_DEFAULTS, annotatable, createAnnotator, parseAnnotate, renderAnnotation } from "../../src/annotator/annotator.ts";
@@ -359,6 +361,90 @@ try {
     p1.threads.recordUi(target.id, { version: "1.0", updateComponents: { surfaceId: "s1", components: [{ id: "root", component: "Text", text: "hello surface" }] } });
     const threadPage = ((await (await get(panel1, `/api/threads/${target.id}/view`)).json()) as { log: Item[] }).log;
     assert.ok(threadPage.some((x) => x.kind === "surface" && x.surface === "s1" && JSON.stringify(x.components).includes("hello surface")));
+    // An app with a window: listed for the canvas; what the user sets in it is kept a path at a time beside what the agent
+    // changes, moves the work stamp, starts no turn and outlives a restart; the agent reads it back.
+    {
+      const app = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p1), uiEdit: (id: string, message: unknown) => p1.threads.has(id) && (p1.threads.recordUi(id, message), true) }, log: (m) => logs.push(m) });
+      const maker = p1.threads.open({ interface: "Console" }).id;
+      const say = (...messages: unknown[]) => showSurfaces(messages, [...p1.threads.ui(maker)], (m) => p1.threads.recordUi(maker, m));
+      const create = { version: "1.0", createSurface: { surfaceId: "plan", metadata: { window: "동선" }, dataModel: { rows: [{ done: false }, { done: false }], by: "bus" } } };
+      say(create);
+      const work = async () => (await (await get(app, `/api/work?id=${maker}`)).json()) as WorkLog;
+      assert.deepEqual((await work()).apps, [], "an app is out before it has anything in it");
+      say({ version: "1.0", updateComponents: { surfaceId: "plan", components: [{ id: "root", component: "Text", text: "x" }] } }, { version: "1.0", createSurface: { surfaceId: "once", components: [{ id: "root", component: "Text", text: "y" }] } });
+      const made = await work();
+      assert.deepEqual(made.apps?.map((a) => [a.id, a.title]), [["plan", "동선"]]);
+      const [turns, edit] = [seenP.length, (body: object) => post(app, "/api/ui/edit", { threadId: maker, surfaceId: "plan", ...body })];
+      const saved = await edit({ edits: [{ path: "/rows/1/done", value: true }] });
+      const { rev } = (await saved.json()) as { rev?: number };
+      say({ version: "1.0", updateDataModel: { surfaceId: "plan", path: "/by", value: "train" } });
+      const after = await work();
+      assert.deepEqual(after.apps?.[0]?.dataModel, { rows: [{ done: false }, { done: true }], by: "train" });
+      assert.ok(after.stamp !== made.stamp && typeof rev === "number" && rev > (made.apps?.[0]?.rev ?? 0) && (after.apps?.[0]?.rev ?? 0) > rev);
+      assert.equal(seenP.length, turns);
+      assert.deepEqual([(await edit({ edits: [{ path: "rows", value: 1 }] })).status, (await edit({ edits: "x" })).status, (await edit({ surfaceId: "gone", edits: [] })).status, (await post(app, "/api/ui/edit", { threadId: maker, surfaceId: "plan", edits: [] }, false)).status], [400, 400, 404, 401]);
+      const kept = p1.threads.ui(maker).length;
+      assert.match(say({ version: "1.0", updateComponents: { surfaceId: "plan", components: [] } }), /Nothing changed[\s\S]*window "동선"[\s\S]*"done":true/);
+      assert.throws(() => say({ version: "1.0", updateDataModel: { surfaceId: "plan", path: "/by", value: "x" } }, { version: "1.0", updateDataModel: { surfaceId: "typo", value: 1 } }), /no surface typo.*open: plan, once/);
+      assert.throws(() => say({ version: "1.0", createSurface: { surfaceId: "z", metadata: { window: " " } } }), /metadata\.window/);
+      assert.equal(p1.threads.ui(maker).length, kept, "a read or a refused call left something behind");
+      assert.deepEqual(foldSurfaces(new ThreadRegistry(join(dir, "threads"), () => {}).ui(maker)).find((s) => s.id === "plan")?.dataModel, after.apps?.[0]?.dataModel);
+      say({ version: "1.0", deleteSurface: { surfaceId: "plan" } });
+      assert.deepEqual((await work()).apps, []);
+      await app.close();
+    }
+    // The browser's side of it, on a bare stand-in for the DOM. Regression caught: a value set but not sent yet is undone by an
+    // older view of the server's, the agent's later value never shows, or the user's own input come back paints over a button.
+    {
+      type Node = { kids: Node[]; on: Record<string, () => void>; dataset: Record<string, string>; checked?: boolean; value?: string; [k: string]: unknown };
+      let painted = 0;
+      const node = (): Node => {
+        const n: Node = { kids: [], on: {}, dataset: {}, style: {}, scrollTop: 0, appendChild: (k: Node) => n.kids.push(k), addEventListener: (type: string, f: () => void) => { n.on[type] = f; } };
+        Object.defineProperty(n, "textContent", { set: (t: string) => { if (t === "") { n.kids = []; painted++; } } });
+        return n;
+      };
+      const sent: { url: string; body: { threadId: string; edits?: unknown; dataModel?: unknown } }[] = [];
+      const timers: (() => void)[] = [];
+      const body = { dataset: { thread: "here" } };
+      const client = new Function("document", "fetch", "toast", "addEventListener", "setTimeout", "clearTimeout", `${SURFACE_SCRIPT}; return { renderSurface };`)(
+        { createElement: node, body },
+        async (url: string, init: { body: string }) => { sent.push({ url, body: JSON.parse(init.body) as (typeof sent)[number]["body"] }); return { ok: true, json: async () => ({ rev: 7 }) }; },
+        () => {}, () => {}, (f: () => void) => timers.push(f), () => {},
+      ) as { renderSurface: (el: Node) => void };
+      const el = node();
+      el.dataset["surface"] = "plan";
+      const components = [{ id: "root", component: "Column", children: ["done", "pin", "go"] }, { id: "done", component: "CheckBox", label: "x", value: { "@path": "/done" } }, { id: "pin", component: "TextField", variant: "obscured", value: { "@path": "/pin" } }, { id: "go", component: "Button", child: "t", action: { event: { name: "go" } } }, { id: "t", component: "Text", text: "go" }];
+      const show = (rev: number | undefined, dataModel: object) => { el.dataset["json"] = JSON.stringify({ rev, components, dataModel }); client.renderSurface(el); };
+      const part = (i: number) => el.kids[0]?.kids[i] as Node;
+      const box = () => part(0).kids[0] as Node;
+      const flushed = () => new Promise((r) => setImmediate(r));
+      show(3, { done: false, by: "bus" });
+      const pin = part(1).kids[0] as Node;
+      pin.value = "1234";
+      pin.on["input"]?.();
+      box().checked = true;
+      box().on["change"]?.();
+      show(4, { done: false, by: "train" });
+      assert.equal(box().checked, true, "an unsent value was undone");
+      body.dataset.thread = "elsewhere";
+      timers.at(-1)?.();
+      await flushed();
+      assert.deepEqual(sent.map((s) => [s.url, s.body.threadId, s.body.edits]), [["/api/ui/edit", "here", [{ path: "/done", value: true }]]]);
+      show(6, { done: false, by: "train" });
+      assert.equal(box().checked, true, "a view older than the edit undid it");
+      const before = painted;
+      show(7, { done: true, by: "train" });
+      assert.equal(painted, before, "what is on screen already was painted again");
+      show(8, { done: false, by: "train" });
+      assert.equal(box().checked, false, "the agent's later value does not show");
+      box().checked = true;
+      box().on["change"]?.();
+      part(2).on["click"]?.();
+      await flushed();
+      assert.deepEqual(sent.slice(1).map((s) => s.url), ["/api/ui/edit", "/api/ui/action"]);
+      assert.deepEqual(sent.at(-1)?.body.dataModel, { done: true, by: "train", pin: "1234" });
+      assert.ok(!JSON.stringify(sent.filter((s) => s.url === "/api/ui/edit")).includes("1234"), "a password was written down");
+    }
     // The view carries the stream's stamp, so a thread switch (which reconnects the stream and gets the stamp pushed at
     // once) does not read the same view twice.
     const viewStamp = ((await (await get(panel1, `/api/threads/${target.id}/view`)).json()) as { stamp?: string }).stamp;
@@ -875,6 +961,23 @@ try {
           const all = [{ win: "scrum" as const, name: "스크럼" }, { win: "news" as const, name: "What's New" }, { win: "notes" as const, name: "노트" }];
           assert.deepEqual(["", " 스크", "NEW", "not", "없음"].map((q) => findWins(all, q).map((w) => w.win)), [["scrum", "news", "notes"], ["scrum"], ["news"], ["notes"], []]);
           assert.equal(new Set(WIN_IDS).size, WIN_IDS.length);
+        }
+        {
+          // Apps made in the conversation: out until put away, gone with their surface, and standing clear of what is beside them.
+          const { readDock, sheetsOut, windowPlace } = await import("../../src/panel/desk.ts");
+          const [plan, vote] = ["ui:plan" as const, "ui:vote" as const];
+          assert.deepEqual(sheetsOut({}, ["scrum"], [plan]), ["scrum", plan]);
+          assert.deepEqual(sheetsOut({ pages: [plan, "notes"], away: [vote] }, ["scrum"], [vote, plan]), [plan, "notes"]);
+          assert.deepEqual(sheetsOut({ pages: [plan, "notes"] }, [], []), ["notes"]);
+          const desk = { spots: { [plan]: { x: 1, y: 2 } }, pages: ["notes" as const, plan], away: [vote] };
+          assert.deepEqual(readDesks(writeDesk(null, "t", desk)), [["t", desk]]);
+          assert.deepEqual(readDock('["ui:plan","chat","ui:"]'), ["chat", plan]);
+          const out = [plan, "notes", vote] as const;
+          for (const pane of [{ w: 1000, h: 480 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) for (const columns of [[], [{ windows: ["chat" as const] }, { windows: [vote, "todo" as const] }]]) {
+            const all = (["chat", ...out, "editor", "browser", "memory", "web"] as const).map((a) => ({ a, r: windowPlace(a, pane, out, columns) }));
+            for (const [i, { a, r }] of all.entries()) for (const { a: b, r: s } of all.slice(i + 1)) assert.ok(r.x + r.w <= s.x || s.x + s.w <= r.x || r.y + r.h <= s.y || s.y + s.h <= r.y, `${a} and ${b} overlap: ${JSON.stringify({ pane, r, s })}`);
+          }
+          assert.ok(windowHome(plan, phone, [plan]).w <= phone.w);
         }
         const box = { x: 500, y: 100, w: 400, h: 500 };
         const stage = { w: 1200, h: 800 };

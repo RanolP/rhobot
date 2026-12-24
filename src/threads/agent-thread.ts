@@ -7,7 +7,7 @@ import { serveRunRoutes, type RunRoutes } from "../mcp/run-routes.ts";
 import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, tool, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { toolCatalog, toolResult, type NeutralTool, type ToolDeps } from "./tools.ts";
-import { validateA2ui } from "./a2ui.ts";
+import { showSurfaces } from "./a2ui.ts";
 import { GUEST_PROMPT, WORK_PERSONA, isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK } from "./guest.ts";
 import type { CodeChannelRequest } from "../interfaces/slack.ts";
 import { keepNothing, type Keep } from "../durable/kept.ts";
@@ -1697,11 +1697,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
                 }
               : {}),
             ...(options.threads?.inbox && !retiring ? { inbox: options.threads.inbox } : {}),
-            showUi: (messages) => {
-              const valid = messages.map(validateA2ui);
-              for (const message of valid) thread.recordUi(message, event.id);
-              return `${valid.length} message(s) shown in the panel only; Telegram users don't see it, so also send_message a short pointer if the user may be on Telegram.`;
-            },
+            showUi: (messages) => showSurfaces(messages, [...(thread.ui?.() ?? [])], (message) => thread.recordUi(message, event.id)),
             // Only the user talking steers a turn; schedules, deploy results and the like wait for the next one.
             // The sleep-time preparation acts on nothing outside: enforced here, not only by the prompt (a page read during it cannot talk it into sending).
             ...(isGuestOrigin(thread.origin)

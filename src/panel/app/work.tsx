@@ -1,12 +1,12 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, isPage, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Size, type Spot, stretch, type Win, windowPlace, withSeat, writeDesk, zoomAt } from "../desk.ts";
+import { type AppWin, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inSight, isApp, isPage, isSheet, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, SEAT, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, withSeat, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
-import { askedFor, pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
-import { appLines, followWork, getJson, live, on, route } from "./api.ts";
+import { askedFor, type MadeApp, pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
+import { appLines, followWork, getJson, live, on, route, setMadeOpener } from "./api.ts";
 import { PAGES } from "./apps.tsx";
 import { type AskGroup, Asked } from "./asks.tsx";
-import { Fold, reuse, Words } from "./messages.tsx";
+import { Fold, reuse, Surface, Words } from "./messages.tsx";
 import { draftOf, onDraft } from "./composer.ts";
 import { type Follow, followEnd } from "./scroll.ts";
 import { widgetOf } from "./sidebar.tsx";
@@ -62,6 +62,8 @@ const BARE: Desk = { spots: {} };
 /** Whether the chat window is open ("1") or closed ("0"), the same on every desk; until the user says, open where it is a window among others. */
 const CHAT = "rhobot.chat";
 const CHAT_ICON = "M4 5h16v11H10l-4 4v-4H4zM8 9h8M8 12h5";
+const MADE_ICON = "M4 5h16v14H4zM4 9.500h16M8 13.500h3M8 16h6";
+const winOf = (app: MadeApp): AppWin => `ui:${app.id}`;
 /** The windows the user keeps in the dock, the same on every desk. */
 const DOCKED = "rhobot.dock";
 const [dockWins, setDockWins] = createSignal(readDock(localStorage.getItem(DOCKED)));
@@ -192,7 +194,8 @@ function Say(props: { doing: string | undefined; said: string | undefined; asks:
  * a window for each kind of tool used there and rhobot sitting on the one in use. Opening a chat brings its own desk, as
  * the user left it. The camera follows the running work until the user takes hold (the canvas, a window);
  * "따라가기" gives it back. The panel's own screens (apps.tsx) are windows too: the user opens them beside
- * any conversation, from the dock or by name (work-find.tsx), and no work moves the view off them.
+ * any conversation, from the dock or by name (work-find.tsx), and no work moves the view off them. So are the apps rhobot
+ * makes in a conversation (show_ui): each is out there from when it is made until the user puts it away.
  * chat: the conversation on screen ("": a new one). The canvas then takes the page
  * and the chat (view) is one of its windows, to read in: what is said is written in its form at the screen's foot, which stays
  * there wherever the canvas goes. With the window closed or out of sight, the bubble says what comes back.
@@ -260,10 +263,13 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   /** The first message of a new chat takes what was open beside it along to the thread it starts. */
   const screensOf = (by: typeof laid, chat: string | undefined): Desk =>
     chat === undefined ? BARE : by.chat === chat ? by.desk : readScreens(chat) ?? (said()?.thread === "" ? readScreens("") : undefined) ?? BARE;
+  /** The apps made in a conversation, as last read; they stay while another of its desks comes, or what is being set in one would go. */
+  const [made, setMade] = createSignal<{ chat: string; apps: readonly MadeApp[] } | undefined>(undefined);
+  const apps = createMemo(() => { const m = made(); return m !== undefined && m.chat === props.chat ? m.apps : []; });
   /** Until the user says, a channel has the screen it declared out. */
-  const pagesOf = (desk: Desk): readonly Page[] => {
+  const pagesOf = (desk: Desk): readonly Sheet[] => {
     const own = props.chat ? widgetOf(props.chat) : undefined;
-    return desk.pages ?? (isPage(own) ? [own] : []);
+    return sheetsOut(desk, isPage(own) ? [own] : [], apps().map(winOf));
   };
   const screens = createMemo(() => screensOf(laying(), props.chat));
   const pages = createMemo(() => pagesOf(screens()), { equals: (a, b) => a.join() === b.join() });
@@ -346,6 +352,9 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     shown = v;
     before?.();
     setLog(v);
+    // A desk that is not listed is a conversation's own.
+    const chat = list.find((s) => s.id === id)?.threadId ?? id;
+    setMade((was) => ({ chat, apps: reuse(was?.chat === chat ? was.apps : [], v.apps ?? []) }));
   };
   const older = (hold: () => void) => {
     count += PAGE;
@@ -375,11 +384,11 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   /** The conversation this desk belongs to; none for a desk that is not listed (a dispatch's page: words sent there would open a new chat). */
   const talk = () => source()?.threadId;
   /** rhobot's columns, of the windows that are out; not beside another conversation, whose screens these are not. */
-  const columnsWith = (pages: readonly Page[]) => (props.chat !== undefined && props.chat !== talk() ? [] : (log()?.layout?.columns ?? []))
-    .map((c) => ({ ...c, windows: c.windows.filter((w) => w === "chat" || (isPage(w) ? pages.includes(w) : out().has(w))) }))
+  const columnsWith = (pages: readonly Sheet[]) => (props.chat !== undefined && props.chat !== talk() ? [] : (log()?.layout?.columns ?? []))
+    .map((c) => ({ ...c, windows: c.windows.filter((w) => w === "chat" || (isSheet(w) ? pages.includes(w) : out().has(w))) }))
     .filter((c) => c.windows.length > 0);
   const columns = createMemo(() => columnsWith(pages()));
-  const rect = (win: Win): Rect => ({ ...windowPlace(win, pane(), pages(), columns()), ...(isPage(win) ? screens() : { spots: spots() }).spots[win] });
+  const rect = (win: Win): Rect => ({ ...windowPlace(win, pane(), pages(), columns()), ...(isSheet(win) ? screens() : { spots: spots() }).spots[win] });
   /** Open and where it can be read; otherwise the bubble stands in for it. */
   const chatSeen = createMemo(() => chatOn() && (full() || chatInSight(rect("chat"), view(), pane())));
   const doing = (): { mood: Mood; text: string } => {
@@ -459,17 +468,18 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     localStorage.setItem(CHAT, open ? "1" : "0");
     setChat(open ? "1" : "0");
   };
-  /** Takes a screen out beside the others, or puts it away: then it gives up its place, and what was open in it is off the next message. */
-  const layPage = (page: Page, isOut: boolean) => {
+  /** Takes a sheet out beside the others, or puts it away: then it gives up its place, and what was open in it is off the next message. */
+  const layPage = (page: Sheet, isOut: boolean) => {
     const desk = screensOf(laid, props.chat);
     const others = pagesOf(desk).filter((p) => p !== page);
     const { [page]: at, ...spots } = desk.spots;
-    lay({ ...desk, spots: isOut && at ?{ ...spots, [page]: at } : spots, pages: isOut ? [...others, page] : others });
+    const away = (desk.away ?? []).filter((a) => a !== page);
+    lay({ ...desk, spots: isOut && at ? { ...spots, [page]: at } : spots, pages: isOut ? [...others, page] : others, away: isApp(page) && !isOut ? [...away, page] : away });
   };
   /** Shows a screen with the chat beside it, where both fit. */
   const lookAt = (r: Rect, smooth: boolean) => aim(docked() ? revealBoth(center(r, pane()), rect("chat"), r, pane()) : center(r, pane()), smooth);
   const goTo = (win: Win) => {
-    if (isPage(win)) {
+    if (isSheet(win)) {
       if (chatOn() && full()) openChat(false);
       const desk = () => screensOf(laid, props.chat);
       if (!pagesOf(desk()).includes(win)) layPage(win, true);
@@ -628,12 +638,12 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       if (desk.laid === layout.id) return;
       const named = new Set(layout.columns.flatMap((c) => c.windows));
       const less = (spots: Desk["spots"]) => Object.fromEntries(Object.entries(spots).filter(([win]) => named.size > 0 && !named.has(win as Win)));
-      const brought = [...named].filter(isPage);
-      lay({ ...desk, spots: less(desk.spots), pages: [...pagesOf(desk).filter((p) => !named.has(p)), ...brought], laid: layout.id });
+      const brought = [...named].filter(isSheet);
+      lay({ ...desk, spots: less(desk.spots), pages: [...pagesOf(desk).filter((p) => !named.has(p)), ...brought], away: (desk.away ?? []).filter((a) => !named.has(a)), laid: layout.id });
       put = less(put);
       setSpots(put);
       const at = log()?.heard?.id ?? "";
-      const tools = [...named].filter((win): win is WorkApp => win !== "chat" && !isPage(win));
+      const tools = [...named].filter((win): win is WorkApp => win !== "chat" && !isSheet(win));
       if (tools.length > 0) setSorted((byHand = { at, out: { ...(byHand?.at === at ? byHand.out : {}), ...Object.fromEntries(tools.map((app) => [app, true])) } }));
       save();
       const first = brought[0];
@@ -705,15 +715,15 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       const from = (held.grab ??= inWorld(held.from));
       const to = inWorld(is);
       const d = { x: to.x - from.x, y: to.y - from.y };
-      const desk = isPage(win) ? screensOf(laid, props.chat) : { spots: put };
+      const desk = isSheet(win) ? screensOf(laid, props.chat) : { spots: put };
       const spots = { ...desk.spots, [win]: edge === undefined ? { ...desk.spots[win], x: r.x + d.x, y: r.y + d.y } : stretch(r, edge, d) };
-      if (isPage(win)) lay({ ...desk, spots }, false);
+      if (isSheet(win)) lay({ ...desk, spots }, false);
       else setSpots((put = spots));
     } else aim({ x: cam.x + is.x - was.x, y: cam.y + is.y - was.y, k: cam.k }, false);
   };
   const up = (e: PointerEvent) => {
     if (!fingers.delete(e.pointerId)) return;
-    if (held?.moving && isPage(held.win)) lay(screensOf(laid, props.chat));
+    if (held?.moving && isSheet(held.win)) lay(screensOf(laid, props.chat));
     else if (held?.win !== undefined && held.moving) save();
     const picked = e.type === "pointerup" && held?.moving === false && cam.k < LEGIBLE ? held.win : undefined;
     if (fingers.size === 0) held = undefined;
@@ -774,6 +784,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     const refocus = () => queueMicrotask(judge);
     floor.addEventListener("focusin", refocus);
     floor.addEventListener("focusout", refocus);
+    setMadeOpener({ open: (id) => goTo(`ui:${id}`) });
     const offDrafts = onDraft(judge);
     const offTabs = on("tabs", (d) => setTabs(d as { owner?: string }[]));
     const stop = live(() => load(), (run) => ((kick = run), on("work", (d) => {
@@ -787,6 +798,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       gone = true;
       flush();
       stop();
+      setMadeOpener(undefined);
       offDrafts();
       offTabs();
       sized.disconnect();
@@ -812,23 +824,27 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     </div>
   );
 
-  /** One of the panel's screens. Put away it is gone, not hidden: what it had open leaves the next message with it. */
-  const pageWindow = (page: Page) => {
-    const app = PAGES.find((p) => p.widget === page) as (typeof PAGES)[number];
+  /** One of the panel's screens, or an app. Put away it is gone, not hidden: what it had open leaves the next message with it. */
+  const pageWindow = (page: Sheet) => {
+    const screen = PAGES.find((p) => p.widget === page);
+    const app = () => apps().find((a) => winOf(a) === page);
+    const name = () => screen?.label ?? app()?.title ?? "";
+    const icon = screen?.icon ?? MADE_ICON;
     return (
       <div class="chat-at" data-win={page} style={{ left: `${rect(page).x}px`, top: `${rect(page).y}px`, width: `${rect(page).w}px`, height: `${rect(page).h}px`, "z-index": String(stack().indexOf(page) + 2) }}>
-        <section class="wk-win app-win" aria-label={app.label} tabindex="-1">
-          <h2 class="wk-bar"><button type="button" class="wk-min" title="창 닫기" aria-label={`${app.label} 창 닫기`} onClick={() => layPage(page, false)}>−</button><Icon d={app.icon} /><b>{app.label}</b></h2>
-          <div class="app-body">{app.view()}</div>
-          <Far icon={app.icon} name={app.label} last={appLines()[page]} />
+        <section class="wk-win app-win" aria-label={name()} tabindex="-1">
+          <h2 class="wk-bar"><button type="button" class="wk-min" title="창 닫기" aria-label={`${name()} 창 닫기`} onClick={() => layPage(page, false)}>−</button><Icon d={icon} /><b>{name()}</b></h2>
+          <div class="app-body">{screen ? screen.view() : <Show when={app()}>{(a) => <Surface id={a().id} rev={a().rev} components={a().components} dataModel={a().dataModel} />}</Show>}</div>
+          <Far icon={icon} name={name()} last={isPage(page) ? appLines()[page] : undefined} />
         </section>
         <For each={EDGES}>{(edge) => <i class={`chat-edge ${edge}`} data-edge={edge} />}</For>
       </div>
     );
   };
 
-  /** Every window there is to open here: the chat and the panel's screens beside a conversation, and the tools' used on this desk. */
+  /** Every window there is to open here: the chat, the apps made in it and the panel's screens beside a conversation, and the tools' used on this desk. */
   const all = createMemo((): Found[] => [
+    ...apps().map((a) => ({ win: winOf(a) as Win, name: a.title, icon: MADE_ICON, out: pages().includes(winOf(a)) })),
     ...(props.chat === undefined ? [] : [{ win: "chat" as Win, name: "대화", icon: CHAT_ICON, out: chatOn() }, ...PAGES.map((p) => ({ win: p.widget as Win, name: p.label, icon: p.icon, out: pages().includes(p.widget) }))]),
     ...wins().map((app) => ({ win: app as Win, name: APPS[app].name, icon: APPS[app].icon, out: out().has(app) })),
   ].map((w) => ({ ...w, pinned: dockWins().includes(w.win) })));

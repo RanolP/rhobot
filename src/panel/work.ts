@@ -87,9 +87,11 @@ export type WorkEntry = { id: string } & (
 /**
  * heard: the user's last words in the conversation the source belongs to; they may start no turn (sent into a running one)
  * and never show in a coding task's own log. said: rhobot's last words since then, in full; asks: what it waits on the user for.
- * layout: how rhobot laid that conversation's windows out.
+ * layout: how rhobot laid that conversation's windows out. apps: the ones it made there that have a window of their own.
  */
-export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number; heard?: Words; said?: Words; asks: Req[]; layout?: Layout };
+export type WorkLog = { id: string; stamp: string; running: boolean; entries: WorkEntry[]; more: number; heard?: Words; said?: Words; asks: Req[]; layout?: Layout; apps?: MadeApp[] };
+/** An A2UI surface (show_ui) given a window; id is its surfaceId. */
+export type MadeApp = { id: string; title: string; rev: number; components: unknown[]; dataModel: unknown };
 export type Words = { id: string; at: string; text: string };
 /** What the work is for: the user's last words, also when an event has started a turn since; where they said nothing, what started the last turn. */
 export function askedFor(log: Pick<WorkLog, "entries" | "heard"> | undefined): { at: string; text: string } | undefined {

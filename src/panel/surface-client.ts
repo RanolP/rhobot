@@ -40,8 +40,40 @@ function el(tag, className, text) {
   if (text !== undefined) node.textContent = text;
   return node;
 }
+// What the user sets is kept by the server a moment after, one value per path (here: this page only). An edit lies over
+// what the server sends until that has it: rev is where the thread's record stood once the edit was in it.
+const unsaved = new Set();
+function keep(surface, path, value, here) {
+  if (surface._rev === undefined) return;
+  surface._edits = surface._edits || new Map();
+  surface._edits.set(path, { value, sent: here === true });
+  if (here === true) return;
+  // The conversation it was set in, also when another is on screen by the time it is sent.
+  surface._thread = document.body.dataset.thread;
+  unsaved.add(surface);
+  clearTimeout(surface._saving);
+  surface._saving = setTimeout(() => saveEdits(surface), 600);
+}
+function saveEdits(surface) {
+  clearTimeout(surface._saving);
+  unsaved.delete(surface);
+  const edits = [...(surface._edits || [])].filter(([, e]) => !e.sent);
+  if (edits.length === 0) return Promise.resolve();
+  edits.forEach(([, e]) => { e.sent = true; });
+  return fetch("/api/ui/edit", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threadId: surface._thread, surfaceId: surface.dataset.surface, edits: edits.map(([path, e]) => ({ path, value: e.value })) }) })
+    .then(async (res) => {
+      if (!res.ok) throw new Error(await res.text());
+      const rev = (await res.json()).rev;
+      edits.forEach(([, e]) => { e.rev = rev; });
+    })
+    // Still set here, and sent again with the next one.
+    .catch((e) => { edits.forEach(([, x]) => { x.sent = false; }); toast(e.message || String(e)); });
+}
+addEventListener("pagehide", () => [...unsaved].forEach(saveEdits));
 function postAction(surface, name, context) {
-  fetch("/api/ui/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threadId: document.body.dataset.thread, surfaceId: surface.dataset.surface, action: { name, context }, dataModel: surface._model }) })
+  // As they are at the press.
+  const threadId = document.body.dataset.thread, dataModel = structuredClone(surface._model);
+  saveEdits(surface).then(() => fetch("/api/ui/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threadId, surfaceId: surface.dataset.surface, action: { name, context }, dataModel }) }))
     .then(async (res) => { if (!res.ok) toast(await res.text()); })
     .catch((e) => toast(String(e)));
 }
@@ -243,7 +275,8 @@ function build(surface, id, scope, depth) {
   const sub = (childId) => (typeof childId === "string" ? build(surface, childId, scope, depth + 1) : el("span"));
   const repaint = () => paint(surface);
   const label = (text, node) => { const wrap = el("label", "ui-field"); if (text) wrap.appendChild(el("span", "ui-label", show(text))); wrap.appendChild(node); return wrap; };
-  const write = (value) => { const p = bound(c.value); if (p !== undefined) setAt(surface, absPath(p, scope), value); };
+  // A password goes with the button that sends it and is written down nowhere before.
+  const write = (value) => { const p = bound(c.value); if (p !== undefined) { setAt(surface, absPath(p, scope), value); keep(surface, absPath(p, scope), value, c.variant === "obscured"); } };
   let node;
   switch (c.component) {
     case "Text": {
@@ -402,16 +435,27 @@ function build(surface, id, scope, depth) {
   return node;
 }
 function paint(surface) {
+  // In a window of its own the surface is what scrolls.
+  const top = surface.scrollTop;
   surface.textContent = "";
   surface._charts = [];
   surface.appendChild(build(surface, "root", "", 0));
+  surface.scrollTop = top;
 }
 function renderSurface(surface) {
   try {
     const spec = JSON.parse(surface.dataset.json);
+    const before = JSON.stringify([surface._comps, surface._model]);
     surface._comps = {};
     (spec.components || []).forEach((c) => { surface._comps[c.id] = c; });
     surface._model = spec.dataModel === undefined ? {} : spec.dataModel;
+    surface._rev = spec.rev;
+    (surface._edits || new Map()).forEach((e, path, edits) => {
+      if (e.rev !== undefined && spec.rev >= e.rev) edits.delete(path);
+      else setAt(surface, path, e.value);
+    });
+    // The user's own input come back is on screen already; painted again it would take a button from under the pointer.
+    if (JSON.stringify([surface._comps, surface._model]) === before) return;
     paint(surface);
   } catch (e) { surface.textContent = "(surface could not be shown: " + e + ")"; }
 }

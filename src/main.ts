@@ -1374,6 +1374,11 @@ const activate = async () => {
             orchestrator.submit("Panel", { type: "ui.action", threadId, payload: action });
             return true;
           },
+          uiEdit: (threadId, message) => {
+            if (!orchestrator.threads.has(threadId)) return false;
+            orchestrator.threads.recordUi(threadId, message);
+            return true;
+          },
           endedThreads: () => orchestrator.endedThreads(60),
           closeThread: (id) => orchestrator.closeThread(id),
           toolCalls: async (id) => {

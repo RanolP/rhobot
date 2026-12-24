@@ -1445,6 +1445,7 @@ export class Orchestrator {
       session: () => this.threads.session(threadId),
       recordSession: (session) => this.threads.recordSession(threadId, session),
       recordUi: (message, afterEventId) => this.threads.recordUi(threadId, message, afterEventId),
+      ui: () => this.threads.ui(threadId),
       reassignAgent: (need, brief) => this.reassignAgent(threadId, need, brief),
     };
     await this.#journaled(label, event, Math.max(...items.map((i) => i.attempt)), (emit) => {

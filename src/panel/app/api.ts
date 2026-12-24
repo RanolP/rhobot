@@ -235,6 +235,8 @@ export function replaceView(view: string) {
 /** What each of the panel's screens has open, in a line: what its window says from afar (work.tsx). */
 export const [appLines, setAppLines] = createSignal<Partial<Record<Page, string>>>({});
 export const tellLine = (page: Page, line: string | undefined) => void setAppLines((all) => ({ ...all, [page]: line }));
+/** Opens the window of an app made in the conversation on screen, by its surfaceId; undefined while there is no canvas to have it. */
+export const [madeOpener, setMadeOpener] = createSignal<{ open: (id: string) => void } | undefined>(undefined);
 addEventListener("popstate", () => {
   setRoute(strip(location.pathname));
   syncStream();

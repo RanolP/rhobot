@@ -13,6 +13,8 @@ export type ThreadHandle = {
   recordSession(session: ThreadSession): void;
   /** Persists an A2UI message shown in this thread, placed after the event with afterEventId. */
   recordUi(message: unknown, afterEventId?: string): void;
+  /** Every A2UI message kept so far, the user's own input among them. */
+  ui?(): readonly { afterEventId?: string; message: unknown }[];
   /** At a handoff that asks for another kind of agent: the router picks the next session's agent from need and brief. */
   reassignAgent?(need: string, brief: string): Promise<string>;
 };
