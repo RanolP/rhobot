@@ -492,7 +492,7 @@ try {
   assert.deepEqual(parseAnswer("/answer ab12 hello world"), { id: "ab12", text: "hello world" });
   assert.equal(parseAnswer("/answer ab12"), undefined);
 
-  // ax. Regression caught: Telegram sends a decision without inline buttons or an input without force_reply, loses the reply->request map on restart, or lets a stranger's button press answer.
+  // ax. Regression caught: Telegram sends a decision without inline buttons or an input with force_reply, loses the reply->request map on restart, or lets a stranger's button press answer.
   const axSent: { reply_markup?: { inline_keyboard?: { text: string; callback_data: string }[][]; force_reply?: boolean }; text: string }[] = [];
   let axUpdates: unknown[] = [];
   let axMessageId = 100;
