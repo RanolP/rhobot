@@ -8,7 +8,9 @@ import type { Interface } from "../../src/interfaces/interface.ts";
 import { createWebChat } from "../../src/interfaces/web-chat.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { BACKEND, createAgentThread, REDELIVERY_NOTE, transcriptStamp, turnFinished, type AgentBackend } from "../../src/threads/agent-thread.ts";
+import { mkdtemp } from "node:fs/promises";
+import { keepIn } from "../../src/durable/kept.ts";
+import { BACKEND, createAgentThread, REDELIVERY_NOTE, RESUME_PROMPT, transcriptStamp, turnFinished, type AgentBackend, type TaskControl } from "../../src/threads/agent-thread.ts";
 import { eventGuides } from "../../src/threads/event-guides.ts";
 import { tmp, unspecifiedFile, logs, until, readAll, routed, router, orchestrator, finish } from "./fixture.ts";
 
@@ -217,6 +219,61 @@ try {
     cut = false;
     await deliver(2);
     assert.deepEqual(resumedWith, [undefined, "s11"]);
+  }
+
+  // s5. Regression caught: a restart cuts a running turn (or waits out the drain cap) instead of suspending it between tool
+  // calls; the suspended event is marked done and lost, or starts over in the next process; an event waiting behind it starts
+  // a turn while draining; a send during the drain hangs; a handoff the suspended turn already made is dropped.
+  for (const handsOff of [false, true]) {
+    const dir = await mkdtemp(join(tmp, "suspend-turn-"));
+    const prompts: { prompt: string; sessionId: string | undefined }[] = [];
+    let control: TaskControl | undefined;
+    let running!: () => void;
+    const started = new Promise<void>((resolve) => { running = resolve; });
+    const process = (first: boolean) => new Orchestrator({
+      router: new ScriptedRouter(({ state }) => (state.type === "message" ? "Null" : "새 스레드")),
+      interfaces: () => [],
+      threadHandler: createAgentThread({
+        async run({ prompt, sessionId, tools, onResumable, suspendable }) {
+          prompts.push({ prompt, sessionId });
+          if (!first) return { sessionId: sessionId ?? "s13", text: "ok", usage: {} };
+          onResumable?.("s12");
+          const asked = new Promise<void>((resolve) => suspendable?.(resolve));
+          running();
+          await asked;
+          if (handsOff) tools.handoff("DOC");
+          else await tools.sendMessage("so far");
+          suspendable?.(undefined);
+          return { sessionId: "s12", text: "", usage: undefined, suspended: "clean" };
+        },
+        async finishedTurn() { return true; }, // the cut text may read as an ending
+      }, { keep: keepIn(dir), tasks: { max: 1, done() {}, control: (c) => { control = c; } } }),
+      unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m),
+    });
+    const old = process(true);
+    old.start();
+    const event = old.submit("check", { type: "x", payload: "work" });
+    await started;
+    const threadId = old.threads.list()[0]!.id;
+    const waiting = old.submit("check", { type: "x", threadId, payload: "next" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const drained = old.drain().then(() => true);
+    void control?.suspendAll();
+    assert.ok(await Promise.race([drained, new Promise<false>((resolve) => setTimeout(() => resolve(false), 5_000))]), "a suspended turn does not hold the drain");
+    assert.equal(prompts.length, 1, "nothing starts while draining");
+    const next = process(false);
+    next.start();
+    await next.idle();
+    const after = prompts.slice(1);
+    if (handsOff) {
+      assert.equal(after.length, 1, "a turn that handed off is over");
+      assert.ok(after[0]!.sessionId === undefined && after[0]!.prompt.includes("DOC") && after[0]!.prompt.includes(`[event ${waiting.id}]`));
+    } else {
+      assert.deepEqual(after[0], { prompt: `[event ${event.id}] ${RESUME_PROMPT}`, sessionId: "s12" });
+      assert.equal(after.length, 2);
+      assert.ok(after[1]!.prompt.startsWith(`[event ${waiting.id}] x`) && !after[1]!.prompt.includes(REDELIVERY_NOTE));
+    }
+    await next.stop();
   }
 
   // t. Regression caught: an incoming event is offered an interface (or a message a new thread), so the router can bypass the origin rule.

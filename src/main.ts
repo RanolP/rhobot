@@ -263,9 +263,8 @@ const usageObserver = createTokenUsageObserver({
 });
 
 /**
- * How long a handover waits for running turns to end. New messages are not dispatched meanwhile (the user waits), and a
- * turn still running at the cap is cut and replays from its recorded session in the next process anyway. Handover
- * timings show drains are either near-instant or a long turn that ran into the cap, so a long wait only delays the user.
+ * How long a handover waits for running turns to reach a suspension point. New messages are not dispatched meanwhile (the
+ * user waits), and a turn inside a longer tool call is cut at the cap and replays from its recorded session anyway.
  */
 const DRAIN_TIMEOUT_MS = 20_000;
 /** After the turns drain, how long dispatches get to reach a suspension point (within the supervisor's drain timeout). */
@@ -1583,8 +1582,11 @@ const activate = async () => {
     jiraWatch.stop();
     githubWatch.stop();
     fastmailWatch.stop();
-    // An unfinished event replays in the next process, so a timeout is not a failure.
-    await Promise.race([orchestrator.drain(), new Promise((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS))]);
+    // Turns stop at their next suspension point (between tool calls) and go on from there in the next process; one inside a
+    // long tool call is cut at the cap. An unfinished event replays there either way, so a timeout is not a failure.
+    const drained = orchestrator.drain();
+    void taskControl?.suspendAll();
+    await Promise.race([drained, new Promise((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS))]);
     // Dispatches stop at their next suspension point and resume in the next process; one that does not stop in time is
     // cut with the process and still resumes from its recorded session.
     if (taskControl !== undefined) await Promise.race([taskControl.suspendAll(), new Promise((resolve) => setTimeout(resolve, TASK_SUSPEND_TIMEOUT_MS))]);

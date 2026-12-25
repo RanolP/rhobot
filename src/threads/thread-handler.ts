@@ -45,6 +45,8 @@ export type ThreadContext = {
   interruptible?(interrupt: (() => void) | undefined): void;
   /** Archives this event's thread once this receive() returns and its done record is written. */
   endThread(): void;
+  /** The turn stopped at a suspension point for a restart: its events stay unfinished, and the next process redelivers them. */
+  suspended?(): void;
 };
 
 /** Runs the threads: every event routed to a thread arrives here with its threadId. */

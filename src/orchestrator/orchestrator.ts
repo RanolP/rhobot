@@ -964,11 +964,15 @@ export class Orchestrator {
   async #run(): Promise<void> {
     for await (const event of this.#queue) {
       // Draining: the event stays journaled, unsettled, for the next process to replay.
-      if (this.#draining) continue;
-      // A thread delivery settles when its turn ends, not when the loop moves on.
-      let deferred = false;
+      // A turn awaiting its delivery goes on at once: it is journaled, and waiting here held the drain up to its cap.
       const outcome = this.#outcomes.get(event.id);
       this.#outcomes.delete(event.id);
+      if (this.#draining) {
+        outcome?.resolve(undefined);
+        continue;
+      }
+      // A thread delivery settles when its turn ends, not when the loop moves on.
+      let deferred = false;
       try {
         const dispatching = this.#dispatch(event);
         this.#dispatching = dispatching;
@@ -1400,14 +1404,18 @@ export class Orchestrator {
           this.#settling.delete(threadId);
         }
       }
-      while (box.items.length > 0) {
+      // Draining: what waits here stays journaled for the next process instead of starting another turn.
+      while (box.items.length > 0 && !this.#draining) {
         const items = box.items.splice(0);
+        let suspended = false;
         const first = items[0]?.event;
         // Events steered into the running turn (taken from the inbox mid-turn): they end with it.
         const steered: { event: Event; attempt: number }[] = [];
         this.#activity.set(threadId, { startedAt: Date.now(), request: items.map((i) => describeEvent(i.event)).join(" / ") });
         try {
-          if (await this.#turn(threadId, label, items, box, steered)) ended = true;
+          const outcome = await this.#turn(threadId, label, items, box, steered);
+          if (outcome === "ended") ended = true;
+          suspended = outcome === "suspended";
         } catch (error) {
           this.#log(`event ${first?.id} (${first?.type}) failed: ${error instanceof Error ? error.stack : String(error)}`);
           try {
@@ -1426,7 +1434,7 @@ export class Orchestrator {
           this.resources.releaseAll(threadId);
           this.#activity.delete(threadId);
           this.#interrupts.delete(threadId);
-          for (const item of steered) this.deliveries.done(label, item.event.id);
+          if (!suspended) for (const item of steered) this.deliveries.done(label, item.event.id);
           for (const item of [...items, ...steered]) this.#threadOf.delete(item.event.id);
           for (let i = 0; i < items.length + steered.length; i++) this.#settle();
         }
@@ -1444,14 +1452,15 @@ export class Orchestrator {
     }
   }
 
-  /** One turn: a single event as it is, several as one "batch" event (id of the first, payload { events }). Returns whether the agent ended the thread. */
-  async #turn(threadId: string, label: string, items: { event: Event; attempt: number }[], box: { items: { event: Event; attempt: number }[] }, steered: { event: Event; attempt: number }[]): Promise<boolean> {
+  /** One turn: a single event as it is, several as one "batch" event (id of the first, payload { events }). Returns how it ended: the agent ended the thread, or a drain suspended the turn (its events stay unfinished). */
+  async #turn(threadId: string, label: string, items: { event: Event; attempt: number }[], box: { items: { event: Event; attempt: number }[] }, steered: { event: Event; attempt: number }[]): Promise<"ended" | "suspended" | undefined> {
     const handler = this.#threadHandler;
     const first = items[0]?.event;
-    if (!handler || !first) return false;
+    if (!handler || !first) return undefined;
     const event: Event = items.length === 1 ? first : { id: first.id, type: "batch", source: PIPELINE, payload: { events: items.map((i) => i.event) }, threadId, createdAt: first.createdAt };
     const origin = this.threads.origin(threadId) ?? { interface: ORCHESTRATOR };
     let endThread = false;
+    let suspended = false;
     const thread: ThreadHandle = {
       origin,
       agent: () => this.threads.agent(threadId) ?? this.#agents?.default ?? FALLBACK_AGENT,
@@ -1475,9 +1484,11 @@ export class Orchestrator {
         composing: (state) => this.#composing(origin, threadId, state),
         resource: (kind) => this.#resourceHandle(origin, threadId, kind),
         endThread: () => { endThread = true; },
+        suspended: () => { suspended = true; },
         // Steering: events waiting in the inbox that accept() takes join the running turn instead of waiting for the next one.
         takeSteers: (accept) => {
           const taken: Event[] = [];
+          if (this.#draining) return taken; // the turn is about to be suspended: they reach the next process fresh
           for (let i = 0; i < box.items.length; ) {
             const item = box.items[i];
             if (item === undefined || !accept(item.event)) { i++; continue; }
@@ -1504,12 +1515,15 @@ export class Orchestrator {
         },
       };
       return handler.receive(event, ctx);
-    }, items.map((i) => i.event.id));
-    return endThread;
+    }, items.map((i) => i.event.id), () => suspended);
+    return suspended ? "suspended" : endThread ? "ended" : undefined;
   }
 
-  /** ids: every event this delivery covers (a merged turn covers several), each getting its attempt and done record. */
-  async #journaled(destination: string, event: Event, attempt: number, body: (emit: (input: EventInput) => string | undefined) => void | Promise<void>, ids: string[] = [event.id]): Promise<void> {
+  /**
+   * ids: every event this delivery covers (a merged turn covers several), each getting its attempt and done record.
+   * unfinished: asked once the body ends; true withholds the done record, so the next process redelivers the events.
+   */
+  async #journaled(destination: string, event: Event, attempt: number, body: (emit: (input: EventInput) => string | undefined) => void | Promise<void>, ids: string[] = [event.id], unfinished?: () => boolean): Promise<void> {
     // Child ids are positional, so a redelivered receive that repeats the earlier run re-emits the same ids, which this
     // destination's journal recognises. An agent turn is not a replay, though: the redelivered turn checks what the cut-off
     // attempt already did and acts in its own order, so a slot already used holds a repeat only when it carries the same
@@ -1538,7 +1552,7 @@ export class Orchestrator {
       await body(emit);
     } finally {
       // A throwing receive is not retried: it counts as done and the error reaches the loop's log.
-      for (const id of ids) this.deliveries.done(destination, id);
+      if (unfinished?.() !== true) for (const id of ids) this.deliveries.done(destination, id);
     }
   }
 

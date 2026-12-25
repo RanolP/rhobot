@@ -182,6 +182,8 @@ export type AgentRun = {
   usedTokens?: number;
   /** The session was compacted during this run: what earlier prompts said may be gone from it. */
   compacted?: true;
+  /** The run stopped because it was asked to suspend. "clean": between tool calls, every result in the session; "cut": a call was still running. */
+  suspended?: "clean" | "cut";
   contextWindow?: number;
   /** Cost, duration and tokens per model of the run, for the usage ledger; absent when the backend did not report them. */
   stats?: RunStats;
@@ -670,6 +672,9 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       // tool results reach the stream (they are in the session by then), so a resumed run neither loses nor repeats a call.
       let toolsInFlight = 0;
       let suspendAsked = false;
+      // A call has ended but its result has not reached the stream (the session) yet.
+      let resultPending = false;
+      let suspended: "clean" | "cut" | undefined;
       // Reaction to each action: a slow (or unusually quick) call comes back with its [cost] line. A guest's run gets none.
       const startedAt = new Map<string, number>();
       const cost = (id: string, name: string): string | undefined => {
@@ -682,9 +687,9 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         PreToolUse: [
           { hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") { startedAt.set(input.tool_use_id, Date.now()); toolsInFlight += 1; tools.activity?.({ tool: input.tool_name }); } return {}; }] },
         ],
-        PostToolUseFailure: [{ hooks: [async () => { toolsInFlight = Math.max(0, toolsInFlight - 1); tools.activity?.({ tool: null }); return {}; }] }],
+        PostToolUseFailure: [{ hooks: [async () => { toolsInFlight = Math.max(0, toolsInFlight - 1); resultPending = true; tools.activity?.({ tool: null }); return {}; }] }],
         PostToolUse: [
-          { hooks: [async () => { toolsInFlight = Math.max(0, toolsInFlight - 1); tools.activity?.({ tool: null }); return {}; }] },
+          { hooks: [async () => { toolsInFlight = Math.max(0, toolsInFlight - 1); resultPending = true; tools.activity?.({ tool: null }); return {}; }] },
           { matcher: USER_FACING_TOOLS.map(qualified).join("|"), hooks: [async () => { reached = true; return {}; }] },
           // Steering: user messages that arrived mid-turn reach the model after the next tool call.
           { hooks: [async (input) => {
@@ -817,14 +822,21 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const interrupted = (): AgentRun | undefined => {
         if (!abort.signal.aborted || seenSession === undefined) return undefined;
         const used = compacted ?? contextTokens(lastCall);
-        return { sessionId: seenSession, text: "", usage: undefined, ...(summarized ? { compacted: true as const } : {}), ...(used === undefined ? {} : { usedTokens: used }) };
+        return { sessionId: seenSession, text: "", usage: undefined, ...(suspended === undefined ? {} : { suspended }), ...(summarized ? { compacted: true as const } : {}), ...(used === undefined ? {} : { usedTokens: used }) };
       };
       tools.interruptible?.(() => abort.abort());
+      // An interrupt that came first keeps its own meaning: the user stopped that turn, so it must not resume.
+      const stopFor = (how: "clean" | "cut") => {
+        if (abort.signal.aborted) return;
+        suspended = how;
+        abort.abort();
+      };
       suspendable?.(() => {
         suspendAsked = true;
-        if (toolsInFlight === 0) abort.abort();
+        // Before the session's first message the prompt may not be in it yet: nothing to resume from.
+        if (toolsInFlight === 0 && !resultPending) stopFor(resumable || lastCall !== undefined ? "clean" : "cut");
         // A call whose end no hook reports (denied before it ran) would hold the count up: past the grace the run stops anyway.
-        else setTimeout(() => abort.abort(), SUSPEND_GRACE_MS).unref();
+        else setTimeout(() => stopFor("cut"), SUSPEND_GRACE_MS).unref();
       });
       try {
       for await (const message of stream) {
@@ -842,7 +854,10 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           if (!resumable && seenSession !== undefined) { resumable = true; onResumable?.(seenSession); }
         }
         // A suspension point: the tool results are in the session and no call is running.
-        if (suspendAsked && message.type === "user" && message.parent_tool_use_id === null && toolsInFlight === 0) abort.abort();
+        if (message.type === "user" && message.parent_tool_use_id === null && toolsInFlight === 0) {
+          resultPending = false;
+          if (suspendAsked) stopFor("clean");
+        }
         if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; summarized = true; }
         const refused = refusalLine(threadId, message);
         if (refused !== undefined) console.warn(refused);
@@ -931,6 +946,9 @@ export function turnFinished(messages: readonly { type: string; message: unknown
 
 /** Rides on an event redelivered after its earlier attempt was cut mid-turn. */
 export const REDELIVERY_NOTE = "[재전달] 이 이벤트를 처리하던 이전 시도가 rhobot 재시작으로 도중에 끊겼다. 그 시도에서 도구가 이미 효과를 냈을 수 있다(보낸 메시지, 단 반응, 쓴 댓글·파일, 건 예약). 되풀이하기 전에 recall(이 스레드의 최근 out)과 해당 도구의 읽기로 이미 된 것을 확인하고, 남은 것만 한다. 읽기 전용 일은 다시 해도 된다.";
+
+/** The whole prompt of an event whose turn was suspended between tool calls: the event and the work so far are in the session. */
+export const RESUME_PROMPT = "[이어서] rhobot이 새 버전으로 재시작하느라 이 이벤트를 처리하던 턴을 도구 호출 사이에서 잠시 멈췄다. 이벤트와 지금까지 한 일, 도구 결과는 위에 그대로 있다. 끝난 일은 되풀이하지 말고, 재시작 얘기도 꺼내지 말고, 멈춘 자리에서 이어서 끝낸다.";
 
 /** How long a suspend waits for running tool calls before it stops the run regardless. */
 const SUSPEND_GRACE_MS = 30_000;
@@ -1232,7 +1250,7 @@ export type BackgroundTasks = {
   control?(c: TaskControl): void;
 };
 export type TaskControl = {
-  /** Asks every running dispatch (and any started from now on) to stop at its next suspension point; resolves once they have. */
+  /** Asks every running dispatch and turn (and any started from now on) to stop at its next suspension point; resolves once the dispatches have (the orchestrator's drain waits for the turns). */
   suspendAll(): Promise<void>;
   /** Continues a dispatch an earlier process suspended or lost, in its own session; it ends with task.done like any dispatch. */
   resume(task: { id: string; threadId: string; title: string; sessionId: string; agentId?: string }): void;
@@ -1279,6 +1297,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
   // so a dispatch started from now on stops at its first suspension point too and the next process carries it on.
   const liveTasks = new Map<string, { suspend?: () => void; asked: boolean; settled: Promise<void> }>();
   let suspending = false;
+  /** How to suspend each running turn. */
+  const liveTurns = new Set<() => void>();
   const noMessage = () => { throw new Error("not available in a background task: nobody is messaged; the final text of your last turn is the report the thread gets"); };
   const taskTools: AgentTools = { handoff: noMessage, exit: () => {}, startMessage: () => {}, sendMessage: noMessage, progress: noMessage, sendFile: noMessage, react: noMessage, sendSticker: noMessage, schedule: noMessage, listSchedules: noMessage, cancelSchedule: noMessage, listThreads: noMessage, requestInput: noMessage, requestDecision: noMessage, showUi: noMessage };
   /** One dispatch run (a first start or a resume): it ends in task.done, or, when suspended, in tasks.suspended for the next process. */
@@ -1320,6 +1340,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         entry.asked = true;
         entry.suspend?.();
       }
+      for (const suspend of liveTurns) suspend();
       // A dispatch started while these settle is asked at its start; wait until none is left.
       while (liveTasks.size > 0) await Promise.all([...liveTasks.values()].map((e) => e.settled));
     },
@@ -1382,6 +1403,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
   const sessionBase = keep<number>("session-base");
   // Which event guides (event-guides.ts) each session holds; a compaction forgets them, since its summary may drop their text.
   const sessionGuides = keep<string[]>("session-guides");
+  // Per session, the event whose turn a restart suspended between tool calls: its redelivery goes on instead of starting over.
+  const suspendedTurns = keep<string>("suspended-turns", 200);
   // Named SendUnavailable so a backend that sends its final text itself can tell "this run may not send" from a failed send.
   const unavailable = () => { throw Object.assign(new Error("not available during a forced handoff: call handoff only"), { name: "SendUnavailable" }); };
   const quiet = () => { throw Object.assign(new Error("not available during idle housekeeping (idle handoff or compaction): the user is not messaged; save to memory if needed, then call exit if the thread is over, else go on with the idle prompt"), { name: "SendUnavailable" }); };
@@ -1442,7 +1465,10 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
 
       // A redelivered event may already have been answered in the session (crash after the turn, before the session was recorded):
       // its messages were emitted durably then, so asking the agent again would only duplicate them.
-      if (!idleWake && ctx.attempt > 1 && live?.sessionId !== undefined && (await backend.finishedTurn?.(live.sessionId, marker))) return;
+      // A suspended turn is known to be unfinished, though the text it was cut in may read as an ending.
+      const suspendedAt = live?.sessionId === undefined ? undefined : suspendedTurns.get(live.sessionId);
+      if (live?.sessionId !== undefined && suspendedAt !== undefined) suspendedTurns.delete(live.sessionId);
+      if (!idleWake && ctx.attempt > 1 && suspendedAt !== event.id && live?.sessionId !== undefined && (await backend.finishedTurn?.(live.sessionId, marker))) return;
 
       // The thread's agent as of now. A session never changes its settings midway: a live session keeps the ones it started
       // with, and when the thread's agent (or its model, prompt or tools) changed, the old session hands off under its own
@@ -1494,7 +1520,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       if (idleWake) prompt = `${prompt}\n${idleHoldsLine(threadId, options.scheduler, options.requests)}`;
       // A redelivery that got past finishedTurn was cut mid-turn (crash or kill): tools may already have acted (a message sent,
       // a comment posted) before their results were recorded. Say so, so the agent reconciles instead of repeating effects.
-      if (!idleWake && ctx.attempt > 1) prompt = `${prompt}\n\n${REDELIVERY_NOTE}`;
+      // One suspended between tool calls lost nothing: the session holds the event and every result, so it just goes on.
+      // (Not when the agent's settings changed meanwhile: that session just handed off, and the new one never saw the event.)
+      if (!idleWake && ctx.attempt > 1) prompt = suspendedAt === event.id && live?.sessionId !== undefined ? `${marker} ${RESUME_PROMPT}` : `${prompt}\n\n${REDELIVERY_NOTE}`;
       // A faded agenda item the owner's own words bring back. Never where others read the answer or in the work chat: the item may be personal.
       if (!idleWake && ctx.attempt <= 1 && options.comesToMind && OWNER_CHAT.has(event.type) && !isGuestOrigin(thread.origin) && !isWorkOrigin(thread.origin)) {
         const said = event.payload as { text?: unknown; public?: unknown } | undefined;
@@ -1584,6 +1612,14 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         thread.recordSession({ backend: backendTag, sessionId, ...(live?.sessionId === undefined && live?.handoff !== undefined ? { handoff: live.handoff } : {}), ...(wantedSnap === undefined ? {} : { agent: wantedSnap }) });
       };
       let run: AgentRun;
+      let suspend: (() => void) | undefined;
+      const suspendable = (s: (() => void) | undefined) => {
+        if (suspend !== undefined) liveTurns.delete(suspend);
+        suspend = s;
+        if (s === undefined) return;
+        liveTurns.add(s);
+        if (suspending) s();
+      };
       try {
         const tools: AgentTools = {
             handoff: (document, wanted) => {
@@ -1744,16 +1780,31 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
           ...(live?.sessionId === undefined ? {} : { sessionId: live.sessionId }),
           ...(settings === undefined ? {} : { agent: settings }),
           onResumable: (sessionId) => recordNew(sessionId, BACKEND),
+          suspendable,
           tools,
         });
         // The judgement said the thread goes on: compact the same session, still warm in the cache.
-        if (compacting && !exit) {
+        if (compacting && !exit && run.suspended === undefined) {
           run = await backend.run({ threadId, prompt: compactPrompt(run.text), sessionId: run.sessionId, ...(settings === undefined ? {} : { agent: settings }), tools });
         }
+      } catch (error) {
+        // Stopped before the run even had a session: nothing was done, so the event starts over in the next process.
+        if (!suspending) throw error;
+        console.error(`thread ${threadId}: turn ended by the restart (${error instanceof Error ? error.message.split("\n")[0] : String(error)}); the event is redelivered`);
+        ctx.suspended?.();
+        return;
       } finally {
         turning.delete(threadId);
         // A turn that ends (or fails) without send_message ends the composing state.
         if (composing || progressing) ctx.composing("stop");
+      }
+
+      // Suspended for a restart: the event stays unfinished and its redelivery goes on in this session. A turn that already
+      // called handoff or exit has said how it ends, so it ends that way (below) instead of being asked again.
+      if (run.suspended !== undefined && handoff === undefined && !exit) {
+        if (run.suspended === "clean" && !idleWake && run.sessionId === recorded) suspendedTurns.set(run.sessionId, event.id);
+        ctx.suspended?.();
+        return;
       }
 
       if (compacting || run.compacted === true) sessionGuides.delete(run.sessionId);
