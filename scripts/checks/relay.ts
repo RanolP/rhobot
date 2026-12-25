@@ -215,30 +215,34 @@ try {
       shipped.length = 0;
       await tasks.stageShip({ id: started.id, title: "Fix header", body: "what and why", draft: false }, ask);
       assert.ok(questions[2]?.includes("커밋 3개"), questions[2]);
+      tasks.resolveShip("req3", false, () => undefined);
       // Regression caught: the sandbox commits unsigned, and a ship pushed those commits as they were although the user's git
-      // config signs every commit, so they showed as unsigned on GitHub. A signer that refuses must stop the push, not skip signing.
+      // config signs every commit, so they showed as unsigned on GitHub. Signed only at the push, the shas reported, reviewed and
+      // approved were not the pushed ones: they are signed when the run ends. A signer that refuses stops the ship question.
       const signer = join(cdir, "signer.sh");
       await writeFile(signer, "#!/bin/sh\ncat >/dev/null\necho refused >&2\nexit 1\n", { mode: 0o755 });
       for (const [k, v] of [["commit.gpgsign", "true"], ["gpg.format", "openpgp"], ["gpg.program", signer], ["gpg.openpgp.program", signer], ["user.signingkey", "k"], ["user.email", "t@t"]] as const) await git(["config", k, v], workDir);
       const facts = async (ref: string) => (await git(["log", "--no-show-signature", "--date=raw", "--format=%T|%an|%ae|%ad|%cn|%ce|%cd|%B", `origin/main..${ref}`], workDir));
       const unsignedHead = (await git(["rev-parse", "HEAD"], workDir)).trim();
       const before = await facts("HEAD");
-      tasks.resolveShip("req3", true, (t, s) => shipped.push([t, s]));
-      for (let i = 0; i < 250 && shipped.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
-      assert.ok(shipped[0]?.[1].ok === false && /signing commit .* failed; nothing was pushed/.test(shipped[0][1].error ?? ""), JSON.stringify(shipped[0]));
-      assert.ok(!(await git(["branch", "--list", started.branch], origin)).includes(started.branch), "nothing pushed unsigned");
+      await assert.rejects(tasks.stageShip({ id: started.id, title: "Fix header", body: "what and why", draft: false }, ask), /signing commit .* failed/);
+      assert.equal(questions.length, 3, "nothing unsigned is asked about");
       assert.equal((await git(["rev-parse", "HEAD"], workDir)).trim(), unsignedHead, "a failed signing leaves the branch");
-      shipped.length = 0;
       await writeFile(signer, "#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED D' >&2\nprintf -- '-----BEGIN PGP SIGNATURE-----\\n\\nfake\\n-----END PGP SIGNATURE-----\\n'\n", { mode: 0o755 });
+      tasks.send(started.id, "one more");
+      for (let i = 0; i < 250 && doneCode.length < 3; i++) await new Promise((r) => setTimeout(r, 20));
+      const signedHead = (await git(["rev-parse", "HEAD"], workDir)).trim();
+      assert.match(await git(["cat-file", "commit", signedHead], workDir), /^gpgsig /m, "signed by the time the run is reported");
+      const signedDone = doneCode.pop()?.[1];
+      assert.ok(signedDone?.commits.includes(signedHead.slice(0, 7)) && signedDone.text.includes(`→ ${signedHead.slice(0, 7)}`), JSON.stringify(signedDone));
       await tasks.stageShip({ id: started.id, title: "Fix header", body: "what and why", draft: false }, ask);
-      assert.ok(questions[3]?.includes("서명"), questions[3]);
       tasks.resolveShip("req4", true, (t, s) => shipped.push([t, s]));
       for (let i = 0; i < 250 && shipped.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
       const pushed = (await git(["rev-list", `main..${started.branch}`], origin)).trim().split("\n");
-      assert.equal(pushed.length, 3);
+      assert.equal(pushed.length, 4);
       for (const sha of pushed) assert.match(await git(["cat-file", "commit", sha], origin), /^gpgsig -----BEGIN PGP SIGNATURE-----/m, "every pushed commit is signed");
-      assert.equal(await facts("HEAD"), before, "signing keeps trees, people, dates and messages");
-      assert.equal((await git(["rev-parse", "HEAD"], workDir)).trim(), pushed[0], "the branch follows the signed commits");
+      assert.equal(await facts("HEAD~1"), before, "signing keeps trees, people, dates and messages");
+      assert.equal(signedHead, pushed[0], "what was reported and approved is what is pushed");
       assert.equal((await git(["status", "--porcelain"], workDir)).trim(), "");
       await git(["config", "commit.gpgsign", "false"], workDir);
       assert.deepEqual(shipped[0], ["t1", { id: started.id, repo: "acme/web", branch: started.branch, ok: true, url: "https://github.com/acme/web/pull/7" }]);

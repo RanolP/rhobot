@@ -368,13 +368,14 @@ export class CodeTasks {
     if ((await this.#git(["status", "--porcelain"], task.dir)) !== "") throw new Error(`${task.id} has uncommitted changes; code_send it to commit them first`);
     const count = await this.#git(["rev-list", "--count", `origin/${task.base}..HEAD`], task.dir);
     if (count === "0") throw new Error(`${task.id} has no commits over origin/${task.base}`);
+    // Signed when their run ended; this catches what could not be then, before the question, so the approved shas are the pushed ones.
+    await this.#sign(task);
     const sha = await this.#git(["rev-parse", "HEAD"], task.dir);
     const log = await this.#git(["log", "--oneline", "--no-decorate", `origin/${task.base}..HEAD`], task.dir);
     const files = await this.#git(["diff", "--stat", `origin/${task.base}...HEAD`], task.dir);
-    const signing = (await this.#signs(task.dir)) ? "\n(커밋은 push 직전에 네 키로 서명해서 sha가 바뀌어)" : "";
     const requestId = input.direct === true
-      ? ask(`${task.repo}의 ${task.base}에 바로 push할까? (PR 없음, fast-forward만)${signing}\n커밋 ${count}개:\n${log}\n${files}`)
-      : ask(`PR 올릴까?${input.draft ? " (draft)" : ""}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}${signing}\n(push 권한이 없는 레포면 네 계정에 fork를 만들어 거기서 올려)`);
+      ? ask(`${task.repo}의 ${task.base}에 바로 push할까? (PR 없음, fast-forward만)\n커밋 ${count}개:\n${log}\n${files}`)
+      : ask(`PR 올릴까?${input.draft ? " (draft)" : ""}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}\n(push 권한이 없는 레포면 네 계정에 fork를 만들어 거기서 올려)`);
     this.#ships()[requestId] = { ...input, sha };
     this.#saveShips();
     return { requestId };
@@ -406,14 +407,13 @@ export class CodeTasks {
       await this.#git(["fetch", "origin", task.base], task.dir);
       const behind = await this.#git(["rev-list", "--count", `${head0}..origin/${task.base}`], task.dir);
       if (behind !== "0") throw new Error(`origin/${task.base} moved ${behind} commit(s) since the task branched; nothing was pushed. code_send ${task.id} to rebase onto origin/${task.base}, then code_ship again`);
-      const sha = await this.#sign(task, head0);
-      await this.#git(["push", "origin", `${sha}:refs/heads/${task.base}`], task.dir);
-      const url = `https://github.com/${task.repo}/commit/${sha}`;
+      await this.#git(["push", "origin", `${head0}:refs/heads/${task.base}`], task.dir);
+      const url = `https://github.com/${task.repo}/commit/${head0}`;
       task.pr = url;
       this.#save();
       return url;
     }
-    const ref = `${await this.#sign(task, head0)}:refs/heads/${task.branch}`;
+    const ref = `${head0}:refs/heads/${task.branch}`;
     // A repo the user cannot push to (an outside project) goes through their fork: the PR then comes from <login>:<branch>.
     let head = task.branch;
     try {
@@ -439,22 +439,20 @@ export class CodeTasks {
     return url;
   }
 
-  /** Whether the user's git config signs commits (commit.gpgsign), read outside the sandbox, which turns it off. */
-  async #signs(dir: string): Promise<boolean> {
-    return (await this.#o.run("git", ["config", "--type=bool", "--get", "commit.gpgsign"], dir)).output.trim() === "true";
-  }
-
   /**
-   * The sandbox holds no signing key, so the agent's commits are unsigned: when the user's git config signs commits, those
-   * over the base are written again signed, here on the host, and the branch moves to them. Tree, message, author and dates
-   * stay as approved; only the shas change. Commits already signed or committed by someone else are kept as they are, unless
-   * a parent changed. Returns the sha to push; a failure throws, so nothing goes out unsigned.
+   * The sandbox holds no signing key, so the agent's commits are unsigned: when the user's git config signs commits
+   * (commit.gpgsign, read here outside the sandbox, which turns it off), those not yet on the remote are written again signed,
+   * on the host, as soon as the run that made them ends, and the branch moves to them: every later step (report, review,
+   * approval, push) sees the final shas. Tree, message, author and dates stay; only the shas change. Commits already signed or
+   * committed by someone else are kept as they are, unless a parent changed. Returns old sha → signed sha; a failure throws
+   * and leaves the branch.
    */
-  async #sign(task: CodeTask, head: string): Promise<string> {
-    if (!(await this.#signs(task.dir))) return head;
-    const email = await this.#git(["config", "--get", "user.email"], task.dir);
-    const range = (await this.#o.run("git", ["rev-list", "--reverse", "--topo-order", `origin/${task.base}..${head}`], task.dir, WHOLE_DIFF)).output;
+  async #sign(task: CodeTask): Promise<Map<string, string>> {
     const signed = new Map<string, string>();
+    if ((await this.#o.run("git", ["config", "--type=bool", "--get", "commit.gpgsign"], task.dir)).output.trim() !== "true") return signed;
+    const head = await this.#git(["rev-parse", "HEAD"], task.dir);
+    const email = await this.#git(["config", "--get", "user.email"], task.dir);
+    const range = (await this.#o.run("git", ["rev-list", "--reverse", "--topo-order", head, "--not", "--remotes=origin"], task.dir, WHOLE_DIFF)).output;
     for (const sha of range.split("\n").filter((l) => l !== "")) {
       const raw = (await this.#o.run("git", ["cat-file", "commit", sha], task.dir, WHOLE_DIFF)).output;
       const split = raw.indexOf("\n\n");
@@ -464,7 +462,7 @@ export class CodeTasks {
       const person = (role: string) => headers.map((l) => new RegExp(`^${role} (.*) <(.*)> (\\d+ [+-]\\d{4})$`).exec(l)).find((m) => m !== null);
       const author = person("author");
       const committer = person("committer");
-      if (split < 0 || tree === undefined || author === undefined || committer === undefined) throw new Error(`cannot read commit ${sha.slice(0, 8)} to sign it; nothing was pushed`);
+      if (split < 0 || tree === undefined || author === undefined || committer === undefined) throw new Error(`cannot read commit ${sha.slice(0, 8)} to sign it`);
       const mine = committer[2] === email;
       const moved = parents.some((p) => signed.has(p));
       if (!moved && (!mine || headers.some((l) => l.startsWith("gpgsig")))) continue;
@@ -476,19 +474,30 @@ export class CodeTasks {
       const args = ["commit-tree", ...(mine ? ["-S"] : []), ...parents.flatMap((p) => ["-p", signed.get(p) ?? p]), "-m", raw.slice(split + 2), tree];
       const r = await this.#withinSigningTime(this.#o.run("env", [...env, "git", ...args], task.dir));
       const made = r.code === 0 ? r.output.match(/^[0-9a-f]{40,64}$/gm)?.at(-1) : undefined;
-      if (made === undefined) throw new Error(`signing commit ${sha.slice(0, 8)} failed; nothing was pushed: ${r.output.slice(-1000)}`);
+      if (made === undefined) throw new Error(`signing commit ${sha.slice(0, 8)} failed: ${r.output.slice(-1000)}`);
       signed.set(sha, made);
     }
-    const tip = signed.get(head) ?? head;
-    if (tip !== head) await this.#git(["update-ref", "-m", "rhobot: sign before push", "HEAD", tip, head], task.dir);
-    return tip;
+    const tip = signed.get(head);
+    if (tip !== undefined) await this.#git(["update-ref", "-m", "rhobot: sign", "HEAD", tip, head], task.dir);
+    return signed;
   }
 
-  /** A locked key asks for its passphrase on the Mac's screen; with nobody there git would wait forever and the ship never report. */
+  /** What signing a finished run's commits adds to its report: the agent wrote it with the old shas. A failure is told, not fatal: the work stands and code_ship signs again. */
+  async #signRun(task: CodeTask): Promise<string> {
+    if (task.kind !== undefined || !existsSync(task.dir)) return "";
+    try {
+      const signed = [...(await this.#sign(task))];
+      return signed.length === 0 ? "" : `\n\n[rhobot signed the commits, so their shas changed: ${signed.map(([a, b]) => `${a.slice(0, 7)} → ${b.slice(0, 7)}`).join(", ")}]`;
+    } catch (error) {
+      return `\n\n[the commits are not signed yet, code_ship tries again: ${error instanceof Error ? error.message : String(error)}]`;
+    }
+  }
+
+  /** A locked key asks for its passphrase on the Mac's screen; with nobody there git would wait forever and the task never report. */
   async #withinSigningTime<T>(work: Promise<T>): Promise<T> {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("signing got no answer for 3 minutes (the key may be waiting for its passphrase on the Mac); nothing was pushed, code_ship again")), 180_000);
+      timer = setTimeout(() => reject(new Error("signing got no answer for 3 minutes (the key may be waiting for its passphrase on the Mac)")), 180_000);
     });
     try {
       return await Promise.race([work, late]);
@@ -617,6 +626,8 @@ export class CodeTasks {
       .then(async (r: { ok: boolean; text: string; costUsd?: number }) => {
         clearTimeout(timer);
         if (r.costUsd !== undefined) task.costUsd = (task.costUsd ?? 0) + r.costUsd;
+        // Still live here: a code_send during the signing waits as steering and is picked up just below.
+        r = { ...r, text: r.text + (await this.#signRun(task)) };
         // Steering that arrived after the agent's last tool call never reached it (Cursor's "queued"): resume with it before reporting.
         if (!abort.signal.aborted && live.steer.length > 0) {
           const text = live.steer.splice(0).join("\n\n");
@@ -984,7 +995,7 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
         env: {
           ...coderEnv(options.env),
           PATH: withShims(options.env["PATH"], miseShimsDir()),
-          // Caches inside the sandbox's writable cache dir; commits unsigned (no signing key in the sandbox; #sign signs them on the host before a push).
+          // Caches inside the sandbox's writable cache dir; commits unsigned (no signing key in the sandbox; #sign signs them on the host when the run ends).
           XDG_CACHE_HOME: cacheDir,
           // The CLI snapshots the user's shell startup files into every Bash call, re-exporting secrets the env filter dropped: an empty ZDOTDIR (and no BASH_ENV/ENV) keeps the user's rc files out.
           ZDOTDIR: taskZdotdir(join(cacheDir, "zdotdir"), miseShimsDir()),
