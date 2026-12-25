@@ -400,6 +400,23 @@ try {
       finishAll();
       for (let i = 0; i < 100 && manyDone.length < 4; i++) await new Promise((r) => setTimeout(r, 20));
       assert.equal(manyDone.length, 4);
+      // A cut report says it is cut, and a stopped run says who stopped it: the time limit or code_stop.
+      const endDone: CodeDone[] = [];
+      const endTasks = (timeoutMs?: number) => new CodeTasks({
+        dir: join(cdir, `code-end-${timeoutMs ?? "long"}`), run: runCommand, clone: async (_repo, path) => { await git(["clone", "-q", origin, path], cdir); },
+        coder: ({ onSession, signal, prompt }) => { onSession("e1"); return prompt.includes("write a lot") ? Promise.resolve({ ok: true, text: "x".repeat(20_010) }) : new Promise((_, reject) => { if (signal.aborted) reject(new Error("aborted")); signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); }); },
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        onDone: (_t, d) => endDone.push(d),
+      });
+      const ended = async (n: number) => { for (let i = 0; i < 100 && endDone.length < n; i++) await new Promise((r) => setTimeout(r, 20)); return endDone[n - 1]; };
+      const endLong = endTasks();
+      await endLong.start("t6", { repo: "acme/web", title: "long", instructions: "write a lot" });
+      assert.ok((await ended(1))?.text.endsWith("x\n[cut here: 10 more chars]"), endDone[0]?.text.slice(-60));
+      const halted = await endLong.start("t6", { repo: "acme/web", title: "halt", instructions: "hang" });
+      endLong.stop(halted.id);
+      assert.match((await ended(2))?.text ?? "", /^stopped by code_stop/);
+      await endTasks(50).start("t6", { repo: "acme/web", title: "slow", instructions: "hang" });
+      assert.match((await ended(3))?.text ?? "", /^stopped at the time limit/);
       // Blocked: the run ends asking a human; no more goal rounds, state blocked, code.done says so.
       const blockedDone: CodeDone[] = [];
       let blockedRuns = 0;

@@ -593,7 +593,7 @@ export class CodeTasks {
   stop(id: string): boolean {
     const live = this.#live.get(id);
     if (live === undefined) return false;
-    live.abort.abort();
+    live.abort.abort("stopped by code_stop");
     return true;
   }
 
@@ -601,7 +601,7 @@ export class CodeTasks {
     const abort = new AbortController();
     const live = { abort, steer: [] as string[] };
     this.#live.set(task.id, live);
-    const timer = setTimeout(() => abort.abort(), this.#o.timeoutMs ?? TASK_TIMEOUT_MS);
+    const timer = setTimeout(() => abort.abort("stopped at the time limit; code_send continues it"), this.#o.timeoutMs ?? TASK_TIMEOUT_MS);
     const cacheDir = join(this.#o.dir, "cache");
     mkdirSync(cacheDir, { recursive: true });
     const network = this.#o.network?.(task.repo) ?? [];
@@ -636,8 +636,8 @@ export class CodeTasks {
         }),
       )
       .then(
-        (r) => ({ ok: r.ok && !abort.signal.aborted, text: abort.signal.aborted ? `stopped (timeout or code_stop). ${r.text}` : r.text, ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }) }),
-        (error: unknown) => ({ ok: false, text: abort.signal.aborted ? "stopped (timeout or code_stop)" : error instanceof Error ? error.message : String(error) }),
+        (r) => ({ ok: r.ok && !abort.signal.aborted, text: abort.signal.aborted ? `${String(abort.signal.reason)}. ${r.text}` : r.text, ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }) }),
+        (error: unknown) => ({ ok: false, text: abort.signal.aborted ? String(abort.signal.reason) : error instanceof Error ? error.message : String(error) }),
       )
       .then(async (r: { ok: boolean; text: string; costUsd?: number }) => {
         clearTimeout(timer);
@@ -668,7 +668,7 @@ export class CodeTasks {
         this.#live.delete(task.id);
         task.state = r.ok ? (check?.blocked === true ? "blocked" : "done") : abort.signal.aborted ? "interrupted" : "failed";
         task.finishedAt = new Date().toISOString();
-        if (task.kind === "review" && r.ok) task.report = r.text.slice(0, 20_000);
+        if (task.kind === "review" && r.ok) task.report = headOf(r.text, 20_000);
         this.#save();
         await this.#report(task, r.ok, r.text, check);
       });
@@ -704,11 +704,11 @@ export class CodeTasks {
       title: task.title,
       repo: task.repo,
       ok,
-      text: text.slice(0, 20_000),
+      text: headOf(text, 20_000),
       branch: task.branch,
       base: task.base,
-      commits: commits.slice(0, 4_000),
-      diffstat: diffstat.slice(-4_000),
+      commits: headOf(commits, 4_000),
+      diffstat: diffstat.length > 4_000 ? `[first ${diffstat.length - 4_000} chars cut]\n${diffstat.slice(-4_000)}` : diffstat,
       dirty: status !== "",
       ...(task.costUsd === undefined ? {} : { costUsd: Math.round(task.costUsd * 100) / 100 }),
       ...(task.kind === undefined ? {} : { kind: task.kind }),
@@ -718,6 +718,9 @@ export class CodeTasks {
     });
   }
 }
+
+/** The head of a text, saying so when the rest is cut: a report that just ends reads as a complete one. */
+const headOf = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}\n[cut here: ${text.length - max} more chars]` : text);
 
 /** How long one session of a task may run before it is stopped; the coding agent is told, since it gets whole problems and paces itself. */
 const TASK_TIMEOUT_MS = 2 * 3_600_000;
