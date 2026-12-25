@@ -306,7 +306,7 @@ try {
   {
     const root = fileURLToPath(new URL("../..", import.meta.url));
     const units = (...changed: string[]) => unitsChanged(root, root, changed);
-    for (const files of [["src/panel/app/main.tsx"], ["src/panel/app/api.ts", "scripts/checks/panel.ts", "docs/x.md"], ["src/panel/web.ts", "src/panel/pages.ts", "src/panel/bundle.ts"], ["scripts/checks/deploy.ts"]]) assert.equal(await units(...files), "web", files.join());
+    for (const files of [["src/panel/app/main.tsx"], ["src/panel/app/api.ts", "scripts/checks/panel.ts", "docs/x.md"], ["src/panel/web.ts", "src/panel/pages.ts", "src/panel/bundle.ts"], ["src/panel/page.ts"], ["src/panel/confirm-client.ts", "src/panel/surface-client.ts"], ["scripts/checks/deploy.ts"]]) assert.equal(await units(...files), "web", files.join());
     for (const files of [["src/main.ts"], ["src/panel/panel.ts"], ["src/panel/app/main.tsx", "src/threads/tools.ts"], ["config/agent-thread.md"], ["package.json"], ["pnpm-lock.yaml"], ["src/supervisor/supervisor.ts"], ["scripts/check.ts"], ["src/config/secrets.ts"], []]) assert.equal(await units(...files), "all", files.join());
     const old = await mkdtemp(join(tmp, "units-old-"));
     assert.equal(await unitsChanged(old, root, ["src/panel/app/main.tsx"]), "all"); // a release from before the web process

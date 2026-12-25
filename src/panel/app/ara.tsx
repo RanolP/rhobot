@@ -3,7 +3,7 @@ import { For, Show } from "solid-js";
 /** What she is seen doing. Each says something true of rhobot: a tool in use, thinking, an open question to the user, nothing; move: arranging the windows. */
 export type Pose = "work" | "think" | "ask" | "rest" | "move";
 
-/** The size she is shown at; she is drawn on 240 x 320. The form she sits on hides the lowest quarter, her legs (panel.ts .wk-who). */
+/** The size she is shown at; she is drawn on 240 x 320. The form she sits on hides the lowest quarter, her legs (page.ts .wk-who). */
 const ARA_W = 102;
 
 /** An arm as two bones, in degrees: the upper one from hanging straight down, the lower one from the upper; + is away from her body. */
@@ -27,7 +27,7 @@ const LOWER = "M-6.5-1C-7 7-12 15-14 21Q0 28 14 21C12 14 7 7 6.5-1A6.5 6.500 0 0
 const FLIP = "translate(240 0) scale(-1 1)";
 const SIDES = ["", FLIP];
 
-/** Colours that run from one to another, by the class that is filled with them (panel.ts .wk-bot): direction, then the stops. */
+/** Colours that run from one to another, by the class that is filled with them (page.ts .wk-bot): direction, then the stops. */
 const FILLS: readonly (readonly [string, readonly [number, number, number, number], readonly (readonly [number, string])[]])[] = [
   ["hair", [0, 0, 0, 1], [[0, "#bb45ad"], [0.55, "#a1329a"], [1, "#822888"]]],
   ["tail", [0.8, 0, 0.2, 1], [[0, "#8c2888"], [0.6, "#8a2a86"], [1, "#d467bf"]]],

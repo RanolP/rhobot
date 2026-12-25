@@ -67,7 +67,7 @@ const DOCK_ROOM = 42;
 /** Room rhobot, sitting on the form, takes above it; a stage lower than this needs it for its windows, and she is in front of them. */
 const ARA_ROOM = 94;
 const LOW = 620;
-/** Moving the windows: her hand goes to the one she wants, then pulls it (ms; panel.ts .wk-desk.arrange takes as long), and leaves them be for a while. */
+/** Moving the windows: her hand goes to the one she wants, then pulls it (ms; page.ts .wk-desk.arrange takes as long), and leaves them be for a while. */
 const GRAB = 300;
 const PULL = 560;
 const PACE = 2500;

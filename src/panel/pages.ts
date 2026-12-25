@@ -1,7 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { appBuildId, appBundle } from "./bundle.ts";
-import { appPage, COOKIE } from "./panel.ts";
+import { appPage } from "./page.ts";
+
+export const COOKIE = "rhobot_panel";
 
 /**
  * What the browser loads to draw the panel: the one page and its bundle, which need nothing but the files of a release. The
