@@ -13,6 +13,8 @@ export type TranscriptEntry = {
   messageIds?: number[];
   /** The message an incoming one replied to. */
   replyTo?: number;
+  /** The request (request_decision, request_input) an out entry asked: the answer event names only this id. */
+  requestId?: string;
 };
 
 /** A later line for an out entry: the message ids its delivery got. Merged into the entry on read. */
@@ -145,7 +147,8 @@ export class Transcript {
     // An out event's payload.messageId is the message it acts on (a reaction, a pin), not its own: its ids come by receipt().
     const ids = idsOf(event);
     const own = direction === "in" ? ids : ids.replyTo === undefined ? {} : { replyTo: ids.replyTo };
-    const entry: TranscriptEntry = { at: event.createdAt, threadId, direction, type: event.type, eventId: event.id, text: eventText(event), ...own };
+    const asked = direction === "out" ? (event.payload as { request?: { id?: unknown } } | null | undefined)?.request?.id : undefined;
+    const entry: TranscriptEntry = { at: event.createdAt, threadId, direction, type: event.type, eventId: event.id, text: eventText(event), ...own, ...(typeof asked === "string" ? { requestId: asked } : {}) };
     h.file.append(entry);
     h.seen.add(key);
   }
@@ -163,6 +166,12 @@ export class Transcript {
     for (const l of lines) if ("receipt" in l && l.receipt === true && Array.isArray(l.messageIds)) receipts.set(l.eventId, l.messageIds);
     return (lines.filter((e) => !("receipt" in e) && typeof e.text === "string" && typeof e.at === "string") as TranscriptEntry[])
       .map((e) => (e.direction === "out" && receipts.has(e.eventId) ? { ...e, messageIds: receipts.get(e.eventId)! } : e));
+  }
+
+  /** The question a request put to the user in this thread, with its options, however long ago; undefined when none is recorded. */
+  question(threadId: string, requestId: string): string | undefined {
+    if (!this.#valid(threadId) || !this.has(threadId)) return undefined;
+    return this.#read(threadId).findLast((e) => e.direction === "out" && e.requestId === requestId)?.text;
   }
 
   #threads(): string[] {

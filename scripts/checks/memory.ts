@@ -1260,6 +1260,19 @@ try {
     const beforeUpdate = asked;
     assert.equal(await hubIntentRefusal(counting("injected"), "g", "fastmail__update_email", { ids: ["m1"], keywords: { $seen: true } }), undefined);
     assert.equal(asked, beforeUpdate, "a plain mail update never reaches the guard");
+    // Regression caught: an approval whose question had left the guard's window reached it as a bare choice, so the approved delete was held and the user asked twice.
+    const { Transcript } = await import("../../src/memory/transcript.ts");
+    const archive = new Transcript(join(tmp, "guard-transcripts"));
+    const put = (n: number, direction: "in" | "out", type: string, payload: unknown) => archive.record("g", direction, { id: `q${n}`, type, createdAt: new Date(1_700_000_000_000 + n * 1000).toISOString(), payload } as never);
+    put(0, "out", "message", { text: "Move the old build mail to the trash?", request: { id: "r1", kind: "decision", options: ["Trash", "Keep"] } });
+    put(1, "out", "message", { text: "An unrelated question", request: { id: "r2", kind: "decision", options: ["Yes"] } });
+    for (let n = 2; n < 32; n++) put(n, "in", "mail.received", { subject: `mail ${n}` });
+    put(32, "in", "user.decision", { requestId: "r1", choice: "Trash" });
+    let state = "";
+    const windowed = createIntentGuard({ transcript: archive, classify: async (s) => { state = JSON.stringify(s); return { action: { choice: "asked" } }; }, log: () => {} });
+    await windowed({ threadId: "g", tool: "fastmail__delete_email", args: { ids: ["m1"] } });
+    assert.ok(state.includes("Move the old build mail to the trash? [선택지: Trash / Keep]"), "the answer comes with its question");
+    assert.ok(!state.includes("An unrelated question"), "only the answered question is added");
   }
 
   // w6. Regression caught: the user's frequency dial does not move the daily cap, is lost on restart, or accepts a bad level.
