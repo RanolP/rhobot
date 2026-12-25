@@ -362,7 +362,8 @@ export class CodeTasks {
     if (task === undefined) throw new Error(`no code task ${input.id}`);
     if ([...this.#live.keys()].some((k) => this.#tasks.get(k)?.dir === task.dir)) throw new Error(`${task.id} (or a review of it) is still running; wait for its code.done`);
     if (task.kind !== undefined) throw new Error(`${task.id} is a read-only ${task.kind}; it has nothing to ship`);
-    if (task.pr !== undefined) throw new Error(`${task.id} already has a pull request: ${task.pr}`);
+    // A direct ship left a commit url there: later commits of the same task (a review's fixes) ship again.
+    if (task.pr !== undefined && !task.pr.includes("/commit/")) throw new Error(`${task.id} already has a pull request: ${task.pr}`);
     if (!existsSync(task.dir)) throw new Error(`the worktree of ${task.id} is gone`);
     if ((await this.#git(["status", "--porcelain"], task.dir)) !== "") throw new Error(`${task.id} has uncommitted changes; code_send it to commit them first`);
     const count = await this.#git(["rev-list", "--count", `origin/${task.base}..HEAD`], task.dir);

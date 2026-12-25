@@ -245,6 +245,15 @@ try {
       assert.ok((await git(["branch", "--list", started.branch], origin)).includes(started.branch), "pushed to origin");
       assert.ok(ghCalls[0]?.includes("--head") && ghCalls[0].includes("main") && !ghCalls[0].includes("--draft"));
       await assert.rejects(tasks.stageShip({ id: started.id, title: "again", body: "", draft: false }, ask), /already has a pull request/);
+      // Regression caught: after a direct push onto the base, the fixes made later in the same task could not be shipped.
+      {
+        const task = tasks.get(started.id) as { pr?: string };
+        const pr = task.pr;
+        task.pr = "https://github.com/acme/web/commit/abc";
+        assert.deepEqual(await tasks.stageShip({ id: started.id, title: "more", body: "", draft: false, direct: true }, () => "again"), { requestId: "again" });
+        assert.equal(tasks.resolveShip("again", false, () => undefined), "t1");
+        if (pr !== undefined) task.pr = pr;
+      }
       // Review: read-only, in the task's worktree; reported as code.done with kind review.
       const reviewed = await tasks.review("t1", { id: started.id, focus: "the header" });
       for (let i = 0; i < 100 && doneCode.length < 3; i++) await new Promise((r) => setTimeout(r, 20));
