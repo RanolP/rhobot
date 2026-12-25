@@ -129,7 +129,7 @@ import { deliverOutcomes, pendingLayers, pendingStacks, readDeployHistory, readD
 import { runCommand } from "./supervisor/releases.ts";
 import { gitPush, gitShow, gitStatus } from "./panel/git.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "./supervisor/deploy-route.ts";
-import { ensureThreadWorktree, forkAfterWrite, forkBeforeWrite, removeThreadWorktree, sweepThreadWorktrees, selfCheck, checkStamp, worktreeTree, type CheckedTree,isAncestor, layerStat, selfCommit, selfDiscard, selfRestack, threadWorktree } from "./supervisor/self.ts";
+import { ensureThreadWorktree, forkAfterWrite, forkBeforeWrite, removeThreadWorktree, sweepThreadWorktrees, selfCheck, checkStamp, worktreeTree, type CheckedTree,isAncestor, layerStat, selfCommitClean, selfDiscard, selfRestack, threadWorktree } from "./supervisor/self.ts";
 
 // Under the supervisor stdout/stderr go to the release log; stamp each line so log_tail can filter by time.
 // The active process also counts the failures among them (src/drive/stress.ts); a standby one does not.
@@ -810,7 +810,7 @@ const activate = async () => {
     }, selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string, ran?: string) => {
       const worktree = await self.ensure(threadId);
       // With no layer waiting, an undeployed history (a failed or gate-refused try) is squashed into this one commit.
-      const { sha, committed } = await selfCommit(runCommand, worktree, dataDir, message, { squash: pendingLayers(dataDir, threadId).length === 0 });
+      const { sha, committed } = await selfCommitClean(runCommand, process.execPath, worktree, dataDir, message, { squash: pendingLayers(dataDir, threadId).length === 0 });
       // Stacking, like stacked PRs: this thread's approvals still waiting stay open as the lower layers; this one is a new layer
       // on top with its own approval. A waiting layer this commit no longer carries (the worktree was reset past it) is stale.
       const layers: DeployQueueItem[] = [];

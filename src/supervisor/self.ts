@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, isAbsolute, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { gate, releaseDir, seedBuildInfo, TS_BUILD_INFO, type Runner } from "./releases.ts";
+import { gate, releaseDir, seedBuildInfo, treeCheck, TS_BUILD_INFO, type Runner } from "./releases.ts";
 import { readState } from "./state.ts";
 
 /**
@@ -195,6 +195,21 @@ export async function selfCommit(run: Runner, worktree: string, dataDir: string,
     }
   }
   return { sha: await must(run, ["rev-parse", "HEAD"], worktree), committed };
+}
+
+/**
+ * selfCommit, then the gate's tree guard on the result, before anyone is asked to approve it: a refusal found only after the
+ * approval costs the user a second one. A refused commit is taken back (its edits stay in the worktree, uncommitted), so the
+ * fix does not land on top of it, with layers waiting below too.
+ */
+export async function selfCommitClean(run: Runner, node: string, worktree: string, dataDir: string, message: string, opts: { squash?: boolean } = {}): Promise<{ sha: string; committed: boolean }> {
+  const before = await must(run, ["rev-parse", "HEAD"], worktree);
+  const result = await selfCommit(run, worktree, dataDir, message, opts);
+  const good = readState(dataDir).good;
+  const tree = await treeCheck(run, node, worktree, result.sha, good === undefined ? [] : [good]);
+  if (tree.ok) return result;
+  await must(run, ["reset", "-q", before], worktree);
+  throw new Error(`nothing was deployed and nobody was asked. Your edits are still in the worktree, uncommitted: edit out what is named below, then call self_deploy again.\n${tree.reason}`);
 }
 
 /**

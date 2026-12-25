@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
 import { closeSupersededDeploys, pendingLayers, readDeployHistory, readDeployQueue, recordDeploy, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeState } from "../../src/supervisor/state.ts";
-import { changedSymbols, checkStamp, worktreeTree,ensureThreadWorktree, insideDir, isAncestor, removeThreadWorktree, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../../src/supervisor/self.ts";
+import { changedSymbols, checkStamp, worktreeTree,ensureThreadWorktree, insideDir, isAncestor, removeThreadWorktree, selfCommit, selfCommitClean, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../../src/supervisor/self.ts";
 import { Requests } from "../../src/requests/requests.ts";
 import { appendOnlyFiles, areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../../src/supervisor/tier.ts";
 import { parseRuleVerdict } from "../../src/memory/rule-critic.ts";
@@ -227,6 +227,17 @@ try {
       assert.equal((await git(wt, "rev-parse", `${same.sha}^`)).output.trim(), next.sha);
       await selfDiscard(runCommand, wt, next.sha);
       assert.equal((await selfCommit(runCommand, wt, dir, "nothing", { squash: true })).committed, false);
+      // Regression caught: the gate's guard ran only after the approval, so a conversation id in a check file cost the user a
+      // second one. It refuses before asking, and takes back only its own commit: the layer waiting below stays as it was.
+      await writeFile(join(wt, "layer.txt"), "fine\n");
+      const below = await selfCommitClean(runCommand, process.execPath, wt, dir, "layer below");
+      await writeFile(join(wt, "leak.txt"), `eve${"nt"} ${"0123" + "abcd"}\n`);
+      await assert.rejects(selfCommitClean(runCommand, process.execPath, wt, dir, "leaks"), /nobody was asked[\s\S]*leak\.txt: conversation event\/thread id/);
+      assert.deepEqual([(await git(wt, "rev-parse", "HEAD")).output.trim(), (await git(wt, "status", "--porcelain")).output.trim()], [below.sha, "?? leak.txt"]);
+      await writeFile(join(wt, "leak.txt"), "cleaned\n");
+      const above = await selfCommitClean(runCommand, process.execPath, wt, dir, "leaks no more");
+      assert.equal((await git(wt, "rev-parse", `${above.sha}^`)).output.trim(), below.sha);
+      await selfDiscard(runCommand, wt, next.sha);
       writeState(dir, { good: resolved.sha });
     }
     // Risk tiers: a docs-only layer stacked on a code layer is still human, since the diff runs from the running version.
