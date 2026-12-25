@@ -110,19 +110,22 @@ try {
   // Regression caught: an event whose instructions left the system prompt reaches the model without them, or drags them along every time.
   {
     const guideCalls: string[] = [];
-    const guideBackend: AgentBackend = { async run({ prompt, sessionId }) { guideCalls.push(prompt); return { sessionId: sessionId ?? "g1", text: "", usage: {} }; } };
+    const guideBackend: AgentBackend = { async run({ prompt, sessionId }) { guideCalls.push(prompt); return { sessionId: sessionId ?? "g1", text: "", usage: {}, ...(prompt.includes("compacts-midway") ? { compacted: true as const } : {}) }; } };
     const guideDir = join(tmp, "durable-guides");
     const guideRouter = new ScriptedRouter(({ criteria }) => Object.keys(criteria).find((label) => label.startsWith("thread:")) ?? "새 스레드");
     const guideAgent = new Orchestrator({ router: guideRouter, interfaces: () => [], builtinInterfaces: [spy], threadHandler: createAgentThread(guideBackend), unspecifiedFile: join(guideDir, "u.jsonl"), dataDir: guideDir, log: (m) => logs.push(m) });
     guideAgent.start();
-    for (const type of ["watch.failed", "watch.failed", "backup.failed"]) {
-      guideAgent.submit("check", { type, payload: { url: "u" } });
+    // The fourth run compacts its session midway, so the fifth event gets its guide again.
+    for (const [type, url] of [["watch.failed", "u"], ["watch.failed", "u"], ["backup.failed", "u"], ["watch.failed", "compacts-midway"], ["watch.failed", "u"]] as const) {
+      guideAgent.submit("check", { type, payload: { url } });
       await guideAgent.idle();
     }
     await guideAgent.stop();
     assert.match(guideCalls[0] ?? "", /^\[event [^\]]+\] watch\.failed\n[\s\S]*\[이벤트 지침\]\nwatch\.failed/);
     assert.doesNotMatch(guideCalls[1] ?? "", /이벤트 지침/);
     assert.match(guideCalls[2] ?? "", /\[이벤트 지침\]\nbackup\.failed/);
+    assert.doesNotMatch(guideCalls[3] ?? "", /이벤트 지침/);
+    assert.match(guideCalls[4] ?? "", /\[이벤트 지침\]\nwatch\.failed/);
 
     const has = (event: { type: string; payload?: unknown }, head: string) => eventGuides(event, new Set()).includes(`\n${head}`);
     assert.ok(has({ type: "batch", payload: { events: [{ type: "mail.received", payload: {} }, { type: "rss.item", payload: {} }] } }, "mail.received(payload"));

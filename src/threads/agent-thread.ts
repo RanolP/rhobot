@@ -179,6 +179,8 @@ export type AgentRun = {
   usage: unknown;
   /** Context size of the last model call (input + cache read + cache creation), and the model's context window; absent when the backend did not report them. */
   usedTokens?: number;
+  /** The session was compacted during this run: what earlier prompts said may be gone from it. */
+  compacted?: true;
   contextWindow?: number;
   /** Cost, duration and tokens per model of the run, for the usage ledger; absent when the backend did not report them. */
   stats?: RunStats;
@@ -804,6 +806,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       }
       let lastCall: unknown; // usage of the last model call: its prompt is the current context size (result.usage sums every call of the run)
       let compacted: number | undefined; // context size right after a compaction in this run
+      let summarized = false; // whether one happened at all: compacted is unset again by the next model call
       let firstCall: unknown; // usage of the run's first model call: whether the session prefix came from the cache
       let seenSession: string | undefined = fork === true ? undefined : sessionId;
       let resumable = false;
@@ -812,7 +815,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const interrupted = (): AgentRun | undefined => {
         if (!abort.signal.aborted || seenSession === undefined) return undefined;
         const used = compacted ?? contextTokens(lastCall);
-        return { sessionId: seenSession, text: "", usage: undefined, ...(used === undefined ? {} : { usedTokens: used }) };
+        return { sessionId: seenSession, text: "", usage: undefined, ...(summarized ? { compacted: true as const } : {}), ...(used === undefined ? {} : { usedTokens: used }) };
       };
       tools.interruptible?.(() => abort.abort());
       suspendable?.(() => {
@@ -838,7 +841,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         }
         // A suspension point: the tool results are in the session and no call is running.
         if (suspendAsked && message.type === "user" && message.parent_tool_use_id === null && toolsInFlight === 0) abort.abort();
-        if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; }
+        if (message.type === "system" && message.subtype === "compact_boundary") { compacted = message.compact_metadata.post_tokens; lastCall = undefined; summarized = true; }
         const refused = refusalLine(threadId, message);
         if (refused !== undefined) console.warn(refused);
         // The usage windows rhobot tracks are the default account's; another account's would read as that plan's.
@@ -877,7 +880,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         const cache = firstCallOf(firstCall, promptHash, toolsHash);
         pinPrompt(message.session_id, { base: basePrompt, prompt: systemPrompt, shown });
         const stats = run === undefined ? undefined : { ...run, session: { id: message.session_id, ...(sessionId === undefined ? {} : { from: sessionId }) }, ...(cache === undefined ? {} : { cache }), effort: effort ?? "default", calls: sampler.samples() };
-        return { sessionId: message.session_id, text: message.result, usage: message.usage, ...(used === undefined ? {} : { usedTokens: used }), ...(window === undefined ? {} : { contextWindow: window }), ...(stats === undefined ? {} : { stats }) };
+        return { sessionId: message.session_id, text: message.result, usage: message.usage, ...(summarized ? { compacted: true as const } : {}), ...(used === undefined ? {} : { usedTokens: used }), ...(window === undefined ? {} : { contextWindow: window }), ...(stats === undefined ? {} : { stats }) };
       }
       } catch (error) {
         const cut = interrupted();
@@ -1757,7 +1760,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         if (composing || progressing) ctx.composing("stop");
       }
 
-      if (compacting) sessionGuides.delete(run.sessionId);
+      if (compacting || run.compacted === true) sessionGuides.delete(run.sessionId);
       else if (guided.size > 0) sessionGuides.set(run.sessionId, [...guided]);
       if (run.stats !== undefined) options.onRunStats?.({ threadId, eventType: event.type, ...(agentId === undefined ? {} : { agent: agentId }), stats: run.stats });
       // A session that just retired is not observed: its size no longer matters.
