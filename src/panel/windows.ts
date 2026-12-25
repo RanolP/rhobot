@@ -32,7 +32,7 @@ const DECLARED = {
   },
   ship: {
     name: "검사·배포", icon: "M12 3c4 3 5 7 4 12H8C7 10 8 6 12 3M8 12l-3 4 3 1M16 12l3 4-3 1M12 18v3", color: "#9be37a", view: "log",
-    tools: { "deploy/self_check": ["검사"], "deploy/self_deploy": ["배포 올리기", ["message"]], "deploy/self_deploy_withdraw": ["배포 거두기", ["why"]], "deploy/self_rm": ["파일 지우기", ["paths"]], "deploy/review_bench": ["리뷰어 시험"], "deploy/*": null },
+    tools: { "deploy/self_check": ["검사"], "deploy/self_deploy": ["배포 올리기", ["message"]], "deploy/self_deploy_withdraw": ["배포 거두기", ["why"]], "deploy/self_rm": ["파일 지우기", ["paths"]], "deploy/self_move": ["코드 옮기기", ["from", "to"]], "deploy/review_bench": ["리뷰어 시험"], "deploy/*": null },
   },
   browser: { name: "브라우저", icon: "M3 5h18v14H3zM3 9.500h18M6.500 7.200h.01", color: "#7fe3c0", view: "screen", tools: { "browser/*": null } },
   desktop: {
