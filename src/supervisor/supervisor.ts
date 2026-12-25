@@ -1,12 +1,19 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { gate, prepareRelease, pruneReleases, releaseDir, releaseLog, seedBuildInfo, treeCheck, type Runner } from "./releases.ts";
+import { gate, prepareRelease, pruneReleases, releaseDir, releaseLog, seedBuildInfo, treeCheck, WHOLE_DIFF, type Runner } from "./releases.ts";
 import { claimRequest, finishRequest, readState, recordDeploy, takeInflight, writeOutcome, writeState, type DeployRequest, type DeployState, type DeployStep } from "./state.ts";
+import { unitsChanged, WEB_ENTRY } from "./units.ts";
 
-/** What a child reports over IPC: standby once it can be activated, active (with its panel port) once it serves, drained once its work is done. */
-export type ChildMessage = { type: "standby" } | { type: "active"; port: number } | { type: "drained" };
-/** What the supervisor tells a child: activate from standby, drain (stop intake, finish work), exit once drained. */
-export type SupervisorMessage = { type: "activate" } | { type: "drain" } | { type: "exit" };
+/**
+ * What a child reports over IPC: standby once it can be activated, active (with its panel port) once it serves, drained once
+ * its work is done. The web process only ever says active, with the build of the pages it serves.
+ */
+export type ChildMessage = { type: "standby" } | { type: "active"; port: number; build?: string } | { type: "drained" };
+/**
+ * What the supervisor tells the main child: activate from standby, drain (stop intake, finish work), exit once drained; web
+ * names the build of the pages the web process serves (null: none runs), so open panels reload when it changes.
+ */
+export type SupervisorMessage = { type: "activate" } | { type: "drain" } | { type: "exit" } | { type: "web"; build: string | null };
 
 /**
  * A running rhobot: exited resolves with its exit code once it is gone. send goes over IPC; waitFor resolves with the first
@@ -26,6 +33,12 @@ export type SupervisorOptions = {
   run: Runner;
   /** Starts `node src/main.ts --standby` in the release dir, output appended to logFile, with an IPC channel. */
   launch: (dir: string, logFile: string) => Child;
+  /** Starts the release's web process (src/panel/web.ts) the same way; left out when there is no panel to serve. */
+  launchWeb?: (dir: string, logFile: string) => Child;
+  /** Where the front proxy sends page requests; undefined sends them to the main child. */
+  setWebTarget?: (port: number | undefined) => void;
+  /** Which processes the changed files between two release dirs reach (units.ts). */
+  unitsChanged?: (oldDir: string, newDir: string, changed: readonly string[]) => Promise<"web" | "all">;
   /** True once the panel on that port answers /healthz; polled until healthTimeoutMs. */
   healthy: (port: number) => Promise<boolean>;
   /** Where the front proxy sends requests; undefined makes it hold them. */
@@ -48,22 +61,32 @@ const BACKOFF_MS = [1_000, 5_000, 30_000];
 const CRASH_WINDOW_MS = 5 * 60_000;
 const CRASHES = 3;
 
+/** A web process that serves, and the release it runs from. */
+type Web = { child: Child; sha: string; dir: string; port: number; build: string | undefined };
+
 /**
- * Owns the one rhobot process. A deploy request's sha is prepared and gated while the current version keeps running, then
+ * Owns the one main rhobot process and the stateless web process beside it that serves the panel's pages. A deploy that
+ * reaches only the web process swaps that one and leaves the main one, with its running turns, alone. Any other goes so: a deploy request's sha is prepared and gated while the current version keeps running, then
  * switched in by a blue-green handover (next in standby, current drains, next activates) and becomes good as soon as it reports healthy; a candidate that fails the handover's health check is replaced by
  * the last good sha, and a later crash is handled by the crash restart. A good version that keeps crashing falls back to the one before it. Every result also goes to the
  * outbox, where the running rhobot turns it into a deploy.* event.
  */
 export class Supervisor {
-  readonly #o: Required<Omit<SupervisorOptions, "pinned" | "onGood">> & Pick<SupervisorOptions, "pinned" | "onGood">;
+  readonly #o: Required<Omit<SupervisorOptions, "pinned" | "onGood" | "launchWeb">> & Pick<SupervisorOptions, "pinned" | "onGood" | "launchWeb">;
   #state: DeployState;
   #child: Child | undefined;
+  /** The release the main child was started from: older than good after a deploy of the web process alone. */
+  #childSha: string | undefined;
+  #web: Web | undefined;
+  /** Moves whenever which web process should serve is settled anew, so a start or a retry that was overtaken gives up. */
+  #webTurn = 0;
+  #webCrashes: number[] = [];
   #busy = false;
   #stopping = false;
   #crashes: number[] = [];
 
   constructor(options: SupervisorOptions) {
-    this.#o = { healthTimeoutMs: 30_000, stopTimeoutMs: 60_000, drainTimeoutMs: 150_000, setTarget: () => {}, ...options };
+    this.#o = { healthTimeoutMs: 30_000, stopTimeoutMs: 60_000, drainTimeoutMs: 150_000, setTarget: () => {}, setWebTarget: () => {}, unitsChanged, ...options };
     this.#state = readState(options.dataDir);
   }
 
@@ -100,6 +123,79 @@ export class Supervisor {
     const prepared = await prepareRelease(this.#o.run, this.#o.repo, this.#o.dataDir, good);
     if (!prepared.ok) throw new Error(`good release ${good} not prepared: ${prepared.reason}`);
     this.#run(good, prepared.dir);
+    void this.#keepWeb(good, prepared.dir);
+  }
+
+  /** Starts the release's web process and waits until it serves; web undefined when the release has none. */
+  async #startWeb(sha: string, dir: string): Promise<{ ok: true; web: Web | undefined } | { ok: false; reason: string }> {
+    if (this.#o.launchWeb === undefined || !existsSync(join(dir, WEB_ENTRY))) return { ok: true, web: undefined };
+    const child = this.#o.launchWeb(dir, releaseLog(this.#o.dataDir, sha));
+    const deadline = this.#o.now() + this.#o.healthTimeoutMs;
+    const active = await Promise.race([child.waitFor("active"), this.#o.sleep(this.#o.healthTimeoutMs).then(() => undefined)]);
+    if (active !== undefined) {
+      do {
+        if (await this.#o.healthy(active.port).catch(() => false)) return { ok: true, web: { child, sha, dir, port: active.port, build: active.build } };
+        await this.#o.sleep(1_000);
+      } while (this.#o.now() < deadline);
+    }
+    child.kill("SIGKILL");
+    return { ok: false, reason: active === undefined ? `the web process was not active within ${this.#o.healthTimeoutMs} ms (or it exited)` : `the web process gave no /healthz 200 within ${this.#o.healthTimeoutMs} ms` };
+  }
+
+  /** Makes next the web process that serves (undefined: the main child serves its own pages) and stops the one before it. */
+  #adoptWeb(next: Web | undefined): void {
+    const old = this.#web;
+    this.#webTurn++;
+    this.#web = next;
+    this.#o.setWebTarget(next?.port);
+    // After the switch: a page that reloads on this must get the new one.
+    this.#tellWeb(this.#child);
+    old?.child.kill("SIGTERM");
+    if (next === undefined) return;
+    void next.child.exited.then(async (code) => {
+      if (this.#web !== next || this.#stopping) return;
+      this.#adoptWeb(undefined);
+      const turn = this.#webTurn;
+      const now = this.#o.now();
+      this.#webCrashes = [...this.#webCrashes.filter((t) => now - t < CRASH_WINDOW_MS), now];
+      this.#o.log(`supervisor: web ${next.sha} exited with code ${code} (${this.#webCrashes.length} in 5 min); the main process serves the pages until it is back`);
+      await this.#o.sleep(BACKOFF_MS[Math.min(this.#webCrashes.length, BACKOFF_MS.length) - 1] ?? 30_000);
+      if (turn === this.#webTurn && !this.#stopping) await this.#keepWeb(next.sha, next.dir);
+    });
+  }
+
+  #tellWeb(child: Child | undefined): void {
+    if (this.#o.launchWeb !== undefined) child?.send({ type: "web", build: this.#web?.build ?? null });
+  }
+
+  /** Gets the web process of a release serving outside a deploy (first start, crash, fallback), trying again until it does or something else is settled. */
+  async #keepWeb(sha: string, dir: string): Promise<void> {
+    const turn = ++this.#webTurn;
+    for (let failures = 0; ; failures++) {
+      const started = await this.#startWeb(sha, dir);
+      if (turn !== this.#webTurn || this.#stopping) {
+        if (started.ok) started.web?.child.kill("SIGTERM");
+        return;
+      }
+      if (started.ok) return this.#adoptWeb(started.web);
+      this.#o.log(`supervisor: web ${sha} not serving: ${started.reason}`);
+      await this.#o.sleep(BACKOFF_MS[Math.min(failures, BACKOFF_MS.length - 1)] ?? 30_000);
+      if (turn !== this.#webTurn || this.#stopping) return;
+    }
+  }
+
+  /** Whether going from good to sha can leave the main child as it is. Unsure means no. */
+  async #webOnly(good: string, sha: string, dir: string): Promise<boolean> {
+    if (this.#child === undefined) return false;
+    // Both sides of a rename are listed: the old path may be the main child's.
+    const diff = await this.#o.run("git", ["-c", "core.quotePath=false", "-C", this.#o.repo, "diff", "--name-only", "--no-renames", good, sha], this.#o.repo, WHOLE_DIFF);
+    if (diff.code !== 0) return false;
+    try {
+      return (await this.#o.unitsChanged(releaseDir(this.#o.dataDir, good), dir, diff.output.split("\n").filter(Boolean))) === "web";
+    } catch (error) {
+      this.#o.log(`supervisor: reading what ${sha} changes failed, replacing every process: ${error instanceof Error ? error.message.slice(0, 500) : String(error)}`);
+      return false;
+    }
   }
 
   /** A release without the proxy cannot speak the standby/IPC protocol: launching it would leave nothing to serve. */
@@ -174,20 +270,40 @@ export class Supervisor {
     if (!checked.ok) return (fail(checked.stage, checked.reason), "done");
     if (this.#stopping) return "interrupted";
 
+    const succeed = async (previousGood: string | undefined) => {
+      this.#save({ previousGood, good: sha, current: sha, lastDeploy: { sha, at: at(), result: "ok", ...(threadId === undefined ? {} : { threadId }) } });
+      record({ step: "succeeded", sha });
+      writeOutcome(this.#o.dataDir, { result: "ok", sha, ...tag, timings });
+      this.#o.log(`supervisor: ${sha} is good`);
+      await pruneReleases(this.#o.run, this.#o.repo, this.#o.dataDir, new Set([this.#childSha, this.#state.current, this.#state.good, this.#state.previousGood, this.#o.pinned].filter((s): s is string => s !== undefined)));
+      this.#o.onGood?.(sha);
+    };
+    const webOnly = good !== undefined && (await this.#webOnly(good, sha, prepared.dir));
+    // The new web process serves before anything running is touched, so one that cannot start costs nothing.
+    const started = await timed("web", () => this.#startWeb(sha, prepared.dir));
+    const dropWeb = () => {
+      if (started.ok) started.web?.child.kill("SIGTERM");
+    };
+    if (this.#stopping) return (dropWeb(), "interrupted");
+    if (!started.ok) return (fail("web", started.reason, this.#o.logTail(releaseLog(this.#o.dataDir, sha))), "done");
+    // The main child may have crashed meanwhile: then the full switch below starts the new one.
+    if (webOnly && started.web !== undefined && this.#child !== undefined) {
+      this.#adoptWeb(started.web);
+      this.#o.log(`supervisor: ${sha} changes only the web process; the main one stays on ${this.#childSha}`);
+      // The main child's code is the same in both, so the version to fall back to when it crashes is still the one before.
+      return (await succeed(this.#state.previousGood), "done");
+    }
+
     const switched = await timed("handover", () => this.#handover(sha, prepared.dir, { watchExit: false, currentBad: false, timings }));
-    if (this.#stopping) return "interrupted";
+    if (this.#stopping) return (dropWeb(), "interrupted");
+    if (!switched.ok) dropWeb();
     // A candidate that never reached standby leaves the running version untouched: nothing to roll back.
     if (!switched.ok && switched.untouched) return (fail(switched.stage, switched.reason, this.#o.logTail(releaseLog(this.#o.dataDir, sha))), "done");
     if (switched.ok) {
       this.#watchExit(switched.child);
       this.#crashes = [];
-      this.#save({ previousGood: this.#state.good, good: sha, lastDeploy: { sha, at: at(), result: "ok", ...(threadId === undefined ? {} : { threadId }) } });
-      record({ step: "succeeded", sha });
-      writeOutcome(this.#o.dataDir, { result: "ok", sha, ...tag, timings });
-      this.#o.log(`supervisor: ${sha} is good`);
-      await pruneReleases(this.#o.run, this.#o.repo, this.#o.dataDir, new Set([this.#state.current, this.#state.good, this.#state.previousGood, this.#o.pinned].filter((s): s is string => s !== undefined)));
-      this.#o.onGood?.(sha);
-      return "done";
+      this.#adoptWeb(started.web);
+      return (await succeed(this.#state.good), "done");
     }
     this.#o.setTarget(undefined); // the candidate is no good: requests hold while good is prepared instead of failing against it
     const tail = this.#o.logTail(releaseLog(this.#o.dataDir, sha));
@@ -223,6 +339,11 @@ export class Supervisor {
     this.#stopping = true;
     if (options.drain) await this.#drainChild();
     else await this.#stopChild();
+    // Last, so the panel's pages open while the main child drains.
+    const web = this.#web;
+    this.#web = undefined;
+    this.#o.setWebTarget(undefined);
+    web?.child.kill("SIGTERM");
   }
 
   async #drainChild(): Promise<void> {
@@ -282,12 +403,14 @@ export class Supervisor {
     lap("handover.drain");
     this.#o.setTarget(undefined);
     this.#child = next;
+    this.#childSha = sha;
     this.#save({ current: sha });
     // Armed before activation so a candidate that dies, or a good version slow to report, is never left unwatched.
     if (how.watchExit) this.#watchExit(next);
     void next.waitFor("active").then((message) => {
       if (message !== undefined && this.#child === next) this.#o.setTarget(message.port);
     });
+    this.#tellWeb(next);
     next.send({ type: "activate" });
     const active = await within(next.waitFor("active"), this.#o.healthTimeoutMs);
     const port = active?.port;
@@ -311,8 +434,13 @@ export class Supervisor {
     }
     const child = this.#o.launch(dir, releaseLog(this.#o.dataDir, sha));
     this.#child = child;
+    this.#childSha = sha;
     this.#save({ current: sha });
-    void child.waitFor("standby").then((message) => message && child.send({ type: "activate" }));
+    void child.waitFor("standby").then((message) => {
+      if (message === undefined) return;
+      this.#tellWeb(child);
+      child.send({ type: "activate" });
+    });
     void child.waitFor("active").then((message) => {
       if (message !== undefined && this.#child === child) this.#o.setTarget(message.port);
     });
@@ -338,6 +466,7 @@ export class Supervisor {
         if (prepared.ok) {
           const restored = await this.#handover(fallback, prepared.dir, { watchExit: true, currentBad: true });
           if (restored.ok) {
+            void this.#keepWeb(fallback, prepared.dir);
             // The thread that deployed the crashing sha still hears of the rollback while it is open.
             const deployer = this.#state.lastDeploy?.sha === sha ? this.#state.lastDeploy.threadId : undefined;
             this.#save({ good: fallback, previousGood: undefined, lastDeploy: { sha, at: new Date(now).toISOString(), result: "failed", stage: "crashloop", reason: `${CRASHES} exits in 5 min` } });

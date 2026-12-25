@@ -25,7 +25,7 @@ import type { FollowerDay } from "./followers.ts";
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
 import { deployCard, foldDeploys, type Layer } from "./deploy.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
-import { appBuildId, appBundle } from "./bundle.ts";
+import { hasPanelCookie, pagesBuild, servePages } from "./pages.ts";
 import { browserHub, type BrowserInput } from "../browser/hub.ts";
 import type { LoginState } from "../jira/login.ts";
 import type { McpLoginState } from "../mcp/login.ts";
@@ -1469,23 +1469,23 @@ body.work-open:has(#work.whole){--wk-w:0px;grid-template-columns:16rem minmax(0,
 .todo-board .todo .talk .meta{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:12px}
 .todo-board .todo button.quiet{flex-shrink:0;padding:.125rem .5rem;font-size:12px;color:var(--muted)}`;
 /** The Solid app's page: the shared styles and the classic helpers it calls as globals (toast, renderSurface, the browser window), then the bundle. */
-const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='13' font-size='13'%3E%F0%9F%A4%96%3C/text%3E%3C/svg%3E"><title>rhobot</title>
+export const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='13' font-size='13'%3E%F0%9F%A4%96%3C/text%3E%3C/svg%3E"><title>rhobot</title>
 <style>${STYLE}${THEME}${CONFIRM_STYLE}#root{display:contents}</style></head>
 <body><div id="root"></div><script>${CONFIRM_SCRIPT}${SURFACE_SCRIPT}${BROWSER_SCRIPT}</script><script type="module" src="/app.js"></script></body></html>`;
 
-/** Starts the panel on 127.0.0.1. Every request needs the cookie that the one-time URL (?token=) sets, except that URL itself. */
-export async function startPanel(options: { port: number; deps: PanelDeps; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks; keep?: Keep }): Promise<Panel> {
+/**
+ * Starts the panel on 127.0.0.1. Every request needs the cookie that the one-time URL (?token=) sets, except that URL itself.
+ * webBuild: the build of the web process that serves the pages (web.ts); undefined while this process serves its own.
+ */
+export async function startPanel(options: { port: number; deps: PanelDeps; webBuild?: () => string | undefined; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks; keep?: Keep }): Promise<Panel> {
   const keep = options.keep ?? keepNothing;
   const token = options.token ?? randomBytes(24).toString("base64url");
   // The agent's own browser is logged in too, so it can open the panel, look at it and judge its own UI.
   browserHub.authorize(COOKIE, token);
   const log = options.log ?? ((m) => console.error(m));
   let clientErrors = { minute: 0, count: 0 };
+  let ownBuild: string | undefined;
   const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-  const authorized = (req: IncomingMessage) => {
-    const match = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]*)`).exec(req.headers.cookie ?? "");
-    return match?.[1] !== undefined && same(match[1], token);
-  };
   const send = (res: ServerResponse, status: number, type: string, body: string, headers: Record<string, string> = {}) => res.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store", ...headers }).end(body);
   // Read marks are for the threads read here: a Telegram or Discord conversation is read in its own app, which never tells us.
   const marks = options.readMarks ?? new ReadMarks();
@@ -1691,23 +1691,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
       }
       // The supervisor's health probe: says only that the process serves requests, so it needs no cookie.
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
-      if (!authorized(req)) return void send(res, 401, "text/plain", "unauthorized");
-      // The Solid app: one page for every view; it draws the view from the path and fetches its data from /api.
-      if (req.method === "GET" && /^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks|notes|followers)?$/.test(url.pathname)) {
-        if (url.pathname === "/threads/new") return void res.writeHead(302, { Location: "/", "Cache-Control": "no-store" }).end();
-        return void send(res, 200, "text/html", appPage());
-      }
-      // Links to the app's former home under /app keep working.
-      if (req.method === "GET" && (url.pathname === "/app" || url.pathname.startsWith("/app/"))) {
-        return void res.writeHead(302, { Location: url.pathname.slice(4) || "/", "Cache-Control": "no-store" }).end();
-      }
-      if (req.method === "GET" && url.pathname === "/app.js") {
-        const js = await appBundle().catch((error: unknown) => {
-          log(`panel: app bundle failed: ${error instanceof Error ? error.stack : String(error)}`);
-          return undefined;
-        });
-        return void (js === undefined ? send(res, 500, "text/plain", "the panel app did not build; see the log") : send(res, 200, "text/javascript", js));
-      }
+      if (!hasPanelCookie(req, token)) return void send(res, 401, "text/plain", "unauthorized");
+      if (await servePages(req, res, url.pathname, log)) return;
       if (req.method === "GET" && url.pathname === "/api/sidebar") return void sendPolled(req, res, sidebarJson());
       // The live summary: the sidebar and the browser tabs in full (both small), and for the thread and the page on screen
       // only a stamp that moves when their view would; the browser fetches the view itself when the stamp moves. Nothing is
@@ -1731,6 +1716,10 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
           if (running) return;
           running = true;
           try {
+            // The build the page should be running: a deploy replaces the process that serves the pages, and a page whose
+            // first build differs reloads itself (hot reload without polling).
+            const build = options.webBuild?.() ?? ownBuild;
+            if (build !== undefined) push("build", JSON.stringify({ id: build }));
             push("sidebar", sidebarJson());
             push("tabs", JSON.stringify(browserHub.list()));
             if (options.deps.scrum) push("scrum", JSON.stringify({ stamp: options.deps.scrum.stamp() }));
@@ -1747,9 +1736,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; token
             running = false;
           }
         };
-        // The build the page should be running: a deploy restarts the server, the stream reconnects, and a page whose
-        // first build differs reloads itself (hot reload without polling).
-        void appBuildId(appPage()).then((id) => push("build", JSON.stringify({ id })), (error: unknown) => log(`panel: build id failed: ${error instanceof Error ? error.message : String(error)}`));
+        void pagesBuild().then((id) => (ownBuild = id), (error: unknown) => log(`panel: build id failed: ${error instanceof Error ? error.message : String(error)}`));
         void tick();
         const timer = setInterval(() => void tick(), 1000);
         // Each page's stamp on a timer of its own: Settings may wait seconds on Jira, which must not hold the sidebar or another page back.

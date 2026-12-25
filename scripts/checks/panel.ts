@@ -153,7 +153,7 @@ import { tmp, logs, until, finish } from "./fixture.ts";
     const src = await readFile(new URL("../../src/panel/claude-cloud.ts", import.meta.url), "utf8");
     assert.ok(!/find-generic-password|api\.anthropic\.com|accessToken/.test(src), "the panel reads no claude.ai credential");
     // A session row links to /cc/<remote task id>: every route pattern (server page, client VIEW, the view's matcher) takes that id.
-    for (const file of ["../../src/panel/panel.ts", "../../src/panel/app/api.ts", "../../src/panel/app/main.tsx"]) {
+    for (const file of ["../../src/panel/pages.ts", "../../src/panel/app/api.ts", "../../src/panel/app/main.tsx"]) {
       const text = await readFile(new URL(file, import.meta.url), "utf8");
       const ccPart = /cc\\\/\(?([^|)]+)\)?/.exec(text)?.[1];
       assert.ok(ccPart !== undefined && new RegExp(`^${ccPart}$`).test(s.id), `${file}: /cc/ route does not take ${s.id} (${ccPart})`);

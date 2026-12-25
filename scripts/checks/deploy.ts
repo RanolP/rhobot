@@ -9,6 +9,8 @@ import { existsSync, readdirSync as listDir } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { Supervisor, type Child, type ChildMessage } from "../../src/supervisor/supervisor.ts";
 import { startProxy } from "../../src/supervisor/proxy.ts";
+import { unitsChanged } from "../../src/supervisor/units.ts";
+import { fileURLToPath } from "node:url";
 import { gate as deployGate, seedBuildInfo, TS_BUILD_INFO, type Runner } from "../../src/supervisor/releases.ts";
 import { slackBody } from "../../src/interfaces/slack.ts";
 import { deliverOutcomes, readDeployHistory, writeDeployRequest, writeState, type DeployOutcome } from "../../src/supervisor/state.ts";
@@ -35,6 +37,8 @@ try {
         await mkdir(join(args[5] as string, "node_modules"), { recursive: true });
         await mkdir(join(args[5] as string, "src", "supervisor"), { recursive: true });
         await writeFile(join(args[5] as string, "src", "supervisor", "proxy.ts"), "");
+        await mkdir(join(args[5] as string, "src", "panel"), { recursive: true });
+        await writeFile(join(args[5] as string, "src", "panel", "web.ts"), "");
         return { code: 0, output: "" };
       }
       const sha = command.split("/").at(-4) ?? "";
@@ -77,7 +81,9 @@ try {
             const port = ++nextPort;
             portSha.set(port, sha);
             if (slowActive.has(sha)) held.push(() => emit({ type: "active", port }));
-            else emit({ type: "active", port });
+            else emit({ type: "active", port, build: `build of ${sha}` });
+          } else if (message.type === "web") {
+            log.push(`told:${sha}:${message.build}`);
           } else if (message.type === "drain") {
             log.push(`drain:${sha}`);
             queueMicrotask(() => { if (!gone) { log.push(`drained:${sha}`); emit({ type: "drained" }); } });
@@ -239,6 +245,71 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.deepEqual([children.length, sup4.state.good, sup4.state.previousGood, children.some((c) => c.sha === "old")], [launched + 2, "new", "old", false]);
     await sup4.stop();
+
+    // Regression caught: a deploy that reaches only the panel's pages restarted the main process and cut its running turns.
+    // The web process is the fake child "<sha>@web", active as soon as it is launched.
+    const sdir5 = await mkdtemp(join(tmp, "sup-web-"));
+    unhealthy.clear();
+    const webOnly = new Set(["w1", "w2"]);
+    let webAt: string | undefined;
+    const launchWeb = (dir: string) => {
+      const child = launch(`${dir}@web`);
+      child.send({ type: "activate" });
+      return child;
+    };
+    const last = (sha: string) => children.findLast((c) => c.sha === sha) as Fake;
+    const mainChild = () => children.findLast((c) => !c.sha.endsWith("@web")) as Fake;
+    const sup5 = new Supervisor({
+      dataDir: sdir5, repo: "/repo", node: "node", run, launch, launchWeb,
+      unitsChanged: async (_from, to) => (webOnly.has(to.split("/").at(-1) ?? "") ? "web" : "all"),
+      healthy: async (port) => !unhealthy.has(portSha.get(port) ?? ""),
+      setTarget: (port) => void log.push(`target:${port}`),
+      setWebTarget: (port) => void (webAt = port === undefined ? undefined : portSha.get(port)),
+      logTail: () => "", sleep: async (ms) => { clock += ms; await new Promise((resolve) => setImmediate(resolve)); }, now: () => clock, log: () => {},
+    });
+    await sup5.start();
+    await until(() => webAt === "aaa@web", "the first start serves the web process too");
+    await sup5.deploy({ sha: "m1", reason: "main code changed" });
+    assert.deepEqual([webAt, last("aaa@web").signals, sup5.state.good, sup5.state.previousGood], ["m1@web", ["SIGTERM"], "m1", "aaa"]);
+    const kept = mainChild();
+    log.length = 0;
+    await sup5.deploy({ sha: "w1", reason: "pages only" });
+    assert.deepEqual([kept.sha, kept.signals, mainChild() === kept, log.filter((e) => /^(drain|exitmsg|target|exit):/.test(e) && !e.includes("@web"))], ["m1", [], true, []]);
+    // The main child is told the new build, so open pages reload; the version it falls back to is still another main version.
+    assert.deepEqual([webAt, log.includes("told:m1:build of w1@web"), sup5.state.good, sup5.state.current, sup5.state.previousGood, sup5.state.lastDeploy?.result], ["w1@web", true, "w1", "w1", "aaa", "ok"]);
+    // A web process that does not serve is refused with nothing running touched, for a change of the main code as well.
+    for (const sha of ["w2", "m2"]) {
+      unhealthy.add(`${sha}@web`);
+      await sup5.deploy({ sha, reason: "pages broken" });
+      assert.deepEqual([webAt, last(`${sha}@web`).signals, mainChild() === kept, sup5.state.good, sup5.state.lastDeploy?.stage], ["w1@web", ["SIGKILL"], true, "w1", "web"], sha);
+    }
+    // It dies: the main process serves the pages (no web target, no build of another) until it is back.
+    log.length = 0;
+    last("w1@web").exit(1);
+    await until(() => log.includes("told:m1:null") && log.at(-1) === "told:m1:build of w1@web", "the web process is started again");
+    assert.deepEqual([webAt, mainChild() === kept], ["w1@web", true]);
+    // The main code crash-loops after a pages-only deploy: it goes back to other main code, with that version's pages.
+    for (let i = 1; i <= 3; i++) {
+      const before = mainChild();
+      before.exit(1);
+      await until(() => mainChild() !== before, `main restart ${i}`);
+    }
+    await until(() => sup5.state.good === "aaa" && webAt === "aaa@web", "the fallback runs with its own pages");
+    assert.equal(mainChild().sha, "aaa");
+    await sup5.stop();
+    assert.deepEqual([webAt, last("aaa@web").signals], [undefined, ["SIGTERM"]]);
+  }
+
+  // bv1. Regression caught: a change the main process runs (or that no import graph shows: config, dependencies, the
+  // supervisor) is taken for a pages-only one and never reaches the running process; or the app's own files are not, and the
+  // panel's every tweak restarts everything.
+  {
+    const root = fileURLToPath(new URL("../..", import.meta.url));
+    const units = (...changed: string[]) => unitsChanged(root, root, changed);
+    for (const files of [["src/panel/app/main.tsx"], ["src/panel/app/api.ts", "scripts/checks/panel.ts", "docs/x.md"], ["src/panel/web.ts", "src/panel/pages.ts", "src/panel/bundle.ts"], ["scripts/checks/deploy.ts"]]) assert.equal(await units(...files), "web", files.join());
+    for (const files of [["src/main.ts"], ["src/panel/panel.ts"], ["src/panel/app/main.tsx", "src/threads/tools.ts"], ["config/agent-thread.md"], ["package.json"], ["pnpm-lock.yaml"], ["src/supervisor/supervisor.ts"], ["scripts/check.ts"], ["src/config/secrets.ts"], []]) assert.equal(await units(...files), "all", files.join());
+    const old = await mkdtemp(join(tmp, "units-old-"));
+    assert.equal(await unitsChanged(old, root, ["src/panel/app/main.tsx"]), "all"); // a release from before the web process
   }
 
   // bv2. The proxy holds a request during a handover gap and forwards it once a target exists.
@@ -263,6 +334,23 @@ try {
       req.end();
     });
     assert.deepEqual([await viaHost("evil.example"), await viaHost(`127.0.0.1:${proxy.port}`)], [403, 200]);
+    // Pages go to the web process, even while the main one is being replaced; data and logins never do.
+    const web = createServer((req, res) => void res.end(`web:${req.url}`));
+    await new Promise<void>((resolve) => web.listen(0, "127.0.0.1", resolve));
+    proxy.setWebTarget((web.address() as { port: number }).port);
+    const read = async (path: string, init?: RequestInit) => (await fetch(`http://127.0.0.1:${proxy.port}${path}`, init)).text();
+    for (const path of ["/", "/threads/x", "/app.js"]) assert.equal(await read(path), `web:${path}`);
+    for (const path of ["/api/state", "/?token=t", "/?login=c", "/healthz"]) assert.equal(await read(path), `upstream:${path}`);
+    assert.equal(await read("/", { method: "POST", body: "x" }), "upstream:/");
+    // Regression caught: a request line that is no URL threw inside the proxy, which would take the supervisor down.
+    const odd = await new Promise<number | undefined>((resolve, reject) => httpRequest({ host: "127.0.0.1", port: proxy.port, path: "//", headers: { host: `127.0.0.1:${proxy.port}` } }, (res) => { res.resume(); resolve(res.statusCode); }).on("error", reject).end());
+    assert.equal(odd, 200);
+    proxy.setTarget(undefined);
+    assert.equal(await read("/status"), "web:/status");
+    proxy.setTarget(upPort);
+    // The web process is gone before anyone noticed: the main one answers with its own copy.
+    await new Promise<void>((resolve) => { web.closeAllConnections(); web.close(() => resolve()); });
+    assert.equal(await read("/status"), "upstream:/status");
     proxy.setTarget(undefined);
     const shortProxy = await startProxy({ port: 0, holdMs: 100 });
     assert.equal((await fetch(`http://127.0.0.1:${shortProxy.port}/`)).status, 503); // gives up only after holdMs

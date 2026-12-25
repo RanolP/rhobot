@@ -264,6 +264,8 @@ const DEPLOY_SETTLE_MS = 15_000;
 const supervised = typeof process.send === "function";
 const standby = process.argv.includes("--standby");
 const send = (message: { type: "standby" } | { type: "active"; port: number } | { type: "drained" }) => void process.send?.(message);
+/** The build of the panel's web process, told by the supervisor; undefined while none runs and this process's own pages are served. */
+let webBuild: string | undefined;
 const EXIT_WAIT_MS = 5_000;
 let exitRequested: (() => void) | undefined;
 const exitAsked = new Promise<void>((resolve) => (exitRequested = resolve));
@@ -1269,6 +1271,7 @@ const activate = async () => {
   const panel = settings.panel.enabled
     ? await startPanel({
         keep,
+        webBuild: () => webBuild,
         uploadDir: `${dataDir}/uploads`,
         readMarks: new ReadMarks(`${dataDir}/panel-read.json`, (message) => console.error(message)),
         // Tweets linked in chat show in Korean; each translation is one small Haiku call, kept on disk by URL.
@@ -1590,9 +1593,10 @@ const activate = async () => {
 let drainNow: (() => Promise<void>) | undefined;
 let activating: Promise<void> | undefined;
 if (supervised) {
-  process.on("message", (message: { type?: string; t?: unknown; d?: unknown; ack?: unknown }) => {
+  process.on("message", (message: { type?: string; t?: unknown; d?: unknown; ack?: unknown; build?: unknown }) => {
     // A Discord gateway dispatch from the supervisor, which holds the connection across deploys.
     if (message.type === "discord" && typeof message.t === "string") discord?.dispatch(message.t, message.d, message.ack === 5 || message.ack === 6 ? message.ack : undefined);
+    else if (message.type === "web") webBuild = typeof message.build === "string" ? message.build : undefined;
     else if (message.type === "exit") exitRequested?.();
     else if (message.type === "activate") activating ??= activate();
     else if (message.type === "drain") void (activating ?? Promise.resolve()).then(() => drainNow?.());

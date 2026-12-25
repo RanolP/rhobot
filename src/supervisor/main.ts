@@ -10,6 +10,7 @@ import { startProxy } from "./proxy.ts";
 import { keyringStore } from "../config/secrets.ts";
 import { startDiscordGateway, type DiscordFrame } from "./discord-gateway.ts";
 import { Supervisor, type Child, type ChildMessage } from "./supervisor.ts";
+import { MAIN_ENTRY, WEB_ENTRY } from "./units.ts";
 
 // launchd runs this from the repo; the code it runs lives in <dataDir>/releases/<sha>, so an edit to the repo never
 // changes the running process until a deploy request switches to it.
@@ -43,7 +44,7 @@ const settings = await loadSettings({ configDir, defaultsDir: `${repo}config` })
 const parseChildMessage = (value: unknown): ChildMessage | undefined => {
   if (typeof value !== "object" || value === null || !("type" in value)) return undefined;
   if (value.type === "standby" || value.type === "drained") return { type: value.type };
-  if (value.type === "active" && "port" in value && typeof value.port === "number") return { type: "active", port: value.port };
+  if (value.type === "active" && "port" in value && typeof value.port === "number") return { type: "active", port: value.port, ...("build" in value && typeof value.build === "string" ? { build: value.build } : {}) };
   return undefined;
 };
 
@@ -65,11 +66,12 @@ const discordEmit = (frame: DiscordFrame) => {
 };
 const discordGateway = discordToken ? startDiscordGateway({ token: discordToken, stateFile: join(dataDir, "supervisor-discord.json"), log, emit: discordEmit }) : undefined;
 
-const launch = (dir: string, logFile: string): Child => {
+/** Starts an entrypoint of a release (units.ts); only the main one takes the Discord gateway's dispatches. */
+const launch = (entry: string, args: string[]) => (dir: string, logFile: string): Child => {
   mkdirSync(dirname(logFile), { recursive: true });
   const fd = openSync(logFile, "a");
   const env = childSpawnEnv(discordGateway !== undefined);
-  const child = spawn(process.execPath, ["src/main.ts", "--supervised", "--standby"], { cwd: dir, stdio: ["ignore", fd, fd, "ipc"], env });
+  const child = spawn(process.execPath, [entry, ...args], { cwd: dir, stdio: ["ignore", fd, fd, "ipc"], env });
   closeSync(fd);
   const seen: ChildMessage[] = [];
   const listeners = new Set<() => void>();
@@ -84,7 +86,7 @@ const launch = (dir: string, logFile: string): Child => {
     const parsed = parseChildMessage(message);
     if (parsed === undefined) return;
     // Active: this child takes the gateway's dispatches, the queued ones first. Drained: it takes no more.
-    if (parsed.type === "active") {
+    if (parsed.type === "active" && entry === MAIN_ENTRY) {
       discordTo = toChild;
       for (const frame of discordQueue.splice(0)) toChild(frame);
     } else if (parsed.type === "drained" && discordTo === toChild) discordTo = undefined;
@@ -142,8 +144,10 @@ const supervisor = new Supervisor({
   repo,
   node: process.execPath,
   run: runCommand,
-  launch,
+  launch: launch(MAIN_ENTRY, ["--supervised", "--standby"]),
+  ...(proxy === undefined ? {} : { launchWeb: launch(WEB_ENTRY, []) }),
   setTarget: (port) => proxy?.setTarget(port),
+  setWebTarget: (port) => proxy?.setWebTarget(port),
   healthy: async (port) => {
     if (!settings.panel.enabled) return true;
     const res = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(2_000) });
@@ -197,7 +201,7 @@ function publish(sha: string): void {
  * core itself runs count: rhobot-side code that merely lives in src/supervisor (self.ts, batch.ts, deploy-route.ts) or
  * src/config (secrets.ts) and package.json changes run in the child, which the deploy already switched.
  */
-const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/releases.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/supervisor/discord-gateway.ts", "src/config/secrets.ts", "src/config/paths.ts", "src/config/settings.ts"];
+const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/units.ts","src/supervisor/releases.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/supervisor/discord-gateway.ts", "src/config/secrets.ts", "src/config/paths.ts", "src/config/settings.ts"];
 let reload = false;
 async function supervisorChanged(sha: string): Promise<boolean> {
   if (!coreEnv.core || coreSha === undefined) return false;
