@@ -723,7 +723,7 @@ try {
       }
       // The work pane: what runs, each call in its tool's window, with what looks like a credential covered.
       {
-        const { aboutCall, editDiff, maskSecrets, pickSource, workEntries: entriesOf } = await import("../../src/panel/work.ts");
+        const { aboutCall, callLine, editDiff, maskSecrets, pickSource, workEntries: entriesOf } = await import("../../src/panel/work.ts");
         const { learnNames, sayCall, shellUse, usedIn, WINDOWS, WORK_APPS } = await import("../../src/panel/windows.ts");
         const appOf = (tool: string, input?: { [key: string]: unknown }) => usedIn(tool, input).app;
         assert.deepEqual(["Edit", "browser_read", "web_read", "recall", "memory_write", "code_run"].map((t) => appOf(t)), ["editor", "browser", "web", "memory", "memory", "terminal"]);
@@ -782,6 +782,9 @@ try {
           // A command is not said again after the verb it opens with.
           const typed = entriesOf([{ key: "k", calls: [["log", ["--no-walk"]], ["status", []], ["log-x", []]].map(([command, args]) => ({ name: "git", input: { command, args } })) }], false, { ...say, describe: (_, i) => ({ title: `git ${(i as { command: string }).command.slice(0, 6).replace("log-x", "log")}` }) }, 9);
           assert.deepEqual(typed.entries.map((e) => e.kind === "call" && [e.verb, aboutCall(e)]), [["git log", "--no-walk"], ["git status", undefined], ["git log", "git log-x"]]);
+          // Nor in the one line a small window shows, where a toolbox run is its command alone.
+          const ran = entriesOf([{ key: "k", calls: [{ name: "self_review_data", input: { section: "deploys" } }] }], false, { ...say, describe: () => ({ title: "self review data" }) }, 9);
+          assert.deepEqual([...typed.entries.slice(0, 2), ...ran.entries].map((e) => e.kind === "call" && callLine(e)), ["git log --no-walk", "git status", "self self_review_data --section deploys"]);
           // A check that came back with a fault is seen to have failed.
           const check = entriesOf([{ key: "k", calls: [{ name: "self_check", input: {}, result: { text: '{"ok":false,"stage":"typecheck","reason":"r"}' } }] }], false, say, 9).entries[0];
           assert.ok(check?.kind === "call" && check.failed && check.target === "typecheck", JSON.stringify(check));

@@ -91,6 +91,11 @@ export function aboutCall(e: Extract<WorkEntry, { kind: "call" }>): string | und
   return rest === undefined || /^\S/.test(rest) ? e.cmd : rest.trim() || undefined;
 }
 
+/** A call in one line, for a window too small to show more. A toolbox run is its command, which names the tool itself. */
+export function callLine(e: Extract<WorkEntry, { kind: "call" }>): string {
+  return e.use !== undefined && e.cmd !== undefined ? e.cmd : [e.verb, aboutCall(e)].filter(Boolean).join(" ");
+}
+
 type Call = { name: string; input: unknown; result?: { text?: string; image?: string; error?: true } };
 type Turn = { key: string; at?: string; text?: string; calls: readonly Call[]; shot?: (index: number) => string };
 /** The panel's own wording of a call (panel.ts): describe names it, view says what of its result the chat shows, hidden ones are the conversation itself. */

@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { type AppWin, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, isApp, isPage, isSheet, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
 import { WINDOWS as APPS, WORK_APPS, type WorkApp } from "../windows.ts";
-import { askedFor, type MadeApp, pickSource, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
+import { askedFor, callLine, type MadeApp, pickSource, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { appLines, followWork, getJson, live, on, route, setMadeOpener } from "./api.ts";
 import { PAGES } from "./apps.tsx";
 import { Ara, type Pose } from "./ara.tsx";
@@ -112,7 +112,7 @@ function Entry(props: { entry: CallEntry }) {
 const Far = (props: { icon: string; name: string; last: string | undefined }) => (
   <div class="wk-far" aria-hidden="true"><p><Icon d={props.icon} /><b>{props.name}</b></p><Show when={props.last}>{(l) => <p>{l()}</p>}</Show></div>
 );
-const lastDone = (c: CallEntry | undefined) => (c === undefined ? undefined : [c.verb, c.target ?? c.cmd ?? c.find].filter(Boolean).join(" "));
+const lastDone = (c: CallEntry | undefined) => (c === undefined ? undefined : callLine(c));
 
 /** What was done in one window, growing at its end. */
 function Feed(props: { app: WorkApp; entries: readonly CallEntry[]; more: boolean; older: (hold: () => void) => void }) {
