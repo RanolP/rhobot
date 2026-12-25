@@ -3,13 +3,28 @@
  * "usage limit reached|<epoch>"), else the latest reset of a window the budget saw exhausted, else a short retry.
  * undefined when the error is not a usage limit, so other failures are never retried.
  */
-const LIMIT = /usage limit|limit reached|hit your limit|rate[ _-]?limit|\b429\b|quota/i;
+const LIMIT = /usage limit|limit reached|hit your (?:[\w-]+ ){0,3}limit|rate[ _-]?limit|\b429\b|quota/i;
 const AFTER_RESET_MS = 2 * 60_000;
 const UNKNOWN_RESET_MS = 30 * 60_000;
 const MAX_WAIT_MS = 8 * 86_400_000;
 
 /** The resume notice's lead, also how a failed resume is recognized (its request carries this text). */
 export const RESUME_LEAD = "사용 한도에 걸려 끊긴 턴을 리셋 뒤 다시 깨웠다";
+/** Marks a resume that waits on Claude's own plan, so it can run early when that plan's use drops before the reset. */
+export const PLAN_WAIT = "[Claude 플랜 한도]";
+/** Below this in every window the plan counts as lifted: a turn can be refused while the reading still shows 99%. */
+const LIFTED_PERCENT = 95;
+
+/** Whether the plan's windows, as just read, allow turns again (the user can reset the week early). No reading says nothing. */
+export function planLifted(windows: readonly { percent: number; status?: string }[]): boolean {
+  return windows.length > 0 && windows.every((w) => w.percent < LIFTED_PERCENT && (w.status === undefined || w.status === "allowed" || w.status === "allowed_warning"));
+}
+
+/** Whether a thread already has a resume waiting: it covers every turn the same limit cuts, instead of all of them waking at once. */
+export function resumeWaiting(schedules: readonly { text: string; next: string | null }[]): boolean {
+  return schedules.some((s) => s.next !== null && s.text.includes(RESUME_LEAD));
+}
+
 /** Resumes after which a limit that still holds is left to the user: a limit with no known reset (e.g. Gemini's) could loop forever. */
 export const MAX_RESUMES = 3;
 
@@ -69,9 +84,11 @@ export function modelUnsupported(error: unknown): boolean {
   return UNSUPPORTED.test(error instanceof Error ? error.message : String(error));
 }
 
-export function limitResumeAt(error: unknown, windows: readonly { percent: number; resetsAt?: string; status?: string }[], now: number, attempt = 0): number | undefined {
+export function limitResumeAt(error: unknown, windows: readonly { type?: string; percent: number; resetsAt?: string; status?: string }[], now: number, attempt = 0): number | undefined {
   const message = error instanceof Error ? error.message : String(error);
   if (!LIMIT.test(message)) return undefined;
+  // "You've hit your weekly limit" names the window that refused, even when its last reading is still under 100%.
+  const refusing = /\bweekly limit/i.test(message) ? "seven_day" : /\bsession limit/i.test(message) ? "five_hour" : undefined;
   const named = /\|(\d{10,13})\b/.exec(message)?.[1];
   const candidates: number[] = [];
   if (named !== undefined) candidates.push(named.length === 13 ? Number(named) : Number(named) * 1000);
@@ -79,7 +96,7 @@ export function limitResumeAt(error: unknown, windows: readonly { percent: numbe
   else if (!/^Gemini app\b/.test(message))
     for (const w of windows) {
       const reset = w.resetsAt === undefined ? NaN : Date.parse(w.resetsAt);
-      if (Number.isFinite(reset) && reset > now && (w.percent >= 100 || (w.status !== undefined && w.status !== "allowed" && w.status !== "allowed_warning"))) candidates.push(reset);
+      if (Number.isFinite(reset) && reset > now && ((refusing !== undefined && w.type === refusing) || w.percent >= 100 || (w.status !== undefined && w.status !== "allowed" && w.status !== "allowed_warning"))) candidates.push(reset);
     }
   const reset = candidates.length > 0 ? Math.max(...candidates) : undefined;
   if (reset === undefined || reset <= now) return now + unknownResetWait(attempt);

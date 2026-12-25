@@ -12,7 +12,7 @@ import { createTokenUsageObserver } from "../../src/observers/token-usage.ts";
 import { bandOf, createBudget } from "../../src/observers/budget.ts";
 import { summarizeToolCalls } from "../../src/observers/tool-calls.ts";
 import { parseAt } from "../../src/scheduler/scheduler.ts";
-import { limitResumeAt, modelUnsupported, RESUME_LEAD, resumeChain, transientExhausted } from "../../src/observers/limit-resume.ts";
+import { limitResumeAt, modelUnsupported, PLAN_WAIT, planLifted, RESUME_LEAD, resumeChain, resumeWaiting, transientExhausted } from "../../src/observers/limit-resume.ts";
 import { usageResetAt } from "../../src/threads/gemini-app-usage.ts";
 import { continuationDelta, geminiAppBackend, shrinkOld,trim as trimTranscript, type Message } from "../../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../../src/scheduler/scheduler.ts";
@@ -162,6 +162,19 @@ try {
     assert.equal(limitResumeAt(new Error(`Claude AI usage limit reached|${reset / 1000}`), [], now), reset + 120_000);
     assert.equal(limitResumeAt(new Error("You've hit your limit"), [{ percent: 100, resetsAt: new Date(reset).toISOString() }, { percent: 40, resetsAt: "2026-12-09T00:00:00Z" }], now), reset + 120_000);
     assert.equal(limitResumeAt(new Error("usage limit reached"), [], now), now + 30 * 60_000);
+    // Regression caught: the weekly wording was no known limit, so every turn it cut was dropped instead of resumed; and its
+    // window still read 99% when it refused, so the reset was unknown and three short retries gave up days early.
+    const weekly = new Error("agent run failed (success): You've hit your weekly limit · resets Dec 7 at 9pm (Asia/Seoul)");
+    assert.equal(limitResumeAt(weekly, [{ type: "seven_day", percent: 99, resetsAt: new Date(reset).toISOString(), status: "allowed_warning" }, { type: "five_hour", percent: 20, resetsAt: "2026-12-07T14:00:00Z" }], now), reset + 120_000);
+    // Regression caught: every event a long limit cuts gets its own resume, and all of them wake at the reset together.
+    assert.equal(resumeWaiting([{ text: `${PLAN_WAIT}${RESUME_LEAD}(재시도 1/3). 끊긴 요청: x`, next: "2026-12-07T21:02:00+09:00" }]), true);
+    assert.equal(resumeWaiting([{ text: "아침 정리", next: "2026-12-08T09:00:00+09:00" }]), false);
+    assert.deepEqual(resumeChain(`schedule.fired: ${PLAN_WAIT}${RESUME_LEAD}(재시도 2/3). 끊긴 요청: code.done. recall로 그 요청과 직전 대화를 읽고`), { attempt: 2, original: "code.done" });
+    // Regression caught: the user resets the plan early and the cut turns still wait for the old reset, days away.
+    assert.equal(planLifted([{ percent: 1, status: "allowed" }]), true);
+    assert.equal(planLifted([{ percent: 1, status: "allowed" }, { percent: 100, status: "rejected" }]), false);
+    assert.equal(planLifted([{ percent: 99, status: "allowed_warning" }]), false);
+    assert.equal(planLifted([]), false);
     // A model the account is not offered is no limit to wait out: it is set aside and the thread moves on.
     assert.equal(modelUnsupported(new Error("The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.")), true);
     assert.equal(modelUnsupported(new Error("usage limit reached")), false);

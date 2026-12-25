@@ -533,6 +533,12 @@ try {
     await ago3.reassignAgent(otherThread?.id as string, "가벼운 일", "B");
     const offered = Object.keys(agoRouter.requests.at(-1)?.criteria ?? {});
     assert.ok(offered.includes("opus") && !offered.includes("jira-triage") && !offered.includes("sonnet"), `refused model offered after restart: ${offered.join(",")}`);
+    // Regression caught: a pool whose limit the user lifted early stays marked exhausted until the old reset, restart included.
+    ago3.agentLimited(otherThread?.id as string, Date.now() + 3_600_000);
+    const poolsKept = async () => Object.keys((JSON.parse(await readFile(join(agoDir, "agent-limits.json"), "utf8")) as { pools: object }).pools);
+    assert.deepEqual(await poolsKept(), ["claude"]);
+    ago3.poolLifted("claude");
+    assert.deepEqual(await poolsKept(), []);
   }
 
   // ag-c. Regression caught: a session's model, tools or prompt change midway (an agent switch or a prompt edit must hand the old

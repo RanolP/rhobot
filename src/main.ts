@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { Orchestrator } from "./orchestrator/orchestrator.ts";
+import { Orchestrator, quotaPool } from "./orchestrator/orchestrator.ts";
 import { ResourceBroker } from "./orchestrator/resources.ts";
 import { OWNER_CHAT } from "./orchestrator/chat.ts";
 import { PluginDirectory } from "./plugins/loader.ts";
@@ -17,7 +17,7 @@ import { claudeAddressed } from "./interfaces/slack-addressed.ts";
 import { checkTelegramToken, createTelegramDm, telegramMainRule, telegramNewThreadRule, type FeedbackOutcome } from "./interfaces/telegram-dm.ts";
 import { createTokenUsageObserver } from "./observers/token-usage.ts";
 import { createBudget } from "./observers/budget.ts";
-import { limitResumeAt, MAX_RESUMES, MAX_TRANSIENT_RETRIES, modelUnsupported, RESUME_LEAD, resumeChain, TRANSIENT_ASIDE_MS, transientExhausted, transientRetryAt, UNSUPPORTED_MS } from "./observers/limit-resume.ts";
+import { limitResumeAt, MAX_RESUMES, MAX_TRANSIENT_RETRIES, modelUnsupported, PLAN_WAIT, planLifted, RESUME_LEAD, resumeChain, resumeWaiting, TRANSIENT_ASIDE_MS, transientExhausted, transientRetryAt, UNSUPPORTED_MS } from "./observers/limit-resume.ts";
 import { summarizeCapture } from "./observers/capture.ts";
 import { parseAnswer, createConsole } from "./interfaces/console.ts";
 import { readFile } from "node:fs/promises";
@@ -787,11 +787,16 @@ const activate = async () => {
         console.error(`turn of ${threadId} hit the usage limit again after ${attempt} resumes; giving up`);
         return `사용 한도가 ${attempt}번 다시 깨워도 안 풀려서 재시도를 멈췄어. 다시 말 걸면 이어서 할게.`;
       }
-      const { id } = scheduler.add(threadId, { at: kst(at), text: `${RESUME_LEAD}(재시도 ${attempt + 1}/${MAX_RESUMES}). 끊긴 요청: ${original.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라.` });
-      console.error(`turn of ${threadId} hit the usage limit; resume scheduled ${kst(at)} (${id})`);
+      // One waiting resume covers every turn this limit cuts in the thread: a week's hourly schedules must not all wake at the reset.
+      if (resumeWaiting(scheduler.list(threadId))) console.error(`turn of ${threadId} hit the usage limit; the resume already waiting covers it`);
+      else {
+        const plan = quotaPool(orchestrator.agentModel(threadId) ?? "") === "claude" ? PLAN_WAIT : "";
+        const { id } = scheduler.add(threadId, { at: kst(at), text: `${plan}${RESUME_LEAD}(재시도 ${attempt + 1}/${MAX_RESUMES}). 끊긴 요청: ${original.slice(0, 500)}. recall로 그 요청과 직전 대화를 읽고, 이미 한 일은 되풀이하지 말고 끊긴 데서 이어서 처리해라. 그 뒤 한도가 풀릴 때까지 이 스레드에 온 다른 이벤트도 같은 한도로 끊겼으니 recall로 찾아 아직 유효한 것만 함께 처리해라.` });
+        console.error(`turn of ${threadId} hit the usage limit; resume scheduled ${kst(at)} (${id})`);
+      }
       if (!userMessage) return;
-      const hhmm = new Date(at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
-      return `이 스레드의 모델이 사용 한도에 걸려서 멈췄어. ${hhmm}쯤 리셋되면 이어서 할게.`;
+      const when = new Date(at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", ...(at - Date.now() > 12 * 3_600_000 ? { month: "long", day: "numeric" } : {}), hour: "2-digit", minute: "2-digit", hour12: false });
+      return `이 스레드의 모델이 사용 한도에 걸려서 멈췄어. ${when}쯤 리셋되면 이어서 할게.`;
     },
     interfaces: () => plugins.interfaces,
     rules: () => [deployRoute(), driveRoute(driveOrigin, idleThread), telegramNewThreadRule(), telegramMainRule(mainThread, (event) => { mainPending = event.id; }), discordMainRule(discordThread, (event) => { discordPending = event.id; }), slackRule(slackThread, (event) => { slackPending = event.id; }, (address) => slackOpenThread(address)), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
@@ -1016,6 +1021,16 @@ const activate = async () => {
     probeQuota(oauthToken).then(
       (windows) => {
         for (const w of windows) budget.rateLimit(w);
+        // The user can reset the plan early: what waits on the old reset time goes on now instead of days later.
+        if (planLifted(budget.snapshot())) {
+          orchestrator.poolLifted("claude");
+          for (const s of scheduler.listAll()) {
+            if (s.next === null || !s.text.startsWith(PLAN_WAIT)) continue;
+            scheduler.run(s.threadId, s.id);
+            scheduler.cancel(s.threadId, s.id);
+            console.error(`the plan's limit lifted early; resumed ${s.threadId} (${s.id})`);
+          }
+        }
         if (quotaOk !== true) console.error(`quota: ${budget.snapshot().map((s) => `${s.type} ${s.percent}%`).join(", ")}`);
         quotaOk = true;
       },

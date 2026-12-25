@@ -486,6 +486,19 @@ export class Orchestrator {
     return next.id;
   }
 
+  /** The model of a thread's agent; undefined when the thread or its agent is unknown. */
+  agentModel(threadId: string): string | undefined {
+    const current = this.threads.agent(threadId);
+    return this.#agents?.list().find((a) => a.id === current)?.model;
+  }
+
+  /** A pool's limit lifted before the time it was marked exhausted until: its agents are offered again. */
+  poolLifted(pool: string): void {
+    if (!this.#limitedPools.delete(pool)) return;
+    this.#writeAgentLimits();
+    this.#log(`quota pool ${pool} is free again before its reset`);
+  }
+
   /** The router picks among the agent definitions (agent.choose); one definition, an unknown answer or a failure gives fallback. */
   async #chooseAgent(stateId: string, payload: Record<string, unknown>, fallback: string): Promise<string> {
     const agents = this.#agents;
