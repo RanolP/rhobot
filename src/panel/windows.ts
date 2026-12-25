@@ -21,6 +21,7 @@ type Spec = { name: string; icon: string; color: string; view: "feed" | "log" | 
 const by = (key: string, says: Record<string, string>, otherwise: string) => (args: Record<string, unknown>) => says[String(args[key])] ?? otherwise;
 const SCHEDULE = by("action", { list: "예약 보기", report: "예약 결과", cancel: "예약 취소", run: "예약 바로 실행", pause: "예약 멈춤", resume: "예약 다시 켬" }, "예약");
 const VERDICT = by("verdict", { act: "지금 함", observe: "더 알아봄", wait: "아직 아님", satisfied: "이미 됨", invalidated: "필요 없어짐" }, "판정");
+const DRIVE_UPDATE = (args: Record<string, unknown>) => (args["parentId"] !== undefined ? "옮기기" : args["title"] !== undefined ? "이름 바꾸기" : "파일 설정 바꾸기");
 
 const DECLARED = {
   editor: { name: "편집기", icon: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", color: "#8cc4ff", view: "feed", tools: { Read: null, Edit: null, Write: null, NotebookEdit: null, Grep: null, Glob: null, "self/lsp": null } },
@@ -56,6 +57,13 @@ const DECLARED = {
   mail: {
     name: "메일", icon: "M3 6h18v13H3zM3 7l9 7 9-7", color: "#a9d8ff", view: "log",
     tools: { "fastmail/search_email": ["찾기", ["query"]], "fastmail/read_email": ["읽기", ["id"]], "fastmail/read_thread": ["주고받은 글 읽기", ["id"]], "fastmail/archive_email": ["보관", ["ids"]], "fastmail/delete_email": ["휴지통으로", ["ids"]], "fastmail/update_email": ["표시 바꾸기", ["ids"]], "fastmail/draft_email": ["초안 쓰기", ["subject"]], "fastmail/read_attachment": ["첨부 읽기", ["name"]], "fastmail/*": null, "mail/unsubscribe": ["수신 거부", ["ids"]], "mail/*": null },
+  },
+  gdrive: {
+    name: "드라이브", icon: "M9 4h6l6 11-3 5H6l-3-5zM9 4l6 11M3 15h18", color: "#c8e06a", view: "log",
+    tools: {
+      "drive/search_files": ["찾기", ["query"]], "drive/list_recent_files": ["최근 파일 보기"], "drive/read_file_content": ["읽기", ["fileId"]], "drive/download_file_content": ["내려받기", ["fileId"]], "drive/get_file_metadata": ["파일 정보 보기", ["fileId"]], "drive/get_file_permissions": ["공유 상태 보기", ["fileId"]],
+      "drive/create_file": ["만들기", ["title"]], "drive/copy_file": ["복사", ["fileId"], ["title"]], "drive/update_file": [DRIVE_UPDATE, ["fileId"], ["title"]], "drive/upload_file_revision": ["새 판 올리기", ["fileId"]], "drive/share_file": ["공유", ["fileId"]], "drive/trash_file": ["휴지통으로", ["fileId"]], "drive/*": null,
+    },
   },
   work: {
     name: "회사 일", icon: "M3 8h18v12H3zM9 8V5h6v3M3 13h18", color: "#d7c39a", view: "log",
@@ -209,7 +217,7 @@ export function sayCall(say: Say, args: Record<string, unknown>, names: Readonly
   const [verb, of = [], note = []] = say;
   const named = of.flatMap((key) => {
     const found = [...new Set(at(args, key.split(".")))];
-    if (key !== "id" && key !== "ids") return found.length === 0 ? [] : [found.join(", ")];
+    if (key !== "id" && key !== "ids" && key !== "fileId") return found.length === 0 ? [] : [found.join(", ")];
     const known = found.flatMap((id) => names.get(id) ?? []);
     const rest = found.length - known.length;
     return [...(known.length === 0 ? [] : [known.join(", ")]), ...(rest > 0 && found.length > 1 ? [`${known.length === 0 ? "" : "외 "}${rest}개`] : [])];

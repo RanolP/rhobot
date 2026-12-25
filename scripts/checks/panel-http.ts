@@ -723,7 +723,7 @@ try {
       }
       // The work pane: what runs, each call in its tool's window, with what looks like a credential covered.
       {
-        const { editDiff, maskSecrets, pickSource, workEntries: entriesOf } = await import("../../src/panel/work.ts");
+        const { aboutCall, editDiff, maskSecrets, pickSource, workEntries: entriesOf } = await import("../../src/panel/work.ts");
         const { learnNames, sayCall, shellUse, usedIn, WINDOWS, WORK_APPS } = await import("../../src/panel/windows.ts");
         const appOf = (tool: string, input?: { [key: string]: unknown }) => usedIn(tool, input).app;
         assert.deepEqual(["Edit", "browser_read", "web_read", "recall", "memory_write", "code_run"].map((t) => appOf(t)), ["editor", "browser", "web", "memory", "memory", "terminal"]);
@@ -772,6 +772,16 @@ try {
             { name: "self_check", input: {}, result: { text: '{"ok":false,"stage":"typecheck","reason":"r"}' } },
           ] }], false, say, 0);
           assert.deepEqual(shown.entries.map((e) => e.kind === "call" && [e.app, e.verb, e.target, e.note]), [["plan", "할 일 남김", "Look again", "2d"], ["plan", "아직 아님", "Look again", "not yet"]]);
+          // A Drive file is said by its name, never by its id.
+          const files = entriesOf([{ key: "k", calls: [
+            { name: "mcp__rhobot-core__mcp", input: { line: "drive search_files --query x" }, result: { text: '{"files":[{"id":"f1","title":"Score"}]}' } },
+            { name: "mcp__rhobot-core__mcp", input: { line: "drive update_file", input: { fileId: "f1", parentId: "p1" } }, result: { text: "{}" } },
+            { name: "mcp__rhobot-core__mcp", input: { line: "drive read_file_content --fileId f9" }, result: { text: "{}" } },
+          ] }], false, say, 0);
+          assert.deepEqual(files.entries.map((e) => e.kind === "call" && [e.app, e.verb, e.target]), [["gdrive", "찾기", "x"], ["gdrive", "옮기기", "Score"], ["gdrive", "읽기", undefined]]);
+          // A command is not said again after the verb it opens with.
+          const typed = entriesOf([{ key: "k", calls: [["log", ["--no-walk"]], ["status", []], ["log-x", []]].map(([command, args]) => ({ name: "git", input: { command, args } })) }], false, { ...say, describe: (_, i) => ({ title: `git ${(i as { command: string }).command.slice(0, 6).replace("log-x", "log")}` }) }, 9);
+          assert.deepEqual(typed.entries.map((e) => e.kind === "call" && [e.verb, aboutCall(e)]), [["git log", "--no-walk"], ["git status", undefined], ["git log", "git log-x"]]);
           // A check that came back with a fault is seen to have failed.
           const check = entriesOf([{ key: "k", calls: [{ name: "self_check", input: {}, result: { text: '{"ok":false,"stage":"typecheck","reason":"r"}' } }] }], false, say, 9).entries[0];
           assert.ok(check?.kind === "call" && check.failed && check.target === "typecheck", JSON.stringify(check));

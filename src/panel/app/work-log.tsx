@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { underTurns, type WorkEntry } from "../work.ts";
+import { aboutCall, underTurns, type WorkEntry } from "../work.ts";
 import type { WorkApp } from "../windows.ts";
 import { Fold } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
@@ -39,7 +39,7 @@ export function Record(props: { label: string; entries: readonly WorkEntry[]; he
 /** One thing done: what, to what, and how it went. What a command printed is folded under it. */
 function Line(props: { entry: CallEntry }) {
   const c = () => props.entry;
-  const about = () => c().target ?? c().find ?? (c().use === undefined ? c().cmd : undefined);
+  const about = () => aboutCall(c());
   const printed = () => { const o = c().out; return o === undefined || c().use !== undefined ? undefined : [o, c().rest].filter(Boolean).join("\n"); };
   return (
     <div class={{ "wk-did-row": true, failed: c().failed === true }}>

@@ -83,6 +83,14 @@ export function askedFor(log: Pick<WorkLog, "entries" | "heard"> | undefined): {
   return log?.heard ?? (turn?.kind === "turn" ? turn : undefined);
 }
 
+/** What a line says beside its verb. A command that opens with the verb goes on from there: "git log" is not said twice. */
+export function aboutCall(e: Extract<WorkEntry, { kind: "call" }>): string | undefined {
+  const said = e.target ?? e.find;
+  if (said !== undefined || e.use !== undefined || e.cmd === undefined) return said;
+  const rest = e.cmd.startsWith(e.verb) ? e.cmd.slice(e.verb.length) : undefined;
+  return rest === undefined || /^\S/.test(rest) ? e.cmd : rest.trim() || undefined;
+}
+
 type Call = { name: string; input: unknown; result?: { text?: string; image?: string; error?: true } };
 type Turn = { key: string; at?: string; text?: string; calls: readonly Call[]; shot?: (index: number) => string };
 /** The panel's own wording of a call (panel.ts): describe names it, view says what of its result the chat shows, hidden ones are the conversation itself. */
