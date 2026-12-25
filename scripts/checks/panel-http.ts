@@ -710,8 +710,8 @@ try {
           ["jobs", ["delegate_task"], ["code_task"], ["split_thread"]],
           ["desktop", ["cua"], ["ego_browser"]],
           ["repo", ["github_read"], mcp("github tree --repo a/b")],
-          ["web", mcp("executor parallel", { operation: "web_search" }), ["paper_read"], ["x_bookmarks"]],
-          ["tools", ["ToolSearch"], mcp("ls"), mcp("jira search --help"), mcp("search mail"), mcp("somewhere new_tool"), ["correction_log"]],
+          ["web", mcp("executor parallel", { operation: "web_search" }), mcp("executor call", { calls: { path: "tools.parallel.web_search", input: {} } }), ["paper_read"], ["x_bookmarks"]],
+          ["tools", ["ToolSearch"], mcp("ls"), mcp("jira search --help"), mcp("search mail"), mcp("somewhere new_tool"), mcp("executor call", { calls: [{ path: "tools.other.list", input: {} }] }), ["correction_log"]],
         ] as [string, ...[string, { [key: string]: unknown }?][]][]) for (const [name, input] of calls) assert.equal(appOf(name, input), app, `${name} ${JSON.stringify(input)}`);
         // What was said or shown to the user is in the chat, in no window beside it.
         for (const t of ["progress", "request_decision", "send_file", "exit"]) assert.equal(appOf(t), undefined, t);

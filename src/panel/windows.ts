@@ -41,7 +41,7 @@ const DECLARED = {
   },
   web: {
     name: "자료 찾기", icon: "M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13M15.500 15.500L21 21", color: "#ffe07a", view: "feed",
-    tools: { "web/*": null, "parallel-search/*": null, "executor/parallel": ["웹 검색", ["input.input.objective"]], "x/search": ["X 검색", ["queries"]], "x/bookmarks": ["북마크 보기", ["query"]], "x/bookmark_edit": ["북마크 고치기", ["action"]], "x/*": null },
+    tools: { "web/*": null, "parallel-search/*": null, "executor/parallel": ["웹 검색", ["calls.input.input.objective", "input.input.objective"]], "x/search": ["X 검색", ["queries"]], "x/bookmarks": ["북마크 보기", ["query"]], "x/bookmark_edit": ["북마크 고치기", ["action"]], "x/*": null },
   },
   memory: { name: "기억", icon: "M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2zM9 8h6M9 12h6", color: "#b9a2ff", view: "docs", tools: { "memory/*": null, "skill/*": null } },
   plan: {
@@ -195,6 +195,9 @@ export function usedIn(name: string, input: Record<string, unknown> = {}): Used 
     if (use.op !== "run" || use.at[0] === undefined) return { tool: "mcp", args, app: "tools" };
     path = use.at[0];
     args = lineArgs(line, input["input"]);
+    // Executor calls every app through one tool: the app named in the call's path (tools.<app>.<tool>) is what is used.
+    const app = path === "executor/call" ? at(args, ["calls", "path"])[0]?.split(".")[1] : undefined;
+    if (app !== undefined) path = `executor/${app}`;
   }
   const tail = path.slice(path.indexOf("/") + 1);
   const tool = placeOf(tail) === path ? tail : path.replace("/", "_");
