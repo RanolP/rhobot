@@ -171,12 +171,12 @@ try {
     const { OkfMemory } = await import("../../src/memory/okf.ts");
     const mem = new OkfMemory(join(tmp, "mw-memory"));
     mkdirSync(join(mem.root, "m"), { recursive: true });
-    writeFileSync(join(mem.root, "m", "a.md"), "---\ntype: music\ntitle: 'long\n  title'\nproviders:\n- vocadb: 1\n- youtube: abc\ntags:\n- music\n---\n\n# a\n");
+    writeFileSync(join(mem.root, "m", "a.md"), "---\ntype: music\ntitle: 'long\n  title'\nalt-title: b\nproviders:\n- vocadb: 1\n- youtube: abc\ntags:\n- music\n---\n\n# a\n");
     mem.patch("m/a.md", "# a", "# b");
     assert.match(mem.read("m/a.md"), /\nproviders:\n- vocadb: 1\n- youtube: abc\ntags:\n- music\n---\n\n# b\n$/);
     mem.retitle("m/a.md", "short");
     assert.equal(mem.concept("m/a.md")!.title, "short");
-    assert.ok(!mem.read("m/a.md").includes("  title'") && mem.read("m/a.md").includes("- youtube: abc"));
+    assert.ok(!mem.read("m/a.md").includes("  title'") && mem.read("m/a.md").includes("\nalt-title: b\n") &&mem.read("m/a.md").includes("- youtube: abc"));
     assert.equal(mem.current(mem.concept("m/a.md")!.uuid!), "m/a.md");
   }
 
@@ -211,7 +211,11 @@ try {
     assert.equal(readText(join(dir, "backup/PLx.jsonl"), "utf8").trim().split("\n").length, 8);
     const first = await emptyPlaylist(mem, lists, "PLx", 1);
     assert.deepEqual([first.removed.map((r) => r.set), first.more, first.lostOthers], [["S0"], 3, []]);
-    await emptyPlaylist(mem, lists, "PLx", 9);
+    // The first read after a removal is a mix of before and after: it is not taken for lost lines.
+    let reads = 0;
+    const stale = { ...lists, read: async () => (++reads === 2 ? [row(2, "ddddddddddd", "x")] : [...rows]) };
+    const rest = await emptyPlaylist(mem, stale, "PLx", 9, 0);
+    assert.deepEqual([rest.stillThere, rest.lostOthers, rest.left], [0, [], 4]);
     assert.deepEqual(rows.map((r) => r.set), ["S1", "S5", "S6", "S7"]);
     await assert.rejects(createMix(mem, lists, "t", ["zzzzzzzzzzz"]), /not songs/);
     assert.deepEqual((await createMix(mem, lists, "t", ["personal/taste/music/seeded.md", "ddddddddddd"])).missing, []);

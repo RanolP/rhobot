@@ -917,8 +917,7 @@ function withFields(text: string, set: Record<string, unknown>): string {
   const match = /^---\n([\s\S]*?)\n---/.exec(text);
   let replaced = false; // a value running over several lines goes with its key
   const others = (match?.[1] ?? "").split("\n").filter((l) => {
-    const key = /^(\w+):/.exec(l)?.[1];
-    if (key !== undefined) replaced = Object.hasOwn(set, key);
+    if (!/^(\s|-(\s|$))/.test(l)) replaced = Object.hasOwn(set, l.split(":", 1)[0] as string);
     return l !== "" && !replaced;
   });
   const given = Object.entries(set).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: ${JSON.stringify(v)}`);

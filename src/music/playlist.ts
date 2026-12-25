@@ -105,7 +105,7 @@ export async function importPlaylist(memory: OkfMemory, playlists: Playlists, li
  * Takes lines off a playlist, only those whose song is on disk as a listened one and whose line is in the backup. The
  * playlist is read again afterwards: what YouTube answered is not what counts, but that these lines are gone and no other.
  */
-export async function emptyPlaylist(memory: OkfMemory, playlists: Playlists, list: string, limit: number) {
+export async function emptyPlaylist(memory: OkfMemory, playlists: Playlists, list: string, limit: number, settle = 5000) {
   const before = await playlists.read(list);
   const have = songs(memory);
   const kept = backedUp(backupFile(memory, list));
@@ -114,17 +114,24 @@ export async function emptyPlaylist(memory: OkfMemory, playlists: Playlists, lis
   if (go.length === 0) return { removed: [], left: before.length, more: 0, stillThere: 0, lostOthers: [] };
   let failed: string | undefined;
   await playlists.remove(list, go.map((r) => r.set)).catch((error: unknown) => { failed = error instanceof Error ? error.message : String(error); });
-  const after = await playlists.read(list);
-  const now = new Set(after.map((r) => r.set));
   const asked = new Set(go.map((r) => r.set));
-  return {
-    removed: go.filter((r) => !now.has(r.set)),
-    left: after.length,
-    more: safe.length - go.length,
-    stillThere: go.filter((r) => now.has(r.set)).length,
-    lostOthers: before.filter((r) => !asked.has(r.set) && !now.has(r.set)),
-    ...(failed === undefined ? {} : { failed }),
+  const look = async () => {
+    const after = await playlists.read(list);
+    const now = new Set(after.map((r) => r.set));
+    return {
+      removed: go.filter((r) => !now.has(r.set)),
+      left: after.length,
+      stillThere: go.filter((r) => now.has(r.set)).length,
+      lostOthers: before.filter((r) => !asked.has(r.set) && !now.has(r.set)),
+    };
   };
+  let seen = await look();
+  // Read right after a removal, some pages still come from before it: lines look kept and as many others look gone.
+  if (seen.stillThere > 0 || seen.lostOthers.length > 0) {
+    await new Promise((go) => setTimeout(go, settle));
+    seen = await look();
+  }
+  return { ...seen, more: safe.length - go.length, ...(failed === undefined ? {} : { failed }) };
 }
 
 /** A new private playlist from library songs, each named by its note's path or its video id. */

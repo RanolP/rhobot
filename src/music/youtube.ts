@@ -39,9 +39,12 @@ const READ = String.raw`
   for (;;) {
     const json = await call("browse", body);
     if (body.browseId && !json.contents && !json.header) throw new Error("not a playlist's answer");
-    const got = find(json, "playlistVideoRenderer");
+    // Below a short list the page also offers suggested videos, in the same shape and behind a token of their own: only the list's own items count.
+    const items = find(json, "playlistVideoListRenderer").flatMap((l) => l.contents ?? []).concat(find(json, "appendContinuationItemsAction").flatMap((a) => a.continuationItems ?? []));
+    if (items.length === 0 && find(json, "messageRenderer").length === 0) throw new Error("no list in the answer: YouTube changed its format");
+    const got = items.flatMap((i) => i.playlistVideoRenderer ?? []);
     for (const r of got) rows.push({ set: r.setVideoId, id: r.videoId, title: text(r.title), channel: text(r.shortBylineText), seconds: Number(r.lengthSeconds ?? 0), playable: r.isPlayable === true });
-    const token = find(json, "continuationItemRenderer").concat(find(json, "continuationItemViewModel")).flatMap((c) => find(c, "continuationCommand"))[0]?.token;
+    const token = items.flatMap((i) => find(i.continuationItemRenderer ?? i.continuationItemViewModel, "continuationCommand"))[0]?.token;
     if (!token) break;
     if (got.length === 0) throw new Error("the list broke off after " + rows.length + " lines");
     body = { continuation: token };
