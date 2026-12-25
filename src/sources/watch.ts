@@ -86,12 +86,14 @@ function keepLines(text: string): string {
  * A counter line masked: a bare number ("6.8K", "35m", "15h"; votes, views, relative times tick on their own) or a number
  * with one label word after it ("476 Followers", "2,430 posts"), or the lone "-" a counter shows at zero. A number inside
  * text ("price 10") stays. A relative time that is the whole line or a whole "·"-separated part of it ("Today·Name") is
- * masked in place, so the rest of the line still counts; one inside a sentence stays.
+ * masked in place, so the rest of the line still counts; one inside a sentence stays. An activity label before it
+ * ("updated a model 35 minutes ago") is kept, and bare counters right after it ("Updated 3 days ago • 235 • 4") are dropped.
  */
 const shape = (line: string): string =>
-  line === "-" || (/^[\d,.:+\-%kKmMbBhsdwy ]+$/.test(line) && /\d/.test(line)) || /^\d[\d,.]*\s*[kKmMbB]?\s+[A-Za-z]+$/.test(line) ? "#" : line.replace(RELATIVE_TIME, "$1#");
+  line === "-" || (/^[\d,.:+\-%kKmMbBhsdwy ]+$/.test(line) && /\d/.test(line)) || /^\d[\d,.]*\s*[kKmMbB]?\s+[A-Za-z]+$/.test(line) ? "#" : line.replace(RELATIVE_TIME, "$1$2#");
 
-const RELATIVE_TIME = /(^|[·•|]\s*)(?:just now|today|yesterday|(?:\d+|an?) (?:second|minute|hour|day|week|month|year)s? ago)(?=\s*(?:$|[·•|]))/gi;
+const RELATIVE_TIME =
+  /(^|[·•|]\s*)((?:(?:updated|published|posted|created|edited)(?: an? [a-z]+)? )?)(?:just now|today|yesterday|(?:(?:about|over|almost|less than) )?(?:\d+|an?) (?:second|minute|hour|day|week|month|year)s? ago)(?=\s*(?:$|[·•|]))(?:\s*[·•|]\s*\d[\d.,]*[kKmMbB]?(?=\s*(?:$|[·•|])))*/gi;
 
 /** Whether two page texts differ beyond reordered lines and bare counters (a line set compared by shape). */
 export function meaningfulChange(before: string, after: string): boolean {

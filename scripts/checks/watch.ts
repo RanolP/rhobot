@@ -115,6 +115,13 @@ try {
     assert.equal(await see(post("Today·Bob", "New post")), 2);
     assert.equal(await see(post("Ships today", "New post")), 3);
     assert.equal(await see(post("Ships yesterday", "New post")), 4);
+    // An activity feed: labelled times and the counters after them tick quietly, a new entry or a new size still emits.
+    const model = (name: string, act: string, card: string) => ({ type: "text/html", body: `<p>${act}</p><h4>${name}</h4><p>${card}</p>` });
+    assert.equal(await see(model("lab/ant-01", "published a model 40 minutes ago", "Text • 0.2B • Updated 35 minutes ago")), 5);
+    assert.equal(await see(model("lab/ant-01", "published a model about 1 hour ago", "Text • 0.2B • Updated 40 minutes ago")), 5);
+    assert.equal(await see(model("lab/ant-01", "published a model 3 days ago", "Text • 0.2B • Updated 3 days ago • 235 • 4")), 5);
+    assert.equal(await see(model("lab/ant-02", "published a model 1 minute ago", "Text • 0.2B • Updated 1 minute ago")), 6);
+    assert.equal(await see(model("lab/ant-02", "published a model 1 minute ago", "Text • 2B • Updated 1 minute ago")), 7);
   }
   // A text saved by an older extraction is replaced without an event, and the next real change still emits.
   {
