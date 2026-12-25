@@ -10,6 +10,9 @@ import { request as httpRequest } from "node:http";
 import { Supervisor, type Child, type ChildMessage } from "../../src/supervisor/supervisor.ts";
 import { startProxy } from "../../src/supervisor/proxy.ts";
 import { unitsChanged } from "../../src/supervisor/units.ts";
+import { AgentCatalog } from "../../src/agents/agents.ts";
+import { livePrompt, usePrompts } from "../../src/config/prompts.ts";
+import { eventGuides } from "../../src/threads/event-guides.ts";
 import { fileURLToPath } from "node:url";
 import { gate as deployGate, seedBuildInfo, TS_BUILD_INFO, type Runner } from "../../src/supervisor/releases.ts";
 import { slackBody } from "../../src/interfaces/slack.ts";
@@ -84,6 +87,8 @@ try {
             else emit({ type: "active", port, build: `build of ${sha}` });
           } else if (message.type === "web") {
             log.push(`told:${sha}:${message.build}`);
+          } else if (message.type === "prompts") {
+            log.push(`prompts:${sha}:${message.dir.split("/").slice(-2).join("/")}`);
           } else if (message.type === "drain") {
             log.push(`drain:${sha}`);
             queueMicrotask(() => { if (!gone) { log.push(`drained:${sha}`); emit({ type: "drained" }); } });
@@ -277,6 +282,8 @@ try {
     assert.deepEqual([kept.sha, kept.signals, mainChild() === kept, log.filter((e) => /^(drain|exitmsg|target|exit):/.test(e) && !e.includes("@web"))], ["m1", [], true, []]);
     // The main child is told the new build, so open pages reload; the version it falls back to is still another main version.
     assert.deepEqual([webAt, log.includes("told:m1:build of w1@web"), sup5.state.good, sup5.state.current, sup5.state.previousGood, sup5.state.lastDeploy?.result], ["w1@web", true, "w1", "w1", "aaa", "ok"]);
+    // Regression caught: a prompts-only deploy that leaves the main child running never reaches it.
+    assert.deepEqual(log.filter((e) => e.startsWith("prompts:")), ["prompts:m1:w1/config"]);
     // A web process that does not serve is refused with nothing running touched, for a change of the main code as well.
     for (const sha of ["w2", "m2"]) {
       unhealthy.add(`${sha}@web`);
@@ -306,10 +313,37 @@ try {
   {
     const root = fileURLToPath(new URL("../..", import.meta.url));
     const units = (...changed: string[]) => unitsChanged(root, root, changed);
-    for (const files of [["src/panel/app/main.tsx"], ["src/panel/app/api.ts", "scripts/checks/panel.ts", "docs/x.md"], ["src/panel/web.ts", "src/panel/pages.ts", "src/panel/bundle.ts"], ["src/panel/page.ts"], ["src/panel/confirm-client.ts", "src/panel/surface-client.ts"], ["scripts/checks/deploy.ts"]]) assert.equal(await units(...files), "web", files.join());
-    for (const files of [["src/main.ts"], ["src/panel/panel.ts"], ["src/panel/app/main.tsx", "src/threads/tools.ts"], ["config/agent-thread.md"], ["package.json"], ["pnpm-lock.yaml"], ["src/supervisor/supervisor.ts"], ["scripts/check.ts"], ["src/config/secrets.ts"], []]) assert.equal(await units(...files), "all", files.join());
+    for (const files of [["src/panel/app/main.tsx"], ["src/panel/app/api.ts", "scripts/checks/panel.ts", "docs/x.md"], ["src/panel/web.ts", "src/panel/pages.ts", "src/panel/bundle.ts"], ["src/panel/page.ts"], ["src/panel/confirm-client.ts", "src/panel/surface-client.ts"], ["scripts/checks/deploy.ts"], ["config/agent-thread.md", "config/prompt-budget.json"], ["config/models/gemini.md", "src/panel/page.ts"]]) assert.equal(await units(...files), "web", files.join());
+    for (const files of [["src/main.ts"], ["src/panel/panel.ts"], ["src/panel/app/main.tsx", "src/threads/tools.ts"], ["config/agent-thread.md", "src/threads/tools.ts"], ["config/new.json"],["package.json"], ["pnpm-lock.yaml"], ["src/supervisor/supervisor.ts"], ["scripts/check.ts"], ["src/config/secrets.ts"], []]) assert.equal(await units(...files), "all", files.join());
     const old = await mkdtemp(join(tmp, "units-old-"));
     assert.equal(await unitsChanged(old, root, ["src/panel/app/main.tsx"]), "all"); // a release from before the web process
+    await mkdir(join(old, "src", "panel"), { recursive: true });
+    await writeFile(join(old, "src", "panel", "web.ts"), "");
+    await mkdir(join(old, "src", "panel", "app"), { recursive: true });
+    await writeFile(join(old, "src", "panel", "app", "main.tsx"), "");
+    await writeFile(join(old, "src", "main.ts"), "");
+    assert.equal(await unitsChanged(old, root, ["config/agent-thread.md"]), "all"); // one whose main process reads prompts only from its own release
+
+    // Every reader follows the release it was told of; a prompt the user overrides in settings.json stays where it is.
+    const next = await mkdtemp(join(tmp, "prompts-next-"));
+    await mkdir(join(next, "models"));
+    await writeFile(join(next, "agent-thread.md"), "NEXT BASE");
+    await writeFile(join(next, "models", "gemini.md"), "NEXT GEMINI");
+    await writeFile(join(next, "event-guides.md"), "## backup.failed\nNEXT GUIDE\n");
+    const own = join(next, "own.md");
+    await writeFile(own, "OWN");
+    const catalog = new AgentCatalog({ dir: join(next, "agents") });
+    const base = join(root, "config", "agent-thread.md");
+    const before = catalog.resolve("gemini-app", base).systemPrompt;
+    usePrompts(next);
+    try {
+      assert.equal(catalog.resolve("gemini-app", base).systemPrompt, "NEXT BASE\n\nNEXT GEMINI\n");
+      assert.match(eventGuides({ type: "backup.failed" }, new Set()), /NEXT GUIDE/);
+      assert.equal(livePrompt(own), own);
+    } finally {
+      usePrompts(join(root, "config"));
+    }
+    assert.equal(catalog.resolve("gemini-app", base).systemPrompt, before);
   }
 
   // bv2. The proxy holds a request during a handover gap and forwards it once a target exists.

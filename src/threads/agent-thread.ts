@@ -2,6 +2,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSyn
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { defaultPaths } from "../config/paths.ts";
+import { livePrompt } from "../config/prompts.ts";
 import { createHash } from "node:crypto";
 import { serveRunRoutes, type RunRoutes } from "../mcp/run-routes.ts";
 import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, tool, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
@@ -712,7 +713,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       // (pinned): a block edit in any thread would otherwise rewrite every session's cached prefix. What changed since
       // reaches the session as an update ahead of the turn's prompt instead, so it still shows on the next turn everywhere.
       // A guest's session never sees the user's prompt, memory blocks or skills: what it cannot read it cannot repeat.
-      const basePrompt = guest ? GUEST_PROMPT : (agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8")) + (workOnly ? WORK_PERSONA : tools.telegram === true ? TELEGRAM_PERSONA : "");
+      const basePrompt = guest ? GUEST_PROMPT : (agent?.systemPrompt ?? readFileSync(livePrompt(options.systemPromptFile), "utf8")) + (workOnly ? WORK_PERSONA : tools.telegram === true ? TELEGRAM_PERSONA : "");
       // A Nexus session's prompt leaves for a third party (Fireworks): it gets no memory blocks, which hold the user's private facts.
       const fresh = guest || (agent !== undefined && isNexusModel(agent.model)) ? basePrompt : withBlocks(basePrompt, options.memory);
       const pin = sessionId === undefined ? undefined : PINNED_PROMPTS.get(sessionId);

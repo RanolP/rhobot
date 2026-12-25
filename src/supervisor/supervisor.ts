@@ -11,9 +11,10 @@ import { unitsChanged, WEB_ENTRY } from "./units.ts";
 export type ChildMessage = { type: "standby" } | { type: "active"; port: number; build?: string } | { type: "drained" };
 /**
  * What the supervisor tells the main child: activate from standby, drain (stop intake, finish work), exit once drained; web
- * names the build of the pages the web process serves (null: none runs), so open panels reload when it changes.
+ * names the build of the pages the web process serves (null: none runs), so open panels reload when it changes; prompts
+ * names the config directory to read prompts from, once a newer release than the child's own is good.
  */
-export type SupervisorMessage = { type: "activate" } | { type: "drain" } | { type: "exit" } | { type: "web"; build: string | null };
+export type SupervisorMessage = { type: "activate" } | { type: "drain" } | { type: "exit" } | { type: "web"; build: string | null } | { type: "prompts"; dir: string };
 
 /**
  * A running rhobot: exited resolves with its exit code once it is gone. send goes over IPC; waitFor resolves with the first
@@ -66,7 +67,7 @@ type Web = { child: Child; sha: string; dir: string; port: number; build: string
 
 /**
  * Owns the one main rhobot process and the stateless web process beside it that serves the panel's pages. A deploy that
- * reaches only the web process swaps that one and leaves the main one, with its running turns, alone. Any other goes so: a deploy request's sha is prepared and gated while the current version keeps running, then
+ * reaches only the web process or the prompts swaps that one, tells the main one where the prompts are now and leaves it, with its running turns, alone. Any other goes so: a deploy request's sha is prepared and gated while the current version keeps running, then
  * switched in by a blue-green handover (next in standby, current drains, next activates) and becomes good as soon as it reports healthy; a candidate that fails the handover's health check is replaced by
  * the last good sha, and a later crash is handled by the crash restart. A good version that keeps crashing falls back to the one before it. Every result also goes to the
  * outbox, where the running rhobot turns it into a deploy.* event.
@@ -289,7 +290,9 @@ export class Supervisor {
     // The main child may have crashed meanwhile: then the full switch below starts the new one.
     if (webOnly && started.web !== undefined && this.#child !== undefined) {
       this.#adoptWeb(started.web);
-      this.#o.log(`supervisor: ${sha} changes only the web process; the main one stays on ${this.#childSha}`);
+      // Told on every such deploy, prompts changed or not: the release it reads them from now is pruned once it is not good.
+      this.#child.send({ type: "prompts", dir: join(prepared.dir, "config") });
+      this.#o.log(`supervisor: ${sha} changes only pages or prompts; the main process stays on ${this.#childSha}`);
       // The main child's code is the same in both, so the version to fall back to when it crashes is still the one before.
       return (await succeed(this.#state.previousGood), "done");
     }

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { GEMINI_APP_BACKEND, withBlocks, type AgentBackend, type AgentRun, type AgentTools, type ToolCallRecord } from "./agent-thread.ts";
 import { toolCatalog, toolResult, type ToolDeps } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
+import { livePrompt } from "../config/prompts.ts";
 import type { OkfMemory } from "../memory/okf.ts";
 import { usageResetAt, type GeminiAppUsageRow } from "./gemini-app-usage.ts";
 import type { GeminiAppAuth, GeminiAppDelta, GeminiAppTurnResult } from "./gemini-app-auth.ts";
@@ -208,7 +209,7 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
       const catalog = toolCatalog({ tools, deps: options.deps, threadId, ...(agent?.tools === undefined ? {} : { groups: agent.tools }) });
       const declared = catalog.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description, parameters: z.toJSONSchema(z.object(t.shape)) } })).slice(0, 256);
       // The system prompt is built every turn, so the memory blocks are fresh (the transcript keeps no system message).
-      const system = withBlocks(agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8"), options.memory);
+      const system = withBlocks(agent?.systemPrompt ?? readFileSync(livePrompt(options.systemPromptFile), "utf8"), options.memory);
 
       // Claude's SDK tells the model today's date; nothing told Gemini, which then dates its searches by its training data. It goes on
       // the turn's message, not the system prompt, whose change would end the app-side conversation (continuationDelta's key).

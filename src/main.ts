@@ -115,6 +115,8 @@ import { Scheduler } from "./scheduler/scheduler.ts";
 import { Requests } from "./requests/requests.ts";
 import { STAGE_MARK } from "./requests/stage.ts";
 import { rememberGuests } from "./threads/guest.ts";
+import { livePrompt, usePrompts } from "./config/prompts.ts";
+import type { Router } from "./router/router.ts";
 import { SECRET_NAMES, cachedKeyringGet, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
 import { randomBytes } from "node:crypto";
 import type { Layout } from "./panel/desk.ts";
@@ -150,24 +152,33 @@ const makeRouter = async (instructions: string) =>
 /** The agent picker (agent.choose): router.agentModel over the Claude subscription, whatever the placement backend. */
 const makeAgentRouter = (instructions: string, warm = false) => new ClaudeRouter({ model: settings.router.agentModel, instructions, oauthToken, warm });
 // The live routers keep a started process parked: every user message waits on them, and the spawn was most of their time.
-const liveRouter =
-  settings.router.backend === "jev"
-    ? await makeRouter(await readFile(settings.prompts.routing, "utf8"))
-    : new ClaudeRouter({ model: settings.router.model, instructions: await readFile(settings.prompts.routing, "utf8"), oauthToken, warm: true });
+const makeLiveRouter = async (instructions: string) => (settings.router.backend === "jev" ? makeRouter(instructions) : new ClaudeRouter({ model: settings.router.model, instructions, oauthToken, warm: true }));
+const routingPrompt = () => readFile(livePrompt(settings.prompts.routing), "utf8");
+let builtRouter = { prompt: await routingPrompt(), router: await makeLiveRouter(await routingPrompt()) };
+const liveRouter: Router = {
+  // The prompt is read per choice, since a prompts-only deploy changes it under this process; the router is rebuilt only then.
+  choose: async (request) => {
+    const prompt = await routingPrompt();
+    if (prompt !== builtRouter.prompt) builtRouter = { prompt, router: await makeLiveRouter(prompt) };
+    return builtRouter.router.choose(request);
+  },
+};
 // Route record and replay (src/router/recording.ts): every choice and dispatch to <data>/routes/<day>.jsonl, for route_log / route_replay.
 const routeLog = new RouteLog(`${dataDir}/routes`);
 const router = new RecordingRouter(liveRouter, routeLog);
 // Reads the routing prompt per choice, so the picker follows prompt edits like the live router's replays do.
-const agentRouter = new RecordingRouter({ choose: async (request) => makeAgentRouter(await readFile(settings.prompts.routing, "utf8"), true).choose(request) }, routeLog);
+const agentRouter = new RecordingRouter({ choose: async (request) => makeAgentRouter(await routingPrompt(), true).choose(request) }, routeLog);
 const routing = {
   records: () => routeLog.read(),
-  promptFile: settings.prompts.routing,
+  get promptFile() {
+    return livePrompt(settings.prompts.routing);
+  },
   replay: async (id: string, options: { times: number; instructions?: string }) => {
     const record = routeLog.get(id);
     if (!record) throw new Error(`no route record ${id}`);
     if (record.kind !== "choose") throw new Error(`${id} is a dispatch record; replay a choose record (route_log kind=choose)`);
     // The live prompt is re-read, so an edited routing prompt is what a plain replay tests.
-    const instructions = options.instructions ?? (await readFile(settings.prompts.routing, "utf8"));
+    const instructions = options.instructions ?? (await routingPrompt());
     const target = record.stateType === "agent.choose" ? makeAgentRouter(instructions) : await makeRouter(instructions);
     return replay(record, target, options.times, options.instructions === undefined ? "live" : "override");
   },
@@ -178,7 +189,7 @@ const routing = {
     return label;
   },
   evaluate: async (options: { instructions?: string; labels: number; regressions: number }) => {
-    const target = await makeRouter(options.instructions ?? (await readFile(settings.prompts.routing, "utf8")));
+    const target = await makeRouter(options.instructions ?? (await routingPrompt()));
     return evaluateRouting(routeLog.read(), target, options.instructions === undefined ? "live" : "override", { labels: options.labels, regressions: options.regressions });
   },
 };
@@ -1593,10 +1604,11 @@ const activate = async () => {
 let drainNow: (() => Promise<void>) | undefined;
 let activating: Promise<void> | undefined;
 if (supervised) {
-  process.on("message", (message: { type?: string; t?: unknown; d?: unknown; ack?: unknown; build?: unknown }) => {
+  process.on("message", (message: { type?: string; t?: unknown; d?: unknown; ack?: unknown; build?: unknown; dir?: unknown }) => {
     // A Discord gateway dispatch from the supervisor, which holds the connection across deploys.
     if (message.type === "discord" && typeof message.t === "string") discord?.dispatch(message.t, message.d, message.ack === 5 || message.ack === 6 ? message.ack : undefined);
     else if (message.type === "web") webBuild = typeof message.build === "string" ? message.build : undefined;
+    else if (message.type === "prompts" && typeof message.dir === "string") usePrompts(message.dir);
     else if (message.type === "exit") exitRequested?.();
     else if (message.type === "activate") activating ??= activate();
     else if (message.type === "drain") void (activating ?? Promise.resolve()).then(() => drainNow?.());

@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { keepNothing, type Keep } from "../durable/kept.ts";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { defaultPaths } from "../config/paths.ts";
+import { shippedPrompt } from "../config/prompts.ts";
 import type { Event } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
@@ -88,7 +88,7 @@ function currentOwnInstructions(): string[] {
     if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.endsWith(".md")) texts.push(readFileSync(join(dir, f), "utf8").replace(/^---\n[\s\S]*?\n---\n?/, ""));
   } catch { /* no blocks: nothing to compare */ }
   try {
-    for (const f of ["agent-thread.md", "event-guides.md"]) texts.push(readFileSync(fileURLToPath(new URL(`../../config/${f}`, import.meta.url)), "utf8"));
+    for (const f of ["agent-thread.md", "event-guides.md"]) texts.push(readFileSync(shippedPrompt(f), "utf8"));
   } catch { /* prompt file missing: blocks alone */ }
   ownCache = { at: now, texts };
   return texts;

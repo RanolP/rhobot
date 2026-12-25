@@ -10,7 +10,10 @@ const APP_ENTRY = "src/panel/app/main.tsx";
 const FALLBACK_PAGES = "src/panel/pages.ts";
 
 /** Paths no running process reads: they need no process replaced. */
-const INERT = /^(?:scripts\/checks\/|docs\/|[^/]+\.md$)/;
+const INERT = /^(?:scripts\/checks\/|docs\/|[^/]+\.md$|config\/prompt-budget\.json$)/;
+/** Prompts the main process reads at the time of use from the release it is told of, given that its code has PROMPTS_READER. */
+const PROMPT = /^config\/(?:[^/]+\/)?[^/]+\.md$/;
+const PROMPTS_READER = "src/config/prompts.ts";
 
 /** Repo-relative files that entry runs, as esbuild resolves them (type-only imports left out); stop is not followed. */
 export async function filesOf(root: string, entries: readonly string[], stop?: string): Promise<Set<string>> {
@@ -43,11 +46,13 @@ export async function filesOf(root: string, entries: readonly string[], stop?: s
 
 /**
  * Which processes a deploy must replace, from the files that differ between two releases: "web" when every one of them is
- * run by the web process alone (or by none), else "all". Both releases are read, so a removed file counts too. Anything the
- * import graph does not know (config, package.json, the supervisor's own files) means "all".
+ * run by the web process alone, by none, or is a prompt the main process picks up without a restart; else "all". Both
+ * releases are read, so a removed file counts too. Anything the import graph does not know (package.json, the supervisor's
+ * own files) means "all".
  */
 export async function unitsChanged(oldDir: string, newDir: string, changed: readonly string[]): Promise<"web" | "all"> {
-  const live = changed.filter((file) => !INERT.test(file));
+  const rereads = [oldDir, newDir].every((dir) => existsSync(join(dir, PROMPTS_READER)));
+  const live = changed.filter((file) => !INERT.test(file) && !(rereads && PROMPT.test(file)));
   if (changed.length === 0) return "all";
   if (![oldDir, newDir].every((dir) => existsSync(join(dir, WEB_ENTRY)))) return "all";
   if (live.length === 0) return "web";

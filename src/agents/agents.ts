@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { livePrompt, shippedPrompt } from "../config/prompts.ts";
 
 /** Tool groups an agent definition may limit itself to; the core tools (messages, schedules, requests, handoff, exit) are always on. */
 export const TOOL_GROUPS = ["jira", "github", "web", "self", "hub"] as const;
@@ -122,7 +123,7 @@ export function modelNote(model: string, notes: Readonly<Record<string, string>>
 export function modelGuide(model: string): string | undefined {
   const family = ["opus", "sonnet", "haiku", "gemini"].find((f) => model.toLowerCase().includes(f));
   if (family === undefined) return undefined;
-  const file = new URL(`../../config/models/${family}.md`, import.meta.url);
+  const file = shippedPrompt(`models/${family}.md`);
   return existsSync(file) ? readFileSync(file, "utf8") : undefined;
 }
 
@@ -276,7 +277,7 @@ export class AgentCatalog {
   resolve(id: string, basePromptFile: string): ResolvedAgent {
     const def = this.get(id) ?? (this.get(this.default) as AgentDefinition);
     const guide = modelGuide(def.model);
-    const common = readFileSync(basePromptFile, "utf8");
+    const common = readFileSync(livePrompt(basePromptFile), "utf8");
     const base = guide === undefined ? common : `${common.trimEnd()}\n\n${guide.trimEnd()}\n`;
     const systemPrompt = def.prompt === "" ? base : `${base.trimEnd()}\n\n# Agent: ${def.id}\n\n${def.prompt}\n`;
     return { id: def.id, model: def.model, ...(def.tools === undefined ? {} : { tools: def.tools }), ...(def.account === undefined ? {} : { account: def.account }), systemPrompt };

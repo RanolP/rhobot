@@ -10,6 +10,7 @@ import { z } from "zod";
 import { BACKEND, CODEX_BACKEND, GEMINI_APP_BACKEND, withBlocks, type AgentBackend, type AgentRun, type AgentTools } from "./agent-thread.ts";
 import { toolCatalog, toolResult, type ToolDeps, type ToolRun } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
+import { livePrompt } from "../config/prompts.ts";
 
 /** An agent runs on Codex when its model is an OpenAI one (gpt-*, o-series, codex-*); every other model runs on Claude. */
 export const isCodexModel = (model: string): boolean => /^(gpt|codex|o\d)/i.test(model);
@@ -83,7 +84,7 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
         const thread = sessionId === undefined ? codex.startThread(threadOptions) : codex.resumeThread(sessionId);
         // Codex takes no separate system prompt here: a new session opens with the agent's prompt in its first message.
         // Memory blocks: a snapshot at session start (Codex has no per-turn system prompt).
-        const system = sessionId === undefined ? withBlocks(agent?.systemPrompt ?? readFileSync(options.systemPromptFile, "utf8"), options.deps?.memory) : undefined;
+        const system = sessionId === undefined ? withBlocks(agent?.systemPrompt ?? readFileSync(livePrompt(options.systemPromptFile), "utf8"), options.deps?.memory) : undefined;
         const turn = await thread.run(system === undefined ? prompt : `${system}\n\n---\n\n${prompt}`);
         if (thread.id === null || thread.id === undefined) throw new Error("codex thread has no id after the run");
         return { sessionId: thread.id, text: turn.finalResponse, usage: turn.usage, backend: CODEX_BACKEND };
