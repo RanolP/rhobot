@@ -24,7 +24,7 @@ import { readFile } from "node:fs/promises";
 import { ClaudeRouter } from "./router/claude.ts";
 import { claudeFront } from "./front/front.ts";
 import { JevRouter } from "./router/jev.ts";
-import { evaluate as evaluateRouting, RecordingRouter, RouteLog, replay, type ChooseRecord } from "./router/recording.ts";
+import { evaluate as evaluateRouting, labelOf, RecordingRouter, RouteLog, replay } from "./router/recording.ts";
 import { backupEnv, defaultPaths, discordViaSupervisor, unquoteGitPaths } from "./config/paths.ts";
 import { addMcpServer, loadSettings, readDrive, readMcpServers, readPanelPublicHost, readSources } from "./config/settings.ts";
 import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
@@ -171,13 +171,9 @@ const routing = {
     const target = record.stateType === "agent.choose" ? makeAgentRouter(instructions) : await makeRouter(instructions);
     return replay(record, target, options.times, options.instructions === undefined ? "live" : "override");
   },
-  /** A teacher (worker thread) labels a router choice wrong; ref is the routed event's id or the choose record's id. */
+  /** A teacher (worker thread) labels a placement wrong; ref is the routed event's id or the choose record's id. */
   label: (by: string, input: { ref: string; expected: string; why: string }) => {
-    const chooses = routeLog.read().filter((r): r is ChooseRecord => r.kind === "choose");
-    const record = chooses.find((r) => r.id === input.ref) ?? chooses.reverse().find((r) => r.stateId === input.ref);
-    if (!record) throw new Error(`no router choice for ${input.ref}: give the routed event's id (the eventId this thread received) or a choose record id from route_log`);
-    if (!(input.expected in record.criteria)) throw new Error(`expected must be one of the options the router saw: ${Object.keys(record.criteria).join(", ")}`);
-    const label = { kind: "label" as const, id: routeLog.nextId(), at: new Date().toISOString(), chooseId: record.id, stateId: record.stateId, ...(record.choice === undefined ? {} : { recorded: record.choice }), expected: input.expected, why: input.why, by };
+    const label = { ...labelOf(routeLog.read(), input), id: routeLog.nextId(), at: new Date().toISOString(), by };
     routeLog.append(label);
     return label;
   },

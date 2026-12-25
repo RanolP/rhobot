@@ -50,7 +50,8 @@ export type LabelRecord = {
   kind: "label";
   id: string;
   at: string;
-  chooseId: string;
+  /** Absent when a code rule placed the event and no router ran: such a label is for fixing the rule, not the prompt. */
+  chooseId?: string;
   stateId: string;
   recorded?: string;
   expected: string;
@@ -59,6 +60,24 @@ export type LabelRecord = {
 };
 
 export type RouteRecord = ChooseRecord | DispatchRecord | LabelRecord;
+
+/**
+ * What a teacher's label says about ref (a routed event's id or a choose record's id): the router's latest choice for it or,
+ * when a code rule placed the event (the main conversation), that placement. Throws when ref was never placed or expected is no destination.
+ */
+export function labelOf(records: readonly RouteRecord[], input: { ref: string; expected: string; why: string }): Omit<LabelRecord, "id" | "at" | "by"> {
+  const { ref, expected, why } = input;
+  const chooses = records.filter((r): r is ChooseRecord => r.kind === "choose");
+  const record = chooses.find((r) => r.id === ref) ?? chooses.findLast((r) => r.stateId === ref);
+  if (record) {
+    if (!(expected in record.criteria)) throw new Error(`expected must be one of the options the router saw: ${Object.keys(record.criteria).join(", ")}`);
+    return { kind: "label", chooseId: record.id, stateId: record.stateId, ...(record.choice === undefined ? {} : { recorded: record.choice }), expected, why };
+  }
+  const placed = records.find((r): r is DispatchRecord => r.kind === "dispatch" && r.eventId === ref);
+  if (!placed) throw new Error(`no placement recorded for ${ref}: give the routed event's id (the eventId this thread received) or a choose record id from route_log`);
+  if (!/^(thread:[\w-]+|새 스레드|Null)$/.test(expected)) throw new Error("expected must be thread:<id>, 새 스레드 or Null");
+  return { kind: "label", stateId: ref, recorded: placed.destination, expected, why };
+}
 
 const KEEP_DAYS = 14;
 
@@ -212,9 +231,9 @@ export type EvalResult = {
 export async function evaluate(records: readonly RouteRecord[], router: Router, instructions: "live" | "override", caps: { labels: number; regressions: number }): Promise<EvalResult> {
   const chooses = new Map(records.filter((r): r is ChooseRecord => r.kind === "choose").map((r) => [r.id, r]));
   const labels = new Map<string, LabelRecord>();
-  for (const r of records) if (r.kind === "label") labels.set(r.chooseId, r);
-  const labelCases = [...labels.values()].reverse().slice(0, caps.labels).flatMap((l) => {
-    const c = chooses.get(l.chooseId);
+  for (const r of records) if (r.kind === "label" && r.chooseId !== undefined) labels.set(r.chooseId, r);
+  const labelCases = [...labels].reverse().slice(0, caps.labels).flatMap(([chooseId, l]) => {
+    const c = chooses.get(chooseId);
     return c ? [{ record: c, want: l.expected, set: "label" as const }] : [];
   });
   const regressionCases = [...chooses.values()]

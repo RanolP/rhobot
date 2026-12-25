@@ -1314,7 +1314,7 @@ function routingTools(routing: NonNullable<ToolDeps["routing"]>, threadId: strin
       ? [
           def(
             "route_label",
-            "Teacher label for the router (the student): say an event this thread received was routed wrong and where it belonged. Use it the moment you see a misroute: a message that continues another thread's conversation landed here (or opened a new thread), a new topic was pushed into this thread, or a notice nobody needed reached you. ref: the eventId you received (or a choose record id from route_log); expected: one of the option labels the router saw (e.g. thread:<id>, 새 스레드, Null; route_show lists them); why: one line on the clue the router missed. Labels feed route_eval and the router-distill skill.",
+            "Teacher label for the router (the student): say an event this thread received was routed wrong and where it belonged. Use it the moment you see a misroute: a message that continues another thread's conversation landed here (or opened a new thread), a new topic was pushed into this thread, or a notice nobody needed reached you. ref: the eventId you received (or a choose record id from route_log); expected: one of the option labels the router saw (e.g. thread:<id>, 새 스레드, Null; route_show lists them), or any of these three forms when a code rule placed the event without the router (a message to the main conversation); why: one line on the clue the router missed. Labels feed route_eval and the router-distill skill.",
             { ref: STR, expected: STR, why: STR },
             (a) => label(threadId, { ref: a.ref, expected: a.expected, why: a.why }),
           ),
