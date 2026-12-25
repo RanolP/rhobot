@@ -1007,6 +1007,17 @@ try {
     assert.ok(ok.ok && JSON.stringify(ok.value) === '{"r":3,"t":"undefinedundefinedundefined"}' && ok.logs[0] === "hi" && ok.usage.calls === 1, JSON.stringify(ok));
     const loop = await runSandbox("while(true){}", { limits: { cpuMs: 200 } });
     assert.ok(!loop.ok && loop.kind === "cpu", JSON.stringify(loop));
+    // Regression caught: waiting for slow tools used up the code's own time, so a script that only chained reads was killed and lost everything.
+    const slow = { wait: () => new Promise((r) => setTimeout(() => r(1), 300)) };
+    const waited = await runSandbox("await tools.wait(); await tools.wait(); let s=0; for (let i=0;i<1000;i++) s+=i; return s;", { tools: slow, limits: { cpuMs: 200 } });
+    assert.ok(waited.ok && waited.value === 499500 && waited.usage.cpuMs < 200, JSON.stringify(waited));
+    // Regression caught: a runaway loop after an await, or a promise nobody settles, hangs until the whole-run limit.
+    const late = await runSandbox("await tools.wait(); while(true){}", { tools: slow, limits: { cpuMs: 200, wallMs: 20_000 } });
+    assert.ok(!late.ok && late.kind === "cpu", JSON.stringify(late));
+    const stuck = await runSandbox("await new Promise(() => {}); return 1;", { limits: { wallMs: 20_000 } });
+    assert.ok(!stuck.ok && stuck.kind === "error" && /nothing will settle/.test(stuck.error), JSON.stringify(stuck));
+    const never = await runSandbox("await tools.never(); return 1;", { tools: { never: () => new Promise(() => {}) }, limits: { wallMs: 500 } });
+    assert.ok(!never.ok && never.kind === "time", JSON.stringify(never));
     // Few large allocations reach the cap at once; many small ones made QuickJS GC near the cap and, on a loaded machine, ran into the time limit.
     const mem = await runSandbox("const a=[]; while(true) a.push(new Uint8Array(1<<20));", { limits: { memoryBytes: 8 * 1024 * 1024, cpuMs: 20_000 } });
     assert.ok(!mem.ok && mem.kind !== "cpu", JSON.stringify(mem));

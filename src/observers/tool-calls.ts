@@ -75,7 +75,7 @@ export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
     .sort((a, b) => b.calls - a.calls);
   // Which tools put the most text into context (the field-mask / output-capping question).
   const largest = tools.filter((t) => t.totalChars !== undefined).sort((a, b) => (b.totalChars ?? 0) - (a.totalChars ?? 0)).slice(0, 10).map((t) => ({ tool: t.tool, calls: t.calls, totalChars: t.totalChars, p95Chars: t.p95Chars, maxChars: t.maxChars }));
-  // code_run's sandbox (src/sandbox): usage is {cpuMs, calls, ioBytes}; a limit hit is a failure of that kind (cpu, memory, calls, io, error).
+  // code_run's sandbox (src/sandbox): usage is {cpuMs, calls, ioBytes}; a limit hit is a failure of that kind (cpu, time, memory, calls, io, error).
   const sandbox = { runs: 0, failed: 0, failedByKind: {} as Record<string, number>, toolCalls: 0, cpuMsTotal: 0, maxCpuMs: 0, maxIoBytes: 0 };
   for (const r of recent) {
     if (r.tool !== "code_run") continue;

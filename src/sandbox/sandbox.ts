@@ -4,7 +4,8 @@ import { Worker } from "node:worker_threads";
 import type { WorkerIn, WorkerOut } from "./worker.ts";
 
 export type SandboxLimits = {
-  cpuMs: number; // deadline enforced inside the VM (interrupt handler); tool waits count against it
+  cpuMs: number; // time the code itself may run, enforced inside the VM (interrupt handler); tool waits do not count
+  wallMs: number; // the whole run, tool waits included; the worker is killed here whatever it is doing
   memoryBytes: number; // QuickJS heap
   stackBytes: number;
   maxCalls: number; // host bridge calls
@@ -14,6 +15,7 @@ export type SandboxLimits = {
 
 export const DEFAULT_LIMITS: SandboxLimits = {
   cpuMs: 5000,
+  wallMs: 120_000,
   memoryBytes: 64 * 1024 * 1024,
   stackBytes: 512 * 1024,
   maxCalls: 50,
@@ -25,20 +27,20 @@ export type SandboxTool = (args: unknown) => unknown | Promise<unknown>;
 
 export type SandboxResult =
   | { ok: true; value: unknown; logs: string[]; usage: SandboxUsage }
-  | { ok: false; kind: "cpu" | "memory" | "calls" | "io" | "error"; error: string; logs: string[]; usage: SandboxUsage };
+  | { ok: false; kind: "cpu" | "time" | "memory" | "calls" | "io" | "error"; error: string; logs: string[]; usage: SandboxUsage };
 export type SandboxUsage = { cpuMs: number; calls: number; ioBytes: number };
 
 export function runSandbox(code: string, opts: { tools?: Record<string, SandboxTool>; limits?: Partial<SandboxLimits> } = {}): Promise<SandboxResult> {
   const limits = { ...DEFAULT_LIMITS, ...opts.limits };
   const tools = opts.tools ?? {};
-  const started = Date.now();
+  let cpuMs = 0; // as the worker last reported it
   const worker = new Worker(new URL("./worker.ts", import.meta.url), { resourceLimits: { maxOldGenerationSizeMb: limits.memoryBytes / 1024 / 1024 + 64 } });
   let calls = 0;
   let ioBytes = code.length;
   let finished = false;
 
   return new Promise<SandboxResult>((resolve) => {
-    const usage = (cpuMs = Date.now() - started): SandboxUsage => ({ cpuMs, calls, ioBytes });
+    const usage = (): SandboxUsage => ({ cpuMs, calls, ioBytes });
     const finish = (r: SandboxResult) => {
       if (finished) return;
       finished = true;
@@ -47,15 +49,16 @@ export function runSandbox(code: string, opts: { tools?: Record<string, SandboxT
       resolve(r);
     };
     const fail = (kind: Extract<SandboxResult, { ok: false }>["kind"], error: string, logs: string[] = []) => finish({ ok: false, kind, error, logs, usage: usage() });
-    // The in-VM interrupt handler is the normal stop; this hard kill covers a worker that never gets back to it.
-    const kill = setTimeout(() => fail("cpu", "wall-clock limit exceeded (worker terminated)"), limits.cpuMs + 2000);
+    // The in-VM interrupt handler is the normal stop for busy code; this covers tools that never answer and a worker stuck outside it.
+    const kill = setTimeout(() => fail("time", `the run took over ${limits.wallMs} ms, tool waits included (worker terminated)`), limits.wallMs);
 
     worker.on("error", (e) => fail(/memory/i.test(String(e)) ? "memory" : "error", String(e instanceof Error ? e.message : e)));
     worker.on("exit", (c) => fail("error", `worker exited (${c})`));
     worker.on("message", (m: WorkerOut) => {
+      cpuMs = m.cpuMs;
       if (m.type === "done") {
-        if (m.ok) finish({ ok: true, value: JSON.parse(m.json), logs: m.logs, usage: usage(m.cpuMs) });
-        else finish({ ok: false, kind: m.kind, error: m.error, logs: m.logs, usage: usage(m.cpuMs) });
+        if (m.ok) finish({ ok: true, value: JSON.parse(m.json), logs: m.logs, usage: usage() });
+        else finish({ ok: false, kind: m.kind, error: m.error, logs: m.logs, usage: usage() });
         return;
       }
       calls += 1;
