@@ -723,10 +723,59 @@ try {
       }
       // The work pane: what runs, each call in its tool's window, with what looks like a credential covered.
       {
-        const { appOf, editDiff, maskSecrets, pickSource } = await import("../../src/panel/work.ts");
-        assert.deepEqual(["Bash", "git", "Edit", "browser_read", "web_read", "recall", "memory_write", "jira_show", "schedule"].map((t) => appOf(t)), ["terminal", "terminal", "editor", "browser", "web", "memory", "memory", "tools", "tools"]);
+        const { editDiff, maskSecrets, pickSource, workEntries: entriesOf } = await import("../../src/panel/work.ts");
+        const { learnNames, sayCall, shellUse, usedIn, WINDOWS, WORK_APPS } = await import("../../src/panel/windows.ts");
+        const appOf = (tool: string, input?: { [key: string]: unknown }) => usedIn(tool, input).app;
+        assert.deepEqual(["Edit", "browser_read", "web_read", "recall", "memory_write", "code_run"].map((t) => appOf(t)), ["editor", "browser", "web", "memory", "memory", "terminal"]);
         // A code search belongs to the editor, whichever tool runs it.
-        assert.deepEqual([appOf("Grep"), appOf("Glob"), appOf("lsp"), appOf("git", { command: "grep", args: ["-n", "x", "--", "src"] }), appOf("git", { command: "log" })], ["editor", "editor", "editor", "editor", "terminal"]);
+        assert.deepEqual([appOf("Grep"), appOf("Glob"), appOf("lsp"), appOf("git", { command: "grep", args: ["-n", "x", "--", "src"] }), appOf("git", { command: "log" })], ["editor", "editor", "editor", "editor", "repo"]);
+        // The toolbox and the terminal are no place for what has a window of its own, whichever way it is called.
+        const mcp = (line: string, input?: unknown) => ["mcp__rhobot-core__mcp", { line, input }] as const;
+        for (const [app, ...calls] of [
+          ["ship", ["self_check"], ["mcp__rhobot-core__self_deploy", {}]],
+          ["plan", ["agenda_add"], ["schedule"], ["watch_add"], mcp("fastmail create_event", { title: "x" }), mcp("las calendar_list_events")],
+          ["mail", mcp("fastmail search_email --query x | head 3"), ["mcp__fastmail__read_email", {}], ["mail_unsubscribe"]],
+          ["work", ["jira_show"], mcp("jira show --key A-1"), ["mcp__rhobot-hub__las__check_in", {}], ["slack_read"], ["scrum"]],
+          ["jobs", ["delegate_task"], ["code_task"], ["split_thread"]],
+          ["desktop", ["cua"], ["ego_browser"]],
+          ["repo", ["github_read"], mcp("github tree --repo a/b")],
+          ["web", mcp("executor parallel", { operation: "web_search" }), ["paper_read"], ["x_bookmarks"]],
+          ["tools", ["ToolSearch"], mcp("ls"), mcp("jira search --help"), mcp("search mail"), mcp("somewhere new_tool"), ["correction_log"]],
+        ] as [string, ...[string, { [key: string]: unknown }?][]][]) for (const [name, input] of calls) assert.equal(appOf(name, input), app, `${name} ${JSON.stringify(input)}`);
+        // What was said or shown to the user is in the chat, in no window beside it.
+        for (const t of ["progress", "request_decision", "send_file", "exit"]) assert.equal(appOf(t), undefined, t);
+        // A shell line is used where its commands agree it is; a script stays in the terminal.
+        for (const [app, ...lines] of [
+          ["editor", "cat a.ts | head -20; echo ---; ls src", "cd x && sed -n 1,9p a.ts", "git grep -n 'a && b' -- src | cut -c1-9", "rg x 2>/dev/null"],
+          ["repo", "git status --short; echo \"exit=$?\"", "git -C sub log -3 | cat", "git add a && git commit -m \"it's; done\"", "cat a.ts; git diff"],
+          ["ship", "export PATH=x:$PATH; pnpm test 2>&1 | tail -5", "A=1 npx tsc --noEmit", "pnpm run test:unit > out.log", "cargo clippy"],
+          ["terminal", "python3 - <<'EOF'\ngit log\nEOF", "cat > a.ts <<'EOF'\nx\nEOF", "sed -i s/a/b/ a.ts", "git pull && ./go.sh", "for f in *; do cat $f; done", "pnpm install", "echo 'open", ""],
+        ] as const) for (const l of lines) assert.equal(shellUse(l).app, app, l);
+        assert.deepEqual([shellUse("git -C sub log -3").verb, shellUse("pnpm run test:unit").verb], ["git log", "pnpm test:unit"]);
+        // Every window can be told from the others, and no tool is in two.
+        for (const key of ["name", "icon", "color"] as const) assert.equal(new Set(WORK_APPS.map((a) => WINDOWS[a][key])).size, WORK_APPS.length, key);
+        const placed = WORK_APPS.flatMap((a) => Object.keys(WINDOWS[a].tools));
+        assert.equal(new Set(placed).size, placed.length);
+        {
+          // What a call is about is said by the name its id was last seen under, also where the answer was cut short.
+          const names = new Map<string, string>();
+          learnNames(names, {}, '{"results":[{"subject":"First \\"one\\"","from":[{"name":"n"}],"id":"m1","labels":[{"id":"box","name":"Inbox"}]},{"id":"m2","subject":"Second","preview":"cut he');
+          learnNames(names, { what: "Look again" }, '{"id":"a1"}');
+          assert.deepEqual([...names], [["m1", 'First "one"'], ["m2", "Second"], ["a1", "Look again"]]);
+          assert.deepEqual(sayCall(["보관", ["ids"]], { ids: ["m1", "m2", "m9"] }, names), { verb: "보관", target: 'First "one", Second · 외 1개' });
+          assert.deepEqual(sayCall(["읽기", ["id"]], { id: "m9" }, names), { verb: "읽기" });
+          const say = { tool: (n: string) => n, describe: () => ({ title: "t" }), view: () => ({}), hidden: new Set<string>() };
+          const shown = entriesOf([{ key: "k", calls: [
+            { name: "agenda_add", input: { what: "Look again", due: "2d" }, result: { text: '{"id":"a1"}' } },
+            { name: "agenda_assess", input: { id: "a1", verdict: "wait", note: "not yet" }, result: { text: "{}" } },
+            { name: "progress", input: { text: "x" } },
+            { name: "self_check", input: {}, result: { text: '{"ok":false,"stage":"typecheck","reason":"r"}' } },
+          ] }], false, say, 0);
+          assert.deepEqual(shown.entries.map((e) => e.kind === "call" && [e.app, e.verb, e.target, e.note]), [["plan", "할 일 남김", "Look again", "2d"], ["plan", "아직 아님", "Look again", "not yet"]]);
+          // A check that came back with a fault is seen to have failed.
+          const check = entriesOf([{ key: "k", calls: [{ name: "self_check", input: {}, result: { text: '{"ok":false,"stage":"typecheck","reason":"r"}' } }] }], false, say, 9).entries[0];
+          assert.ok(check?.kind === "call" && check.failed && check.target === "typecheck", JSON.stringify(check));
+        }
         // The memory window: which document a call opens, and those documents as a tree.
         {
           const { docOf, docRows, workEntries } = await import("../../src/panel/work.ts");
@@ -774,12 +823,12 @@ try {
         assert.equal(editDiff("a\na", "a\na\na"), "  a\n  a\n+ a");
         assert.deepEqual([editDiff("same", "same"), editDiff("", "new")], [undefined, "+ new"]);
         {
-          const { broughtUp, center, fitAll, inOrder, reveal, windowHome, zoomAt } = await import("../../src/panel/desk.ts");
+          const { broughtUp, center, fitAll, inOrder, OUT_MAX, reveal, windowHome, zoomAt } = await import("../../src/panel/desk.ts");
           type Apps = Parameters<typeof inOrder>[0];
           const apart = (rs: { x: number; y: number; w: number; h: number }[]) => rs.every((r, i) => rs.slice(i + 1).every((s) => r.x + r.w <= s.x || s.x + s.w <= r.x || r.y + r.h <= s.y || s.y + s.h <= r.y));
           for (const pane of [{ w: 390, h: 580 }, { w: 600, h: 800 }, { w: 1000, h: 400 }, { w: 1184, h: 610 }, { w: 2200, h: 1300 }]) {
             // However many are out, the one in use is the big one, and all stand apart, the chat too.
-            const all: Apps = ["editor", "terminal", "browser", "web", "memory", "tools"];
+            const all: Apps = WORK_APPS.slice(0, OUT_MAX);
             for (let n = 1; n <= all.length; n++) {
               const order = all.slice(0, n);
               const [big, ...small] = order.map((a) => windowHome(a, pane, [], order));
@@ -845,7 +894,7 @@ try {
         const task = await read("ct_1");
         const [sh, file, ran, last] = task.entries;
         // A tool run from the command line: the line without its secret, never what was nested in it or came back.
-        assert.ok(ran?.kind === "call" && ran.app === "tools" && ran.cmd === "las check_in --token •••• --note x --note …" && ran.use?.at[0] === "las/check_in" && ran.use.done && !/private words|came back/.test(JSON.stringify(task)), JSON.stringify(ran));
+        assert.ok(ran?.kind === "call" && ran.app === "work" && ran.cmd === "las check_in --token •••• --note x --note …" && ran.use?.at[0] === "las/check_in" && ran.use.done && !/private words|came back/.test(JSON.stringify(task)), JSON.stringify(ran));
         // The checkout's path and the cd into it go; a script run from it keeps its own "./".
         assert.ok(sh?.kind === "call" && sh.cmd === "./go.sh a.ts" && sh.out?.split("\n").length === 10 && sh.rest === "l10\nl11\nl12\nl13", JSON.stringify(sh));
         // A read shows which file, never what is in it; messages are the chat's.
@@ -935,7 +984,7 @@ try {
         // The panel's screens are windows too: each stands clear of the chat, of the others and of the tools' windows, and is read with the chat beside it.
         const pages = ["bookmarks", "notes"] as const;
         for (const pane of [{ w: 1000, h: 480 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) {
-          const apps = ["editor", "terminal", "browser", "web", "memory", "tools"] as const;
+          const apps = WORK_APPS;
           const [first, second, chat, ...tools] = ([...pages, "chat", ...apps] as const).map((a) => windowHome(a, pane, pages, apps));
           assert.ok(first && second && chat);
           const row = [chat, first, second];
@@ -1005,7 +1054,7 @@ try {
         assert.deepEqual([stretch(box, "w", { x: -100, y: 9 }), stretch(box, "nw", { x: 999, y: 999 }), stretch(box, "se", { x: 50, y: -999 })], [{ x: 400, y: 100, w: 500, h: 500 }, { x: 580, y: 340, w: 320, h: 260 }, { x: 500, y: 100, w: 450, h: 260 }]);
         // Windows the user's last request has no use for wait in the dock.
         {
-          const { outOfDock } = await import("../../src/panel/desk.ts");
+          const { OUT_MAX, outOfDock } = await import("../../src/panel/desk.ts");
           const turn = (id: string, at: string) => ({ id: `${id}:turn`, kind: "turn" as const, at, text: id });
           const call = (app: "editor" | "browser" | "memory" | "tools") => ({ id: app, kind: "call" as const, app, verb: "x" });
           const words = (id: string, at: string) => ({ id, at, text: id });
@@ -1015,6 +1064,10 @@ try {
           assert.deepEqual(see({ entries: first, heard: words("m1", t1) }), ["memory,tools", "tools"]);
           const asked = { entries: [...first, turn("m2", t2), call("editor")], heard: words("m2", t2) };
           assert.deepEqual(see(asked), ["editor", "editor"]);
+          // More kinds of work than the row has room for: the latest used are out. Taking a tool out does not take the big place.
+          const every = WORK_APPS.map((app) => ({ id: app, kind: "call" as const, app, verb: "x" }));
+          assert.deepEqual(see({ entries: [turn("m1", t1), ...every], heard: words("m1", t1) }), [WORK_APPS.slice(-OUT_MAX).sort().join(), WORK_APPS.at(-1)]);
+          assert.deepEqual(see({ entries: [turn("m1", t1), call("editor"), { ...call("tools"), use: { op: "open", at: ["jira/search"] } }], heard: words("m1", t1) }), ["editor,tools", "editor"]);
           // Asked but nothing done yet: rhobot keeps its seat.
           assert.deepEqual(see({ entries: [...first, turn("m2", t2)], heard: words("m2", t2) }), ["tools", "tools"]);
           // An event's turn is no new request, nor are words that went into a running turn.

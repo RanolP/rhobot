@@ -7,29 +7,13 @@ import type { Layout } from "./desk.ts";
 import type { Req } from "./log-types.ts";
 import { noteId, noteOpens } from "./notes.ts";
 import { type ToolFile, toolUse, type ToolUse } from "./tool-fs.ts";
+import { learnNames, sayCall, searchOf, type Used, usedIn, WINDOWS, type WorkApp } from "./windows.ts";
 
-/** The windows a desk can have. A call belongs to exactly one. */
-export type WorkApp = "terminal" | "editor" | "browser" | "web" | "memory" | "tools";
-
-/** Looking through code is the editor's search, not something typed in a terminal. */
-const SEARCH = new Set(["Grep", "Glob", "lsp"]);
-const EDITS = new Set(["Read", "Edit", "Write", "NotebookEdit"]);
+/** Tools whose output is worth watching: what was typed, and a code search's. */
 const SHELL = new Set(["Bash", "git", "self_check"]);
-/** What a code search looks for; undefined for any other call. */
-export function searchOf(tool: string, input: Record<string, unknown>): string | undefined {
-  if (tool === "Grep" || tool === "Glob") return typeof input["pattern"] === "string" ? input["pattern"] : undefined;
-  if (tool !== "git" || input["command"] !== "grep" || !Array.isArray(input["args"])) return undefined;
-  return input["args"].find((a): a is string => typeof a === "string" && !a.startsWith("-"));
-}
-/** The window a tool (its short name) is used in; what has no window of its own goes to the toolbox. */
-export function appOf(tool: string, input: Record<string, unknown> = {}): WorkApp {
-  if (SEARCH.has(tool) || EDITS.has(tool) || searchOf(tool, input) !== undefined) return "editor";
-  if (SHELL.has(tool)) return "terminal";
-  if (tool.startsWith("browser_")) return "browser";
-  if (/^(WebSearch|WebFetch|(parallel-search__)?web_\w+|executor__parallel|x_search)$/.test(tool)) return "web";
-  if (tool === "recall" || tool.startsWith("memory_") || tool.startsWith("skill_")) return "memory";
-  return "tools";
-}
+const SEARCH = new Set(["Grep", "Glob", "lsp"]);
+/** Whether a call is kept as a line saying what was done, never what came back: those are light, so a desk has them all. */
+const inLines = (used: Used): boolean => used.app !== undefined && !SHELL.has(used.tool) && /^(?:log|toolbox)$/.test(WINDOWS[used.app].view);
 
 /** The document a memory call opens (its id, as noteId gives it) or the words it looks for; wrote: it changes the document. */
 export function docOf(tool: string, input: Record<string, unknown>): { doc?: string; find?: string; wrote?: true } {
@@ -80,9 +64,9 @@ export type WorkEntry = { id: string } & (
    * diff: the lines an edit took out and put in, with a little around them. out: what came back, its first lines, with
    * the remaining lines in rest; cut: the stored result itself was cut short. pending: it has not come back.
    * doc, find, wrote: what a memory call opens, looks for, changes (docOf); find is also a code search's words.
-   * use: what a call of the toolbox does there (tool-fs.ts), its cmd being the command line it amounts to.
+   * use: which tools a call kept as a line is about (tool-fs.ts), its cmd being the command line it amounts to; note: more of what it says.
    */
-  | { kind: "call"; app: WorkApp; verb: string; target?: string; doc?: string; find?: string; wrote?: true; use?: ToolUse; cmd?: string; diff?: string; out?: string; rest?: string; cut?: true; failed?: true; shot?: string; pending?: true }
+  | { kind: "call"; app: WorkApp; verb: string; target?: string; note?: string; doc?: string; find?: string; wrote?: true; use?: ToolUse; cmd?: string; diff?: string; out?: string; rest?: string; cut?: true; failed?: true; shot?: string; pending?: true }
 );
 /**
  * heard: the user's last words in the conversation the source belongs to; they may start no turn (sent into a running one)
@@ -162,7 +146,7 @@ export function editDiff(before: string, after: string): string | undefined {
   return [...side(a.slice(Math.max(0, head - DIFF_AROUND), head), " "), ...side(out, "-"), ...side(put, "+"), ...side(a.slice(a.length - tail, a.length - tail + DIFF_AROUND), " ")].join("\n");
 }
 
-/** Tools whose output is worth watching: the terminal's and a code search's. The rest (mail, memory, web pages, what a file holds) show the call, never what came back. */
+/** Only what was typed and a code search show their output. The rest (mail, memory, web pages, what a file holds) show the call, never what came back, but for the names of what it was about. */
 const OUT_LINES = 10;
 const CMD_MAX = 700;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -170,20 +154,31 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s
 /** Someone's words on one short slip of the desk. */
 export const slip = (text: string): string => clip(tidy(text).replace(/\s+/g, " ").trim(), 160);
 
-function callEntry(id: string, c: Call, w: Wording, pending: boolean, shot: string | undefined): WorkEntry {
-  const tool = w.tool(c.name);
-  const input = (typeof c.input === "object" && c.input !== null ? c.input : {}) as Record<string, unknown>;
-  const said = w.describe(c.name, deep(c.input));
-  const app = appOf(tool, input);
-  const entry: WorkEntry = { id, kind: "call", app, verb: said.title };
+const inputOf = (c: Call) => (typeof c.input === "object" && c.input !== null && !Array.isArray(c.input) ? c.input : {}) as Record<string, unknown>;
+
+/** The last step a self_check got to, when it did not pass. */
+const checkFault = (text: string): string | undefined => (/"ok"\s*:\s*false/.test(text) ? (/"stage"\s*:\s*"([^"]+)"/.exec(text)?.[1] ?? "실패") : undefined);
+
+function callEntry(id: string, c: Call, w: Wording, used: Used & { app: WorkApp }, names: ReadonlyMap<string, string>, pending: boolean, shot: string | undefined): WorkEntry {
+  const { tool, app, args: input } = used;
+  const args = deep(input) as Record<string, unknown>;
+  const own = used.say === undefined ? undefined : sayCall(used.say, args, names);
+  const seen = w.describe(tool, args);
+  const said = own ?? { verb: seen.title, target: seen.target, note: undefined };
+  const entry: WorkEntry = { id, kind: "call", app, verb: used.verb ?? said.verb };
   const search = searchOf(tool, input);
   if (search !== undefined) entry.find = clip(tidy(search), 300);
-  else if (tool === "Bash" && typeof input["command"] === "string") entry.cmd = clip(tidy(input["command"]), CMD_MAX);
-  else if (tool === "git") entry.cmd = clip(tidy(["git", input["command"], ...(Array.isArray(input["args"]) ? input["args"] : [])].join(" ")), CMD_MAX);
-  else if (app === "tools") {
-    const { cmd, use } = toolUse(c.name, deep(input) as Record<string, unknown>, c.result?.text, w.tools ?? (() => []));
+  else if (tool === "Bash" && typeof input["command"] === "string") {
+    entry.cmd = clip(tidy(input["command"]), CMD_MAX);
+    if (used.verb !== undefined && WINDOWS[app].view === "log") entry.note = clip(tidy(seen.title), 300);
+  } else if (tool === "git") entry.cmd = clip(tidy(["git", input["command"], ...(Array.isArray(input["args"]) ? input["args"] : [])].join(" ")), CMD_MAX);
+  else if (tool === "code_run" && typeof input["code"] === "string") entry.cmd = clip(tidy(input["code"]), CMD_MAX);
+  else if (inLines(used)) {
+    const { cmd, use } = toolUse(c.name, deep(inputOf(c)) as Record<string, unknown>, c.result?.text, w.tools ?? (() => []));
     entry.cmd = clip(tidy(cmd), CMD_MAX);
     entry.use = c.result === undefined ? use : { ...use, done: true };
+    if (said.target) entry.target = clip(tidy(said.target), 300);
+    if (said.note) entry.note = clip(tidy(said.note), 300);
   } else {
     if (said.target) entry.target = clip(tidy(said.target), 300);
     const words = (key: string) => (typeof input[key] === "string" ? tidy(input[key]) : "");
@@ -214,6 +209,8 @@ function callEntry(id: string, c: Call, w: Wording, pending: boolean, shot: stri
     entry.out = lines.slice(0, OUT_LINES).join("\n");
     if (lines.length > OUT_LINES) entry.rest = lines.slice(OUT_LINES).join("\n");
     if (text.length > 2000) entry.cut = true;
+    const fault = tool === "self_check" ? checkFault(text) : undefined;
+    if (fault !== undefined) (entry.failed = true), (entry.target = fault);
   } else {
     const v = w.view(c);
     const line = v.result ?? v.mark;
@@ -224,26 +221,46 @@ function callEntry(id: string, c: Call, w: Wording, pending: boolean, shot: stri
 
 /**
  * A source's calls as entries, oldest first; only the last turn of a running source can have calls still out.
- * The toolbox's record is all there, a line each; n: how many of the other windows' calls, the latest, come with it (more: those left out).
+ * The calls kept as lines are all there; n: how many of the others, the latest, come with them (more: those left out).
  */
 export function workEntries(turns: readonly Turn[], running: boolean, w: Wording, n: number): { entries: WorkEntry[]; more: number } {
-  const boxed = (c: Call) => appOf(w.tool(c.name), (typeof c.input === "object" && c.input !== null ? c.input : {}) as Record<string, unknown>) === "tools";
-  const total = turns.reduce((sum, t) => sum + t.calls.filter((c) => !w.hidden.has(w.tool(c.name)) && !boxed(c)).length, 0);
+  const used = turns.map((t) => t.calls.map((c) => (w.hidden.has(w.tool(c.name)) ? undefined : usedIn(c.name, inputOf(c)))));
+  const total = used.flat().filter((u) => u?.app !== undefined && !inLines(u)).length;
   let skip = Math.max(0, total - n);
   const more = skip;
   const entries: WorkEntry[] = [];
+  const names = new Map<string, string>();
   turns.forEach((t, k) => {
     const last = running && k === turns.length - 1;
     const shown: WorkEntry[] = [];
     t.calls.forEach((c, i) => {
-      if (w.hidden.has(w.tool(c.name)) || (!boxed(c) && skip-- > 0)) return;
-      shown.push(callEntry(`${t.key}:${i}`, c, w, last, c.result?.image === undefined ? undefined : t.shot?.(i)));
+      const u = used[k]?.[i];
+      if (u?.app === undefined) return;
+      const line = inLines(u);
+      if (!line && skip-- > 0) return;
+      shown.push(callEntry(`${t.key}:${i}`, c, w, { ...u, app: u.app }, names, last, c.result?.image === undefined ? undefined : t.shot?.(i)));
+      if (line && c.result?.text !== undefined && !c.result.error) learnNames(names, u.args, c.result.text);
     });
     if (shown.length === 0 && !last) return;
     if (t.text !== undefined && t.at !== undefined) entries.push({ id: `${t.key}:turn`, kind: "turn", at: t.at, text: slip(t.text) });
     entries.push(...shown);
   });
   return { entries, more };
+}
+
+/** The calls to keep, each stretch of them under the turn it was made in. */
+export function underTurns(entries: readonly WorkEntry[], keep: (e: Extract<WorkEntry, { kind: "call" }>) => boolean): WorkEntry[] {
+  const rows: WorkEntry[] = [];
+  let turn: WorkEntry | undefined;
+  for (const e of entries) {
+    if (e.kind === "turn") turn = e;
+    else if (keep(e)) {
+      if (turn) rows.push(turn);
+      turn = undefined;
+      rows.push(e);
+    }
+  }
+  return rows;
 }
 
 /**

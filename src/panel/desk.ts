@@ -2,7 +2,8 @@
  * Where things are on the work pane's canvas: the size and home of each window, and the camera over them. Pure geometry.
  * World units are pixels at zoom 1; a point p of the world is drawn at p * k + (x, y) of the pane.
  */
-import type { WorkApp, WorkLog } from "./work.ts";
+import { WORK_APPS, type WorkApp } from "./windows.ts";
+import type { WorkLog } from "./work.ts";
 
 export type Size = { w: number; h: number };
 export type Spot = { x: number; y: number };
@@ -66,24 +67,38 @@ export function sheetsOut(desk: Pick<Desk, "pages" | "away">, own: readonly Page
   return [...out, ...apps.filter((a) => !out.includes(a) && !desk.away?.includes(a))];
 }
 
+/** How many of the tools' windows come out by themselves. */
+export const OUT_MAX = 6;
 /**
  * The windows out on the canvas, and the one rhobot has its hand on: the last used of them. The others wait in the dock.
  * Out are those used since the user last asked for something (an event's turn, or words into a running one, start nothing new),
  * those they put somewhere themselves, and the last one used; what they took out or put away by hand goes before all of that.
+ * Only the latest OUT_MAX used come out by themselves: the row of small ones has room for no more. Taking a tool out of the
+ * toolbox is a step on the way to using it, and does not call for the big place while another window has it.
  */
 export function outOfDock(log: Pick<WorkLog, "entries" | "heard"> | undefined, desk: Pick<Desk, "spots" | "hand">, tab = false): { out: ReadonlySet<WorkApp>; active: WorkApp | undefined } {
   const entries = log?.entries ?? [];
   const heard = log?.heard;
   const hand = desk.hand?.at === (heard?.id ?? "") ? desk.hand.out : {};
   const start = heard === undefined ? -1 : entries.findLastIndex((e) => e.kind === "turn" && Date.parse(e.at) <= Date.parse(heard.at));
-  const out = new Set<WorkApp>();
+  const theirs = new Set<WorkApp>();
+  /** By when they were last used, the latest last. */
+  const used = new Set<WorkApp>();
   let active: WorkApp | undefined;
   entries.forEach((e, i) => {
     if (e.kind !== "call" || hand[e.app] === false) return;
-    active = e.app;
-    if (i > start || hand[e.app] || desk.spots[e.app] !== undefined) out.add(e.app);
+    if (active === undefined || e.use === undefined || e.use.op === "run") active = e.app;
+    if (hand[e.app] || desk.spots[e.app] !== undefined) theirs.add(e.app);
+    else if (i > start) {
+      used.delete(e.app);
+      used.add(e.app);
+    }
   });
-  if (active !== undefined) out.add(active);
+  if (active !== undefined && !theirs.has(active)) {
+    used.delete(active);
+    used.add(active);
+  }
+  const out = new Set([...theirs, ...[...used].slice(-OUT_MAX)]);
   // A page that is still open is in use.
   if (tab && hand.browser !== false) out.add("browser");
   return { out, active };
@@ -109,9 +124,6 @@ const GAP = 32;
 const TILE_GAP = 16;
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
-
-/** Every tool's window; the Record makes a new WorkApp be named here. */
-const TOOLS = Object.keys({ editor: 0, terminal: 0, browser: 0, web: 0, memory: 0, tools: 0 } satisfies Record<WorkApp, 0>) as WorkApp[];
 
 /** The column left of the chat, where rhobot keeps the tools' windows: with the chat it fits the pane's width (a pane too narrow for that: a little less than all of it), and it is as tall as is seen at once. */
 const workColumn = (pane: Size): Size => ({
@@ -163,7 +175,7 @@ export function windowHome(win: Win, pane: Size, pages: readonly Sheet[] = [], o
 }
 
 /** The windows rhobot can place besides its apps. */
-export const WIN_IDS = ["chat", ...PAGE_IDS, ...TOOLS] as const;
+export const WIN_IDS = ["chat", ...PAGE_IDS, ...WORK_APPS] as const;
 export const COLUMN_WIDTHS = ["narrow", "normal", "wide"] as const;
 /** The windows kept in the dock until the user says otherwise: those of every day. All others are opened by name (app/work-find.tsx). */
 const DOCK: readonly Win[] = ["chat", "todo", "bookmarks", "notes"];

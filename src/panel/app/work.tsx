@@ -2,7 +2,8 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import type { JSX } from "@solidjs/web";
 import { type AppWin, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, isApp, isPage, isSheet, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
-import { askedFor, type MadeApp, pickSource, type WorkApp, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
+import { WINDOWS as APPS, WORK_APPS, type WorkApp } from "../windows.ts";
+import { askedFor, type MadeApp, pickSource, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { appLines, followWork, getJson, live, on, route, setMadeOpener } from "./api.ts";
 import { PAGES } from "./apps.tsx";
 import { Ara, type Pose } from "./ara.tsx";
@@ -15,6 +16,7 @@ import type { OnCanvas } from "./thread.tsx";
 import { ASK_ROOM, FORM_ROOM, WorkAsk } from "./work-ask.tsx";
 import { Docs } from "./work-docs.tsx";
 import { FIND_KEY, type Found, WorkFind } from "./work-find.tsx";
+import { Log } from "./work-log.tsx";
 import { Toolbox } from "./work-tools.tsx";
 
 const KEY = "rhobot.work";
@@ -39,14 +41,6 @@ const PAGE = 120;
 const clock = (at: string) => new Date(at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" });
 const threadOnScreen = () => /^\/threads\/([^/]+)$/.exec(route())?.[1];
 
-const APPS: Record<WorkApp, { name: string; icon: string }> = {
-  editor: { name: "편집기", icon: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4" },
-  terminal: { name: "터미널", icon: "M4 17l6-5-6-5M12 19h8" },
-  browser: { name: "브라우저", icon: "M3 5h18v14H3zM3 9.5h18M6.5 7.2h.01" },
-  web: { name: "자료 찾기", icon: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13M15.5 15.5L21 21" },
-  memory: { name: "기억", icon: "M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2zM9 8h6M9 12h6" },
-  tools: { name: "도구함", icon: "M3 9h18v10H3zM9 9V5h6v4M3 13h18" },
-};
 const Icon = (props: { d: string }) => (
   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={props.d} /></svg>
 );
@@ -118,7 +112,7 @@ function Entry(props: { entry: CallEntry }) {
 const Far = (props: { icon: string; name: string; last: string | undefined }) => (
   <div class="wk-far" aria-hidden="true"><p><Icon d={props.icon} /><b>{props.name}</b></p><Show when={props.last}>{(l) => <p>{l()}</p>}</Show></div>
 );
-const lastDone = (c: CallEntry | undefined) => (c === undefined ? undefined : [c.verb, c.cmd ?? c.find ?? c.target].filter(Boolean).join(" "));
+const lastDone = (c: CallEntry | undefined) => (c === undefined ? undefined : [c.verb, c.target ?? c.cmd ?? c.find].filter(Boolean).join(" "));
 
 /** What was done in one window, growing at its end. */
 function Feed(props: { app: WorkApp; entries: readonly CallEntry[]; more: boolean; older: (hold: () => void) => void }) {
@@ -378,7 +372,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   });
   const tabOpen = createMemo(() => thread() !== "" && tabs().some((t) => t.owner === thread()));
   /** The desk's windows; on the canvas are the ones in out(). */
-  const wins = createMemo(() => (Object.keys(APPS) as WorkApp[]).filter((a) => feeds().has(a) || (a === "browser" && tabOpen())));
+  const wins = createMemo(() => WORK_APPS.filter((a) => feeds().has(a) || (a === "browser" && tabOpen())));
   const placed = createMemo(() => { const h = sorted(); return outOfDock(log(), { spots: spots(), ...(h ? { hand: h } : {}) }, tabOpen()); });
   const out = () => placed().out;
   /** The window rhobot works in: the last one used that is out. */
@@ -929,6 +923,20 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     );
   };
 
+  /** What a tool's window has in it, by the view it is declared with (windows.ts). */
+  const inside = (app: WorkApp): JSX.Element => {
+    const mine = () => feeds().get(app) ?? [];
+    const more = () => (log()?.more ?? 0) > 0;
+    const feed = () => <Feed app={app} entries={mine()} more={more()} older={older} />;
+    switch (APPS[app].view) {
+      case "feed": return feed();
+      case "screen": return <><Screen thread={thread()} shot={mine().findLast((c) => c.shot !== undefined)?.shot} />{feed()}</>;
+      case "docs": return <Docs calls={mine()} more={more()} older={() => older(() => {})} say={Entry} />;
+      case "toolbox": return <Toolbox calls={mine()} entries={log()?.entries ?? []} />;
+      case "log": return <Log app={app} name={APPS[app].name} entries={log()?.entries ?? []} more={more()} older={older} />;
+    }
+  };
+
   /** Every window there is to open here: the chat, the apps made in it and the panel's screens beside a conversation, and the tools' used on this desk. */
   const all = createMemo((): Found[] => [
     ...apps().map((a) => ({ win: winOf(a) as Win, name: a.title, icon: MADE_ICON, out: pages().includes(winOf(a)) })),
@@ -983,14 +991,10 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
                 class={{ "wk-win": true, [app]: true, on: app === active(), shut: !out().has(app), hers: order().includes(app), small: small(app) }}
                 data-win={app}
                 aria-label={APPS[app].name}
-                style={{ left: `${rect(app).x}px`, top: `${rect(app).y}px`, width: `${rect(app).w}px`, height: `${rect(app).h}px`, "z-index": String(stack().indexOf(app) + 2), "--wk-screen": `${small(app) ? rect(app).h - 36 : Math.max(120, rect(app).h - 170)}px` }}
+                style={{ left: `${rect(app).x}px`, top: `${rect(app).y}px`, width: `${rect(app).w}px`, height: `${rect(app).h}px`, "z-index": String(stack().indexOf(app) + 2), "--c": APPS[app].color, "--wk-screen": `${small(app) ? rect(app).h - 36 : Math.max(120, rect(app).h - 170)}px` }}
               >
                 <h2 class="wk-bar"><button type="button" class="wk-min" title="창 닫기" aria-label={`${APPS[app].name} 창 닫기`} onClick={() => dockWin(app, false)}>−</button><Icon d={APPS[app].icon} /><b>{APPS[app].name}</b><Show when={about(app)}>{(s) => <span title={s()}>{s()}</span>}</Show></h2>
-                <Show when={app === "browser"}><Screen thread={thread()} shot={feeds().get(app)?.findLast((c) => c.shot !== undefined)?.shot} /></Show>
-                <Show when={app === "tools"}><Toolbox calls={feeds().get(app) ?? []} entries={log()?.entries ?? []} /></Show>
-                <Show when={app === "memory"} fallback={<Show when={app !== "tools"}><Feed app={app} entries={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={older} /></Show>}>
-                  <Docs calls={feeds().get(app) ?? []} more={(log()?.more ?? 0) > 0} older={() => older(() => {})} say={Entry} />
-                </Show>
+                {inside(app)}
                 <Far icon={APPS[app].icon} name={APPS[app].name} last={lastDone(feeds().get(app)?.at(-1))} />
                 <For each={EDGES}>{(edge) => <i class={`chat-edge ${edge}`} data-edge={edge} />}</For>
               </section>
