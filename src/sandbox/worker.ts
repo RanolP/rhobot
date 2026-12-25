@@ -57,8 +57,11 @@ async function run(m: Extract<WorkerIn, { type: "run" }>): Promise<void> {
   try {
     const log = vm.newFunction("__log", (...args) => {
       const line = args.map((a) => vm.getString(a)).join(" ");
+      const full = logged > m.logBytes;
       logged += line.length + 1;
       if (logged <= m.logBytes) logs.push(line);
+      // Said once, or a cut log reads as everything the code printed.
+      else if (!full) logs.push(`[log cut here: over ${m.logBytes} bytes; print less, or return the value]`);
     });
     vm.setProp(vm.global, "__log", log);
     log.dispose();

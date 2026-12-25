@@ -1011,6 +1011,9 @@ try {
     const { runSandbox } = await import("../../src/sandbox/sandbox.ts");
     const ok = await runSandbox("console.log('hi'); const r = await tools.add({a:1,b:2}); return {r, t: typeof process + typeof require + typeof fetch};", { tools: { add: (a) => (a as { a: number; b: number }).a + (a as { a: number; b: number }).b } });
     assert.ok(ok.ok && JSON.stringify(ok.value) === '{"r":3,"t":"undefinedundefinedundefined"}' && ok.logs[0] === "hi" && ok.usage.calls === 1, JSON.stringify(ok));
+    // Regression caught: lines past the log limit vanish without a word, so a cut log is read as the whole output.
+    const cut = await runSandbox("console.log('ab'); console.log('long line'); console.log('c');", { limits: { logBytes: 5 } });
+    assert.ok(cut.logs.length === 2 && cut.logs[0] === "ab" && /log cut here/.test(cut.logs[1] ?? ""), JSON.stringify(cut));
     const loop = await runSandbox("while(true){}", { limits: { cpuMs: 200 } });
     assert.ok(!loop.ok && loop.kind === "cpu", JSON.stringify(loop));
     // Regression caught: waiting for slow tools used up the code's own time, so a script that only chained reads was killed and lost everything.
