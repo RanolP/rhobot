@@ -130,8 +130,10 @@ const vividness = (i: AgendaItem, now: number): number => agendaPriority(i) * 0.
 /** Sudden recall (Drive.comesToMind): only an item left alone this long can come back, and the same one not again within the gap. */
 export const RECALL_IDLE_MS = 86_400_000;
 export const RECALL_GAP_MS = 3 * 86_400_000;
-/** A cue needs this many rare words in common: one shared word is mostly chance, and a wrong thought costs more than none. */
-const RECALL_WORDS = 2;
+/** A cue needs this many different rare words in common: with two, the 13 real recalls that were traced were all chance, and a wrong thought costs more than none. */
+const RECALL_WORDS = 3;
+/** Text the user pasted or forwarded is not their own words. */
+const PASTED = /<pasted_content\b[^>]*>[\s\S]*?(?:<\/pasted_content[^>]*>|$)/g;
 const RECALL_TEXT_MAX = 600;
 const FILLER = /^(이거|그거|저거|이게|그게|저게|이런|그런|저런|이렇|그렇|저렇|지금|그냥|근데|그리고|다시|하나|어떻|어떤|있|없|하는|하면|해줘|되는|같은|내가|네가|우리|the|and|for|https?|www|com)/;
 const cueWords = (text: string): string[] => [...words(text.replace(/https?:\/\/\S+/g, " "))].filter((w) => !FILLER.test(w) && !/^\d+$/.test(w));
@@ -466,12 +468,16 @@ export class Drive {
     const now = this.#now();
     const open = this.agendaOpen().map((item) => ({ item, own: cueWords(`${item.what} ${item.condition ?? ""}`) }));
     const rare = Math.max(3, Math.floor(open.length * 0.03));
-    const scores = new Map<AgendaItem, { score: number; words: string[] }>();
-    for (const word of cueWords(text.slice(0, RECALL_TEXT_MAX))) {
+    const scores = new Map<AgendaItem, { score: number; words: string[]; hit: Set<string> }>();
+    for (const word of cueWords(text.replace(PASTED, " ").slice(0, RECALL_TEXT_MAX))) {
       const holders = open.filter(({ own }) => own.some((w) => sameWord(w, word)));
       if (holders.length > rare) continue;
-      for (const { item } of holders) {
-        const s = scores.get(item) ?? { score: 0, words: [] };
+      for (const { item, own } of holders) {
+        const s = scores.get(item) ?? { score: 0, words: [], hit: new Set<string>() };
+        // One word of the item counts once, however many endings the user gave it (조건이, 조건을).
+        const mine = own.find((w) => sameWord(w, word)) as string;
+        if (s.hit.has(mine)) continue;
+        s.hit.add(mine);
         s.score += Math.log((open.length + 1) / holders.length);
         s.words.push(word);
         scores.set(item, s);

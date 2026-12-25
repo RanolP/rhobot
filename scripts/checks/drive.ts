@@ -109,7 +109,7 @@ try {
       const old = m1.agendaAdd("t", { drive: "curiosity", what: "젓가락 손잡이 재질 비교", why: "y", urgency: 0.6, impact: 0.6 });
       const kept = m1.agendaAdd("t", { drive: "curiosity", what: "배포 기록 화면 정리", why: "y", urgency: 0.6, impact: 0.6 });
       for (let n = 0; n < 6; n++) m1.agendaAdd("t", { drive: "competence", what: `배포 뒤 확인 ${"나다라마바사"[n]}항목`, why: "y" });
-      assert.equal(m1.comesToMind("젓가락 재질 뭐가 좋아?"), undefined, "nothing just added comes to mind");
+      assert.equal(m1.comesToMind("젓가락 손잡이 재질 뭐가 좋아?"), undefined, "nothing just added comes to mind");
       clock += 14 * 86_400_000;
       m1.agendaAssess(old.id, "wait");
       m1.agendaAssess(kept.id, "observe");
@@ -117,11 +117,13 @@ try {
       assert.deepEqual(m1.status().agenda.slice(0, 3).map((i) => i.id), [kept.id, recent.id, old.id], "an item left alone fades behind a newer, lesser one, and a wait does not refresh it");
       clock += 2 * 86_400_000;
       assert.equal(m1.comesToMind("배포 된 거 맞아?"), undefined, "an everyday word cues nothing");
-      assert.equal(m1.comesToMind("젓가락 샀어"), undefined, "one shared word is chance");
-      assert.equal(m1.comesToMind("젓가락은 재질이 중요하지")?.id, old.id, "endings do not hide a word");
+      assert.equal(m1.comesToMind("젓가락 재질 샀어"), undefined, "two shared words are chance");
+      assert.equal(m1.comesToMind("젓가락은 젓가락을 젓가락이 재질이"), undefined, "one word with several endings counts once");
+      assert.equal(m1.comesToMind('<pasted_content id="a1">\n젓가락 손잡이 재질\n</pasted_content id="a1">'), undefined, "pasted text is not the user's words");
+      assert.equal(m1.comesToMind("젓가락은 손잡이 재질이 중요하지")?.id, old.id, "endings do not hide a word");
       m1.stop();
       const m2 = mk();
-      assert.equal(m2.comesToMind("젓가락 재질 뭐가 좋아?"), undefined, "not again within the gap, across a restart");
+      assert.equal(m2.comesToMind("젓가락 손잡이 재질 뭐가 좋아?"), undefined, "not again within the gap, across a restart");
       assert.equal(m2.agendaOpen().length, 9, "forgetting deletes nothing");
       m2.stop();
     }
