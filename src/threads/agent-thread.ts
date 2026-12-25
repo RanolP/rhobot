@@ -393,7 +393,7 @@ const DOMAINS: readonly [string, RegExp][] = [
   ["routing", /^(route_|inbox_)/],
   ["drive", /^(initiative_|drive_|correction_)/],
   ["threads", /^(close_thread|mark_channel|thread_import|panel_login_send|delegate_task|remote_)/],
-  ["self", /^(skill_|self_review_data$|lsp$|code_run$|memory_block_rethink$)/],
+  ["self", /^(skill_|self_review_data$|lsp$|code_run$|memory_block_(rethink|append)$|self_deploy_withdraw$)/],
 ];
 export const domainServer = (name: string): string => `rhobot-${DOMAINS.find(([, re]) => re.test(name))?.[0] ?? "etc"}`;
 /** How long a send tool waits for the origin's delivery before it reports the message as sent. */
@@ -472,9 +472,9 @@ export function splitPrompt(base: string, full: string): string | string[] {
 export const CORE_TOOLS: ReadonlySet<string> = new Set([
   "start_message", "send_message", "react", "progress", "request_input", "request_decision",
   "exit", "handoff", "schedule",
-  "memory_write", "memory_delete", "memory_block_append", "memory_block_replace", "recall",
+  "memory_write", "memory_block_replace", "recall",
   "agenda_add", "agenda_assess", "agenda_close", "agenda_list",
-  "web_read", "skill_read", "self_check","self_deploy", "self_deploy_withdraw", "git",
+  "web_read", "skill_read", "self_check", "self_deploy", "git",
   // One definition stands for every connected MCP server's tools, so its text must be in sight for them to be found.
   "mcp",
 ]);
