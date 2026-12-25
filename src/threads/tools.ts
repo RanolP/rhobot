@@ -1559,7 +1559,7 @@ function selfMoveTool({ worktree, ensure }: { worktree: string; ensure?(): Promi
       const refuse = (why: string): never => { throw new Error(`self_move: ${why}; nothing was moved`); };
       const root = await realpath(worktree);
       // The parent is resolved through symlinks and the file itself may not be one, so neither path leads out of the worktree.
-      const locate = async (p: string): Promise<{ abs: string; exists: boolean }> => {
+      const locate = async (p: string): Promise<{ abs: string; exists: boolean; id?: string }> => {
         const given = resolve(worktree, p);
         const parent = await realpath(dirname(given)).catch(() => refuse(`no such directory: ${p}`));
         const abs = join(parent, basename(given));
@@ -1567,11 +1567,12 @@ function selfMoveTool({ worktree, ensure }: { worktree: string; ensure?(): Promi
         if (!["src", "scripts", "config", "docs"].includes(top ?? "") || rest.length === 0) refuse(`not under src, scripts, config or docs: ${p}`);
         const s = await lstat(abs).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? undefined : refuse(error.message)));
         if (s !== undefined && !s.isFile()) refuse(`not a file: ${p}`);
-        return { abs, exists: s !== undefined };
+        return { abs, exists: s !== undefined, ...(s ? { id: `${s.dev}:${s.ino}` } : {}) };
       };
       const [source, target] = [await locate(from), await locate(to)];
       if (!source.exists) refuse(`no such file: ${from}`);
-      if (source.abs === target.abs) refuse("from and to are the same file");
+      // By inode, not by path: src/a.ts and src/A.ts are one file on a case-insensitive disk.
+      if (source.id === target.id) refuse("from and to are the same file");
       // Split after each newline, so the pieces joined are the file again whatever its last line ends with.
       const lines = (await readFile(source.abs, "utf8")).split(/(?<=\n)/);
       if (end < start || end > lines.length) refuse(`lines ${start}-${end} are not in ${from} (${lines.length} lines)`);

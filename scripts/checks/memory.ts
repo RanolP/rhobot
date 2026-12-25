@@ -1065,16 +1065,18 @@ try {
     assert.ok(!cat.some((t) => t.name === "git"), "git needs a worktree");
     // Regression caught: self_move loses or changes a line, moves by a stale line number, or writes outside the source directories.
     {
-      const { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } = await import("node:fs");
+      const { linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } = await import("node:fs");
       const wt = mkdtempSync(join(tmp, "move-"));
       for (const d of ["src", "node_modules"]) mkdirSync(join(wt, d));
       symlinkSync(join(wt, "node_modules"), join(wt, "src", "out"));
       const read = (f: string) => readFileSync(join(wt, f), "utf8");
       writeFileSync(join(wt, "src/a.ts"), "one\n  two `\\n${x}`\r\nthree\nfour");
       writeFileSync(join(wt, "src/b.ts"), "head");
+      // A second name of the same file, as src/A.ts is on a case-insensitive disk.
+      linkSync(join(wt, "src/a.ts"), join(wt, "src/same.ts"));
       const move = toolCatalog({ tools: {} as AgentTools, deps: { deploy: { worktree: wt, run: async () => ({ sha: "", committed: false, approvalRequest: "" }) } } }).find((t) => t.name === "self_move")!;
       const args = { from: "src/a.ts", to: "src/new.ts", start: 2, end: 3, first: "two", last: "three" };
-      for (const [bad, why] of [[{ first: "three" }, /line 2 begins/], [{ end: 9 }, /not in/], [{ to: "package.json" }, /not under/], [{ to: "src/out/x.ts" }, /not under/], [{ to: "../x.ts" }, /not under/], [{ to: "src/a.ts" }, /same file/]] as const) await assert.rejects(async () => move.run({ ...args, ...bad }), why);
+      for (const [bad, why] of [[{ first: "three" }, /line 2 begins/], [{ end: 9 }, /not in/], [{ to: "package.json" }, /not under/], [{ to: "src/out/x.ts" }, /not under/], [{ to: "../x.ts" }, /not under/], [{ to: "src/a.ts" }, /same file/], [{ to: "src/same.ts" }, /same file/]] as const) await assert.rejects(async () => move.run({ ...args, ...bad }), why);
       assert.equal(read("src/a.ts"), "one\n  two `\\n${x}`\r\nthree\nfour", "a refusal writes nothing");
       assert.deepEqual(await move.run(args), { moved: 2, to_line: 1 });
       assert.deepEqual([read("src/a.ts"), read("src/new.ts")], ["one\nfour", "  two `\\n${x}`\r\nthree\n"]);
