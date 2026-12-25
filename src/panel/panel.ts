@@ -136,7 +136,7 @@ export type PanelDeps = {
   /** Keeps what the user set in a surface (an updateDataModel message) without starting a turn; false when no open thread has that id (answered 409). */
   uiEdit?: (threadId: string, message: unknown) => boolean;
   /** Threads that ended, most recent first. */
-  endedThreads: () => { id: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string }[];
+  endedThreads: () => { id: string; origin: { interface: string }; agent?: string; parent?: string; causeType?: string; channel?: boolean; endedAt: string }[];
   /** Ends an open thread on the user's say (now, or after its running turn); undefined when no open thread has that id (answered 409). */
   closeThread: (threadId: string) => "archived" | "after-turn" | undefined;
   /** Tool calls of the thread's agent session, keyed by the event whose turn made them. */
@@ -340,13 +340,15 @@ export const DISPATCH_LINGER_MS = 30 * 60_000;
 
 /** How long a temporary topic (a split-off thread that is not a standing channel, or a Slack mention's thread) stays under its chat in the sidebar after it last moved. */
 export const TOPIC_LINGER_MS = 72 * 3_600_000;
-/** The same for one that has ended: it shows dimmed this long after its end. */
+/** The same for one that has ended: it shows dimmed this long after its end (a split with a message still unread: TOPIC_LINGER_MS, so its result is not lost). */
 export const ENDED_TOPIC_LINGER_MS = 3_600_000;
+/** A thread split off for one job, not a standing channel: it ends when the job is done. */
+const isTopic = (t: { causeType?: string; channel?: boolean }): boolean => t.causeType === "thread.split" && t.channel !== true;
 
 /**
  * kind dispatch: a 파견 (delegate_task fork), not a thread of its own; it stays under its parent while the parent shows.
  * temp: a temporary topic to list under its chat now. Hiding is only this flag going away: the thread stays as it is, and moving again brings it back.
- * A Slack mention's thread (guest) is one too, and keeps the flag for a while after it ends: it ends as soon as it has answered.
+ * A Slack mention's thread (guest) is one too. Both end once their work is done and keep the flag for a while after that.
  */
 type TreeNode = { id: string; title?: string; topic?: string; open: boolean; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: true; temp?: true; widget?: string; kind?: "dispatch"; at: string };
 type TreeRow = { node: TreeNode; depth: number };
@@ -355,13 +357,17 @@ type TreeRow = { node: TreeNode; depth: number };
  * Threads as a caller tree: each thread under the thread whose work opened it. live holds every open thread, with an ended
  * ancestor kept (dimmed) when it has open descendants; ended holds the rest. Roots run most recent first (last activity); children run oldest first, like calls.
  */
-export function threadForest(open: readonly { id: string; title?: string; topic?: string; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: boolean; widget?: string; createdAt?: string; lastActivity?: string; guest?: boolean }[], ended: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; parent?: string; endedAt: string; guest?: boolean }[], _waiting: ReadonlyMap<string, number> = new Map(), dispatches: readonly Dispatch[] = [], now = Date.now()): { live: TreeRow[]; ended: TreeRow[] } {
+export function threadForest(open: readonly { id: string; title?: string; topic?: string; origin: { interface: string }; agent?: string; auto?: boolean; parent?: string; causeType?: string; channel?: boolean; widget?: string; createdAt?: string; lastActivity?: string; guest?: boolean }[], ended: readonly { id: string; title?: string; origin: { interface: string }; agent?: string; parent?: string; causeType?: string; channel?: boolean; endedAt: string; guest?: boolean; unread?: boolean }[], _waiting: ReadonlyMap<string, number> = new Map(), dispatches: readonly Dispatch[] = [], now = Date.now()): { live: TreeRow[]; ended: TreeRow[] } {
   // A finished dispatch is history: it shows under its parent only for a while after it ends, then leaves the list (its page stays reachable from the parent's report).
   dispatches = dispatches.filter((d) => d.finishedAt === undefined || now - Date.parse(d.finishedAt) < DISPATCH_LINGER_MS);
   const nodes = new Map<string, TreeNode>();
   for (const t of ended) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), open: false, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.parent === undefined ? {} : { parent: t.parent }), at: t.endedAt });
   for (const t of open) nodes.set(t.id, { id: t.id, ...(t.title === undefined ? {} : { title: t.title }), ...(t.topic === undefined ? {} : { topic: t.topic }), open: true, origin: t.origin, ...(t.agent === undefined ? {} : { agent: t.agent }), ...(t.auto ? { auto: true } : {}), ...(t.parent === undefined ? {} : { parent: t.parent }), ...(t.causeType === undefined ? {} : { causeType: t.causeType }), ...(t.channel === true ? { channel: true } : {}), ...(t.widget === undefined ? {} : { widget: t.widget }), at: t.lastActivity ?? t.createdAt ?? "" });
-  for (const n of nodes.values()) if (n.open && n.causeType === "thread.split" && n.channel !== true && n.widget === undefined && now - Date.parse(n.at) < TOPIC_LINGER_MS) n.temp = true;
+  for (const n of nodes.values()) if (n.open && isTopic(n) && n.widget === undefined && now - Date.parse(n.at) < TOPIC_LINGER_MS) n.temp = true;
+  for (const t of ended) {
+    const n = nodes.get(t.id);
+    if (n?.open === false && isTopic(t) && now - Date.parse(t.endedAt) < (t.unread === true ? TOPIC_LINGER_MS : ENDED_TOPIC_LINGER_MS)) n.temp = true;
+  }
   for (const t of [...ended, ...open]) {
     const n = nodes.get(t.id);
     if (t.guest === true && n !== undefined && now - Date.parse(n.at) < (n.open ? TOPIC_LINGER_MS : ENDED_TOPIC_LINGER_MS)) n.temp = true;
@@ -1111,7 +1117,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
   const counted = new Map<string, { key: string; count: number }>();
   const unreadCounts = (): Record<string, number> => {
     const out: Record<string, number> = {};
-    for (const t of options.deps.threads()) {
+    // An ended topic counts too while it can still be listed: its last message is usually the result.
+    const topics = options.deps.endedThreads().filter((t) => isTopic(t) && Date.now() - Date.parse(t.endedAt) < TOPIC_LINGER_MS).map((t) => ({ id: t.id, origin: t.origin, lastActivity: t.endedAt }));
+    for (const t of [...options.deps.threads(), ...topics]) {
       if (t.origin.interface !== "WebChat") continue;
       const at = marks.at(t.id);
       // The sidebar is drawn every second: a thread that has not moved since it was read, or since the last count, is not read again.
@@ -1141,11 +1149,12 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     const todos = requests.map((r) => ({ ...r, ...(r.threadId === undefined ? {} : { threadTitle: titles.get(r.threadId) ?? r.threadId }) }));
     const dispatches = options.deps.dispatches?.() ?? [];
     const row = <T extends { id: string; origin: { interface: string } }>(t: T) => ({ ...withTitle(options.deps, t), ...(isGuestOrigin(t.origin) && listsGuest(t.id) ? { guest: true } : {}) });
-    const forest = threadForest(options.deps.threads().map(row), options.deps.endedThreads().map(row), waiting, dispatches);
+    const unread = unreadCounts();
+    const forest = threadForest(options.deps.threads().map(row), options.deps.endedThreads().map((t) => ({ ...row(t), unread: unread[t.id] !== undefined })), waiting, dispatches);
     const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
     const main = options.deps.mainThread?.() ?? [];
     const mine = options.deps.userTodos?.() ?? [];
-    return JSON.stringify({ ...forest, main, todos, mine, waiting: Object.fromEntries(waiting), unread: unreadCounts(), busy: [...new Set([...options.deps.busy(), ...running, ...(options.deps.codeTasks?.() ?? []).filter((t) => t.running).map((t) => t.threadId)])] });
+    return JSON.stringify({ ...forest, main, todos, mine, waiting: Object.fromEntries(waiting), unread, busy: [...new Set([...options.deps.busy(), ...running, ...(options.deps.codeTasks?.() ?? []).filter((t) => t.running).map((t) => t.threadId)])] });
   };
   // What a thread's view is drawn from, cheaply: it moves whenever /api/threads/<id>/view would answer differently.
   // Tool calls are read only while a turn runs (they change without the log changing only then).
@@ -1449,7 +1458,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         // The page asks for the latest stretch (tail entries, default 150); "이전 대화 더 보기" asks again with a bigger tail.
         const tailParam = Number(url.searchParams.get("tail") ?? "150");
         const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
-        const marked = thread.open && options.deps.threads().some((t) => t.id === id && t.origin.interface === "WebChat");
+        const marked = (thread.open ? options.deps.threads() : options.deps.endedThreads().filter(isTopic)).some((t) => t.id === id && t.origin.interface === "WebChat");
         const readAt = marks.at(id);
         const jobs = await jobsOf(id, tail === undefined ? thread.log : thread.log.slice(-tail));
         const shown = logItems(thread.log, tools, thread.ui, { id, title: (t) => options.deps.threadTitle?.(t) ?? t, marks: marked, cardsSeen: marks.cards(id), jobs }, tail);
@@ -1778,7 +1787,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
             const upTo = time(body["upTo"]);
             const from = time(body["from"]);
             if ((upTo === undefined) === (from === undefined)) return void send(res, 400, "text/plain", "one of upTo or from is required");
-            if (!options.deps.threads().some((t) => t.id === id)) return void send(res, 409, "text/plain", `thread ${id} is not open`);
+            if (![...options.deps.threads(), ...options.deps.endedThreads().filter(isTopic)].some((t) => t.id === id)) return void send(res, 409, "text/plain", `thread ${id} is not open`);
             if (upTo !== undefined) marks.read(id, upTo);
             else marks.unread(id, from as string);
             return void ok({ at: marks.at(id) });
@@ -1795,6 +1804,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
           if (url.pathname === "/api/threads/close") {
             const result = options.deps.closeThread(id);
             if (!result) return void send(res, 409, "text/plain", `thread ${id} is not open`);
+            // Closed by the user's own hand: nothing in it is left to read, so it does not linger as unread.
+            marks.read(id, new Date().toISOString());
             return void ok({ result });
           }
           // The user's own hand on a document of the 노트 tree: a part of its text, its title, or a new one inside it.

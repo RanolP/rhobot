@@ -261,7 +261,7 @@ try {
     }
   }
 
-  // it. Regression caught: a quiet temporary topic is told nothing points at it, so the idle judge or exit ends it and it leaves the panel before its 72 hours.
+  // it. Regression caught: a temporary topic is told it may not exit, so finished ones pile up in the panel.
   {
     const seen: { idle?: string; holds?: string[] } = {};
     const itBackend: AgentBackend = {
@@ -280,12 +280,9 @@ try {
     await itOrch.idle();
     await new Promise((r) => setTimeout(r, 80));
     await itOrch.idle();
-    assert.match((seen.holds ?? []).join("; "), /temporary topic/, "exit lists the temporary topic as a hold");
-    assert.match(seen.idle ?? "", /Still pointing at this thread: this is a temporary topic/);
+    assert.deepEqual(seen.holds, [], "nothing holds a finished temporary topic");
+    assert.match(seen.idle ?? "", /Nothing scheduled or awaiting an answer/);
     await itOrch.stop();
-    const none = { list: () => [] };
-    assert.doesNotMatch(idleHoldsLine("t", none, undefined, { type: "thread.split", channel: true }), /temporary topic/);
-    assert.doesNotMatch(idleHoldsLine("t", none, undefined, { type: "stdin" }), /temporary topic/);
   }
 
   // ih. Regression caught: a very large sleeping context compacts instead of handing off, the idle handoff can message the user,

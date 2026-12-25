@@ -722,10 +722,10 @@ export class Orchestrator {
   }
 
   /** An ended thread's row as read from its log; its file moves only when it is reopened and ends again. */
-  readonly #endedRows = new Map<string, { id: string; origin: InterfaceRef; agent?: string; parent?: string; endedAt: string }>();
+  readonly #endedRows = new Map<string, { id: string; origin: InterfaceRef; agent?: string; parent?: string; causeType?: string; channel?: true; endedAt: string }>();
 
   /** Archived threads, most recently ended first, for the panel. */
-  endedThreads(n: number): { id: string; origin: InterfaceRef; agent?: string; parent?: string; endedAt: string }[] {
+  endedThreads(n: number): { id: string; origin: InterfaceRef; agent?: string; parent?: string; causeType?: string; channel?: true; endedAt: string }[] {
     const dir = join(this.#dataDir, "archive", "threads");
     if (!existsSync(dir)) return [];
     return readdirSync(dir)
@@ -737,7 +737,7 @@ export class Orchestrator {
         const had = this.#endedRows.get(t.id);
         if (had?.endedAt === t.endedAt) return had;
         const log = this.threadLog(t.id);
-        const row = { ...t, origin: log?.origin ?? { interface: ORCHESTRATOR }, ...(log ? { agent: log.agent } : {}), ...(log?.parent === undefined ? {} : { parent: log.parent }) };
+        const row = { ...t, origin: log?.origin ?? { interface: ORCHESTRATOR }, ...(log ? { agent: log.agent } : {}), ...(log?.parent === undefined ? {} : { parent: log.parent }), ...(log?.cause === undefined ? {} : { causeType: log.cause.type }), ...(log?.cause?.channel === true ? { channel: true as const } : {}) };
         this.#endedRows.set(t.id, row);
         return row;
       });

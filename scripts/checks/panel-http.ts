@@ -549,6 +549,10 @@ try {
       const temp = threadForest([{ id: "P", origin: web }, topicAt("in", "2026-12-11T12:00:01Z"), topicAt("out", "2026-12-11T12:00:00Z"), topicAt("chan", "2026-12-14T11:00:00Z", { channel: true }), topicAt("wid", "2026-12-14T11:00:00Z", { widget: "todo" }), topicAt("rss", "2026-12-14T11:00:00Z", { causeType: "rss.item" })], [], new Map(), [], now);
       assert.deepEqual(temp.live.filter((r) => r.node.temp === true).map((r) => r.node.id), ["in"]);
       assert.equal(temp.live.some((r) => r.node.id === "out"), true);
+      // An ended one leaves an hour after its end, but one with an unread result stays; an ended channel or event thread is never listed.
+      const over = (id: string, endedAt: string, extra: { channel?: boolean; unread?: boolean; causeType?: string } = {}) => ({ id, origin: web, parent: "P", causeType: "thread.split", endedAt, ...extra });
+      const done = threadForest([{ id: "P", origin: web }], [over("just", "2026-12-14T11:00:01Z"), over("read", "2026-12-14T11:00:00Z"), over("unseen", "2026-12-11T12:00:01Z", { unread: true }), over("ancient", "2026-12-11T12:00:00Z", { unread: true }), over("chan", "2026-12-14T11:59:00Z", { channel: true }), over("rss", "2026-12-14T11:59:00Z", { causeType: "rss.item" })], new Map(), [], now);
+      assert.deepEqual([...done.live, ...done.ended].filter((r) => r.node.temp === true).map((r) => r.node.id).sort(), ["just", "unseen"]);
       // A Slack mention's thread is one too, also once it has answered and ended; a chatter the bot only read is not.
       const slack = { interface: "Slack" };
       const asked = threadForest([{ id: "now", origin: slack, lastActivity: "2026-12-14T11:59:00Z", guest: true }], [{ id: "answered", origin: slack, endedAt: "2026-12-14T11:00:01Z", guest: true }, { id: "stale", origin: slack, endedAt: "2026-12-14T11:00:00Z", guest: true }, { id: "read", origin: slack, endedAt: "2026-12-14T11:00:00Z" }], new Map(), [], now);
@@ -1346,6 +1350,14 @@ try {
       assert.deepEqual([after.seen, after.stamp !== before.stamp, new ReadMarks(file).cards("w1")], [[2], true, { n2: 2 }]);
       assert.ok(new ReadMarks(file).at("w1") < at(8) &&new ReadMarks(file).at("other") === at(3)); // kept across a restart
       await pr.close();
+      // An ended topic's result can still be unread, and opening it reads it.
+      const pe = await startPanel({ port: 0, token: "tok", readMarks: new ReadMarks(undefined, () => {}, new Date(at(3))), deps: { ...depsOf(p2), threads: () => [], endedThreads: () => [{ id: "e1", origin: { interface: "WebChat" }, causeType: "thread.split", endedAt: new Date().toISOString() }], conversation: () => ({ open: false, log, ui: [] }) }, log: (m) => logs.push(m) });
+      const endedUnread = async () => ((await (await get(pe, "/api/sidebar")).json()) as { unread: Record<string, number> }).unread;
+      assert.deepEqual(await endedUnread(), { e1: 2 });
+      assert.deepEqual(((await (await get(pe, "/api/threads/e1/view")).json()) as { read?: { at: string } }).read?.at, at(3));
+      assert.equal((await post(pe, "/api/threads/read", { id: "e1", upTo: at(8) })).status, 200);
+      assert.deepEqual(await endedUnread(), {});
+      await pe.close();
     }
     // A thread's view carries its own requests, not other threads'; the sidebar counts them.
     const pChat = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), requests: () => [{ id: "rq1", threadId: target.id, kind: "decision" as const, question: "ship it?", options: ["yes", "no"] }, { id: "rq2", threadId: "other", kind: "input" as const, question: "elsewhere?" }] }, log: (m) => logs.push(m) });
