@@ -253,10 +253,13 @@ try {
       if (rpc.method === "tools/call") return json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "found" }] } });
       return new Response("", { status: 202 });
     }) as typeof fetch;
-    const loginHub = new McpHub({ secret: async () => undefined, store, fetch: fake, now: () => clock, log: () => undefined });
+    const hubLogs: string[] = [];
+    const loginHub = new McpHub({ secret: async () => undefined, store, fetch: fake, now: () => clock, log: (m) => hubLogs.push(m) });
     await loginHub.configure({ search: { url: "https://search.test/mcp", oauth: true } });
     // (a) no login: the failure names the way out and nothing reaches the server.
     assert.deepEqual(await loginHub.listTools(), []);
+    // Regression caught: a server nobody logged in to was logged as a failure at every listing, until the pile woke a thread (drive.stress).
+    assert.deepEqual(hubLogs.filter((m) => m.includes("cannot list tools")), []);
     const failedRow = (await loginHub.status())[0];
     assert.equal(failedRow?.state, "failed");
     assert.match(failedRow?.lastError ?? "", /log in from the control panel \(MCP section\)/);
@@ -277,6 +280,13 @@ try {
     const afterRevoke = seen.slice(callsBefore).filter((s) => s.method === "tools/call");
     assert.deepEqual(afterRevoke.map((s) => s.auth), ["Bearer tok1", "Bearer tok2"]);
     await loginHub.stop();
+    // A server that is logged in and still cannot be listed stays a logged failure.
+    const downLogs: string[] = [];
+    const downHub = new McpHub({ secret: async () => undefined, store, fetch: (async () => { throw new Error("server down"); }) as typeof fetch, now: () => clock, log: (m) => downLogs.push(m) });
+    await downHub.configure({ search: { url: "https://search.test/mcp", oauth: true } });
+    assert.deepEqual(await downHub.listTools(), []);
+    assert.ok(downLogs.some((m) => /search: cannot list tools: .*server down/.test(m)), downLogs.join("\n"));
+    await downHub.stop();
     // (d) settings accept oauth: true and reject anything else.
     assert.deepEqual(parseMcpServers("s", { p: { url: "https://search.test/mcp", oauth: true } }), { p: { url: "https://search.test/mcp", oauth: true } });
     assert.throws(() => parseMcpServers("s", { p: { url: "https://search.test/mcp", oauth: "yes" } }), /oauth/);

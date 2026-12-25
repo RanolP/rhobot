@@ -187,7 +187,7 @@ export function createMcpCli(list: readonly CliTool[], servers?: readonly string
     if (servers === undefined) return rows(list);
     if (dir === undefined) return servers.map((s) => { const names = inside(s).map((t) => t.name.slice(s.length + 2)); return `${s}/ ${names.length} tools: ${names.join(", ").slice(0, 160)}`; }).join("\n");
     if (!servers.includes(dir)) throw new Error(`no server ${JSON.stringify(dir)}; servers: ${servers.join(", ")}`);
-    return inside(dir).length > 0 ? rows(inside(dir)) : `${dir} lists no tools now: it is unreachable or not logged in (the process log says which)`;
+    return inside(dir).length > 0 ? rows(inside(dir)) : `${dir} lists no tools now: it is unreachable (the process log says why) or, with no such log line, not logged in (the user logs in from the control panel, MCP section)`;
   };
   return async (line, input) => {
     const [head = "", ...filters] = stages(line);
