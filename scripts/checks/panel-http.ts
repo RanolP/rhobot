@@ -1373,6 +1373,8 @@ try {
     assert.equal((await post(panel2, "/api/threads/close", { id: newSent.threadId })).status, 409); // no longer open
     // Regression caught: an ended thread's page 404s (its journal moved to archive/threads), or a message typed there is lost.
     p2.threads.archive(target.id, join(dir, "archive", "threads"));
+    // Regression caught: once more than n threads have ended since, a topic's unread result leaves the list before its time.
+    assert.deepEqual([p2.endedThreads(1).length, [newSent.threadId, target.id].every((id) => p2.endedThreads(1, 3_600_000).some((t) => t.id === id))], [1, true]);
     const endedLog = (await viewOf(panel2, target.id)).log;
     assert.ok(endedLog.some((x) => x.kind === "msg" && x.text === "hello <from> web") && endedLog.at(-1)?.id === "ended", JSON.stringify(endedLog));
     const sideEnded = (await (await get(panel2, "/api/sidebar")).json()) as { ended: unknown[] };

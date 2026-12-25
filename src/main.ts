@@ -68,7 +68,7 @@ import { ElicitGate } from "./mcp/elicit.ts";
 import { claudeAutoMode } from "./mcp/auto-mode.ts";
 import { AgentCatalog, NEXUS_SECRET, PromptStore, accountSecret } from "./agents/agents.ts";
 import { JiraAuth } from "./jira/auth.ts";
-import { fileLinkPreviewStore, startPanel, titleOf, topicOf } from "./panel/panel.ts";
+import { fileLinkPreviewStore, startPanel, titleOf, TOPIC_LINGER_MS, topicOf } from "./panel/panel.ts";
 import { ReadMarks } from "./panel/read-marks.ts";
 import { claudeCards, NewsCards } from "./news/cards.ts";
 
@@ -1416,7 +1416,7 @@ const activate = async () => {
             orchestrator.threads.recordUi(threadId, message);
             return true;
           },
-          endedThreads: () => orchestrator.endedThreads(60),
+          endedThreads: () => orchestrator.endedThreads(60, TOPIC_LINGER_MS),
           closeThread: (id) => orchestrator.closeThread(id),
           toolCalls: async (id) => {
             // Every session the thread ran on, so turns from before a rollover keep their calls; a later session wins an event both hold.
