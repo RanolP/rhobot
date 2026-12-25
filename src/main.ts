@@ -107,7 +107,7 @@ import { Transcript } from "./memory/transcript.ts";
 import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
 import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
 import { geminiAppBackend } from "./threads/gemini-app-backend.ts";
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import { keepIn } from "./durable/kept.ts";
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
@@ -454,11 +454,6 @@ const activate = async () => {
   const jiraEdit = new JiraEdit({ mcp: jiraMcp, queueFile: `${dataDir}/jira-edit-queue.json`, lock: (name, holder, fn) => resources.lock(name, holder, fn) });
   // The shared memory (an OKF bundle under the data directory): every thread reads and writes it.
   const memory = new OkfMemory(`${dataDir}/memory`);
-  // The removed message annotator's log and working directory; this block goes once they are gone.
-  for (const old of ["annotations.jsonl", "annotator-cwd"]) {
-    rmSync(`${dataDir}/${old}`, { recursive: true, force: true });
-    console.error(`annotator leftovers: ${old} ${existsSync(`${dataDir}/${old}`) ? "still there" : "gone"}`);
-  }
   // Every model run's cost and tokens (thread turns, classifier), for the self-review tool.
   const usageLedger = new UsageLedger(`${dataDir}/usage.jsonl`);
   // The relay (relay/, scripts/relay-deploy.ts): an outbound WebSocket to a Cloudflare Durable Object, so OAuth callbacks and secret
