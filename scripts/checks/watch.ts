@@ -541,6 +541,7 @@ try {
     assert.deepEqual(selectJq(doc, '.tag == "h2"'), ["/3", "/5"]);
     assert.deepEqual(selectJq(doc, '.attrs["data-local-id"] == "a2" and .text == "제목"'), ["/1"]);
     assert.throws(() => selectJq(doc, "(("), /jq exited/);
+    assert.throws(() => selectJq(parse(`<p>${"x".repeat(2_000_000)}</p>`), "(("), /jq exited/, "jq quitting before it read its input still reports its own error");
     assert.ok(annotated(html).includes('<h2 data-local-id="a4" ptr="/3">첫째</h2>'));
     assert.equal(annotated(html, "/3"), '<h2 data-local-id="a4" ptr="/3">첫째</h2>');
     assert.ok(!serialize(doc).includes("ptr="), "the ptr attribute exists in the shown copy only");
