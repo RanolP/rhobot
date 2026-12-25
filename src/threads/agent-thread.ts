@@ -29,6 +29,7 @@ import type { JiraReads } from "../jira/cards.ts";
 import type { JiraFlow } from "../jira/flow.ts";
 import type { JiraEdit } from "../jira/edit.ts";
 import type { OkfMemory } from "../memory/okf.ts";
+import { handoffLine } from "../memory/transcript.ts";
 import { selfToolPermission } from "../supervisor/self.ts";
 import type { GithubReads } from "../github/reads.ts";
 import type { GithubGrants } from "../github/grants.ts";
@@ -1525,7 +1526,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         let tail = "";
         try {
           const recent = (options.transcript?.search({ threadId, limit: 7 }) ?? []).filter((e: { eventId: string }) => e.eventId !== event.id).slice(0, 6).reverse();
-          if (recent.length > 0) tail = `\n\n[직전 대화 원문]\n${recent.map((e) => `${e.direction === "in" ? "사용자" : "나"}: ${e.text.slice(0, 400)}`).join("\n")}`;
+          if (recent.length > 0) tail = `\n\n[직전 대화 원문]\n${recent.map(handoffLine).join("\n")}`;
         } catch { /* the document alone still opens the session */ }
         // The procedures the last session followed (and the corrections written into them) are not in the document; name them so the new session reads them before going on.
         let skills = "";

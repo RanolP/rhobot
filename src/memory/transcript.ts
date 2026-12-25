@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { JsonlFile } from "../durable/journal.ts";
 import type { Event } from "../orchestrator/event.ts";
+import { EXTERNAL_EVENTS } from "../supervisor/tier.ts";
 
 /**
  * One line of a thread's conversation as the user and the agent saw it: an event delivered to the thread ("in") or one the
@@ -285,6 +286,20 @@ export class Transcript {
 }
 
 const USER_MESSAGE_TYPES = new Set(["telegram.message", "webchat.message", "slack.message", "discord.message"]);
+const USER_ANSWER_TYPES = new Set(["user.input", "user.decision"]);
+
+/**
+ * One line of the conversation quoted into the session a handoff opens. Only the user's own words carry the user's name. A
+ * third party's text (a feed title, a mail) is named but not quoted: incomingTypes stops counting it at the handoff because
+ * it is out of context, and quoting it here would bring it back without its mark.
+ */
+export function handoffLine(e: Pick<TranscriptEntry, "direction" | "type" | "text" | "eventId">): string {
+  if (e.direction === "out") return `나: ${e.text.slice(0, 400)}`;
+  const types = e.type === "batch" ? [...e.text.matchAll(/^\[([\w.]+)\] /gm)].map((m) => m[1]!) : [e.type];
+  if (types.some((t) => EXTERNAL_EVENTS.has(t))) return `이벤트 ${[...new Set(types)].join(", ")}: (외부 글이라 옮기지 않음, 원문은 recall around ${e.eventId})`;
+  const user = types.length > 0 && types.every((t) => USER_MESSAGE_TYPES.has(t) || USER_ANSWER_TYPES.has(t));
+  return `${user ? "사용자" : `이벤트 ${e.type}`}: ${e.text.slice(0, 400)}`;
+}
 
 function percentiles(xs: number[]): { n: number; p50?: number; p90?: number; max?: number } {
   if (xs.length === 0) return { n: 0 };
