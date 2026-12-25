@@ -14,8 +14,9 @@ export function repoOf(repo: string): string {
 
 /** Each segment URL-encoded; "." and ".." segments are refused so a path cannot leave the repo's contents endpoint. */
 function pathOf(path: string): string {
-  const segments = path.split("/").filter((s) => s !== "");
-  if (segments.some((s) => s === "." || s === "..")) throw new Error(`path must not contain "." or ".." segments: "${path}"`);
+  // "." names the directory it stands in, so "." alone is the repository's root.
+  const segments = path.split("/").filter((s) => s !== "" && s !== ".");
+  if (segments.includes("..")) throw new Error(`path must not contain ".." segments: "${path}"`);
   return segments.map(encodeURIComponent).join("/");
 }
 

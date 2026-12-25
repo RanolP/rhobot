@@ -279,6 +279,12 @@ export function paperRef(input: string): string | undefined {
   return /(^|\.)doi\.org$/.test(host) ? t : undefined;
 }
 
+/** An address written without its scheme ("arxiv.org/abs/2401.12345") as the https url it means; a paper's id or DOI and anything else stay as they are. */
+export function withScheme(input: string): string {
+  const t = input.trim();
+  return paperRef(t) === undefined && /^([a-z0-9-]+\.)+[a-z]{2,}([/?#]|$)/i.test(t) ? `https://${t}` : t;
+}
+
 export type WebReadArgs = { url: string; pages?: string; page_image?: number; figure?: number; question?: string; offset?: number; max_chars?: number };
 export type WebImage = { data: string; mimeType: string };
 
@@ -289,9 +295,9 @@ export async function readWeb(args: WebReadArgs, readers: Readers = {}): Promise
     const rest = text.length - (offset + slice.length);
     return [head, slice, rest > 0 ? `[truncated: ${rest} more chars; call again with offset ${offset + slice.length}]` : ""].filter(Boolean).join("\n\n");
   };
-  const paper = paperRef(args.url);
+  let url = withScheme(args.url);
+  const paper = paperRef(url);
   const ofPdf = pages !== undefined || page_image !== undefined;
-  let url = args.url.trim();
   if (figure !== undefined) {
     if (paper === undefined) throw new WebReadError("figure is for arXiv papers; for a PDF use page_image.");
     const { fetchImage, listFigures } = await import("../papers/papers.ts");

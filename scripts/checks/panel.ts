@@ -397,7 +397,11 @@ try {
     answers["search/code"] = { total_count: 1, incomplete_results: true, items: [{ path: "docs/frev.md", repository: { full_name: "o/r" } }] };
     assert.match(await reads.search("frev", "o/r"), /incomplete/);
     answers["search/code"] = { total_count: 1, items: [{ path: "docs/frev.md", repository: { full_name: "o/r" } }] };
-    await assert.rejects(reads.read("o/r", "docs/../../../user"), /"\." or "\.\." segments/);
+    await assert.rejects(reads.read("o/r", "docs/../../../user"), /"\.\." segments/);
+    // Regression caught: "." (the root, as a shell names it) was refused.
+    answers["repos/o/r/contents/"] = [{ name: "docs", type: "dir" }];
+    assert.match(await reads.read("o/r", "."), /directory, 1 entries\)\ndocs\//);
+    assert.equal(await reads.read("o/r", "./docs/frev.md"), "헬로 frev");
     await assert.rejects(reads.read("o/r --method POST", "x"), /owner\/name/);
     await assert.rejects(reads.read("o/r", "missing"), /exited 1: HTTP 404/);
     assert.ok(calls.every((a) => a[0] === "api" && a[1] === "--method" && a[2] === "GET"));

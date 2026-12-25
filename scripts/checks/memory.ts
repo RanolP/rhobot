@@ -1407,6 +1407,13 @@ try {
     assert.deepEqual(await readWeb({ url }, { fetch: async () => ({ kind: "image" as const, data: "AQID", mimeType: "image/png" }) }), { data: "AQID", mimeType: "image/png" });
     for (const p of ["2401.12345", "arXiv:2401.12345v2", "hep-th/9901001", "10.1145/3292500.3330701", "https://arxiv.org/abs/2401.12345", "https://huggingface.co/papers/2401.12345", "https://doi.org/10.1145/1"]) assert.equal(paperRef(p), p);
     for (const p of ["https://arxiv.org/list/cs.AI/recent", "https://dl.acm.org/doi/10.1145/1", "https://blog.example/2401.12345"]) assert.equal(paperRef(p), undefined, p);
+    // Regression caught: an address without https:// was refused as "Not a url".
+    let opened = "";
+    await readWeb({ url: " a.example/x?q=1 " }, { fetch: async (u) => { opened = u; return json(); } });
+    assert.equal(opened, "https://a.example/x?q=1");
+    const { withScheme } = await import("../../src/web/read.ts");
+    assert.equal(paperRef(withScheme("arxiv.org/abs/2401.12345")), "https://arxiv.org/abs/2401.12345");
+    for (const p of ["math.AG/0601001", "10.1145/3292500.3330701", "arXiv:2401.12345v2", "http://a.example/", "file:///etc/passwd", "그냥 글"]) assert.equal(withScheme(p), p);
 
     // Regression caught: a guest's reads spent the user's Gemini plan or reached the personal servers once web_read held those readers.
     const { toolCatalog } = await import("../../src/threads/tools.ts");
