@@ -27,7 +27,7 @@ import { GUARDED_TOOLS, destructiveHubCall, hubIntentRefusal, intentRefusal, str
 import type { McpHub } from "../mcp/hub.ts";
 import { createMcpCli } from "../sandbox/mcpcli.ts";
 import { CLEANUP_CHOICES, codeStatus, SHIP_CHOICES, type CodeTask } from "../code/code-tasks.ts";
-import { LOCALHOST, NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
+import { FILE_WATCH, LOCALHOST, NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
 import { CHART_SHAPE, renderChart } from "../media/chart.ts";
 import { inputPreview } from "../observers/tool-calls.ts";
@@ -1713,11 +1713,13 @@ function codeTools(tools: AgentTools, code: NonNullable<ToolDeps["code"]>, threa
 
 /** The question widening a repo's sandbox network asks (options NETWORK_CHOICES; the first allows). */
 export const CODE_NETWORK_QUESTION = (repo: string, domains: string[]) => {
-  const hosts = domains.filter((d) => d !== LOCALHOST);
+  const hosts = domains.filter((d) => d !== LOCALHOST && d !== FILE_WATCH);
   const local = domains.includes(LOCALHOST);
+  const watch = domains.includes(FILE_WATCH);
   return [
     ...(hosts.length > 0 ? [`${repo} 코드 작업 샌드박스가 ${hosts.join(", ")}에도 접속하게 열어 둘까? (기본 레지스트리·GitHub 외에 이 레포 작업에만 적용돼)`] : []),
     ...(local ? [`${repo} 코드 작업이 이 맥에서 로컬 포트를 열게 할까? 개발 서버와 소켓 테스트를 돌릴 수 있게 돼. 대신 그 작업은 이 맥에서 도는 다른 로컬 서버(개발 DB 등)에도 접속할 수 있고, 작업이 모든 주소로 연 포트는 같은 네트워크에서도 닿을 수 있어. 이 레포 작업에만 적용돼.`] : []),
+    ...(watch ? [`${repo} 코드 작업이 파일이 바뀌는 걸 지켜보게 할까? 저장하면 다시 그리는 개발 서버와 그 테스트를 돌릴 수 있게 돼. 대신 그 작업은 이 맥의 다른 폴더(읽기를 막은 폴더도)에서 바뀌는 파일의 경로와 이름까지 볼 수 있어. 내용은 여전히 못 읽어. 이 레포 작업에만 적용돼.`] : []),
   ].join("\n");
 };
 
@@ -1725,7 +1727,7 @@ export const CODE_NETWORK_QUESTION = (repo: string, domains: string[]) => {
 function codeNetworkTool(tools: AgentTools, network: RepoNetwork): NeutralTool {
   return def(
     "code_network",
-    "Extra domains a repo's code tasks may reach from the sandboxed shell, besides the defaults (package registries, GitHub): e.g. a private registry or an internal API its tests need. Without add/remove: the repo's list (or every repo's, without repo). add: asks the user first (a decision); on approval the domains apply from the next run (a code_send resumes a task with them). remove: applies at once. Domains are hosts like npm.company.com or *.company.com (subdomains); localhost instead lets the tasks open local ports (dev servers, socket tests that fail with \"Operation not permitted\") and reach this machine's other local servers.",
+    "Extra domains a repo's code tasks may reach from the sandboxed shell, besides the defaults (package registries, GitHub): e.g. a private registry or an internal API its tests need. Without add/remove: the repo's list (or every repo's, without repo). add: asks the user first (a decision); on approval the domains apply from the next run (a code_send resumes a task with them). remove: applies at once. Domains are hosts like npm.company.com or *.company.com (subdomains); localhost instead lets the tasks open local ports (dev servers, socket tests that fail with \"Operation not permitted\") and reach this machine's other local servers; file-watch lets them watch files (dev servers and tests that fail to start an FSEvents stream, or with a stray EMFILE).",
     { repo: STR.optional(), add: z.array(STR).optional(), remove: z.array(STR).optional() },
     ({ repo, add, remove }) => {
       if (repo === undefined) return network.list();

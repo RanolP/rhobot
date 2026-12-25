@@ -454,6 +454,9 @@ try {
     assert.throws(() => net.missing("o/r", ["localhost:3000"]), /not a domain/);
     assert.deepEqual(sandboxNetwork(["a.com"], ["localhost", "b.com"]), { allowedDomains: ["a.com", "b.com"], allowLocalBinding: true });
     assert.deepEqual(sandboxNetwork(["a.com"], ["b.com"]), { allowedDomains: ["a.com", "b.com"] }, "local ports stay shut for a repo that did not ask");
+    // file-watch opens only the FSEvents service, never becomes a domain, and does not come along with localhost (above).
+    assert.deepEqual(net.missing("o/r", ["file-watch"]), ["file-watch"]);
+    assert.deepEqual(sandboxNetwork(["a.com"], ["file-watch"]), { allowedDomains: ["a.com"], allowMachLookup: ["com.apple.FSEvents"] });
   }
 
   // bu. Regression caught: the panel's Jira login runs without the cookie, lets a second login start while one is running, skips the site choice (or saves the wrong site), never leaves waiting-for-browser after the 5 min timeout, or the client keeps the old site/session after login.

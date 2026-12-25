@@ -9,23 +9,27 @@ const DOMAIN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0
 
 type State = { repos: Record<string, string[]>; pending: Record<string, { repo: string; domains: string[] }> };
 
-/** The one entry that is not a domain: the shell may open local ports (dev servers, socket tests) and reach every server on this machine's localhost. */
+/** Not a domain: the shell may open local ports (dev servers, socket tests) and reach every server on this machine's localhost. */
 export const LOCALHOST = "localhost";
+/** Not a domain: the shell may use macOS file watching (FSEvents), which also reports paths changing outside the worktree, unreadable folders included. */
+export const FILE_WATCH = "file-watch";
+const isDomain = (entry: string): boolean => entry !== LOCALHOST && entry !== FILE_WATCH;
 
-/** The sandbox's network options: the default domains plus the repo's own; local ports stay shut unless the repo lists LOCALHOST. */
-export function sandboxNetwork(defaults: readonly string[], extra: readonly string[] = []): { allowedDomains: string[]; allowLocalBinding?: true } {
+/** The sandbox's network options: the default domains plus the repo's own; local ports and file watching stay shut unless the repo lists them. */
+export function sandboxNetwork(defaults: readonly string[], extra: readonly string[] = []): { allowedDomains: string[]; allowLocalBinding?: true; allowMachLookup?: string[] } {
   return {
-    allowedDomains: [...new Set([...defaults, ...extra.filter((d) => d !== LOCALHOST)])],
+    allowedDomains: [...new Set([...defaults, ...extra.filter(isDomain)])],
     ...(extra.includes(LOCALHOST) ? { allowLocalBinding: true as const } : {}),
+    ...(extra.includes(FILE_WATCH) ? { allowMachLookup: ["com.apple.FSEvents"] } : {}),
   };
 }
 
-/** Lowercased, checked domains (or LOCALHOST); throws on the first one that is not a host name. */
+/** Lowercased, checked domains (or LOCALHOST, FILE_WATCH); throws on the first one that is not a host name. */
 export function normalizeDomains(domains: string[]): string[] {
   const out: string[] = [];
   for (const raw of domains) {
     const d = raw.trim().toLowerCase();
-    if (d !== LOCALHOST && !DOMAIN.test(d)) throw new Error(`not a domain: ${JSON.stringify(raw)} (give a host like npm.company.com or *.company.com, or localhost for local ports)`);
+    if (isDomain(d) && !DOMAIN.test(d)) throw new Error(`not a domain: ${JSON.stringify(raw)} (give a host like npm.company.com or *.company.com, localhost for local ports, or file-watch for file watching)`);
     if (!out.includes(d)) out.push(d);
   }
   return out;
