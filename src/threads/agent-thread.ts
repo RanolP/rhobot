@@ -589,7 +589,7 @@ export async function checkClaudeToken(oauthToken: string): Promise<boolean> {
 export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBackend {
   // Started at the first run; when it cannot start, every tool stays in the in-process server as before.
   let more: Promise<RunRoutes | undefined> | undefined;
-  // threadId → the session its running (non-fork) turn writes, for liveSession.
+  // threadId → the session its own running turn (no fork, no dispatch) writes, for liveSession.
   const running = new Map<string, string>();
   return {
     liveSession: (threadId) => {
@@ -809,6 +809,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       let summarized = false; // whether one happened at all: compacted is unset again by the next model call
       let firstCall: unknown; // usage of the run's first model call: whether the session prefix came from the cache
       let seenSession: string | undefined = fork === true ? undefined : sessionId;
+      const ownTurn = fork !== true && textIsReport !== true;
       let resumable = false;
       let toolsHash: string | undefined;
       const sampler = new CallSampler();
@@ -829,8 +830,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         if ("session_id" in message && typeof message.session_id === "string") {
           if (seenSession !== message.session_id) onSession?.(message.session_id);
           seenSession = message.session_id;
-          // A fork (dispatch) shares the thread id but is not the thread's own session.
-          if (fork !== true) running.set(threadId, seenSession);
+          // A fork or a dispatch (forked, fresh or resumed) shares the thread id but is not the thread's own session.
+          if (ownTurn) running.set(threadId, seenSession);
         }
         if (message.type === "assistant" && message.parent_tool_use_id === null) { lastCall = message.message.usage; compacted = undefined; firstCall ??= message.message.usage; sampler.add(message.message); }
         // Per-call timing (TTFT, tok/s): the stream events of top-level calls, and tool results as the moment the next request goes out.
@@ -890,7 +891,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         tools.interruptible?.(undefined);
         suspendable?.(undefined);
         closeRoutes();
-        if (fork !== true && seenSession !== undefined && running.get(threadId) === seenSession) running.delete(threadId);
+        if (ownTurn && seenSession !== undefined && running.get(threadId) === seenSession) running.delete(threadId);
       }
       const cut = interrupted();
       if (cut) return cut;
