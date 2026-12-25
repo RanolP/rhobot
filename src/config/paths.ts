@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { withUnquotedGitPaths } from "../git-env.ts";
 
@@ -52,6 +52,11 @@ export function supervisorCoreEnv(): SupervisorCoreEnv {
 /** The environment a user-installed CLI (ego-browser) runs with: this process's own plus ~/.local/bin, where such installers put commands. */
 export function userCliEnv(): NodeJS.ProcessEnv {
   return { ...process.env, PATH: `${join(homedir(), ".local", "bin")}:${process.env["PATH"] ?? ""}` };
+}
+
+/** This process's PATH, then the package managers' bin dirs a background service's PATH may lack (git finds gpg there). */
+export function packageBinPath(): string {
+  return [process.env["PATH"] ?? "/usr/bin:/bin", join(homedir(), ".nix-profile", "bin"), `/etc/profiles/per-user/${userInfo().username}/bin`, "/run/current-system/sw/bin", "/opt/homebrew/bin", "/usr/local/bin"].join(":");
 }
 
 /** mise, the user's tool manager: a CLI rhobot needs (uv, python, …) comes from mise before any other install. */
