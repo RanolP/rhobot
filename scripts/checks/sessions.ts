@@ -101,6 +101,43 @@ try {
     assert.equal(existsSync(a), true);
   }
 
+  // dt. Regression caught: a fresh dispatch still forks the thread's session (and so inherits its full context), or a plain one
+  // no longer does.
+  {
+    const dtRuns: { prompt: string; sessionId?: string; fork?: boolean }[] = [];
+    const dtDone: string[] = [];
+    const dtBackend: AgentBackend = {
+      async run({ prompt, sessionId, fork, tools }) {
+        if (prompt.startsWith("[background task")) {
+          dtRuns.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }), ...(fork === undefined ? {} : { fork }) });
+          return { sessionId: "dt-task", text: "report", usage: {} };
+        }
+        if (sessionId !== undefined) {
+          tools.delegate?.("plain", "read one");
+          tools.delegate?.("fresh", "read many", true);
+        }
+        return { sessionId: "dt-s", text: "", usage: {} };
+      },
+    };
+    const dtDir = join(tmp, "dispatch-dt");
+    const dtOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(dtBackend, { tasks: { max: 3, done: (_threadId, r) => { dtDone.push(`${r.title}:${r.text}`); } } }), unspecifiedFile: join(dtDir, "u.jsonl"), dataDir: dtDir, log: (m) => logs.push(m) });
+    dtOrch.start();
+    dtOrch.submit("Console", { type: "stdin", payload: "one" });
+    await dtOrch.idle();
+    const [dtThread] = dtOrch.threads.list();
+    assert.ok(dtThread);
+    dtOrch.submit("Console", { type: "stdin", payload: "two", threadId: dtThread.id });
+    await dtOrch.idle();
+    await new Promise((r) => setTimeout(r, 30));
+    const [plain, fresh] = dtRuns;
+    assert.equal(dtRuns.length, 2);
+    assert.deepEqual([plain?.sessionId, plain?.fork], ["dt-s", true]);
+    assert.deepEqual([fresh?.sessionId, fresh?.fork], [undefined, undefined]);
+    assert.ok(fresh?.prompt.includes("you do not see its conversation") && fresh.prompt.includes("read many"));
+    assert.deepEqual(dtDone.sort(), ["fresh:report", "plain:report"]);
+    assert.equal(dtOrch.threads.session(dtThread.id)?.sessionId, "dt-s");
+  }
+
   // br. Regression caught: the background review runs in the live session instead of a fork, on every turn instead of every
   // n-th user turn, can reach the user, records its fork as the thread's session, or a failing review breaks the thread.
   {

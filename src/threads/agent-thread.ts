@@ -121,8 +121,8 @@ export type AgentTools = {
   requestDecision(question: string, options: string[]): { id: string };
   /** Validates A2UI v1.0 messages and shows them in the panel at this point of the conversation; returns what the agent should know. */
   showUi(messages: unknown[]): string;
-  /** Runs instructions in a background fork of this session (its context, nothing sent to the user); its final text returns later as a task.done event of this thread. */
-  delegate?(title: string, instructions: string): { id: string };
+  /** Runs instructions in the background, in a fork of this session or (fresh) a new session without its conversation; nothing is sent to the user, and the final text returns later as a task.done event of this thread. */
+  delegate?(title: string, instructions: string, fresh?: boolean): { id: string };
   /** Steering: the user messages that arrived while this turn runs, rendered as text (each taken once); the backend feeds them to the model between tool calls. */
   steer?(): string[];
   /**
@@ -1339,11 +1339,12 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
     },
   });
   /** Fire and forget: a fork of the session does the work; its final text (or failure) returns as a task.done event of the thread. */
-  const delegate = (threadId: string, sessionId: string | undefined, agent: ResolvedAgent | undefined, eventType: string, agentId: string | undefined, title: string, instructions: string): { id: string } => {
+  const delegate = (threadId: string, sessionId: string | undefined, agent: ResolvedAgent | undefined, eventType: string, agentId: string | undefined, title: string, instructions: string, fresh = false): { id: string } => {
     const t = options.tasks;
     if (t === undefined) throw new Error("background tasks are not available");
     // No session yet (a thread's first turn, right after a handoff): the task runs in a new session; instructions are self-contained anyway.
-    const forked = sessionId !== undefined;
+    // fresh: a batch of reading started in a fork of a long session runs out of context after a few items.
+    const forked = sessionId !== undefined && !fresh;
     if ((runningTasks.get(threadId) ?? 0) >= t.max) throw new Error(`${t.max} background tasks already run in this thread; wait for one to finish`);
     const id = `t${++taskSeq}-${Date.now().toString(36)}`;
     t.started?.(threadId, { id, title, instructions, ...(agentId === undefined ? {} : { agentId }) });
@@ -1724,7 +1725,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => (ctx.takeSteers?.((e) => (USER_TURN_EVENTS as readonly string[]).includes(e.type)) ?? []).map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}${guideFor(e)}`) } : {}),
             ...(ctx.activity && !idleWake && !retiring ? { activity: (update: { tool?: string | null; progress?: string }) => ctx.activity?.(update) } : {}),
             ...(ctx.interruptible && !idleWake && !retiring ? { interruptible: (interrupt: (() => void) | undefined) => ctx.interruptible?.(interrupt) } : {}),
-            ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string) => delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions) } : {}),
+            ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string, fresh?: boolean) => delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions, fresh) } : {}),
             ...(options.withdrawRequest && !retiring ? {
               withdrawRequest: (id: string, why: string) => options.withdrawRequest!(threadId, id, why),
               openRequests: (all?: boolean) => (options.requests?.all?.() ?? []).filter((r) => (all === true || r.threadId === threadId) && !r.question.startsWith("rhobot self-deploy")).map((r) => ({ id: r.id, kind: r.kind, question: r.question, threadId: r.threadId })),
