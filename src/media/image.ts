@@ -1,4 +1,4 @@
-/** Crop / resize / convert an image with macOS sips (built in, no install). Output goes to a fresh temp file the caller can Read (to look) or send_file (to deliver). */
+/** Crop / resize / convert an image with macOS sips (built in, no install). Output goes to a fresh temp file for send_file; agents cannot Read it there, so a preview comes back with it. */
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,7 +27,17 @@ export function cropProblem(size: { width: number; height: number }, c: { x: num
   return undefined;
 }
 
-export async function imageEdit(a: ImageEditArgs): Promise<string> {
+/** Longest side of the preview the model sees, in pixels. */
+const PREVIEW_MAX = 768;
+
+export interface ImageEditResult {
+  path: string;
+  source: { width: number; height: number };
+  result: { width: number; height: number };
+  preview: { data: string; mimeType: string };
+}
+
+export async function imageEdit(a: ImageEditArgs): Promise<ImageEditResult> {
   const dir = await mkdtemp(join(tmpdir(), "rhobot-image-"));
   let input: string;
   if (/^https?:\/\//.test(a.source)) {
@@ -47,10 +57,22 @@ export async function imageEdit(a: ImageEditArgs): Promise<string> {
   if (a.crop) {
     const problem = cropProblem(before, a.crop);
     if (problem) throw new Error(problem);
-    args.push("--cropOffset", String(a.crop.y), String(a.crop.x), "-c", String(a.crop.height), String(a.crop.width));
   }
-  await sips([...args, input, "--out", out]);
+  const box = (top: number, left: number) => ["--cropOffset", String(top), String(left), "-c", String(a.crop!.height), String(a.crop!.width)];
+  if (a.crop && a.crop.x === 0 && a.crop.y === 0) {
+    // sips takes the offset 0 0 as "not given" and cuts the centre, so the corner is cut from the image turned upside down. PNG in between loses nothing.
+    const turned = join(dir, "turned.png");
+    await sips(["-s", "format", "png", "-r", "180", input, "--out", turned]);
+    if (a.crop.width < before.width || a.crop.height < before.height) await sips([...box(before.height - a.crop.height, before.width - a.crop.width), turned]);
+    await sips([...args, "-r", "180", turned, "--out", out]);
+  } else await sips([...args, ...(a.crop ? box(a.crop.y, a.crop.x) : []), input, "--out", out]);
   if (a.resize) await sips(["-z", String(a.resize.height), String(a.resize.width), out]);
   const after = await imageSize(out);
-  return JSON.stringify({ path: out, source: before, result: after, hint: "Read the path to look at it; send_file it to deliver." });
+  // sips -Z also enlarges, so only a larger result is scaled down. The format stays, so transparency looks as it is.
+  let shown = out;
+  if (Math.max(after.width, after.height) > PREVIEW_MAX) {
+    shown = join(dir, `preview${extname(out)}`);
+    await sips(["-Z", String(PREVIEW_MAX), out, "--out", shown]);
+  }
+  return { path: out, source: before, result: after, preview: { data: (await readFile(shown)).toString("base64"), mimeType: `image/${format}` } };
 }
