@@ -26,7 +26,7 @@ import { summarize, type ReplayResult, type RouteRecord } from "../router/record
 import { GUARDED_TOOLS, destructiveHubCall, hubIntentRefusal, intentRefusal, strictIntentRefusal, type IntentGuard } from "../guard/intent.ts";
 import type { McpHub } from "../mcp/hub.ts";
 import { createMcpCli } from "../sandbox/mcpcli.ts";
-import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
+import { CLEANUP_CHOICES, codeStatus, SHIP_CHOICES, type CodeTask } from "../code/code-tasks.ts";
 import { LOCALHOST, NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
 import { CHART_SHAPE, renderChart } from "../media/chart.ts";
@@ -161,7 +161,7 @@ export type ToolDeps = {
     start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; investigate?: boolean; sources?: string[] }): Promise<unknown>;
     send(id: string, text: string): unknown;
     stop(id: string): boolean;
-    list(threadId?: string): unknown;
+    list(threadId?: string): Omit<CodeTask, "dir">[];
     /** Stages a PR of a finished task under an approval question (ask returns its request id); the user's answer pushes it (code.shipped). */
     stageShip(input: { id: string; title: string; body: string; draft: boolean }, ask: (question: string) => string): Promise<unknown>;
     /** Stages removal of finished tasks' worktrees under an approval question; the user's answer removes them. */
@@ -1707,7 +1707,7 @@ function codeTools(tools: AgentTools, code: NonNullable<ToolDeps["code"]>, threa
       code.stageCleanup({ ...(ids === undefined ? {} : { ids }), ...(older_than_days === undefined ? {} : { olderThanDays: older_than_days }) }, (question) => tools.requestDecision(question, [...CLEANUP_CHOICES]).id)),
     ...(code.network === undefined ? [] : [codeNetworkTool(tools, code.network)]),
     def("code_stop", "Stop a running code task; its worktree, branch and commits stay (code_send continues it).", { id: STR }, ({ id }) => ({ stopped: code.stop(id) })),
-    def("code_status", "Code tasks: this thread's (or with all, every thread's), each with state (running, done, blocked: waits for a human answer, failed, interrupted), repo, branch, base, the last tool calls and cost.", { all: z.boolean().optional() }, ({ all }) => code.list(all === true ? undefined : threadId)),
+    def("code_status", "Code tasks: this thread's (or with all, every thread's), each with state (running, done, blocked: waits for a human answer, failed, interrupted), repo, branch, base and cost, and the last tool calls of a running one. id: that task in full, with its goal, the judge's last reason and a review's report.", { all: z.boolean().optional(), id: STR.optional() }, ({ all, id }) => codeStatus(code.list(all === true || id !== undefined ? undefined : threadId), id)),
   ];
 }
 

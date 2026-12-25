@@ -119,6 +119,22 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** Where a task's read-only source repos are checked out, inside its worktree. */
 export const SOURCES_DIR = ".rhobot-sources";
 const ACTIVITY = 8;
+const REASON_CHARS = 300;
+
+/** What code_status answers: one task in full by id, else a short row per task (goals and review reports pile up over finished tasks). */
+export function codeStatus(tasks: readonly Omit<CodeTask, "dir">[], id?: string): unknown {
+  if (id !== undefined) {
+    const task = tasks.find((t) => t.id === id);
+    if (task === undefined) throw new Error(`no code task ${id}`);
+    return task;
+  }
+  return tasks.map((t) => ({
+    id: t.id, threadId: t.threadId, repo: t.repo, title: t.title, state: t.state, base: t.base, branch: t.branch, startedAt: t.startedAt,
+    finishedAt: t.finishedAt, kind: t.kind, of: t.of, pr: t.pr, costUsd: t.costUsd, rounds: t.rounds, goalMet: t.goalMet,
+    ...(t.state === "done" ? {} : { goalCheck: t.goalCheck?.slice(0, REASON_CHARS) }),
+    ...(t.state === "running" ? { activity: t.activity } : {}),
+  }));
+}
 
 export class CodeTasks {
   readonly #o: CodeTasksOptions;

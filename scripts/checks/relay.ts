@@ -9,7 +9,7 @@ import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
 import { RelayClient } from "../../src/relay/client.ts";
 import { SecretIntake } from "../../src/relay/secrets.ts";
 import { REMOTE_SECRETS, RemoteTasks, type RemoteDone } from "../../src/relay/remote.ts";
-import { CODE_SECRET_PATHS, CodeTasks, codeToolPermission, coderEnv, parseVerifyBlock, pnpmVirtualStore, parseVerdict, withShims, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
+import { CODE_SECRET_PATHS, CodeTasks, codeStatus, codeToolPermission, coderEnv, parseVerifyBlock, pnpmVirtualStore, parseVerdict, withShims, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
 import { splitCodeTasksLine } from "../../src/threads/agent-thread.ts";
 import { cfgDir, defaultsDir, settingsFile, until, router, finish } from "./fixture.ts";
 
@@ -165,6 +165,14 @@ try {
       assert.ok(prompts[0]?.prompt.includes("fix the header") && prompts[0].prompt.includes("Never push"));
       assert.deepEqual(tasks.send(started.id, "also the footer"), { id: started.id, delivered: "steer" });
       assert.equal((tasks.list("t1")[0] as { activity: string[] }).activity.length, 1);
+      // code_status rows stay short however long the goals and reports of finished tasks are; id gives one whole.
+      const long = "g".repeat(50_000);
+      const live = tasks.list("t1")[0]!;
+      const statusOf = [live, { ...live, id: "ct_old", state: "done" as const, goal: long, followUp: long, goalCheck: long, report: long }, { ...live, id: "ct_bad", state: "failed" as const, goal: long, goalCheck: long }];
+      const rows = JSON.stringify(codeStatus(statusOf));
+      assert.ok(rows.length < 3_000 && rows.includes("npm test") && rows.includes("ct_old") && rows.includes("ggg"), `${rows.length}`);
+      assert.equal((codeStatus(statusOf, "ct_old") as { report: string }).report, long);
+      assert.throws(() => codeStatus(statusOf, "ct_none"), /no code task/);
       // A split takes a running task along: only its owner's, the same answer twice, and code.done goes to the new thread.
       assert.deepEqual(tasks.adopt([started.id], "t9", "t2"), [], "another thread's task stays");
       const payload = { title: "x", brief: "y", codeTasks: [started.id, "ct_gone"], from: "t1" };
