@@ -204,14 +204,19 @@ export class McpHub {
     return [...this.#tools.values()].flat();
   }
 
-  /** Every server's tools as server__tool; a server that cannot be reached is logged and left out. */
+  /**
+   * Every server's tools as server__tool; a server that cannot be reached is logged and left out. One that nobody has logged
+   * in to is left out without a log line: that is a state the panel and `ls <server>` show, not a failure.
+   */
   async listTools(): Promise<HubTool[]> {
     const lists = await Promise.all(
       Object.keys(this.#servers).map(async (server) => {
         try {
           return await this.#toolsOf(server);
         } catch (error) {
-          this.#log(`mcp server ${server}: cannot list tools: ${error instanceof Error ? error.message : String(error)}`);
+          // A keychain that cannot be read is not "not logged in": the error is logged then.
+          const auth = await this.oauth(server)?.status().catch(() => undefined);
+          if (auth?.state !== "not-logged-in") this.#log(`mcp server ${server}: cannot list tools: ${error instanceof Error ? error.message : String(error)}`);
           return [];
         }
       }),
