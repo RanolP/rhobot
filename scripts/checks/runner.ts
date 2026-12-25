@@ -1,8 +1,10 @@
 // Checks: runner (scripts/check-runner.ts picks which check files a change reaches). Run alone: node scripts/checks/runner.ts.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FIXTURE, modulesNamed, reaching, readsWholeTree, selectChecks, srcGraph } from "../check-runner.ts";
+import { FIXTURE, modulesNamed, reaching, readsWholeTree, runOne, selectChecks, srcGraph } from "../check-runner.ts";
 
 // Regression caught: a change skipped a check file that reaches it through another module, a change the import graph
 // cannot see (config, package.json, the fixture's modules, a check reading the whole tree) ran only some files, or an
@@ -45,6 +47,20 @@ import { FIXTURE, modulesNamed, reaching, readsWholeTree, selectChecks, srcGraph
   const dir = fileURLToPath(new URL(".", import.meta.url));
   for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts") && n !== FIXTURE && n !== "runner.ts")) {
     assert.match(readFileSync(dir + f, "utf8"), /await finish\(passed\)/, `${f} must end with the fixture's finish(passed)`);
+  }
+}
+
+// Regression caught: a check that passed but left a timer running held self_check and the deploy gate for hours.
+{
+  const dir = mkdtempSync(join(tmpdir(), "rhobot-runner-"));
+  try {
+    writeFileSync(join(dir, "leak.ts"), `console.log("asserted"); setTimeout(() => {}, 20_000);`);
+    writeFileSync(join(dir, "fine.ts"), `console.log("asserted");`);
+    const [leak, fine] = await Promise.all([runOne(dir, "leak.ts", 2_000), runOne(dir, "fine.ts")]);
+    assert.ok(leak.code === 1 && leak.ms < 10_000 && /asserted[\s\S]*still running after 2s/.test(leak.output), JSON.stringify(leak));
+    assert.equal(fine.code, 0, fine.output);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 console.log("check runner: ok");

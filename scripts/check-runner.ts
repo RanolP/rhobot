@@ -96,9 +96,23 @@ export const checkConcurrency = (cores: number) => Math.max(1, Math.floor(cores 
 
 type Outcome ={ name: string; code: number; ms: number; output: string };
 
-function runOne(dir: string, name: string): Promise<Outcome> {
+/** The slowest file takes well under half a minute; one still alive after this holds a timer, socket or child open, and the gate with it. */
+const FILE_LIMIT_MS = 3 * 60_000;
+
+export function runOne(dir: string, name: string, limitMs = FILE_LIMIT_MS): Promise<Outcome> {
   const started = Date.now();
-  return new Promise((resolve) => {
+  return new Promise((done) => {
+    const resolve = (outcome: Outcome) => {
+      clearTimeout(limit);
+      done(outcome);
+    };
+    const limit = setTimeout(() => {
+      child.kill("SIGKILL");
+      // A child it leaves behind may hold the pipes: do not wait for close.
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve({ name, code: 1, ms: Date.now() - started, output: `${output}\nstill running after ${limitMs / 1000}s: its assertions hang, or it left a timer, socket or child process open` });
+    }, limitMs);
     const child = spawn(process.execPath, [...process.execArgv, join(dir, name)], { stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     child.stdout.on("data", (d: Buffer) => (output += d.toString()));
