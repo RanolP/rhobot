@@ -10,11 +10,12 @@ import { unitsChanged, WEB_ENTRY } from "./units.ts";
  */
 export type ChildMessage = { type: "standby" } | { type: "active"; port: number; build?: string } | { type: "drained" };
 /**
- * What the supervisor tells the main child: activate from standby, drain (stop intake, finish work), exit once drained; web
+ * What the supervisor tells the main child: activate from standby, drain (let long tool calls end, stop intake, suspend the
+ * work; withinMs: killed after that), exit once drained; web
  * names the build of the pages the web process serves (null: none runs), so open panels reload when it changes; prompts
  * names the config directory to read prompts from, once a newer release than the child's own is good.
  */
-export type SupervisorMessage = { type: "activate" } | { type: "drain" } | { type: "exit" } | { type: "web"; build: string | null } | { type: "prompts"; dir: string };
+export type SupervisorMessage = { type: "activate" } | { type: "drain"; withinMs: number } | { type: "exit" } | { type: "web"; build: string | null } | { type: "prompts"; dir: string };
 
 /**
  * A running rhobot: exited resolves with its exit code once it is gone. send goes over IPC; waitFor resolves with the first
@@ -50,7 +51,7 @@ export type SupervisorOptions = {
   log: (message: string) => void;
   healthTimeoutMs?: number;
   stopTimeoutMs?: number;
-  /** How long a draining child may take to finish its work before it is killed. */
+  /** How long a draining child may take before it is killed. Most of it the child still serves, waiting for a long tool call to end. */
   drainTimeoutMs?: number;
   /** The release the supervisor itself runs from: never pruned while it runs. */
   pinned?: string;
@@ -87,7 +88,7 @@ export class Supervisor {
   #crashes: number[] = [];
 
   constructor(options: SupervisorOptions) {
-    this.#o = { healthTimeoutMs: 30_000, stopTimeoutMs: 60_000, drainTimeoutMs: 150_000, setTarget: () => {}, setWebTarget: () => {}, unitsChanged, ...options };
+    this.#o = { healthTimeoutMs: 30_000, stopTimeoutMs: 60_000, drainTimeoutMs: 15 * 60_000, setTarget: () => {}, setWebTarget: () => {}, unitsChanged, ...options };
     this.#state = readState(options.dataDir);
   }
 
@@ -353,7 +354,7 @@ export class Supervisor {
     const child = this.#child;
     if (!child) return;
     this.#child = undefined;
-    child.send({ type: "drain" });
+    child.send({ type: "drain", withinMs: this.#o.drainTimeoutMs });
     const drained = await Promise.race([child.waitFor("drained"), child.exited.then(() => undefined), this.#o.sleep(this.#o.drainTimeoutMs).then(() => undefined)]);
     this.#o.setTarget(undefined);
     if (drained !== undefined) child.send({ type: "exit" });
@@ -392,12 +393,12 @@ export class Supervisor {
     if (how.currentBad) this.#o.setTarget(undefined);
     if (current) {
       this.#child = undefined; // its exit is ours, not a crash
-      current.send({ type: "drain" });
+      current.send({ type: "drain", withinMs: this.#o.drainTimeoutMs });
       // Drained means its work is done and it takes no more requests: the proxy holds from here, then it may exit.
       const drained = await Promise.race([current.waitFor("drained"), current.exited.then(() => undefined), this.#o.sleep(this.#o.drainTimeoutMs).then(() => undefined)]);
       this.#o.setTarget(undefined);
       if (drained !== undefined) current.send({ type: "exit" });
-      const gone = await Promise.race([current.exited.then(() => true), this.#o.sleep(this.#o.drainTimeoutMs).then(() => false)]);
+      const gone = await Promise.race([current.exited.then(() => true), this.#o.sleep(this.#o.stopTimeoutMs).then(() => false)]);
       if (!gone) {
         current.kill("SIGKILL");
         await current.exited;

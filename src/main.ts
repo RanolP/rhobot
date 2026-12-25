@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { Orchestrator, quotaPool } from "./orchestrator/orchestrator.ts";
+import { untilCalm } from "./orchestrator/calm.ts";
 import { ResourceBroker } from "./orchestrator/resources.ts";
 import { OWNER_CHAT } from "./orchestrator/chat.ts";
 import { PluginDirectory } from "./plugins/loader.ts";
@@ -263,12 +264,12 @@ const usageObserver = createTokenUsageObserver({
 });
 
 /**
- * How long a handover waits for running turns to reach a suspension point. New messages are not dispatched meanwhile (the
- * user waits), and a turn inside a longer tool call is cut at the cap and replays from its recorded session anyway.
+ * How long a handover's drain waits for running turns and dispatches to reach a suspension point (between tool calls). New
+ * messages are not dispatched meanwhile, so the calls that would hold it up are waited for before it begins (untilCalm).
  */
-const DRAIN_TIMEOUT_MS = 20_000;
-/** After the turns drain, how long dispatches get to reach a suspension point (within the supervisor's drain timeout). */
-const TASK_SUSPEND_TIMEOUT_MS = 20_000;
+const DRAIN_TIMEOUT_MS = 120_000;
+/** What a drain and the stops after it may take of the time the supervisor gives; the rest is for untilCalm. */
+const DRAIN_RESERVE_MS = 150_000;
 /** How long a self-deploy approval waits for another approval in the same stack before the deploy starts (debounce). */
 const DEPLOY_SETTLE_MS = 15_000;
 const supervised = typeof process.send === "function";
@@ -1559,7 +1560,9 @@ const activate = async () => {
   process.once("SIGTERM", shutdown);
 
   // The supervisor's handover: stop taking new work, finish what runs, leave the rest journaled for the next process.
-  drainNow = async () => {
+  drainNow = async (withinMs) => {
+    // Everything still serves here: a long tool call ends in the process that started it, and nobody waits for it.
+    await untilCalm(() => taskControl?.callSince(), withinMs - DRAIN_RESERVE_MS);
     flushDeployApprovals();
     clearInterval(outbox);
     clearInterval(quotaTimer);
@@ -1582,14 +1585,9 @@ const activate = async () => {
     jiraWatch.stop();
     githubWatch.stop();
     fastmailWatch.stop();
-    // Turns stop at their next suspension point (between tool calls) and go on from there in the next process; one inside a
-    // long tool call is cut at the cap. An unfinished event replays there either way, so a timeout is not a failure.
-    const drained = orchestrator.drain();
-    void taskControl?.suspendAll();
-    await Promise.race([drained, new Promise((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS))]);
-    // Dispatches stop at their next suspension point and resume in the next process; one that does not stop in time is
-    // cut with the process and still resumes from its recorded session.
-    if (taskControl !== undefined) await Promise.race([taskControl.suspendAll(), new Promise((resolve) => setTimeout(resolve, TASK_SUSPEND_TIMEOUT_MS))]);
+    // Turns and dispatches stop at their next suspension point (between tool calls) and go on from there in the next process.
+    // One that does not get there in time is cut with the process and replays from its recorded session.
+    await Promise.race([Promise.all([orchestrator.drain(), taskControl?.suspendAll()]), new Promise((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS))]);
     requests.stop();
     await plugins.stop();
     // Tell the supervisor the work is done so it holds requests at the proxy, then wait for its go before the panel closes
@@ -1603,17 +1601,18 @@ const activate = async () => {
   send({ type: "active", port: panel?.port ?? 0 });
 };
 
-let drainNow: (() => Promise<void>) | undefined;
+let drainNow: ((withinMs: number) => Promise<void>) | undefined;
 let activating: Promise<void> | undefined;
 if (supervised) {
-  process.on("message", (message: { type?: string; t?: unknown; d?: unknown; ack?: unknown; build?: unknown; dir?: unknown }) => {
+  process.on("message", (message: { type?: string; t?: unknown; d?: unknown; ack?: unknown; build?: unknown; dir?: unknown; withinMs?: unknown }) => {
     // A Discord gateway dispatch from the supervisor, which holds the connection across deploys.
     if (message.type === "discord" && typeof message.t === "string") discord?.dispatch(message.t, message.d, message.ack === 5 || message.ack === 6 ? message.ack : undefined);
     else if (message.type === "web") webBuild = typeof message.build === "string" ? message.build : undefined;
     else if (message.type === "prompts" && typeof message.dir === "string") usePrompts(message.dir);
     else if (message.type === "exit") exitRequested?.();
     else if (message.type === "activate") activating ??= activate();
-    else if (message.type === "drain") void (activating ?? Promise.resolve()).then(() => drainNow?.());
+    // A supervisor from before withinMs kills at 150 s: no time to wait before the drain.
+    else if (message.type === "drain") void (activating ?? Promise.resolve()).then(() => drainNow?.(typeof message.withinMs === "number" ? message.withinMs : DRAIN_RESERVE_MS));
   });
 }
 if (standby && supervised) send({ type: "standby" });

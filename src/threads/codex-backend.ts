@@ -5,9 +5,9 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { Codex } from "@openai/codex-sdk";
+import { Codex, type ThreadEvent } from "@openai/codex-sdk";
 import { z } from "zod";
-import { BACKEND, CODEX_BACKEND, GEMINI_APP_BACKEND, withBlocks, type AgentBackend, type AgentRun, type AgentTools } from "./agent-thread.ts";
+import { BACKEND, CODEX_BACKEND, GEMINI_APP_BACKEND, withBlocks, type AgentBackend, type AgentRun } from "./agent-thread.ts";
 import { toolCatalog, toolResult, type ToolDeps, type ToolRun } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
 import { livePrompt } from "../config/prompts.ts";
@@ -25,6 +25,58 @@ export type CodexBackendOptions = {
   /** The Jira and GitHub backends the shared tools (tools.ts) reach, the same ones the Claude backend gets. */
   deps?: ToolDeps;
 };
+
+/** The Codex items that are work being done; the others (reasoning, messages, the todo list) are the model's own output. */
+const CODEX_CALLS = new Set(["command_execution", "mcp_tool_call", "file_change", "web_search"]);
+
+/**
+ * Reads one Codex turn to its end, or to the suspension point a suspend asks for. Codex reports a call's end before its result
+ * is surely in the session file, so the point is the model's next output after it: by then the model has read the result.
+ */
+export async function followCodexTurn(events: AsyncIterable<ThreadEvent>, stop: () => void, suspendable?: Parameters<AgentBackend["run"]>[0]["suspendable"]): Promise<{ text: string; usage: unknown; suspended?: "clean" | "cut" }> {
+  const open = new Map<string, number>();
+  let settled = true; // no result waits to be read by the model
+  let started = false; // the model has put something out, so the prompt is in the session
+  let asked = false;
+  let suspended: "clean" | "cut" | undefined;
+  let text = "";
+  let usage: unknown;
+  const tryStop = () => {
+    if (!asked || suspended !== undefined || open.size > 0 || !settled) return;
+    suspended = started ? "clean" : "cut";
+    stop();
+  };
+  suspendable?.(() => { asked = true; tryStop(); }, () => (open.size === 0 ? undefined : Math.min(...open.values())));
+  try {
+    for await (const event of events) {
+      if (event.type === "turn.failed") throw new Error(event.error.message);
+      if (event.type === "turn.completed") {
+        usage = event.usage;
+        suspended = undefined; // it ended before the stop reached it
+        break;
+      }
+      if (event.type !== "item.started" && event.type !== "item.updated" && event.type !== "item.completed") continue;
+      const { item } = event;
+      started = true;
+      if (CODEX_CALLS.has(item.type)) {
+        if (event.type === "item.completed") {
+          open.delete(item.id);
+          settled = false;
+        } else if (!open.has(item.id)) open.set(item.id, Date.now());
+        continue;
+      }
+      if (event.type === "item.completed" && item.type === "agent_message") text = item.text;
+      if (item.type === "agent_message" || item.type === "reasoning") {
+        settled = true;
+        // The answer itself is the turn's end: let it finish instead of asking for it again.
+        if (item.type === "reasoning") tryStop();
+      }
+    }
+  } catch (error) {
+    if (suspended === undefined) throw error;
+  }
+  return suspended === undefined ? { text, usage } : { text: "", usage, suspended };
+}
 
 /**
  * Real backend over the official Codex SDK (@openai/codex-sdk), using the Codex login of the machine.
@@ -60,7 +112,7 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
   const localUrl = (token: string) => `http://127.0.0.1:${port}/run/${token}/mcp`;
 
   return {
-    async run({ prompt, sessionId, tools, agent, threadId, fork }: { threadId: string; prompt: string; sessionId?: string; tools: AgentTools; agent?: ResolvedAgent; fork?: boolean }): Promise<AgentRun> {
+    async run({ prompt, sessionId, tools, agent, threadId, fork, suspendable }): Promise<AgentRun> {
       // Resuming would write into the live session; a fork is Claude-only for now.
       if (fork === true) throw new Error("forking a session is not supported by the Codex backend");
       // Codex has no compaction command here: a /compact for a Codex session is a no-op that keeps the session id.
@@ -85,10 +137,13 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
         // Codex takes no separate system prompt here: a new session opens with the agent's prompt in its first message.
         // Memory blocks: a snapshot at session start (Codex has no per-turn system prompt).
         const system = sessionId === undefined ? withBlocks(agent?.systemPrompt ?? readFileSync(livePrompt(options.systemPromptFile), "utf8"), options.deps?.memory) : undefined;
-        const turn = await thread.run(system === undefined ? prompt : `${system}\n\n---\n\n${prompt}`);
+        const abort = new AbortController();
+        const { events } = await thread.runStreamed(system === undefined ? prompt : `${system}\n\n---\n\n${prompt}`, { signal: abort.signal });
+        const turn = await followCodexTurn(events, () => abort.abort(), suspendable);
         if (thread.id === null || thread.id === undefined) throw new Error("codex thread has no id after the run");
-        return { sessionId: thread.id, text: turn.finalResponse, usage: turn.usage, backend: CODEX_BACKEND };
+        return { sessionId: thread.id, text: turn.text, usage: turn.usage, backend: CODEX_BACKEND, ...(turn.suspended === undefined ? {} : { suspended: turn.suspended }) };
       } finally {
+        suspendable?.(undefined);
         routes.delete(token);
       }
     },

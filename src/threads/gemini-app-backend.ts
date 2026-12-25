@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import { GEMINI_APP_BACKEND, withBlocks, type AgentBackend, type AgentRun, type AgentTools, type ToolCallRecord } from "./agent-thread.ts";
+import { GEMINI_APP_BACKEND, RESUME_PROMPT, withBlocks, type AgentBackend, type AgentRun, type AgentTools, type ToolCallRecord } from "./agent-thread.ts";
 import { toolCatalog, toolResult, type ToolDeps } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
 import { livePrompt } from "../config/prompts.ts";
@@ -81,10 +81,27 @@ const TOOL_RESULT_CHARS = 16_000;
 /** Tool results from earlier turns are resent cut to this; the current turn's stay whole. */
 const OLD_TOOL_RESULT_CHARS = 1_500;
 
-/** The transcript as sent: tool results before the last user message cut short (the saved transcript keeps them whole). */
+/** A user message that begins a turn; the one that resumes a suspended turn goes on with the turn above it. */
+const startsTurn = (m: Message | undefined) => m?.role === "user" && !m.content.includes(RESUME_PROMPT);
+
+/** The tools whose use leaves the run's closing text a note to self instead of a reply. */
+const ANSWERING = new Set(["send_message", "send_file", "react", "send_sticker", "exit", "handoff"]);
+/** Whether the last turn of a transcript already answered: a resumed run must not send its closing text on top. */
+export function answeredInTurn(messages: readonly Message[]): boolean {
+  const failed = new Set<string>();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m === undefined || startsTurn(m)) return false;
+    if (m.role === "tool" && m.content.startsWith("ERROR: ")) failed.add(m.tool_call_id);
+    if (m.role === "assistant" && m.tool_calls?.some((c) => ANSWERING.has(c.function.name) && !failed.has(c.id))) return true;
+  }
+  return false;
+}
+
+/** The transcript as sent: tool results before the last turn's user message cut short (the saved transcript keeps them whole). */
 export function shrinkOld(messages: Message[]): Message[] {
   let last = -1;
-  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === "user") { last = i; break; }
+  for (let i = messages.length - 1; i >= 0; i--) if (startsTurn(messages[i])) { last = i; break; }
   return messages.map((m, i) =>
     i < last && m.role === "tool" && m.content.length > OLD_TOOL_RESULT_CHARS
       ? { ...m, content: `${m.content.slice(0, OLD_TOOL_RESULT_CHARS)}… [${m.content.length - OLD_TOOL_RESULT_CHARS} chars cut from an earlier turn]` }
@@ -110,7 +127,7 @@ export function trim(messages: Message[]): Message[] {
   let start = 0;
   while (size > TRANSCRIPT_CHARS) {
     let next = start + 1;
-    while (next < messages.length && messages[next]?.role !== "user") next++;
+    while (next < messages.length && !startsTurn(messages[next])) next++;
     if (next >= messages.length) break;
     for (let i = start; i < next; i++) size -= JSON.stringify(messages[i]).length;
     start = next;
@@ -129,7 +146,7 @@ export function geminiAppToolCalls(sessionsDir: string, sessionId: string): Map<
   for (const m of JSON.parse(readFileSync(sessionFile(sessionsDir, sessionId), "utf8")) as Message[]) {
     if (m.role === "user") {
       const id = /\[event ([^\]]+)\]/.exec(m.content)?.[1];
-      if (id !== undefined) byEvent.set(id, (current = []));
+      if (id !== undefined) byEvent.set(id, (current = byEvent.get(id) ?? []));
     } else if (m.role === "assistant" && current !== undefined) {
       for (const c of m.tool_calls ?? []) {
         let input: unknown = c.function.arguments;
@@ -178,7 +195,7 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
 
   return {
     toolCalls: async (sessionId) => geminiAppToolCalls(options.sessionsDir, sessionId),
-    async run({ prompt, sessionId, tools: given, agent, threadId, fork }: { threadId: string; prompt: string; sessionId?: string; tools: AgentTools; agent?: ResolvedAgent; fork?: boolean }): Promise<AgentRun> {
+    async run({ prompt, sessionId, tools: given, agent, threadId, fork, suspendable }): Promise<AgentRun> {
       if (prompt === "/compact" || prompt.startsWith("/compact ")) {
         if (sessionId === undefined) throw new Error("nothing to compact: no Gemini app session");
         save(sessionId, trim(load(sessionId)));
@@ -191,7 +208,7 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
       const history = sessionId === undefined ? [] : load(sessionId);
       const id = sessionId === undefined || fork === true ? randomBytes(12).toString("hex") : sessionId;
 
-      let answered = false;
+      let answered = prompt.includes(RESUME_PROMPT) && answeredInTurn(history);
       const mark = <A extends unknown[], R>(g: (...args: A) => R) => (...args: A): R => { answered = true; return g(...args); };
       // exit and handoff end the thread or session: the text after them is a closing note to self (a quiet event pass
       // that chose not to message), never a reply, so it must not be pushed to the user. They count only once they took
@@ -217,6 +234,16 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
       const messages: Message[] = [...history, { role: "user", content: `[현재 시각 ${now} KST]\n${prompt}` }];
       const abort = new AbortController();
       tools.interruptible?.(() => abort.abort());
+      // Suspension: a model call is dropped at once (the next run asks again), a step's tool calls all run to their results
+      // first, so the transcript never holds a call without one.
+      let callsSince: number | undefined;
+      let suspended = false;
+      let finished = false;
+      suspendable?.(() => {
+        if (abort.signal.aborted) return; // the user's interrupt came first: that turn must not resume
+        suspended = true;
+        if (callsSince === undefined) abort.abort();
+      }, () => callsSince);
       const model = geminiAppModel(agent?.model);
       let text = "";
       let usage: Completion["usage"];
@@ -278,8 +305,10 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
             : { conversationId: reply.continuationHandle.conversationId, bytes: reply.continuationHandle.bytes.toString("base64"), upto: messages.length, key };
           if (calls.length === 0) {
             text = reply?.content ?? "";
+            finished = true;
             break;
           }
+          callsSince = Date.now();
           for (const call of calls) {
             const name = call.function.name;
             let args: Record<string, unknown> = {};
@@ -295,12 +324,16 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
               : full;
             messages.push({ role: "tool", tool_call_id: call.id, content: out.isError === true ? `ERROR: ${content}` : content });
           }
+          callsSince = undefined;
           // Saved each step, so the panel shows the calls while the turn still runs.
           save(id, trim(messages));
-          if (abort.signal.aborted) break;
+          if (suspended || abort.signal.aborted) break;
         }
+      } catch (error) {
+        if (!suspended || !abort.signal.aborted) throw error; // else: the model call the suspension dropped
       } finally {
         tools.interruptible?.(undefined);
+        suspendable?.(undefined);
         tools.activity?.({ tool: null });
         const kept = trim(messages);
         save(id, kept);
@@ -308,6 +341,7 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
         const dropped = messages.length - kept.length;
         saveCont(id, cont === undefined || cont.upto - dropped <= 0 ? undefined : { ...cont, upto: cont.upto - dropped });
       }
+      if (suspended && !finished) return { sessionId: id, text: "", usage, backend: GEMINI_APP_BACKEND, suspended: "clean" };
       // A reply that did not go out through a send tool (and was not left by a run that called exit or handoff) is sent to the user as text. A run where sending is unavailable
       // (a forced handoff, idle housekeeping) keeps the text only as its result: the caller reads it, so the turn must not fail.
       if (!answered && text.trim() !== "") {
