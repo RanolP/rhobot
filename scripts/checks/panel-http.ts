@@ -1183,6 +1183,9 @@ try {
         const out = /풀린 폴더 (\S+) \(2개\)\]$/.exec(line ?? "")?.[1];
         assert.ok(out?.endsWith("/old") && rf(join(out, "boards/2026-11-02.jsonl"), "utf8") === "{}" && rf(join(out, "evil.txt"), "utf8") === "x", line);
         assert.equal("hi\n[파일: /etc/passwd (1 bytes)]".replace(FILE_MARK, ""), "hi");
+        assert.deepEqual([txt, line].map((l) => `hi\n${l}`.replace(FILE_MARK, "")), ["hi", "hi"], "every line saveBlob writes is a mark");
+        // Regression caught: words typed in the shape of a mark vanished from the message before the agent read it.
+        for (const typed of ["[파일: 보고서] 어디 갔어?", "[이미지: a.png]라고만 떠", "[이미지: 표] 말고 [b.png] 봐 줘"]) assert.equal(typed.replace(IMAGE_MARK, "").replace(FILE_MARK, ""), typed);
       }
       const rss = { id: "ev4", type: "rss.item", source: "Watch", createdAt: new Date(0).toISOString(), payload: { url: "https://f.io/rss", title: "A post", link: "https://f.io/p/1", published: "2026-12-07" } } as unknown as Event;
       const card = of("sys", [{ direction: "in", event: rss }])[0]?.event;

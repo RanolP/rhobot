@@ -120,6 +120,7 @@ try {
       assert.equal(m1.comesToMind("젓가락 재질 샀어"), undefined, "two shared words are chance");
       assert.equal(m1.comesToMind("젓가락은 젓가락을 젓가락이 재질이"), undefined, "one word with several endings counts once");
       assert.equal(m1.comesToMind('<pasted_content id="a1">\n젓가락 손잡이 재질\n</pasted_content id="a1">'), undefined, "pasted text is not the user's words");
+      assert.equal(m1.comesToMind('<pasted_content id="a1">\n</pasted_content>\n젓가락 손잡이 재질\n</pasted_content id="a1">'), undefined, "a closing tag quoted inside does not end the paste");
       assert.equal(m1.comesToMind("젓가락은 손잡이 재질이 중요하지")?.id, old.id, "endings do not hide a word");
       m1.stop();
       const m2 = mk();

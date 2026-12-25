@@ -132,8 +132,8 @@ export const RECALL_IDLE_MS = 86_400_000;
 export const RECALL_GAP_MS = 3 * 86_400_000;
 /** A cue needs this many different rare words in common: with two, the 13 real recalls that were traced were all chance, and a wrong thought costs more than none. */
 const RECALL_WORDS = 3;
-/** Text the user pasted or forwarded is not their own words. */
-const PASTED = /<pasted_content\b[^>]*>[\s\S]*?(?:<\/pasted_content[^>]*>|$)/g;
+/** Text the user pasted or forwarded is not their own words; it ends at the closing tag with its own id, not at one it quotes. */
+const PASTED = /<pasted_content\b([^>]*)>[\s\S]*?(?:<\/pasted_content\1>|$)/g;
 const RECALL_TEXT_MAX = 600;
 const FILLER = /^(이거|그거|저거|이게|그게|저게|이런|그런|저런|이렇|그렇|저렇|지금|그냥|근데|그리고|다시|하나|어떻|어떤|있|없|하는|하면|해줘|되는|같은|내가|네가|우리|the|and|for|https?|www|com)/;
 const cueWords = (text: string): string[] => [...words(text.replace(/https?:\/\/\S+/g, " "))].filter((w) => !FILLER.test(w) && !/^\d+$/.test(w));

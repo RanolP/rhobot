@@ -47,8 +47,11 @@ type McpRow = { name: string; state: "running" | "idle" | "failed"; lastError?: 
 const MAX_BODY = 64 * 1024;
 /** A chat send may carry pasted preview-sized images (base64), so it alone gets a larger body; other files go through /api/chat/upload. */
 const MAX_UPLOAD = 16 * 1024 * 1024;
-/** How a pasted image rides in a web chat message's text: the agent reads the file at that path; the chat shows the image. */
-export const IMAGE_MARK = /\n?\[이미지: (.+?\.(?:png|jpe?g|gif|webp))\]/g;
+/**
+ * How a pasted image rides in a web chat message's text: the agent reads the file at that path; the chat shows the image.
+ * A typed mark is stripped, so this and FILE_MARK match only what the panel writes (an absolute path), not words like [이미지: a.png].
+ */
+export const IMAGE_MARK = /\n?\[이미지: (\/[^\]\n]*?\.(?:png|jpe?g|gif|webp))\]/g;
 const IMAGE_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 /** Saves one pasted image (a data: URL) under dir; undefined when it is not a supported image. */
 export function saveUpload(dir: string, dataUrl: string): string | undefined {
@@ -61,7 +64,7 @@ export function saveUpload(dir: string, dataUrl: string): string | undefined {
 }
 
 /** How an attached file rides in a web chat message's text: the agent opens the path (a zip also names the folder it was unpacked to). */
-export const FILE_MARK = /\n?\[파일: [^\]\n]+\]/g;
+export const FILE_MARK = /\n?\[파일: \/[^\]\n]+ \(\d+ bytes\)[^\]\n]*\]/g;
 /**
  * Saves one attached file of any kind (a data: URL) as dir/<unique>/<its own name>, so the agent sees the real name.
  * A zip is also unpacked beside it, so its entries can be read without another tool. Returns the line for the message.
