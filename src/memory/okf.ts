@@ -264,6 +264,12 @@ export class OkfMemory {
     }
   }
 
+  /** A concept's size in bytes, wherever it is now; undefined when it is gone. */
+  size(ref: string): number | undefined {
+    const file = join(this.#root, this.current(ref));
+    return existsSync(file) ? statSync(file).size : undefined;
+  }
+
   /** The access log rows (searches and opens), oldest first; torn lines skipped. */
   accessLog(): unknown[] {
     const file = join(this.#root, MEMORY_ACCESS);

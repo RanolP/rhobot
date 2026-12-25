@@ -104,6 +104,13 @@ try {
     const search = (at: number, query: string, covered?: number) => ({ at: new Date(at * 1000).toISOString(), kind: "search", threadId: "t", query, hits: covered === undefined ? [] : [{ path: "a.md", covered, score: 1 }] });
     const log = [search(1, "x y", 1), { at: new Date(2000).toISOString(), kind: "read", threadId: "t", path: "a.md" }, search(3, "x z", 1), search(4, "X x", 1), search(5, "q"), search(6, "a b c d e")];
     assert.deepEqual(coverage(log), { partial: 2, partialOpened: 1, emptyByWords: { "1": 1, "4+": 1 }, emptyRecent: ["q", "a b c d e"] });
+    // The length ranker lifts a short opened note over a long one, but never over one that holds more of the words.
+    const { evaluate } = await import("../../src/memory/rank-eval.ts");
+    const mrr = (longCovered: number) => evaluate(
+      [{ ...search(1, "x y"), hits: [{ path: "long.md", covered: longCovered, score: 5 }, { path: "short.md", covered: 1, score: 4 }] }, { at: new Date(2000).toISOString(), kind: "read", threadId: "t", path: "short.md" }],
+      (path) => (path === "long.md" ? 60_000 : 600),
+    ).results.map((r) => r.mrr);
+    assert.deepEqual([mrr(1), mrr(2)], [[0.5, 1, 1, 1], [0.5, 0.5, 0.5, 0.5]]);
   }
 
   // mi. memory_import copies notes word for word: the body is the source's (only wikilinks change), nothing is written when

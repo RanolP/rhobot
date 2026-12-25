@@ -1,12 +1,12 @@
 /**
- * Offline ranking experiment for memory search (after zoxide's frecency and McFly's selection-aware ranking): replays the
- * logged agent searches (OkfMemory access log) and asks which ranker would have put the concept the agent then opened
- * highest. Candidates are the logged hits, so every ranker re-orders the same list; features use only rows before the
- * search (no peeking at the future). Coverage (how many query words a concept holds) stays the primary key in every
- * ranker, as in the live one; the variants differ only in the score within a coverage level.
+ * Offline ranking experiment for memory search: replays the logged agent searches (OkfMemory access log) and asks which
+ * ranker would have put the concept the agent then opened highest. Candidates are the logged hits, so every ranker
+ * re-orders the same list. Coverage (how many query words a concept holds) stays the primary key in every ranker, as in
+ * the live one; the variants differ only in the score within a coverage level.
  *
- * Caveat: the agent saw the baseline order, so opens lean toward its top (position bias). A ranker that beats baseline
- * here likely beats it live; one that ties may still be better. An online interleaving test is the next step if close.
+ * Caveats: the agent saw the baseline order, so opens lean toward its top (position bias). A ranker that beats baseline
+ * here likely beats it live; one that ties may still be better. The log holds no sizes, so length uses today's: a note
+ * that grew after it was opened counts as longer than it was, which works against the length ranker, not for it.
  */
 
 export type LoggedHit = { path: string; covered: number; score: number; ts?: string };
@@ -16,8 +16,6 @@ export type AccessRow =
 
 /** A search whose label is the first logged hit the same thread opened within the window, before its next search. */
 export type Trial = { at: number; threadId: string; hits: LoggedHit[]; target: string };
-
-const DAY = 86_400_000;
 
 export function parseRows(raw: unknown[]): AccessRow[] {
   const out: AccessRow[] = [];
@@ -91,59 +89,40 @@ export function coverage(raw: unknown[]): { partial: number; partialOpened: numb
   return { partial, partialOpened, emptyByWords, emptyRecent: empties.slice(-40) };
 }
 
-/** What a ranker may know at search time: every row before it. */
-type Past = { reads: Map<string, number[]>; selections: Map<string, number> };
+export type Ranker = { name: string; bonus: (hit: LoggedHit, size: number) => number };
 
-function past(rows: AccessRow[], before: number): Past {
-  const reads = new Map<string, number[]>();
-  for (const r of rows) {
-    const at = Date.parse(r.at);
-    if (at >= before) break;
-    if (r.kind === "read") reads.set(r.path, [...(reads.get(r.path) ?? []), at]);
-  }
-  const selections = new Map<string, number>();
-  for (const t of trials(rows.filter((r) => Date.parse(r.at) < before)).trials) selections.set(t.target, (selections.get(t.target) ?? 0) + 1);
-  return { reads, selections };
-}
-
-/** zoxide's frecency: access count weighted by how recent the last access was (wiki/Algorithm). */
-export function frecency(times: number[], now: number): number {
-  if (times.length === 0) return 0;
-  const age = now - Math.max(...times);
-  const k = age < DAY / 24 ? 4 : age < DAY ? 2 : age < 7 * DAY ? 0.5 : 0.25;
-  return times.length * k;
-}
-
-export type Ranker = { name: string; bonus: (hit: LoggedHit, now: number, p: Past) => number };
-
-/** The variants compared. Bonuses add to the lexical score, on a log scale so a habit cannot bury a far better match. */
+/** The variants compared. Bonuses add to the lexical score, on a log scale so length cannot bury a far better match. */
 export const RANKERS: Ranker[] = [
   { name: "baseline", bonus: () => 0 },
-  // newer concept first: a superseding note usually is the newer one (Hindsight-style refine-not-overwrite)
-  { name: "recency", bonus: (h, now) => (h.ts === undefined ? 0 : 1 / (1 + Math.max(0, now - Date.parse(h.ts)) / (30 * DAY))) },
-  { name: "frecency", bonus: (h, now, p) => Math.log1p(frecency(p.reads.get(h.path) ?? [], now)) },
-  { name: "selection", bonus: (h, _now, p) => Math.log1p(p.selections.get(h.path) ?? 0) },
-  { name: "frecency+selection", bonus: (h, now, p) => Math.log1p(frecency(p.reads.get(h.path) ?? [], now)) + Math.log1p(p.selections.get(h.path) ?? 0) },
+  // A long page holds any word many times over without being about it (BM25's length normalization).
+  { name: "length", bonus: (_h, size) => -Math.log(Math.max(1, size)) },
 ];
 
-export function rankOf(trial: Trial, ranker: Ranker, p: Past, weight: number): number {
-  const scored = trial.hits.map((h, i) => ({ h, i, s: h.score + weight * ranker.bonus(h, trial.at, p) }));
+export function rankOf(trial: Trial, ranker: Ranker, sizeOf: (path: string) => number, weight: number): number {
+  const scored = trial.hits.map((h, i) => ({ h, i, s: h.score + weight * ranker.bonus(h, sizeOf(h.path)) }));
   scored.sort((a, b) => b.h.covered - a.h.covered || b.s - a.s || a.i - b.i);
   return scored.findIndex((x) => x.h.path === trial.target) + 1;
 }
 
 export type RankerResult = { ranker: string; weight: number; n: number; mrr: number; hit1: number; hit3: number; better: number; worse: number };
 
-/** MRR, hit@1, hit@3 per ranker and weight, and how many trials moved the opened concept up or down against baseline. */
-export function evaluate(raw: unknown[], weights = [0.5, 1, 2]): { searches: number; unopened: number; empty: number; trials: number; results: RankerResult[] } {
-  const rows = parseRows(raw);
-  const t = trials(rows);
-  const pasts = t.trials.map((tr) => past(rows, tr.at));
-  const base = t.trials.map((tr, i) => rankOf(tr, RANKERS[0]!, pasts[i]!, 0));
+/**
+ * MRR, hit@1, hit@3 per ranker and weight, and how many trials moved the opened concept up or down against baseline.
+ * size: a concept's bytes, undefined when it is gone; a gone one counts as an ordinary note, neither short nor long.
+ */
+export function evaluate(raw: unknown[], size: (path: string) => number | undefined, weights = [0.5, 1, 2]): { searches: number; unopened: number; empty: number; trials: number; results: RankerResult[] } {
+  const t = trials(parseRows(raw));
+  const sizes = new Map<string, number>();
+  const sizeOf = (path: string): number => {
+    const known = sizes.get(path) ?? size(path) ?? 4000;
+    sizes.set(path, known);
+    return known;
+  };
+  const base = t.trials.map((tr) => rankOf(tr, RANKERS[0]!, sizeOf, 0));
   const results: RankerResult[] = [];
   for (const ranker of RANKERS) {
     for (const weight of ranker.name === "baseline" ? [0] : weights) {
-      const ranks = t.trials.map((tr, i) => rankOf(tr, ranker, pasts[i]!, weight));
+      const ranks = t.trials.map((tr) => rankOf(tr, ranker, sizeOf, weight));
       const n = ranks.length;
       const avg = (f: (r: number) => number) => (n === 0 ? 0 : Math.round((ranks.reduce((s, r) => s + f(r), 0) / n) * 1000) / 1000);
       results.push({ ranker: ranker.name, weight, n, mrr: avg((r) => 1 / r), hit1: avg((r) => (r === 1 ? 1 : 0)), hit3: avg((r) => (r <= 3 ? 1 : 0)), better: ranks.filter((r, i) => r < base[i]!).length, worse: ranks.filter((r, i) => r > base[i]!).length });
