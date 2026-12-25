@@ -26,8 +26,7 @@ import { claudeFront } from "./front/front.ts";
 import { JevRouter } from "./router/jev.ts";
 import { evaluate as evaluateRouting, RecordingRouter, RouteLog, replay, type ChooseRecord } from "./router/recording.ts";
 import { backupEnv, defaultPaths, discordViaSupervisor, unquoteGitPaths } from "./config/paths.ts";
-import { addMcpServer, loadSettings, readAnnotate, readDrive, readMcpServers, readPanelPublicHost, readSources } from "./config/settings.ts";
-import { createAnnotator, prefetchAnnotatorRun, summarizeAnnotations } from "./annotator/annotator.ts";
+import { addMcpServer, loadSettings, readDrive, readMcpServers, readPanelPublicHost, readSources } from "./config/settings.ts";
 import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
 import { createIntentGuard } from "./guard/intent.ts";
 import { stackLog, statusBoard, type RunningTask } from "./observers/status.ts";
@@ -273,7 +272,6 @@ const exitAsked = new Promise<void>((resolve) => (exitRequested = resolve));
 // Everything that owns mutable state or a singleton resource lives in activate(): a standby process (--standby, under the
 // supervisor) holds only what is safe twice and waits for the supervisor to hand it the baton.
 const activate = async () => {
-  let annotateConfig = settings.annotate;
   const fileWatcher = new FileWatcher({ emit: (input) => orchestrator.submit(FILE_SOURCE, input), log: (message) => console.error(message) });
   const watcher = new Watch({ keep, stateFile: `${dataDir}/watch-state.json`, subscriptionsFile: `${dataDir}/watch-subscriptions.json`, itemLogFile: `${dataDir}/rss-items.jsonl`, emit: (input) => orchestrator.submit(WATCH_SOURCE, input), log: (message) => console.error(message) });
   const jiraWatch = new JiraWatch({ stateFile: `${dataDir}/jira-state.json`, emit: (input) => orchestrator.submit(JIRA_SOURCE, input), log: (message) => console.error(message), search: (jql, fields, max) => jira.searchRaw(jql, fields, max) });
@@ -290,7 +288,7 @@ const activate = async () => {
       return m.unsubscribeInfo(ids, { token });
     },
   });
-  // Edits of mcpServers, sources, drive, annotate and panel.publicHost apply to the next call without a restart; a broken edit is reported and the previous set stays.
+  // Edits of mcpServers, sources, drive and panel.publicHost apply to the next call without a restart; a broken edit is reported and the previous set stays.
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
   const settingsWatcher = watch(configDir, (_event, name) => {
     if (name !== "settings.json") return;
@@ -300,7 +298,6 @@ const activate = async () => {
       readMcpServers(configDir).then((servers) => hub.configure(servers), failed("mcpServers"));
       Promise.all([readSources(configDir), readMcpServers(configDir)]).then(([sources, servers]) => { fileWatcher.configure(sources.files); watcher.configure(sources.watch); jiraWatch.configure(sources.jira); githubWatch.configure(sources.github); fastmailWatch.configure(fastmailSource(sources.fastmail, servers)); }, failed("sources"));
       readDrive(configDir).then((config) => drive.configure(config), failed("drive"));
-      readAnnotate(configDir).then((config) => { annotateConfig = config; }, failed("annotate"));
       readPanelPublicHost(configDir).then((host) => { if (host === undefined) delete settings.panel.publicHost; else settings.panel.publicHost = host; }, failed("panel.publicHost"));
     }, 200);
   });
@@ -457,17 +454,8 @@ const activate = async () => {
   const jiraEdit = new JiraEdit({ mcp: jiraMcp, queueFile: `${dataDir}/jira-edit-queue.json`, lock: (name, holder, fn) => resources.lock(name, holder, fn) });
   // The shared memory (an OKF bundle under the data directory): every thread reads and writes it.
   const memory = new OkfMemory(`${dataDir}/memory`);
-  // The message annotator (src/annotator): a read-only pass over the context a chat message points to; settings.annotate, hot-reloaded.
-  // Every model run's cost and tokens (thread turns, annotator, classifier), for the self-review tool.
+  // Every model run's cost and tokens (thread turns, classifier), for the self-review tool.
   const usageLedger = new UsageLedger(`${dataDir}/usage.jsonl`);
-  const annotatorDeps = { memory, transcript, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit } };
-  const annotator = createAnnotator({
-    config: () => annotateConfig,
-    run: prefetchAnnotatorRun({ oauthToken, model: () => annotateConfig.model, cwd: `${dataDir}/annotator-cwd`, deps: annotatorDeps, onStats: (stats, threadId) => usageLedger.record({ kind: "annotator", threadId, ...stats }) }),
-    recent: (threadId, exclude) => transcript.search({ threadId, limit: 13 }).filter((e) => e.eventId !== exclude).slice(0, 12).reverse(),
-    logFile: `${dataDir}/annotations.jsonl`,
-    log: (message) => console.error(message),
-  });
   // The relay (relay/, scripts/relay-deploy.ts): an outbound WebSocket to a Cloudflare Durable Object, so OAuth callbacks and secret
   // pages work from any device. Its URL and key live in the keychain and are re-read until they appear. Started below, active only.
   const toThread = (threadId: string, type: string, payload: unknown) => orchestrator.submit(RELAY_SOURCE, { type, payload, ...(orchestrator.threads.has(threadId) ? { threadId } : {}) });
@@ -607,7 +595,6 @@ const activate = async () => {
     deploys: (limit: number) => readDeployHistory(dataDir, limit),
     deployReviews: (days: number) => reviewLog.summary(days),
     feedback: (days: number) => summarizeClassified(`${dataDir}/feedback-classified.jsonl`, Date.now() - days * 86_400_000),
-    annotations: (days: number) => summarizeAnnotations(`${dataDir}/annotations.jsonl`, Date.now() - days * 86_400_000, annotateConfig.timeoutMs),
     limits: () => budget.snapshot(),
     capture: () => summarizeCapture(`${dataDir}/capture-api-bodies`),
     // Under the supervisor this process runs in <dataDir>/releases/<sha> and its stdout/stderr go to <dataDir>/releases/<sha>.log.
@@ -801,7 +788,7 @@ const activate = async () => {
     interfaces: () => plugins.interfaces,
     rules: () => [deployRoute(), driveRoute(driveOrigin, idleThread), telegramNewThreadRule(), telegramMainRule(mainThread, (event) => { mainPending = event.id; }), discordMainRule(discordThread, (event) => { discordPending = event.id; }), slackRule(slackThread, (event) => { slackPending = event.id; }, (address) => slackOpenThread(address)), fileDebounce(), jiraDebounce(), githubDebounce(), rssDebounce(), ...plugins.rules],
     builtinInterfaces: [createConsole(), webChat.iface, ...(telegram ? [telegram.iface] : []), ...(discord ? [discord.iface] : []), ...(slack ? [slack.iface] : [])],
-    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, accountToken, nexusKey, hub, geminiFetch: toolDeps.geminiFetch, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, scrum: toolDeps.scrum,...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ keep, ...(settings.panel ? { arrangeWindows: (threadId, columns) => void layouts.set(threadId, { id: randomBytes(4).toString("hex"), columns }) } : {}), adoptCodeTasks: codeTasks.adopt.bind(codeTasks), onUsage: (report) => usageObserver.report(report),...(slack ? { openCodeChannel: slack.openCodeChannel } : {}), transcript, skillsRead: (threadId) => memory.skillsReadBy(threadId, Date.now() - 12 * 3_600_000).slice(0, 8),onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), comesToMind: (text) => drive.comesToMind(text), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); const same = u !== undefined && u.sessionId === sessionId; return budget.line(sessionId ?? `new:${threadId}`, same ? u.ratio : undefined, same ? Date.now() - u.at : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), markChannel: (id: string, widget?: string | null) => orchestrator.markChannel(id, widget), importHistory: (from, to, pick, by) => orchestrator.importHistory(from, to, pick, by),panelLoginLink: () => (panel && settings.panel.publicHost ? `https://${settings.panel.publicHost}/?login=${panel.loginCode()}` : undefined), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, mainThread: mainThreads, withdrawRequest: (threadId: string, id: string, why: string) => { const r = requests.get(id); if (r === undefined || r.question.startsWith("rhobot self-deploy")) return false; if (r.threadId !== threadId) console.error(`request ${id} of thread ${r.threadId} withdrawn by ${threadId}: ${why}`); requests.close(id); void retireRequest(id, why); return true; }, chatOrigin: (chat: "telegram" | "discord" | "slack-lounge") => { if (chat === "slack-lounge") return slack !== undefined && lounge[0] !== undefined ? { interface: "Slack", address: `guest:${lounge[0]}` } : undefined; const id = chat === "discord" ? discordThread() : mainThread(); return id === undefined ? undefined : orchestrator.threads.origin(id); }, idle: IDLE_COMPACTION, continueAfterHandoff: (threadId) => { if (orchestrator.threads.has(threadId)) orchestrator.submit("HandoffContinue", { type: CONTINUE_EVENT, threadId, payload: {} }); }, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, control: (c: TaskControl) => { taskControl = c; }, session: (id: string, sessionId: string) => dispatches.session(id, sessionId), suspended: (_threadId: string, task: { id: string; sessionId: string }) => { runningTasks.delete(task.id); dispatches.suspend(task.id, task.sessionId); }, started: (threadId: string, task: { id: string; title: string; instructions: string; agentId?: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings, annotator,...(self ? { selfWithdraw: async (threadId: string, requestId: string, why: string) => {
+    threadHandler: createAgentThread(agentBackend = routedBackend(claudeAgentSdkBackend({ systemPromptFile: settings.prompts.agentThread, cwd: agentCwd, oauthToken, accountToken, nexusKey, hub, geminiFetch: toolDeps.geminiFetch, webSearch: settings.webSearch, ...(self ? { self } : {}), memory, transcript, drive, review, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, github: toolDeps.github, jira: toolDeps.jira, scrum: toolDeps.scrum,...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack } : {}), onRateLimit: (info) => budget.rateLimit(info) }), codex, geminiAppAgents),{ keep, ...(settings.panel ? { arrangeWindows: (threadId, columns) => void layouts.set(threadId, { id: randomBytes(4).toString("hex"), columns }) } : {}), adoptCodeTasks: codeTasks.adopt.bind(codeTasks), onUsage: (report) => usageObserver.report(report),...(slack ? { openCodeChannel: slack.openCodeChannel } : {}), transcript, skillsRead: (threadId) => memory.skillsReadBy(threadId, Date.now() - 12 * 3_600_000).slice(0, 8),onRunStats: ({ threadId, eventType, agent, stats }) => usageLedger.record({ kind: "agent", threadId, eventType, ...(agent === undefined ? {} : { agent }), ...stats }), comesToMind: (text) => drive.comesToMind(text), budgetLine: (threadId, sessionId) => { const u = usageObserver.usage(threadId); const same = u !== undefined && u.sessionId === sessionId; return budget.line(sessionId ?? `new:${threadId}`, same ? u.ratio : undefined, same ? Date.now() - u.at : undefined); },scheduler, threads: { list: () => orchestrator.threads.list(), lastActivity: (id: string) => orchestrator.threads.lastActivity(id), rollovers: (id: string) => orchestrator.threads.rollovers(id), busy: () => orchestrator.busyThreads(), close: (id: string) => orchestrator.closeThread(id), markChannel: (id: string, widget?: string | null) => orchestrator.markChannel(id, widget), importHistory: (from, to, pick, by) => orchestrator.importHistory(from, to, pick, by),panelLoginLink: () => (panel && settings.panel.publicHost ? `https://${settings.panel.publicHost}/?login=${panel.loginCode()}` : undefined), inbox: { list: () => orchestrator.inbox(), send: (id: string, to: { threadId: string } | { newThread: true }) => orchestrator.sendParked(id, to), drop: (id: string) => orchestrator.dropParked(id) } }, requests, mainThread: mainThreads, withdrawRequest: (threadId: string, id: string, why: string) => { const r = requests.get(id); if (r === undefined || r.question.startsWith("rhobot self-deploy")) return false; if (r.threadId !== threadId) console.error(`request ${id} of thread ${r.threadId} withdrawn by ${threadId}: ${why}`); requests.close(id); void retireRequest(id, why); return true; }, chatOrigin: (chat: "telegram" | "discord" | "slack-lounge") => { if (chat === "slack-lounge") return slack !== undefined && lounge[0] !== undefined ? { interface: "Slack", address: `guest:${lounge[0]}` } : undefined; const id = chat === "discord" ? discordThread() : mainThread(); return id === undefined ? undefined : orchestrator.threads.origin(id); }, idle: IDLE_COMPACTION, continueAfterHandoff: (threadId) => { if (orchestrator.threads.has(threadId)) orchestrator.submit("HandoffContinue", { type: CONTINUE_EVENT, threadId, payload: {} }); }, review: { every: 3, log: (m: string) => console.error(m) }, tasks: { max: 3, control: (c: TaskControl) => { taskControl = c; }, session: (id: string, sessionId: string) => dispatches.session(id, sessionId), suspended: (_threadId: string, task: { id: string; sessionId: string }) => { runningTasks.delete(task.id); dispatches.suspend(task.id, task.sessionId); }, started: (threadId: string, task: { id: string; title: string; instructions: string; agentId?: string }) => { runningTasks.set(task.id, { id: task.id, title: task.title, threadId, at: Date.now() }); dispatches.start({ ...task, threadId }); }, done: (threadId: string, result: { id: string; title: string; ok: boolean; text: string; sessionId?: string; backend?: string }) => { runningTasks.delete(result.id); dispatches.finish(result.id, result); if (orchestrator.threads.has(threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId, payload: { id: result.id, title: result.title, ok: result.ok, text: result.text } }); } }, agents: agentSettings,...(self ? { selfWithdraw: async (threadId: string, requestId: string, why: string) => {
       // The agent withdrawing its own waiting layer goes down the user's discard path (worktree reset, restack), only for this thread's layers.
       const item = readDeployQueue(dataDir).find((entry) => entry.box === "pending" && entry.id === requestId);
       if (item === undefined || item.threadId !== threadId) throw new Error(`no self-deploy of this thread is waiting under ${requestId}; nothing was withdrawn`);
@@ -1041,14 +1028,13 @@ const activate = async () => {
     );
   void pollQuota();
   const quotaTimer = setInterval(() => void pollQuota(), 20 * 60_000);
-  // Feedback classifier (src/feedback): hourly, the router's decision model grades shadow annotations and turns worded replies to
-  // initiatives into outcomes, in batches.
+  // Feedback classifier (src/feedback): hourly, the router's decision model turns worded replies to initiatives into outcomes,
+  // in batches.
   const feedbackClassifier = new FeedbackClassifier({
     classify: batchClassify,
     unanswered: () => drive.unanswered(30 * 60_000),
     record: (id, outcome) => { drive.feedback({ id, outcome, threadId: "" }); },
     transcript,
-    annotationsFile: `${dataDir}/annotations.jsonl`,
     logFile: `${dataDir}/feedback-classified.jsonl`,
   });
   const classifyTimer = setInterval(() => void feedbackClassifier.run(), 60 * 60_000);

@@ -96,7 +96,6 @@ export type ToolDeps = {
     usage(days: number): unknown;
     deploys(limit: number): unknown;
     feedback(days: number): unknown;
-    annotations(days: number): unknown;
     /** The plan's rate-limit windows (5h, 7d, ...) as the SDK last reported them: use and reset time. */
     limits?: () => unknown;
     /** A digest of the raw API request dumps, while capture is on (src/observers/capture.ts). */
@@ -1280,8 +1279,8 @@ function withUnused(summary: unknown): unknown {
 function reviewTool(review: NonNullable<ToolDeps["review"]>): NeutralTool {
   return def(
     "self_review_data",
-    "Read-only numbers for reviewing rhobot itself over the last days (default 7): usage (model runs of thread turns, the annotator and the classifier: cost in USD, tokens, cache hit rate, per day, kind, model, event type, top threads and the costliest runs), deploys (the latest self-deploys with message, result, stage and how each was verified; deployReviews: the LLM deploy review's stacks approved, sent to the user, approvedByRebuttal = passed on the agent's written answer with no code change, rounds taken), feedback (the feedback classifier's verdicts on initiatives and shadow annotations) and annotations (shadow annotator runs: count, errors, run time), limits (the plan's rate-limit windows now: 5h / 7d use and reset time, as the SDK last reported them; empty right after a restart until the next model run), tools (every tool call of agent runs: per tool calls, errors with the latest error heads, p50/p95/max ms; code_run sandbox runs, limit hits by kind, cpu and io; the slowest calls; unused: offered tools with no call in the window; notInCatalog: called tools no longer offered, i.e. removed or renamed), latency (user chat messages: seconds to the first ack and the first reply, p50/p90/max, unanswered, slowest). capture (only when asked): per dumped API request, hashes of each tool and system block and where cache_control sits, to diff cache prefixes.",
-    { days: z.number().int().min(1).max(60).optional(), section: z.enum(["all", "usage", "deploys", "feedback", "annotations", "limits", "tools", "latency", "capture"]).optional() },
+    "Read-only numbers for reviewing rhobot itself over the last days (default 7): usage (model runs of thread turns and the classifier: cost in USD, tokens, cache hit rate, per day, kind, model, event type, top threads and the costliest runs), deploys (the latest self-deploys with message, result, stage and how each was verified; deployReviews: the LLM deploy review's stacks approved, sent to the user, approvedByRebuttal = passed on the agent's written answer with no code change, rounds taken), feedback (the feedback classifier's verdicts on initiatives), limits (the plan's rate-limit windows now: 5h / 7d use and reset time, as the SDK last reported them; empty right after a restart until the next model run), tools (every tool call of agent runs: per tool calls, errors with the latest error heads, p50/p95/max ms; code_run sandbox runs, limit hits by kind, cpu and io; the slowest calls; unused: offered tools with no call in the window; notInCatalog: called tools no longer offered, i.e. removed or renamed), latency (user chat messages: seconds to the first ack and the first reply, p50/p90/max, unanswered, slowest). capture (only when asked): per dumped API request, hashes of each tool and system block and where cache_control sits, to diff cache prefixes.",
+    { days: z.number().int().min(1).max(60).optional(), section: z.enum(["all", "usage", "deploys", "feedback", "limits", "tools", "latency", "capture"]).optional() },
     ({ days = 7, section = "all" }) => ({
       ...((section === "all" || section === "latency") && review.latency ? { latency: review.latency(days) } : {}),
       ...(section === "capture" && review.capture ? { capture: review.capture() } : {}),
@@ -1290,7 +1289,6 @@ function reviewTool(review: NonNullable<ToolDeps["review"]>): NeutralTool {
       ...(section === "all" || section === "usage" ? { usage: review.usage(days) } : {}),
       ...(section === "all" || section === "deploys" ? { deploys: review.deploys(30), ...(review.deployReviews ? { deployReviews: review.deployReviews(days) } : {}) } : {}),
       ...(section === "all" || section === "feedback" ? { feedback: review.feedback(days) } : {}),
-      ...(section === "all" || section === "annotations" ? { annotations: review.annotations(days) } : {}),
     }),
   );
 }

@@ -19,7 +19,6 @@ import type { WorkLog } from "../../src/panel/work.ts";
 import { foldSurfaces, showSurfaces, validateA2ui } from "../../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../../src/threads/message-lint.ts";
 import { answersNag, refusalLine, stopDecision, stopSpent } from "../../src/threads/agent-thread.ts";
-import { ANNOTATE_DEFAULTS, annotatable, createAnnotator, parseAnnotate, renderAnnotation } from "../../src/annotator/annotator.ts";
 import { ThreadRegistry } from "../../src/orchestrator/threads.ts";
 import { Supervisor } from "../../src/supervisor/supervisor.ts";
 import { Watch } from "../../src/sources/watch.ts";
@@ -148,34 +147,7 @@ try {
     assert.match(refusalLine("t1", { type: "system", subtype: "model_refusal_no_fallback", original_model: "a", api_refusal_category: null }) ?? "", /a, no fallback, category unknown/);
     assert.equal(refusalLine("t1", { type: "system", subtype: "init" }), undefined);
     assert.equal(refusalLine("t1", { type: "result", subtype: "success" }), undefined);
-    // Annotator: only chat messages long enough; settings validation; shadow logs in the background, inject waits and renders
-    assert.equal(annotatable({ type: "telegram.message", payload: { text: "좋은듯" } }, 8), undefined);
-    assert.equal(annotatable({ type: "telegram.message", payload: { text: "  아까 그 카드 어떻게 됐어?  " } }, 8), "아까 그 카드 어떻게 됐어?");
-    assert.equal(annotatable({ type: "jira.issue.updated", payload: { text: "아까 그 카드 어떻게 됐어?" } }, 8), undefined);
-    assert.deepEqual(parseAnnotate("s.json", undefined), ANNOTATE_DEFAULTS);
-    assert.equal(parseAnnotate("s.json", {}).mode, "off");
-    assert.equal(parseAnnotate("s.json", { mode: "inject", timeoutMs: 5000 }).mode, "inject");
-    assert.throws(() => parseAnnotate("s.json", { mode: "loud" }), /annotate.mode/);
-    {
-      const dir = await mkdtemp(join(tmpdir(), "rhobot-annotate-"));
-      const sample = { intent: "카드 상태 확인", references: [{ what: "ACME-1", source: "jira:ACME-1", detail: "리뷰 중" }], ambiguities: ["어느 카드인지"], assumptions: [], confidence: 0.7 };
-      let mode: "shadow" | "inject" | "off" = "shadow";
-      let runs = 0;
-      const annotator = createAnnotator({ config: () => ({ ...ANNOTATE_DEFAULTS, mode }), run: async () => { runs++; return sample; }, recent: () => [], logFile: join(dir, "a.jsonl"), log: () => {} });
-      const ev = { id: "e1", type: "telegram.message", source: "TelegramDM", payload: { text: "아까 그 카드 어떻게 됐어?" }, createdAt: new Date().toISOString() } as Event;
-      assert.equal(await annotator.forPrompt("t1", ev), undefined);
-      await until(() => runs === 1, "the shadow annotation to run");
-      mode = "inject";
-      const block = await annotator.forPrompt("t1", ev);
-      assert.match(block ?? "", /의도: 카드 상태 확인 \(확신 70%\)/);
-      assert.match(block ?? "", /ACME-1 — 리뷰 중 \(jira:ACME-1\)/);
-      assert.equal(renderAnnotation(sample), block);
-      mode = "off";
-      assert.equal(await annotator.forPrompt("t1", ev), undefined);
-      assert.equal(runs, 2);
-      await rm(dir, { recursive: true, force: true });
-    }
-    // Feedback classifier: invalid answers dropped; worded replies become outcomes once (stop needs more confidence); annotations graded once
+    // Feedback classifier: invalid answers dropped; worded replies become outcomes once (stop needs more confidence); rows of other kinds in an old log are skipped
     {
       const { FeedbackClassifier, parseBatchAnswers, jevBatch } = await import("../../src/feedback/classify.ts");
       const qs: { id: string; instructions: string; criteria: Record<string, string> }[] = [{ id: "q1", instructions: "", criteria: { a: "", b: "" } }, { id: "q2", instructions: "", criteria: { a: "" } }];
@@ -186,7 +158,7 @@ try {
       assert.deepEqual(Object.keys(sent["questions"] as object), ["q1", "q2"]);
       const dir = await mkdtemp(join(tmpdir(), "rhobot-fbc-"));
       const old = new Date(Date.now() - 3_600_000).toISOString();
-      await writeFile(join(dir, "ann.jsonl"), `${JSON.stringify({ at: old, threadId: "t1", eventId: "m1", text: "그거 해줘", annotation: { intent: "x", references: [], ambiguities: [], assumptions: ["y"], confidence: 0.5 } })}\n`);
+      await writeFile(join(dir, "log.jsonl"), `${JSON.stringify({ kind: "annotation", at: old, eventId: "m1", threadId: "t1", intent: "correct" })}\n`);
       const initiatives = [
         { id: "i1", threadId: "t1", category: "c", mode: "suggest" as const, what: "w", why: "y", at: Date.now() - 3_600_000 },
         { id: "i2", threadId: "t1", category: "c", mode: "suggest" as const, what: "w", why: "y", at: Date.now() - 3_600_000 },
@@ -207,16 +179,15 @@ try {
         unanswered: () => initiatives,
         record: (id, outcome) => recorded.push(`${id}:${outcome}`),
         transcript: { search: (q) => (q.around !== undefined ? entries : [...entries].reverse()) },
-        annotationsFile: join(dir, "ann.jsonl"),
         logFile: join(dir, "log.jsonl"),
       });
-      assert.deepEqual(await fbc().run(), { initiatives: 2, annotations: 1 });
+      assert.equal(await fbc().run(), 2);
       assert.deepEqual(recorded, ["i1:accepted"]);
-      assert.deepEqual(await fbc().run(), { initiatives: 0, annotations: 0 });
-      assert.equal(calls, 2);
+      assert.equal(await fbc().run(), 0);
+      assert.equal(calls, 1);
       const { summarizeClassified } = await import("../../src/feedback/classify.ts");
       const s = summarizeClassified(join(dir, "log.jsonl"), 0);
-      assert.deepEqual([s.initiatives.total, s.initiatives.applied, s.annotations.total], [2, 1, 1]);
+      assert.deepEqual([s.initiatives.total, s.initiatives.applied], [2, 1]);
       await rm(dir, { recursive: true, force: true });
     }
     // Deploy gate: tree alone first, then typecheck/check/probe side by side; a failure names the first failing stage in gate order
@@ -296,13 +267,13 @@ try {
       const dir = await mkdtemp(join(tmpdir(), "rhobot-usage-"));
       const ledger = new UsageLedger(join(dir, "u.jsonl"));
       ledger.record({ kind: "agent", threadId: "t1", eventType: "telegram.message", ...(stats as NonNullable<typeof stats>) });
-      ledger.record({ kind: "annotator", threadId: "t1", ...(stats as NonNullable<typeof stats>) });
+      ledger.record({ kind: "classifier", threadId: "t1", ...(stats as NonNullable<typeof stats>) });
       ledger.record({ kind: "agent", at: "2020-01-01T00:00:00.000Z", ...(stats as NonNullable<typeof stats>) });
       const sum = ledger.summary(7);
       assert.equal(sum.total.runs, 2);
       assert.equal(sum.total.costUsd, 1);
       assert.equal(sum.total.cacheHitRate, 0.75);
-      assert.equal(sum.byKind["annotator"]?.runs, 1);
+      assert.equal(sum.byKind["classifier"]?.runs, 1);
       assert.equal(sum.byEventType["telegram.message"]?.runs, 1);
       // Regression caught: a resumed or forked session reports its running total, and the ledger added every total up as new spend
       {

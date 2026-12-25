@@ -9,7 +9,6 @@ import type { FastmailSource } from "../sources/fastmail.ts";
 import { DEFAULT_AGENT } from "../agents/agents.ts";
 import { DRIVE_DEFAULTS, type DriveConfig } from "../drive/drive.ts";
 import { nextCron } from "../scheduler/scheduler.ts";
-import { parseAnnotate, type AnnotateConfig } from "../annotator/annotator.ts";
 
 export type Settings = {
   /** claude: the Claude subscription (default); jev: the TypeSafe jev API (needs baseUrl and an API key). */
@@ -36,8 +35,6 @@ export type Settings = {
   models: Record<string, string>;
   /** Initiative (src/drive): the musing tick, quiet hours and the daily cap of unsolicited interventions. */
   drive: DriveConfig;
-  /** The message annotator (src/annotator): off (the default), shadow (log only) or inject, its model, the shortest message and the wait. */
-  annotate: AnnotateConfig;
 };
 
 /** Validates the drive section over the defaults; throws with the file and path of the first problem. */
@@ -199,13 +196,6 @@ export async function readDrive(configDir: string): Promise<DriveConfig> {
   return parseDrive(file, typeof json === "object" && json !== null ? (json as Record<string, unknown>)["drive"] : undefined);
 }
 
-/** Re-reads only annotate from <configDir>/settings.json, for hot reload. */
-export async function readAnnotate(configDir: string): Promise<AnnotateConfig> {
-  const file = join(configDir, "settings.json");
-  const json: unknown = JSON.parse(await readFile(file, "utf8"));
-  return parseAnnotate(file, typeof json === "object" && json !== null ? (json as Record<string, unknown>)["annotate"] : undefined);
-}
-
 function parsePublicHost(file: string, value: unknown): string | undefined {
   if (value !== undefined && (typeof value !== "string" || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(value))) throw new Error(`${file}: "panel.publicHost" must be a bare hostname like panel.example.com`);
   return value;
@@ -322,7 +312,6 @@ export async function loadSettings(input: { configDir: string; defaultsDir: stri
     defaultAgent,
     models: models as Record<string, string>,
     drive: parseDrive(file, root["drive"]),
-    annotate: parseAnnotate(file, root["annotate"]),
     webSearch,
     panel: { enabled: panelEnabled, port: panelPort, ...(publicHost === undefined ? {} : { publicHost }) },
     telegram: { enabled, allowedUserIds: ids as number[] },

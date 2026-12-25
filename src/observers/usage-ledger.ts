@@ -219,8 +219,8 @@ export function cacheMisses(rows: UsageRow[], sinceMs = 0) {
   return { runs, firstCallMisses: misses, missRate: runs === 0 ? 0 : Math.round((misses / runs) * 100) / 100, byCause: causes, recentMisses: examples.slice(-10) };
 }
 
-/** One ledger row: kind is what ran (agent: a thread turn; annotator; classifier), eventType the event an agent turn handled. */
-export type UsageRow = { at: string; kind: "agent" | "annotator" | "classifier" | "front"; threadId?: string; eventType?: string; agent?: string } & RunStats;
+/** One ledger row: kind is what ran (agent: a thread turn; classifier), eventType the event an agent turn handled. */
+export type UsageRow = { at: string; kind: "agent" | "classifier" | "front"; threadId?: string; eventType?: string; agent?: string } & RunStats;
 
 function num(x: unknown): number {
   return typeof x === "number" && Number.isFinite(x) ? x : 0;
@@ -341,7 +341,7 @@ export function summarize(rows: UsageRow[], sinceMs: number) {
   };
 }
 
-/** Append-only usage.jsonl in the data dir: one row per model run (thread turns, the annotator, the classifier, the front). */
+/** Append-only usage.jsonl in the data dir: one row per model run (thread turns, the classifier, the front). */
 export class UsageLedger {
   readonly #file: JsonlFile;
 
