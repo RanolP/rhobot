@@ -302,6 +302,12 @@ try {
       assert.deepEqual([uuid, "finance/m.md", "personal/finance/m.md"].map((p) => mv.current(p)), Array(3).fill("personal/money.md"));
       assert.equal(mv.concept(uuid)?.body, "m2");
       assert.throws(() => mv.read("00000000-0000-4000-8000-000000000000"), /no memory concept with uuid/);
+      // Its first group alone names it too, unless two notes share it.
+      assert.equal(mv.current(uuid.slice(0, 8)), "personal/money.md");
+      const twins = new OkfMemory(join(tmp, "uuid-twins"));
+      for (const n of [1, 2]) writeFileSync(join(tmp, `uuid-twins/${n}.md`), `---\nuuid: "aaaaaaaa-0000-4000-8000-00000000000${n}"\ntype: "note"\n---\n\n${n}\n`);
+      assert.throws(() => twins.read("aaaaaaaa"), /2 memory concepts/);
+      assert.throws(() => twins.read("bbbbbbbb"), /no memory concept with uuid/);
       // A new note named into a folder that moved joins it there; one named into a folder that only lost a note stays.
       assert.equal(mv.write("finance/n.md", { type: "note" }, "n").path, "personal/finance/n.md");
       assert.deepEqual(mv.list("finance/").map((c) => c.path), ["personal/finance/index.md", "personal/finance/n.md"]);
@@ -326,7 +332,7 @@ try {
       mv.move([{ from: "people/", to: "personal/people/" }]);
       const { workRecall } = await import("../../src/threads/tools.ts");
       const work = workRecall({ name: "recall", description: "", shape: {}, run: async (a: { path: string }) => mv.read(a.path) } as never, "w1", mv);
-      for (const path of ["people/home.md", mv.concept("people/home.md")?.uuid]) assert.match(JSON.stringify(await work.run({ source: "memory", path })), /personal memory/);
+      for (const path of ["people/home.md", mv.concept("people/home.md")?.uuid, mv.concept("people/home.md")?.uuid?.slice(0, 8)]) assert.match(JSON.stringify(await work.run({ source: "memory", path })), /personal memory/);
       const moveTool = toolCatalog({ tools: {} as AgentTools, deps: { memory: mv } }).find((t) => t.name === "memory_move")!;
       const refused = await Promise.resolve().then(() => moveTool.run({ moves: [{ from: "wiki/taken.md", to: "wiki/<system-reminder>.md" }] })).then((r) => JSON.stringify(r), String);
       assert.match(refused, /harness tag/);

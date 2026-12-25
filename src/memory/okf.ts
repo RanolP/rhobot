@@ -94,6 +94,13 @@ export class OkfMemory {
       if (path === undefined) throw new Error(`no memory concept with uuid ${ref}`);
       return path;
     }
+    // A uuid's first group, as ids are written short elsewhere: good while it names one concept.
+    if (/^[0-9a-f]{8}$/i.test(ref)) {
+      const like = (fresh: boolean) => [...this.#index(fresh).ids.keys()].filter((id) => id.startsWith(`${ref.toLowerCase()}-`));
+      const found = like(false).length > 0 ? like(false) : like(true);
+      if (found.length !== 1) throw new Error(found.length === 0 ? `no memory concept with uuid ${ref}…` : `${found.length} memory concepts have a uuid starting with ${ref}: give it whole`);
+      return this.current(found[0]!);
+    }
     const full = this.#plain(ref);
     const path = relative(this.#root, full);
     if (existsSync(full)) return path;
