@@ -40,6 +40,37 @@ export const IDLE_MS = 10 * 60_000;
  */
 const speaksStateless = (config: McpServerConfig): boolean => "url" in config && new URL(config.url).hostname.endsWith(".googleapis.com");
 
+const RUNNERS = new Set(["npx", "pnpx", "bunx", "uvx", "npm exec", "pnpm dlx", "yarn dlx", "bun x", "uv tool run", "pipx run"]);
+const EXACT = /(@v?\d+\.\d+\.\d+|==\d)[-+.\w]*$/;
+
+/**
+ * How a server is reached, for the log: "http", "stdio", or the package runner with every package it fetches without an exact version.
+ * A runner downloads at each start, outside the lockfile and the release-age wait, so an unpinned package runs whatever was just
+ * published. A pinned one can still pull floating dependencies, so the runner is named either way. Never prints urls, env or other args.
+ */
+export function launchOf(config: McpServerConfig): string {
+  if ("url" in config) return "http";
+  const words = [config.command.split("/").at(-1)!, ...(config.args ?? [])];
+  const size = [1, 2, 3].find((n) => RUNNERS.has(words.slice(0, n).join(" ")));
+  if (size === undefined) return "stdio";
+  const packages: string[] = [];
+  let named = false; // -p/--package/--from name the package, so the first plain word is only its command
+  for (let i = size; i < words.length; i++) {
+    const [flag, inline] = words[i]!.startsWith("--") ? words[i]!.split(/=(.*)/s) : [words[i]!];
+    if (["-p", "--package", "--from", "--with"].includes(flag!) && !(flag === "-p" && words[0]!.startsWith("uv"))) {
+      packages.push(inline ?? words[++i] ?? "");
+      if (flag !== "--with") named = true;
+    } else if (flag === "--python" || flag === "-p") {
+      if (inline === undefined) i++;
+    } else if (!flag!.startsWith("-")) {
+      if (!named) packages.push(flag!);
+      break;
+    }
+  }
+  const floating = packages.filter((p) => !EXACT.test(p));
+  return `${words.slice(0, size).join(" ")}${floating.length ? ` UNPINNED ${floating.join(", ")}` : ""}`;
+}
+
 type Live = { client: Client; lastUsed: number; inflight: number };
 
 /**
@@ -80,6 +111,8 @@ export class McpHub {
   async configure(servers: McpServers): Promise<void> {
     const before = this.#servers;
     this.#servers = servers;
+    const launches = (set: McpServers) => Object.entries(set).map(([name, config]) => `${name} ${launchOf(config)}`).join("; ");
+    if (launches(servers) !== launches(before)) this.#log(`mcp servers: ${launches(servers) || "none"}`);
     for (const name of Object.keys(before)) {
       if (JSON.stringify(before[name]) === JSON.stringify(servers[name])) continue;
       this.#tools.delete(name);

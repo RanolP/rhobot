@@ -253,7 +253,7 @@ try {
   assert.equal((await hub.listTools()).length, 0);
   await hub.stop();
   assert.equal(logs.filter((m) => m.startsWith("mcp server fx:")).length, 4); // started, stopped (idle), started, stopped (config change); expected lines
-  for (let i = logs.length - 1; i >= 0; i--) if (logs[i]?.startsWith("mcp server fx:")) logs.splice(i, 1);
+  for (let i = logs.length - 1; i >= 0; i--) if (/^mcp server(s| fx):/.test(logs[i] ?? "")) logs.splice(i, 1);
   // Settings: the .mcp.json entry format, secrets by reference only.
   assert.deepEqual(parseMcpServers("s", { a: { command: "x", args: ["1"], env: { K: { secret: "k" } } }, b: { url: "https://h/mcp", headers: { Authorization: { secret: "tok" } } } }), { a: { command: "x", args: ["1"], env: { K: { secret: "k" } } }, b: { url: "https://h/mcp", headers: { Authorization: { secret: "tok" } } } });
   assert.throws(() => parseMcpServers("s", { "a__b": { command: "x" } }), /server names/);
