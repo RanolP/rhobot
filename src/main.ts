@@ -36,7 +36,8 @@ import { probeQuota } from "./observers/quota-probe.ts";
 import { dirname } from "node:path";
 import { recentLogs, stampOutput, tailLog } from "./observers/process-log.ts";
 import { silenceWarnings } from "./observers/quiet-warnings.ts";
-import { AGENDA_DUE, DRIVE_BOUNDARY, DRIVE_IDLE, DRIVE_PREPARE, DRIVE_SOURCE, DRIVE_TICK, Drive, digestKey, driveRoute, idlePayload } from "./drive/drive.ts";
+import { AGENDA_DUE, DRIVE_BOUNDARY, DRIVE_IDLE, DRIVE_PREPARE, DRIVE_SOURCE, DRIVE_TICK, Drive, digestKey, driveRoute, idlePayload, inQuietHours } from "./drive/drive.ts";
+import { DRIVE_STRESS, Stress, type StressEntry } from "./drive/stress.ts";
 
 unquoteGitPaths();
 
@@ -131,7 +132,9 @@ import { SUPERVISOR_SOURCE, deployRoute } from "./supervisor/deploy-route.ts";
 import { ensureThreadWorktree, forkAfterWrite, forkBeforeWrite, removeThreadWorktree, sweepThreadWorktrees, selfCheck, checkStamp, worktreeTree, type CheckedTree,isAncestor, layerStat, selfCommit, selfDiscard, selfRestack, threadWorktree } from "./supervisor/self.ts";
 
 // Under the supervisor stdout/stderr go to the release log; stamp each line so log_tail can filter by time.
-if (typeof process.send === "function") stampOutput();
+// The active process also counts the failures among them (src/drive/stress.ts); a standby one does not.
+let onLogLine: ((line: string) => void) | undefined;
+if (typeof process.send === "function") stampOutput(undefined, (line) => onLogLine?.(line));
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -379,6 +382,14 @@ const activate = async () => {
       // A week behind pace, or a 5h window ending within the hour (slack above 80 points) with half of it left.
       return (week !== undefined && week >= 5) || (fiveSlack !== undefined && fiveSlack >= 80 && five < 50);
     },
+  });
+  // Failures nobody was told of build up here until they wake a turn that looks into them. It waits out quiet hours: what it
+  // finds ends in a deploy the user approves.
+  const stress = new Stress({
+    kept: keep<StressEntry>("stress", 300),
+    wakes: keep<number[]>("stress-wakes"),
+    may: () => drive.config.enabled && !inQuietHours(drive.config.quietHours, Date.now()) && (budget.percent("five_hour") ?? 0) < 75,
+    wake: (wake) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_STRESS, payload: { ...wake, ...driveSkills() } }),
   });
   recordFeedback = (id, outcome) => { drive.feedback({ id, outcome, threadId: "" }); };
   const driveOrigin = () =>
@@ -995,6 +1006,7 @@ const activate = async () => {
   const outbox = setInterval(() => { checkStacks(); deliverOutcomes(dataDir, (input) => {
     const ok = input.type === "deploy.succeeded";
     if (ok) drive.deployDone();
+    else stress.deployFailed(input.payload);
     const event = orchestrator.submit(SUPERVISOR_SOURCE, input);
     // A failure in an open thread is that thread's to fix and deploy again, so those waiting on it keep waiting.
     const { threadId: from, sha } = input.payload;
@@ -1232,6 +1244,8 @@ const activate = async () => {
   discord?.start(submit).catch((error: unknown) => console.error(`discord: ${error instanceof Error ? error.message : String(error)}`));
   scheduler.start();
   drive.start();
+  onLogLine = (line) => stress.line(line);
+  stress.start();
   relay.start();
   // A deploy that changed relay/ also redeploys the Worker, in the background with the host's wrangler login.
   void relayAutoDeploy({
@@ -1518,6 +1532,7 @@ const activate = async () => {
     relay.stop();
     scheduler.stop();
     drive.stop();
+    stress.stop();
     requests.stop();
     await plugins.stop();
     settingsWatcher.close();
@@ -1551,6 +1566,7 @@ const activate = async () => {
     relay.stop();
     scheduler.stop();
     drive.stop();
+    stress.stop();
     settingsWatcher.close();
     fileWatcher.stop();
     watcher.stop();

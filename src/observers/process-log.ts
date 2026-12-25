@@ -7,12 +7,14 @@ const WINDOW = 2 * 1024 * 1024;
 
 /**
  * Prefixes every line written to stdout and stderr with an ISO time stamp, so tailLog's since works on the process log. A line
- * that already starts with a stamp keeps its own. Each stream remembers whether its last write ended a line.
+ * that already starts with a stamp keeps its own. Each stream remembers whether its last write ended a line. onLine gets every
+ * finished line, without its stamp, after it is written.
  */
-export function stampOutput(now: () => Date = () => new Date()): void {
+export function stampOutput(now: () => Date = () => new Date(), onLine?: (line: string) => void): void {
   for (const stream of [process.stdout, process.stderr]) {
     const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
     let atLineStart = true;
+    let unfinished = "";
     stream.write = ((chunk: unknown, ...rest: unknown[]) => {
       if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) return write(chunk, ...rest);
       const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
@@ -29,7 +31,13 @@ export function stampOutput(now: () => Date = () => new Date()): void {
         .join("\n");
       atLineStart = text.endsWith("\n");
       const callback = rest.find((r) => typeof r === "function");
-      return callback === undefined ? write(out, "utf8") : write(out, "utf8", callback);
+      const written = callback === undefined ? write(out, "utf8") : write(out, "utf8", callback);
+      if (onLine !== undefined) {
+        const whole = `${unfinished}${text}`.split("\n");
+        unfinished = whole.pop() ?? "";
+        for (const line of whole) onLine(line.replace(STAMP, "").replace(/^ (?=\S)/, ""));
+      }
+      return written;
     }) as typeof stream.write;
   }
 }
