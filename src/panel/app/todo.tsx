@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { getJson, href, on, post, refresh, setTodoTopic, tellLine } from "./api.ts";
 import { groupAsks } from "../deploy.ts";
+import { emptyLine } from "../format.ts";
 import type { Req } from "../log-types.ts";
 import { type AskGroup, Asked } from "./asks.tsx";
 
@@ -17,11 +18,13 @@ export function chatView(d: TodoData): string {
 
 /** The sidebar payload, kept live: pushed by the server on change, re-read on refresh(). */
 function useTodoData() {
-  const [data, setData] = createSignal<TodoData>({});
+  const [data, setData] = createSignal<TodoData | undefined>();
+  const [failed, setFailed] = createSignal(false);
   onSettled(() => {
     const stopPush = on("sidebar", (d) => setData(d as TodoData));
     const read = async () => {
       const d = await getJson<TodoData>("/api/sidebar");
+      setFailed(d === undefined);
       if (d) setData(d);
     };
     void read();
@@ -31,7 +34,7 @@ function useTodoData() {
       removeEventListener("rhobot:refresh", read);
     };
   });
-  return data;
+  return { data, none: () => emptyLine(data() !== undefined, failed(), "없어.") };
 }
 
 /** How many to-dos ask for the user now (someday wishes excluded): the sidebar link's badge. */
@@ -44,11 +47,11 @@ export function todoCount(d: TodoData): number {
  * someday wishes, side by side in columns, so the list has room instead of being squeezed under the thread list.
  */
 export function TodoView() {
-  const data = useTodoData();
-  const now = createMemo(() => (data().mine ?? []).filter((m) => !m.someday));
-  const someday = createMemo(() => (data().mine ?? []).filter((m) => m.someday));
-  const asks = createMemo(() => groupAsks(data().todos ?? []));
-  createEffect(() => `내가 할 것 ${now().length}개 · 답 기다리는 질문 ${asks().length}개`, (line) => tellLine("todo", line));
+  const { data, none } = useTodoData();
+  const now = createMemo(() => (data()?.mine ?? []).filter((m) => !m.someday));
+  const someday = createMemo(() => (data()?.mine ?? []).filter((m) => m.someday));
+  const asks = createMemo(() => groupAsks(data()?.todos ?? []));
+  createEffect(() => (data() === undefined ? undefined : `내가 할 것 ${now().length}개 · 답 기다리는 질문 ${asks().length}개`), (line) => tellLine("todo", line));
   return (
     <div class="todo-board">
       <div class="columns">
@@ -56,7 +59,7 @@ export function TodoView() {
           <h2>
             내가 할 것 <Show when={now().length > 0}><span class="badge">{now().length}</span></Show>
           </h2>
-          <Show when={now().length > 0} fallback={<p class="meta">없어.</p>}>
+          <Show when={now().length > 0} fallback={<p class="meta">{none()}</p>}>
             <For each={now()} keyed={(m: Mine) => m.path}>
               {(m) => <MineItem todo={m()} />}
             </For>
@@ -66,7 +69,7 @@ export function TodoView() {
           <h2>
             답할 것 <Show when={asks().length > 0}><span class="badge">{asks().length}</span></Show>
           </h2>
-          <Show when={asks().length > 0} fallback={<p class="meta">없어.</p>}>
+          <Show when={asks().length > 0} fallback={<p class="meta">{none()}</p>}>
             <For each={asks()} keyed={(g: AskGroup) => g.key}>
               {(g) => (
                 <div class="todo">
@@ -84,7 +87,7 @@ export function TodoView() {
           <h2>
             언젠가 <Show when={someday().length > 0}><span class="meta">{someday().length}</span></Show>
           </h2>
-          <Show when={someday().length > 0} fallback={<p class="meta">없어.</p>}>
+          <Show when={someday().length > 0} fallback={<p class="meta">{none()}</p>}>
             <For each={someday()} keyed={(m: Mine) => m.path}>
               {(m) => <MineItem todo={m()} />}
             </For>

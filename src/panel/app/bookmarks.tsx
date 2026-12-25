@@ -121,9 +121,13 @@ function MediaGrid(props: { items: Media[] }) {
 /** The post's photos and videos (and those of the post it quotes), read when the bookmark is opened: the copy has only t.co links. */
 function PostMedia(props: { id: string }) {
   const [got, setGot] = createSignal<MediaResult | undefined>();
-  void getJson<MediaResult>(`/api/bookmarks/media?id=${encodeURIComponent(props.id)}`).then((r) => setGot(r));
+  const [failed, setFailed] = createSignal(false);
+  void getJson<MediaResult>(`/api/bookmarks/media?id=${encodeURIComponent(props.id)}`).then((r) => {
+    setGot(r);
+    setFailed(r === undefined);
+  });
   return (
-    <Show when={got()} keyed fallback={<div class="xb-media-skel" aria-label="미디어 불러오는 중" />}>
+    <Show when={got()} keyed fallback={<Show when={failed()} fallback={<div class="xb-media-skel" aria-label="미디어 불러오는 중" />}><p class="meta">사진·영상을 읽지 못했어.</p></Show>}>
       {(r: MediaResult) => (
         <>
           <Show when={r.media.length > 0}>

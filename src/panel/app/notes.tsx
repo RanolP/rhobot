@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { bookmarkTopic, getJson, onPage, post, setBookmarkTopic, tellLine } from "./api.ts";
 import { BlockEditor, type Leave } from "./note-edit.tsx";
-import { autolink } from "../format.ts";
+import { autolink, emptyLine } from "../format.ts";
 import { bareMark, linkNotes, nextMark, type NoteBlock, noteBlocks, noteHash, type NoteHit, type NoteNode, type NotePage, notePaths, type NoteRef, shortTitle } from "../notes.ts";
 import { inline, markdown } from "../whats-new.ts";
 
@@ -114,6 +114,8 @@ export function NotesView() {
   const [failed, setFailed] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [hits, setHits] = createSignal<NoteHit[] | undefined>();
+  /** The last search could not be read. */
+  const [unsearched, setUnsearched] = createSignal(false);
   const [here, setHere] = createSignal("");
   const [page, setPage] = createSignal<NotePage | undefined>();
   const [missing, setMissing] = createSignal(false);
@@ -306,7 +308,9 @@ export function NotesView() {
   const search = async (q: string) => {
     const mine = ++searches;
     const r = q ? await getJson<{ hits: NoteHit[] }>(`/api/notes?q=${encodeURIComponent(q)}`) : undefined;
-    if (mine === searches) setHits(q ? (r?.hits ?? []) : undefined);
+    if (mine !== searches) return;
+    setUnsearched(q !== "" && r === undefined);
+    setHits(r?.hits);
   };
   onSettled(() => {
     for (const x of ["", ...opened]) void loadKids(x);
@@ -400,6 +404,7 @@ export function NotesView() {
             clearTimeout(timer);
             timer = setTimeout(() => {
               setHits(undefined);
+              setUnsearched(false);
               setQuery(q);
               void search(q);
             }, 250);
@@ -427,7 +432,7 @@ export function NotesView() {
           </ul>
         </Show>
         <Show when={query() ? (hits()?.length ?? 0) === 0 : failed()}>
-          <p class="meta">{query() ? (hits() === undefined ? "찾는 중..." : "맞는 문서가 없어.") : "문서를 못 읽었어."}</p>
+          <p class="meta">{query() ? emptyLine(hits() !== undefined, unsearched(), "맞는 문서가 없어.") : "문서를 못 읽었어."}</p>
         </Show>
       </div>
       <div class="nt-page">

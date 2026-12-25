@@ -1,5 +1,5 @@
 import { type Component, createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { autolink } from "../format.ts";
+import { autolink, emptyLine } from "../format.ts";
 import { linkNotes, noteBlocks, noteHash, type NoteHit, type NotePage, shortTitle } from "../notes.ts";
 import { inline, markdown } from "../whats-new.ts";
 import { docRows, type DocRow, maskSecrets, type WorkEntry } from "../work.ts";
@@ -14,7 +14,7 @@ const PEN = "M4 20h4L19 9l-4-4L4 16z";
 const LENS = "M10.5 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13M15.500 15.500L21 21";
 const Mark = (props: { d: string }) => <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d={props.d} /></svg>;
 
-type Got = { key: string; note?: NotePage; hits?: NoteHit[] };
+type Got = { key: string; note?: NotePage; hits?: NoteHit[]; failed?: boolean };
 
 /**
  * The memory window, as a file browser: the documents used on this desk in their folders, and the one rhobot has open (or
@@ -54,7 +54,11 @@ export function Docs(props: { calls: readonly CallEntry[]; more: boolean; older:
         if (doc !== undefined) {
           const note = await getJson<NotePage>(`/api/note?peek=1&id=${encodeURIComponent(doc)}`);
           if (note) next.note = note;
-        } else if (find !== undefined) next.hits = (await getJson<{ hits: NoteHit[] }>(`/api/notes?q=${encodeURIComponent(find)}`))?.hits ?? [];
+        } else if (find !== undefined) {
+          const r = await getJson<{ hits: NoteHit[] }>(`/api/notes?q=${encodeURIComponent(find)}`);
+          next.hits = r?.hits ?? [];
+          next.failed = r === undefined;
+        }
         if (gone || wanted !== key) return;
         setGot(next);
         if (moved) queueMicrotask(() => page.scrollTo(0, 0));
@@ -125,7 +129,7 @@ export function Docs(props: { calls: readonly CallEntry[]; more: boolean; older:
         <Show when={shown() !== undefined && note() === undefined && (mine() ?? opened()?.doc) !== undefined && !last()?.pending}><p class="wk-none">여기서는 펼쳐 볼 수 없는 문서야.</p></Show>
         <Show when={shown()?.hits}>
           {(hits) => (
-            <Show when={hits().length > 0} fallback={<p class="wk-none">맞는 문서가 없어.</p>}>
+            <Show when={hits().length > 0} fallback={<p class="wk-none">{emptyLine(shown()?.failed !== true, true, "맞는 문서가 없어.")}</p>}>
               <For each={hits().slice(0, 20)}>
                 {(h) => <button type="button" class="wk-row wk-hit" title={h.id} onClick={() => pick(h.id)}><Mark d={PAGE} /><span>{shortTitle(h.title)}<small>{h.where}</small></span></button>}
               </For>
