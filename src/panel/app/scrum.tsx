@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { emptyLine } from "../format.ts";
 import { getJson, live, on, post, tellLine } from "./api.ts";
 
 type Row = { kind: "item" | "subgroup"; id: string; entity: string; depth: number; text: string; big3: boolean; deferred: boolean; done: boolean; url: string | null; count?: number; meta?: Record<string, unknown> };
@@ -138,6 +139,7 @@ const STYLE = `
  */
 export function ScrumView() {
   const [data, setData] = createSignal<Data | undefined>();
+  const [failed, setFailed] = createSignal(false);
   // The cursor is kept by entity, so after an edit redraws the board the hand stays on the same item.
   const [curId, setCurId] = createSignal<string | undefined>();
   const [sel, setSel] = createSignal<Set<string>>(new Set());
@@ -157,6 +159,7 @@ export function ScrumView() {
     live(
       async () => {
         const d = await getJson<Data>("/api/scrum");
+        setFailed(d === undefined);
         if (d) setData(d);
       },
       (run) => on("scrum", run),
@@ -242,7 +245,7 @@ export function ScrumView() {
             <h1 style={{ margin: "0 0 1rem" }}>
               {data()?.board.date ?? ""} 스크럼
             </h1>
-            <Show when={data() && !data()!.board.empty} fallback={<p class="meta">{data() ? "오늘 보드가 아직 없어. rhobot이 모으면 여기 뜬다." : "불러오는 중…"}</p>}>
+            <Show when={data() && !data()!.board.empty} fallback={<p class="meta">{emptyLine(data() !== undefined, failed(), "오늘 보드가 아직 없어. rhobot이 모으면 여기 뜬다.")}</p>}>
               <For each={data()!.board.nodes} keyed={(n: BoardNode) => n.key}>
                 {(node) => (
                   <div class={`node${EPIC.test(node().key) ? " epic" : ""}`}>

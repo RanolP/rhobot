@@ -207,7 +207,9 @@ let passed = false;
 try {
   // bt1a. Regression caught: bare URLs in chat messages (footnotes "[1]: https://...") showed as plain text, not links.
   {
-    const { telegramHtml, autolink, formatText } = await import("../../src/panel/format.ts");
+    const { telegramHtml, autolink, formatText, emptyLine } = await import("../../src/panel/format.ts");
+    // A list that could not be read never says it is empty.
+    assert.deepEqual([emptyLine(true, false, "없어."), emptyLine(false, true, "없어."), emptyLine(false, false, "없어.")], ["없어.", "지금은 읽지 못했어.", "불러오는 중…"]);
     const html = telegramHtml("[1]: https://x.com/a/status/1?s=20&amp;t=2.\n<b>x</b>");
     assert.ok(html.includes('<a href="https://x.com/a/status/1?s=20&amp;t=2" data-autolink'), html);
     assert.ok(html.includes(">x.com/a/status/1</a>."), html);

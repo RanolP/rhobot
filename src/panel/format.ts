@@ -1,7 +1,10 @@
 import { chipMentions } from "./mentions.ts";
 import { markdown } from "./whats-new.ts";
 
-/** Message text to markup, in the browser: everything is escaped first, then only known tags, links and mentions come back. */
+/** What a list with nothing to show says: "none" only once it was read; a failed read must not pass for an empty list. */
+export const emptyLine = (read: boolean, failed: boolean, none: string): string => (read ? none : failed ? "지금은 읽지 못했어." : "불러오는 중…");
+
+/** Message text to markup, in the browser:everything is escaped first, then only known tags, links and mentions come back. */
 export const esc = (value: unknown): string =>
   String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
