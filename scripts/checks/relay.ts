@@ -313,6 +313,25 @@ try {
       resumed.send(started.id, "go on");
       assert.equal(resumed.get(started.id)?.queued, undefined, "stale steering stays queued");
       for (let i = 0; i < 100 && afterStop.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      // Regression caught: a few deploys while a task runs count as a crash loop and stop it.
+      const deployed = JSON.parse(await readFile(file, "utf8")) as { state: string; restarts?: number }[];
+      deployed[0]!.state = "running";
+      await writeFile(file, JSON.stringify(deployed));
+      let resumes = 0;
+      const told: CodeDone[] = [];
+      const processes: CodeTasks[] = [];
+      for (let i = 1; i <= 5; i++) {
+        const running = new CodeTasks({ dir: join(cdir, "code"), run: runCommand, onDone: (_t, d) => told.push(d), coder: ({ signal }) => new Promise((_resolve, reject) => { resumes++; signal.addEventListener("abort", () => reject(new Error("aborted"))); }) });
+        running.recover();
+        for (let n = 0; n < 100 && resumes < i; n++) await new Promise((r) => setTimeout(r, 20));
+        assert.equal(resumes, i, "a restart in good order does not count toward the cap");
+        running.stopping();
+        processes.push(running);
+      }
+      // Each still holds its run's time limit, which would keep this check alive for hours.
+      for (const running of processes) running.stop(started.id);
+      for (let n = 0; n < 100 && told.length < processes.length; n++) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(told.length, processes.length);
       // Resumed too many times in a row (a crash loop): reported interrupted once instead of resuming again.
       const looped = JSON.parse(await readFile(file, "utf8")) as { state: string; restarts?: number }[];
       looped[0]!.state = "running";
