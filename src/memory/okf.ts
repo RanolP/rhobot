@@ -293,10 +293,10 @@ export class OkfMemory {
   }
 
   /** Writes (or replaces) one concept: the frontmatter carries the type and the optional fields, a timestamp, and the body follows. Returns where it is and its uuid. */
-  write(ref: string, concept: MemoryConcept, body: string, now: Date = new Date()): { path: string; uuid: string } {
+  write(ref: string, concept: MemoryConcept, body: string, now: Date = new Date(), extra: Record<string, unknown> = {}): { path: string; uuid: string } {
     this.assertNote(ref);
     const path = this.current(ref);
-    this.#put(path, concept, body, {}, now);
+    this.#put(path, concept, body, extra, now);
     return { path, uuid: String(fields(readFileSync(join(this.#root, path), "utf8"))["uuid"]) };
   }
 
@@ -341,8 +341,13 @@ export class OkfMemory {
     this.#rewrite(path, { title }, now);
   }
 
-  /** Writes a concept again with another body or title, keeping every other frontmatter field. */
-  #rewrite(path: string, change: { body?: string; title?: string }, now: Date): void {
+  /** Sets frontmatter fields of the concept's own kind (a song's state), its text and other fields as they were. */
+  setFields(path: string, extra: Record<string, unknown>, now: Date = new Date()): void {
+    this.#rewrite(path, { extra }, now);
+  }
+
+  /** Writes a concept again with another body, title or extra fields, keeping every other frontmatter field. */
+  #rewrite(path: string, change: { body?: string; title?: string; extra?: Record<string, unknown> }, now: Date): void {
     if (isBlockPath(path) || isSkillPath(path)) throw new Error(`${path} is a memory block or a skill: it has its own edit tools`);
     const file = this.#file(path);
     const text = readFileSync(file, "utf8");
@@ -350,6 +355,7 @@ export class OkfMemory {
     // The other lines stay as written: a list over several lines (providers of a note brought in from elsewhere) is not
     // something fields() can read, so building the head anew from it would drop the list.
     const head = withFields(text, {
+      ...change.extra,
       ...(typeof had["type"] === "string" && had["type"] !== "" ? {} : { type: "note" }),
       ...(typeof had["uuid"] === "string" && UUID.test(had["uuid"]) ? {} : { uuid: randomUUID() }),
       ...(change.title === undefined ? {} : { title: change.title }),

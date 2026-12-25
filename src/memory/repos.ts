@@ -18,7 +18,13 @@ export const runGit: GitRunner = (args, cwd) =>
     child.on("close", (code) => done({ code, stdout, stderr }));
   });
 
-const PREFIX = /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/;
+/** A list of files as a reader can take it: an import changes thousands at once. */
+const brief = (files: string, max = 60): string => {
+  const lines = files.split("\n");
+  return lines.length <= max ? files : [...lines.slice(0, max), `… ${lines.length - max} more`].join("\n");
+};
+
+const PREFIX =/^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/;
 
 /**
  * A folder of the memory bundle kept as its own git repository (a private GitHub repo cloned in place), so one part of
@@ -74,7 +80,7 @@ export class MemoryRepos {
     if (!existsSync(join(dir, ".git"))) throw new Error(`${prefix}/ is not linked to a repository; use memory_repo link`);
     const changed = (await this.#run(["status", "--short"], dir)).trimEnd();
     const ahead = (await this.#git(["rev-list", "--count", "@{u}..HEAD"], dir)).stdout.trim();
-    return [changed === "" ? "no uncommitted changes" : changed, `unpushed commits: ${ahead === "" ? "unknown (no upstream yet)" : ahead}`].join("\n");
+    return [changed === "" ? "no uncommitted changes" : brief(changed),`unpushed commits: ${ahead === "" ? "unknown (no upstream yet)" : ahead}`].join("\n");
   }
 
   /** Bring in remote commits (made by a code task or another machine), replaying local commits on top and keeping uncommitted notes. */
@@ -99,6 +105,6 @@ export class MemoryRepos {
     // The user's global git config may sign commits with a gpg this process cannot reach; memory commits are unsigned.
     if (staged !== "") await this.#run(["-c", "commit.gpgsign=false", "commit", "-m", message.trim()], dir);
     await this.#run(["push", "-u", "origin", "HEAD"], dir);
-    return staged === "" ? "Nothing new to commit; pushed any earlier commits." : `Pushed:\n${staged}`;
+    return staged === "" ? "Nothing new to commit; pushed any earlier commits." : `Pushed:\n${brief(staged)}`;
   }
 }
