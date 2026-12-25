@@ -48,7 +48,7 @@
     "domutils": "^4.0.2",
     "fast-xml-parser": "^5.12.1",
     "htmlparser2": "^12.0.0",
-    "opencode-gemini-app": "^0.1.13",
+    "opencode-gemini-app": "0.1.26",
     "playwright-core": "^1.55.0",
     "quickjs-emscripten": "^0.31.0",
     "unpdf": "^1.0.0",

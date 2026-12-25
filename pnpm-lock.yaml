@@ -84,8 +84,8 @@ importers:
         specifier: ^0.18.15
         version: 0.18.15
       opencode-gemini-app:
-        specifier: ^0.1.13
-        version: 0.1.13
+        specifier: 0.1.26
+        version: 0.1.26
       playwright-core:
         specifier: ^1.55.0
         version: 1.65.2
@@ -1218,8 +1218,8 @@ packages:
   once@1.4.0:
     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
 
-  opencode-gemini-app@0.1.13:
-    resolution: {integrity: sha512-J8MEgNoWjIf2Vnx5jc6YPII/RDVGCJj8VBqacSJSc2gY5HbADrdAZG3Ur6ASUF1h7JEuQQeHCp4ocAZTQbtMSg==}
+  opencode-gemini-app@0.1.26:
+    resolution: {integrity: sha512-RL230KhWHU/ih84Hfd2KsKcbvFKyXpHP9DF+HSILJ2oqS0a7N8+F0dIl9BaJb8ZU8CGXXfKwVPZYP95nHyR8/g==}
     engines: {node: '>=22.0.0'}
 
   parseurl@1.3.3:
@@ -2421,7 +2421,7 @@ snapshots:
     dependencies:
       wrappy: 1.0.2
 
-  opencode-gemini-app@0.1.13: {}
+  opencode-gemini-app@0.1.26: {}
 
   parseurl@1.3.3: {}
 
