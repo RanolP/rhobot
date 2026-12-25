@@ -88,7 +88,7 @@ function currentOwnInstructions(): string[] {
     if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.endsWith(".md")) texts.push(readFileSync(join(dir, f), "utf8").replace(/^---\n[\s\S]*?\n---\n?/, ""));
   } catch { /* no blocks: nothing to compare */ }
   try {
-    texts.push(readFileSync(fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), "utf8"));
+    for (const f of ["agent-thread.md", "event-guides.md"]) texts.push(readFileSync(fileURLToPath(new URL(`../../config/${f}`, import.meta.url)), "utf8"));
   } catch { /* prompt file missing: blocks alone */ }
   ownCache = { at: now, texts };
   return texts;

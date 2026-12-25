@@ -9,6 +9,7 @@ import { createWebChat } from "../../src/interfaces/web-chat.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { BACKEND, createAgentThread, REDELIVERY_NOTE, transcriptStamp, turnFinished, type AgentBackend } from "../../src/threads/agent-thread.ts";
+import { eventGuides } from "../../src/threads/event-guides.ts";
 import { tmp, unspecifiedFile, logs, until, readAll, routed, router, orchestrator, finish } from "./fixture.ts";
 
 let passed = false;
@@ -105,6 +106,31 @@ try {
   assert.ok(existsSync(join(dirH, "archive", "threads", `${agentThreadInfo.id}.jsonl`)));
   assert.equal(existsSync(join(dirH, "threads", `${agentThreadInfo.id}.jsonl`)), false);
   await agent.stop();
+
+  // Regression caught: an event whose instructions left the system prompt reaches the model without them, or drags them along every time.
+  {
+    const guideCalls: string[] = [];
+    const guideBackend: AgentBackend = { async run({ prompt, sessionId }) { guideCalls.push(prompt); return { sessionId: sessionId ?? "g1", text: "", usage: {} }; } };
+    const guideDir = join(tmp, "durable-guides");
+    const guideRouter = new ScriptedRouter(({ criteria }) => Object.keys(criteria).find((label) => label.startsWith("thread:")) ?? "새 스레드");
+    const guideAgent = new Orchestrator({ router: guideRouter, interfaces: () => [], builtinInterfaces: [spy], threadHandler: createAgentThread(guideBackend), unspecifiedFile: join(guideDir, "u.jsonl"), dataDir: guideDir, log: (m) => logs.push(m) });
+    guideAgent.start();
+    for (const type of ["watch.failed", "watch.failed", "backup.failed"]) {
+      guideAgent.submit("check", { type, payload: { url: "u" } });
+      await guideAgent.idle();
+    }
+    await guideAgent.stop();
+    assert.match(guideCalls[0] ?? "", /^\[event [^\]]+\] watch\.failed\n[\s\S]*\[이벤트 지침\]\nwatch\.failed/);
+    assert.doesNotMatch(guideCalls[1] ?? "", /이벤트 지침/);
+    assert.match(guideCalls[2] ?? "", /\[이벤트 지침\]\nbackup\.failed/);
+
+    const has = (event: { type: string; payload?: unknown }, head: string) => eventGuides(event, new Set()).includes(`\n${head}`);
+    assert.ok(has({ type: "batch", payload: { events: [{ type: "mail.received", payload: {} }, { type: "rss.item", payload: {} }] } }, "mail.received(payload"));
+    assert.ok(has({ type: "telegram.message", payload: { text: "", file: {} } }, "telegram.message에 payload.file"));
+    assert.equal(eventGuides({ type: "telegram.message", payload: { text: "hi" } }, new Set()), "");
+    assert.ok(has({ type: "discord.message", payload: { public: true } }, "discord.message(payload"));
+    for (const type of ["jira.issue.updated", "github.notification", "file.changed", "watch.changed", "rss.item", "backup.recovered", "watch.recovered"]) assert.notEqual(eventGuides({ type }, new Set()), "", type);
+  }
 
   // d(final text). Regression caught: the agent's final response text leaks to an interface, the journal or Unspecified (only send_message may show the user anything).
   assert.equal(spied.length, 6);

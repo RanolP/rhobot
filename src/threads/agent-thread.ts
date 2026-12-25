@@ -13,6 +13,7 @@ import type { CodeChannelRequest } from "../interfaces/slack.ts";
 import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { Column } from "../panel/desk.ts";
 import { TELEGRAM_PERSONA } from "./persona.ts";
+import { eventGuides } from "./event-guides.ts";
 
 /** The Telegram DM interface's name (src/interfaces/telegram-dm.ts). */
 const TELEGRAM_DM = "TelegramDM";
@@ -1379,6 +1380,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
   // Smallest context seen per session (the base idle compaction cannot shrink). Learned again after a restart it would be the
   // grown size, and that session would never look worth compacting.
   const sessionBase = keep<number>("session-base");
+  // Which event guides (event-guides.ts) each session holds; a compaction forgets them, since its summary may drop their text.
+  const sessionGuides = keep<string[]>("session-guides");
   // Named SendUnavailable so a backend that sends its final text itself can tell "this run may not send" from a failed send.
   const unavailable = () => { throw Object.assign(new Error("not available during a forced handoff: call handoff only"), { name: "SendUnavailable" }); };
   const quiet = () => { throw Object.assign(new Error("not available during idle housekeeping (idle handoff or compaction): the user is not messaged; save to memory if needed, then call exit if the thread is over, else go on with the idle prompt"), { name: "SendUnavailable" }); };
@@ -1482,6 +1485,10 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       // A compaction runs the CLI's own /compact in the same session with the same tools and system prompt, so it reads the
       // context from the still-warm cache and the next wake reads only the summary.
       let prompt = compacting ? IDLE_JUDGE_PROMPT : retiring ? IDLE_HANDOFF_PROMPT : event.type === CONTINUE_EVENT ? `${marker} ${CONTINUE_PROMPT}` : `${marker} ${event.type}\n${render(event.payload)}`;
+      // A guest is given none: the guides are the user's instructions, like the system prompt a guest does not see.
+      const guided = new Set(live?.sessionId === undefined ? [] : (sessionGuides.get(live.sessionId) ?? []));
+      const guideFor = (e: { type: string; payload?: unknown }) => (isGuestOrigin(thread.origin) ? "" : eventGuides(e, guided));
+      if (!idleWake) prompt += guideFor(event);
       // The idle judge decides from what it remembers, and a self_deploy approved minutes ago is easy to forget: hand it the
       // facts of what still points at this thread, so the judgement stays the agent's but is not made blind.
       if (idleWake) prompt = `${prompt}\n${idleHoldsLine(threadId, options.scheduler, options.requests, causeOf(threadId))}`;
@@ -1711,7 +1718,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               : isWorkOrigin(thread.origin) ? { work: true as const } : thread.origin?.interface === TELEGRAM_DM ? { telegram: true as const } : {}),
             ...(event.type === DRIVE_PREPARE && !compacting && !retiring ? { readOnly: "drive.prepare is read-only (the user is asleep): put the result in memory rhobot/prepared/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(event.type === DRIVE_IDLE && (event.payload as { quiet?: unknown } | undefined)?.quiet === true && !compacting && !retiring ? { readOnly: "drive.idle in quiet hours is read-only (the user is asleep): put the result in memory rhobot/prepared/ or rhobot/experiments/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
-            ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => (ctx.takeSteers?.((e) => (USER_TURN_EVENTS as readonly string[]).includes(e.type)) ?? []).map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}`) } : {}),
+            ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => (ctx.takeSteers?.((e) => (USER_TURN_EVENTS as readonly string[]).includes(e.type)) ?? []).map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}${guideFor(e)}`) } : {}),
             ...(ctx.activity && !idleWake && !retiring ? { activity: (update: { tool?: string | null; progress?: string }) => ctx.activity?.(update) } : {}),
             ...(ctx.interruptible && !idleWake && !retiring ? { interruptible: (interrupt: (() => void) | undefined) => ctx.interruptible?.(interrupt) } : {}),
             ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string) => delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions) } : {}),
@@ -1750,6 +1757,8 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         if (composing || progressing) ctx.composing("stop");
       }
 
+      if (compacting) sessionGuides.delete(run.sessionId);
+      else if (guided.size > 0) sessionGuides.set(run.sessionId, [...guided]);
       if (run.stats !== undefined) options.onRunStats?.({ threadId, eventType: event.type, ...(agentId === undefined ? {} : { agent: agentId }), stats: run.stats });
       // A session that just retired is not observed: its size no longer matters.
       if (!(retiring && handoff !== undefined)) options.onUsage?.({ threadId, sessionId: run.sessionId, ...(run.usedTokens === undefined ? {} : { usedTokens: run.usedTokens }), ...(run.contextWindow === undefined ? {} : { contextWindow: run.contextWindow }) });
