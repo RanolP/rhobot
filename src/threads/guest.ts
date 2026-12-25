@@ -83,7 +83,7 @@ export const WORK_DROPPED: ReadonlySet<string> = new Set([
   // memory_rank_eval shows other threads' latest memory queries word for word.
   "memory_rank_eval",
   // thread_import would copy other threads' (personal) conversation into the work thread's history and session.
-  "thread_import", "mail_unsubscribe", "x_bookmarks", "x_bookmark_edit", "grokbot",
+  "thread_import", "mail_unsubscribe", "youtube_playlist", "x_bookmarks","x_bookmark_edit", "grokbot",
 ]);
 
 /**

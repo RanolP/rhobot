@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Event } from "../../src/orchestrator/event.ts";
-import { existsSync, mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync as readText, readdirSync as listDir, writeFileSync } from "node:fs";
 import { resolvePaths } from "../../src/config/paths.ts";
 import { askText, publicLeak, replyReference } from "../../src/interfaces/discord-dm.ts";
 import { fileURLToPath } from "node:url";
@@ -163,6 +163,59 @@ try {
     const b64 = (s: string) => ({ type: "file", encoding: "base64", content: Buffer.from(s).toString("base64") });
     assert.equal(await reads(b64("가\n")).file("me/kb", "a.md"), "가\n");
     for (const body of [{ type: "symlink", target: "b.md" }, { type: "submodule" }, [], b64("a\0b")]) await assert.rejects(reads(body).file("me/kb", "a.md"), /is not a file|is binary/);
+  }
+
+  // mw. Editing a note's body or title rebuilt its front matter from what a line-by-line parse could read, so a list written
+  // over several lines (the providers of an imported note) came out empty. A replaced value goes whole, folded lines too.
+  {
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const mem = new OkfMemory(join(tmp, "mw-memory"));
+    mkdirSync(join(mem.root, "m"), { recursive: true });
+    writeFileSync(join(mem.root, "m", "a.md"), "---\ntype: music\ntitle: 'long\n  title'\nproviders:\n- vocadb: 1\n- youtube: abc\ntags:\n- music\n---\n\n# a\n");
+    mem.patch("m/a.md", "# a", "# b");
+    assert.match(mem.read("m/a.md"), /\nproviders:\n- vocadb: 1\n- youtube: abc\ntags:\n- music\n---\n\n# b\n$/);
+    mem.retitle("m/a.md", "short");
+    assert.equal(mem.concept("m/a.md")!.title, "short");
+    assert.ok(!mem.read("m/a.md").includes("  title'") && mem.read("m/a.md").includes("- youtube: abc"));
+    assert.equal(mem.current(mem.concept("m/a.md")!.uuid!), "m/a.md");
+  }
+
+  // yp. A playlist taken into the music library: a song there is found whichever way its note writes the video id, a line
+  // leaves the playlist only when its song and its backup are on disk, and what cannot be read stays.
+  {
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const { importPlaylist, emptyPlaylist, createMix, slug } = await import("../../src/music/playlist.ts");
+    const mem = new OkfMemory(join(tmp, "yp-memory"));
+    const dir = join(mem.root, "personal/taste/music");
+    mkdirSync(dir, { recursive: true });
+    const old = (name: string, id: string, state: string) => writeFileSync(join(dir, `${name}.md`), `---\ntype: music\ntitle: ${name}\nstate: ${state}\nproviders:\n- vocadb: 1\n- youtube: ${id}\ntags:\n- music\n---\n\n# ${name}\n`);
+    old("seeded", "-aaaaaaaaaa", "seeded");
+    old("dropped", "bbbbbbbbbbb", "dropped");
+    old("same-name", "ccccccccccc", "seeded");
+    const row = (n: number, id: string, title: string, playable = true) => ({ set: `S${n}`, id, title, channel: "채널", seconds: 65, playable });
+    let rows = [row(0, "-aaaaaaaaaa", "x"), row(1, "bbbbbbbbbbb", "x"), row(2, "ddddddddddd", "Same: Name!"), row(3, "ddddddddddd", "Same: Name!"), row(4, "eeeeeeeeeee", "\u3164 "), row(5, "fffffffffff", "[비공개 동영상]", false), row(6, "ggggggggggg", "강의"), row(7, "hhhhhhhhhhh", "나쁜 제목")];
+    let made: string[] = [];
+    const lists = { read: async () => (made.length > 0 ? made.map((id, i) => row(i, id, id)) : [...rows]), remove: async (_l: string, sets: string[]) => { rows = rows.filter((r) => !sets.includes(r.set)); }, create: async (_t: string, ids: string[]) => { made = ids; return "PLnew"; } };
+    const refuse = (_p: string, c: { title?: string }) => { if (c.title === "나쁜 제목") throw new Error("no"); };
+    assert.deepEqual((await emptyPlaylist(mem, lists, "PLx", 9)).removed, []);
+    const done = await importPlaylist(mem, lists, "PLx", new Set(["ggggggggggg"]), refuse);
+    assert.deepEqual([done.added.map((r) => r.set), done.activated, done.already, done.unavailable, done.refused.length], [["S2", "S4"], 1, 2, 1, 1]);
+    assert.match(mem.read("personal/taste/music/seeded.md"), /state: "active"[^]*\n- youtube: -aaaaaaaaaa\n/);
+    assert.match(mem.read("personal/taste/music/dropped.md"), /state: dropped/);
+    assert.match(mem.read("personal/taste/music/same-name-ddddddddddd.md"), /title: "Same: Name!"[^]*state: "active"\nproviders: \[\{"youtube":"ddddddddddd"\}\]/);
+    assert.equal(mem.concept("personal/taste/music/eeeeeeeeeee.md")!.title, "eeeeeeeeeee");
+    assert.equal(slug("  [MV] 『夜』 Foo/Bar "), "mv-夜-foo-bar");
+    // Again: nothing new, and the backup does not double.
+    const again = await importPlaylist(mem, lists, "PLx", new Set(["ggggggggggg", "hhhhhhhhhhh"]), refuse);
+    assert.deepEqual([again.added.length, again.activated], [0, 0]);
+    assert.equal(readText(join(dir, "backup/PLx.jsonl"), "utf8").trim().split("\n").length, 8);
+    const first = await emptyPlaylist(mem, lists, "PLx", 1);
+    assert.deepEqual([first.removed.map((r) => r.set), first.more, first.lostOthers], [["S0"], 3, []]);
+    await emptyPlaylist(mem, lists, "PLx", 9);
+    assert.deepEqual(rows.map((r) => r.set), ["S1", "S5", "S6", "S7"]);
+    await assert.rejects(createMix(mem, lists, "t", ["zzzzzzzzzzz"]), /not songs/);
+    assert.deepEqual((await createMix(mem, lists, "t", ["personal/taste/music/seeded.md", "ddddddddddd"])).missing, []);
+    assert.deepEqual(made, ["-aaaaaaaaaa", "ddddddddddd"]);
   }
 
   // md. A superseded note could not be deleted (only overwritten), so stale instructions stayed searchable and a "do not"

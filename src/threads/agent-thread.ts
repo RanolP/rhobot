@@ -387,7 +387,7 @@ const SERVER = "rhobot-core";
  */
 const DOMAINS: readonly [string, RegExp][] = [
   ["jira", /^jira_/],
-  ["browser", /^(browser_|device_run$|ego_browser$)/],
+  ["browser", /^(browser_|device_run$|ego_browser$|youtube_playlist$)/],
   ["code", /^code_(?!run$)/],
   ["github", /^github_/],
   ["chat", /^(send_file|send_chart|send_blocks|send_sticker|show_ui|arrange_windows|pin_message|topic_manage|telegram_)/],
