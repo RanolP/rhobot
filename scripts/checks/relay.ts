@@ -183,6 +183,9 @@ try {
       assert.deepEqual(tasks.send(started.id, "now the sidebar"), { id: started.id, delivered: "resumed" });
       for (let i = 0; i < 100 && doneCode.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
       assert.equal(prompts[1]?.resume, "sess-1", "a follow-up resumes the session");
+      // The limit restarts with each run: a resumed session told only "2 hours after it starts" counts from its first start and quits early.
+      const until = Date.parse(/stopped at (\S+)/.exec(prompts[1]?.prompt ?? "")?.[1] ?? "");
+      assert.ok(until > Date.now() + 7_000_000 && until <= Date.now() + 7_200_000, "a resumed run is told its own time limit");
       assert.ok(doneCode[1]?.[1].commits.includes("change 2") && doneCode[1][1].costUsd === 1);
       // Ship: asked first; a refusal pushes nothing, an approval pushes the branch and opens the PR.
       const questions: string[] = [];

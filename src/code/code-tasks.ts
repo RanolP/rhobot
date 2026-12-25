@@ -525,7 +525,8 @@ export class CodeTasks {
           dir: task.dir,
           gitDir,
           cacheDir,
-          prompt,
+          // A resumed session still holds the first prompt's "stopped N hours after it starts"; the timer above is new for this run.
+          prompt: task.sessionId === undefined ? prompt : `${prompt}\n\n${freshClock(this.#o.timeoutMs ?? TASK_TIMEOUT_MS)}`,
           ...(task.kind !== undefined ? { readOnly: true } : {}),
           ...(network.length > 0 ? { network } : {}),
           ...(task.sessionId === undefined ? {} : { resume: task.sessionId }),
@@ -632,6 +633,10 @@ export class CodeTasks {
 
 /** How long one session of a task may run before it is stopped; the coding agent is told, since it gets whole problems and paces itself. */
 const TASK_TIMEOUT_MS = 2 * 3_600_000;
+
+/** Tells a resumed session when this run is really cut off, so it does not count from its first start and quit early. */
+const freshClock = (timeoutMs: number): string =>
+  `Time limit: it started over with this message. This run is stopped at ${new Date(Date.now() + timeoutMs).toISOString()} (compare with date -u), whatever an earlier message said.`;
 
 /** The coding agent's first prompt: the task, where it works and how to finish. */
 export function codePrompt(task: Pick<CodeTask, "id" | "repo" | "branch" | "base" | "threadId">, instructions: string): string {
