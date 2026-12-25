@@ -1273,6 +1273,16 @@ try {
     await windowed({ threadId: "g", tool: "fastmail__delete_email", args: { ids: ["m1"] } });
     assert.ok(state.includes("Move the old build mail to the trash? [선택지: Trash / Keep]"), "the answer comes with its question");
     assert.ok(!state.includes("An unrelated question"), "only the answered question is added");
+    // Regression caught: the guard saw bare mail ids beside a question that named subjects, so it held an approved delete and could not tell a wrong mail.
+    const readMail = async (name: string, args: Record<string, unknown>) => {
+      assert.equal(name, "fastmail__read_email");
+      if (args["id"] === "gone") return { isError: true, content: [{ type: "text", text: "not found" }] };
+      return { content: [{ type: "text", text: JSON.stringify({ subject: "Run failed: old build", from: [{ name: "CI", email: "ci@example.com" }], receivedAt: "2026-01-01T00:00:00Z", bodyText: "the body stays out" }) }] };
+    };
+    assert.equal(await hubIntentRefusal(windowed, "g", "fastmail__delete_email", { ids: ["m1", "gone"] }, readMail), undefined);
+    assert.ok(state.includes("Run failed: old build") && state.includes("ci@example.com"), "the guard sees which mail an id is");
+    assert.ok(state.includes('"id":"gone","unread"'), "a mail that cannot be read is named as unknown");
+    assert.ok(!state.includes("the body stays out"), "the body of a mail never reaches the guard");
   }
 
   // w6. Regression caught: the user's frequency dial does not move the daily cap, is lost on restart, or accepts a bad level.

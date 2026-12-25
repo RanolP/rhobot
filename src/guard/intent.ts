@@ -83,9 +83,39 @@ export function destructiveHubCall(name: string, args: unknown): boolean {
 /**
  * For a hub tool call (name as <server>__<tool>): the refusal when it is destructive and the guard holds it, else undefined.
  * Unlike a Jira write, a classifier error holds it too: nothing else stands between the agent and the user's mail and files.
+ * read calls a tool of the same hub, to show the guard which mails the ids stand for.
  */
-export async function hubIntentRefusal(guard: IntentGuard, threadId: string, name: string, args: unknown): Promise<string | undefined> {
-  return destructiveHubCall(name, args) ? strictIntentRefusal(guard, threadId, name, args) : undefined;
+export async function hubIntentRefusal(guard: IntentGuard, threadId: string, name: string, args: unknown, read?: HubRead): Promise<string | undefined> {
+  if (!destructiveHubCall(name, args)) return undefined;
+  return strictIntentRefusal(guard, threadId, name, args, read === undefined ? undefined : await mailTargets(read, name, args));
+}
+
+export type HubRead = (name: string, args: Record<string, unknown>) => Promise<unknown>;
+
+const MAILS_READ = 30;
+
+/**
+ * The mails a call names, as sender, subject and date. The user approves a mail by its subject and the call carries only ids,
+ * so without this the guard can tell neither an approved mail from another nor a wrong id. A mail that cannot be read is listed
+ * as such; the guard still judges the call.
+ */
+async function mailTargets(read: HubRead, name: string, args: unknown): Promise<unknown> {
+  const server = /^(.+)__(?:delete|update)_email$/.exec(name)?.[1];
+  const ids = (args as { ids?: unknown } | undefined)?.ids;
+  if (server === undefined || !Array.isArray(ids) || ids.length === 0) return undefined;
+  const mails = await Promise.all(ids.slice(0, MAILS_READ).map(async (id: unknown) => {
+    try {
+      const result = (await read(`${server}__read_email`, { id })) as { content?: { type: string; text?: string }[]; structuredContent?: unknown; isError?: boolean };
+      const text = result.content?.find((c) => c.type === "text")?.text;
+      const mail = (result.structuredContent ?? JSON.parse(text ?? "")) as { subject?: string; from?: { name?: string | null; email?: string }[]; receivedAt?: string };
+      if (result.isError === true || typeof mail.subject !== "string") throw new Error("no mail");
+      const from = mail.from?.[0];
+      return { id, from: clip(`${from?.name ?? ""} <${from?.email ?? ""}>`, 120), subject: clip(mail.subject, 200), receivedAt: mail.receivedAt };
+    } catch {
+      return { id, unread: "이 메일은 읽지 못해 무엇인지 모른다" };
+    }
+  }));
+  return { mails, ...(ids.length > MAILS_READ ? { notLookedUp: ids.length - MAILS_READ } : {}) };
 }
 
 /** The refusal of an action nothing else stands in front of (a hub delete, spending the user's money): no guard or no verdict holds it too. */
