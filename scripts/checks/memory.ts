@@ -165,6 +165,21 @@ try {
     for (const body of [{ type: "symlink", target: "b.md" }, { type: "submodule" }, [], b64("a\0b")]) await assert.rejects(reads(body).file("me/kb", "a.md"), /is not a file|is binary/);
   }
 
+  // mw. Editing a note's body or title rebuilt its front matter from what a line-by-line parse could read, so a list written
+  // over several lines (the providers of an imported note) came out empty. A replaced value goes whole, folded lines too.
+  {
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const mem = new OkfMemory(join(tmp, "mw-memory"));
+    mkdirSync(join(mem.root, "m"), { recursive: true });
+    writeFileSync(join(mem.root, "m", "a.md"), "---\ntype: music\ntitle: 'long\n  title'\nproviders:\n- vocadb: 1\n- youtube: abc\ntags:\n- music\n---\n\n# a\n");
+    mem.patch("m/a.md", "# a", "# b");
+    assert.match(mem.read("m/a.md"), /\nproviders:\n- vocadb: 1\n- youtube: abc\ntags:\n- music\n---\n\n# b\n$/);
+    mem.retitle("m/a.md", "short");
+    assert.equal(mem.concept("m/a.md")!.title, "short");
+    assert.ok(!mem.read("m/a.md").includes("  title'") && mem.read("m/a.md").includes("- youtube: abc"));
+    assert.equal(mem.current(mem.concept("m/a.md")!.uuid!), "m/a.md");
+  }
+
   // md. A superseded note could not be deleted (only overwritten), so stale instructions stayed searchable and a "do not"
   // note got added beside them. memory_delete removes it from search, keeps the text in history, and leaves blocks alone.
   {

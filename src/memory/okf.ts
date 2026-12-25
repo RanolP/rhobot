@@ -344,20 +344,18 @@ export class OkfMemory {
   /** Writes a concept again with another body or title, keeping every other frontmatter field. */
   #rewrite(path: string, change: { body?: string; title?: string }, now: Date): void {
     if (isBlockPath(path) || isSkillPath(path)) throw new Error(`${path} is a memory block or a skill: it has its own edit tools`);
-    const text = readFileSync(this.#file(path), "utf8");
-    const f: Record<string, unknown> = { ...fields(text), ...(change.title === undefined ? {} : { title: change.title }) };
-    const str = (k: string) => (typeof f[k] === "string" ? (f[k] as string) : undefined);
-    const known = new Set(["type", "title", "description", "tags", "basis", "source", "timestamp", "uuid", "moved_from"]);
-    const extra = Object.fromEntries(Object.entries(f).filter(([k]) => !known.has(k)));
-    const concept = {
-      type: str("type") ?? "note",
-      ...(str("title") === undefined ? {} : { title: str("title") }),
-      ...(str("description") === undefined ? {} : { description: str("description") }),
-      ...(Array.isArray(f["tags"]) ? { tags: (f["tags"] as unknown[]).map(String) } : {}),
-      ...(str("basis") === undefined ? {} : { basis: str("basis") }),
-      ...(str("source") === undefined ? {} : { source: str("source") }),
-    } as MemoryConcept;
-    this.#put(path, concept, change.body ?? body(text), extra, now);
+    const file = this.#file(path);
+    const text = readFileSync(file, "utf8");
+    const had = fields(text);
+    // The other lines stay as written: a list over several lines (providers of a note brought in from elsewhere) is not
+    // something fields() can read, so building the head anew from it would drop the list.
+    const head = withFields(text, {
+      ...(typeof had["type"] === "string" && had["type"] !== "" ? {} : { type: "note" }),
+      ...(typeof had["uuid"] === "string" && UUID.test(had["uuid"]) ? {} : { uuid: randomUUID() }),
+      ...(change.title === undefined ? {} : { title: change.title }),
+      timestamp: now.toISOString(),
+    });
+    writeFileSync(file, `${head.slice(0, head.indexOf("\n---", 3) + 4)}\n\n${(change.body ?? body(text)).trimEnd()}\n`);
   }
 
   /**
@@ -911,7 +909,12 @@ const movedFrom = (f: Record<string, unknown>): string[] => (Array.isArray(f["mo
 /** The text with these frontmatter fields set (undefined: removed), every other line as it was. */
 function withFields(text: string, set: Record<string, unknown>): string {
   const match = /^---\n([\s\S]*?)\n---/.exec(text);
-  const others = (match?.[1] ?? "").split("\n").filter((l) => l !== "" && !Object.keys(set).some((k) => l.startsWith(`${k}:`)));
+  let replaced = false; // a value running over several lines goes with its key
+  const others = (match?.[1] ?? "").split("\n").filter((l) => {
+    const key = /^(\w+):/.exec(l)?.[1];
+    if (key !== undefined) replaced = Object.hasOwn(set, key);
+    return l !== "" && !replaced;
+  });
   const given = Object.entries(set).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: ${JSON.stringify(v)}`);
   return `---\n${[...given, ...others].join("\n")}\n---${match ? text.slice(match[0].length) : `\n\n${text}`}`;
 }
