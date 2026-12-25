@@ -1,6 +1,7 @@
 import type { Event } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
+import { FILE_TIMEOUT_MS, steadyFetch } from "./net.ts";
 import { publicLeak } from "./discord-dm.ts";
 import { SLACK, slackLink } from "../threads/guest.ts";
 import { StepMessages, type StepMessage } from "../threads/writing.ts";
@@ -450,7 +451,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
   let appToken = options.appToken;
   const call = async (method: string, body: Json, token = options.botToken): Promise<Json> => {
     const encoded = slackBody(body);
-    const res = await fetch(`${API}/${method}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, ...encoded.headers }, body: encoded.body });
+    const res = await steadyFetch(`${API}/${method}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, ...encoded.headers }, body: encoded.body });
     if (res.status === 429) {
       await new Promise((r) => setTimeout(r, Number(res.headers.get("retry-after") ?? 1) * 1000));
       return call(method, body, token);
@@ -468,7 +469,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
   /** Slack's three-step upload (needs files:write): ask for a URL, send the bytes there, then share the file with its comment. */
   const uploadFile = async (file: SlackFile, where: { channel: string; thread_ts: string | undefined }, comment: string): Promise<void> => {
     const ticket = await call("files.getUploadURLExternal", { filename: file.name, length: file.data.byteLength });
-    const sent = await fetch(String(ticket["upload_url"]), { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file.data });
+    const sent = await steadyFetch(String(ticket["upload_url"]), { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file.data }, AbortSignal.timeout(FILE_TIMEOUT_MS));
     if (!sent.ok) throw new Error(`slack file upload: HTTP ${sent.status}`);
     await call("files.completeUploadExternal", {
       files: [{ id: String(ticket["file_id"]), title: file.name }], channel_id: where.channel, username: SLACK_BOT_NAME,

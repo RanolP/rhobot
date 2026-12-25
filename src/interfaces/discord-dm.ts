@@ -6,6 +6,7 @@ import { defaultPaths } from "../config/paths.ts";
 import type { Event } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
+import { FILE_TIMEOUT_MS, steadyFetch } from "./net.ts";
 import { SECRETS } from "../supervisor/tree-guard.ts";
 import { currentPrivateTerms } from "../guard/outbound.ts";
 import { withStage } from "../requests/stage.ts";
@@ -210,7 +211,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
 } {
   const headers = { Authorization: `Bot ${options.token}`, "Content-Type": "application/json" };
   const rest = async (method: string, path: string, body?: unknown): Promise<unknown> => {
-    const res = await fetch(`${API}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const res = await steadyFetch(`${API}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     if (res.status === 429) {
       const wait = Number(((await res.json()) as Json)["retry_after"] ?? 1);
       await new Promise((r) => setTimeout(r, wait * 1000));
@@ -304,7 +305,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
         const caption = typeof p["caption"] === "string" ? htmlToDiscord(p["caption"]).slice(0, MAX_LEN) : "";
         form.append("payload_json", JSON.stringify({ content: caption, allowed_mentions: { parse: [] }, attachments: [{ id: 0, filename: name }] }));
         form.append("files[0]", new Blob([new Uint8Array(data)]), name);
-        const res = await fetch(`${API}/channels/${channel}/messages`, { method: "POST", headers: { Authorization: headers.Authorization }, body: form });
+        const res = await steadyFetch(`${API}/channels/${channel}/messages`, { method: "POST", headers: { Authorization: headers.Authorization }, body: form }, AbortSignal.timeout(FILE_TIMEOUT_MS));
         if (!res.ok) throw new Error(`discord file upload: ${res.status} ${(await res.text()).slice(0, 200)}`);
         return { where: `discord DM ${channel} (file ${name})` };
       }

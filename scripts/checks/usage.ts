@@ -20,6 +20,7 @@ import { Requests } from "../../src/requests/requests.ts";
 import { STAGE_MARK, withStage } from "../../src/requests/stage.ts";
 import { parseAnswer } from "../../src/interfaces/console.ts";
 import { createTelegramDm, telegramStickers } from "../../src/interfaces/telegram-dm.ts";
+import { createDiscordDm } from "../../src/interfaces/discord-dm.ts";
 import { ToolImage, toolCatalog, toolResult, type ToolDeps } from "../../src/threads/tools.ts";
 import { CONTINUE_EVENT, CONTINUE_PROMPT, createAgentThread, type AgentBackend, type AgentTools } from "../../src/threads/agent-thread.ts";
 import { parseReviewBlock } from "../../src/code/code-tasks.ts";
@@ -612,6 +613,33 @@ try {
   assert.equal(upForms[0]?.form.get("reply_parameters"), JSON.stringify({ message_id: 5, allow_sending_without_reply: true }));
   assert.equal(await (upForms[0]?.form.get("document") as File).text(), "hello");
   assert.equal((upForms[1]?.form.get("photo") as File).name, "pic.png");
+  // Deliveries go one at a time. Regression caught: a file upload with no time limit stalls every later event, and one dropped connection loses the file.
+  let dropped = 0;
+  const dropTg = createTelegramDm({ token: "TOKEN", allowedUserIds: [7], stateFile: axState, log: (m) => logs.push(m), fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/sendDocument")) {
+      assert.ok(init?.signal instanceof AbortSignal, "an upload has a time limit");
+      if (dropped++ === 0) throw new TypeError("fetch failed");
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 77 } }));
+  }) as typeof fetch });
+  assert.deepEqual((await dropTg.iface.deliver({ id: "f3", type: "file", source: "AgentThread", payload: { content: "x", fileName: "x.txt" }, createdAt: "" }, { attempt: 1, address: 9 }) as { messageIds?: number[] } | undefined)?.messageIds, [77]);
+  assert.equal(dropped, 2);
+  // Discord's sends keep the same promise.
+  {
+    const realFetch = globalThis.fetch;
+    let tries = 0;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      assert.ok(init?.signal instanceof AbortSignal, "a Discord call has a time limit");
+      if (tries++ === 0) throw new TypeError("fetch failed");
+      return new Response(JSON.stringify({ id: "1" }));
+    }) as typeof fetch;
+    try {
+      await createDiscordDm({ token: "T", log: (m) => logs.push(m) }).iface.deliver(ev({ text: "hi" }), { attempt: 1, address: "123" });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.equal(tries, 2);
+  }
   // telegram_file_read: an image comes back as one, text as text, binary is refused.
   const frFetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const u = String(url);

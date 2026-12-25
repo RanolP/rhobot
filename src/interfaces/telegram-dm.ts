@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { Holding } from "../orchestrator/resources.ts";
 import type { Interface, Submit } from "./interface.ts";
+import { CALL_TIMEOUT_MS, FILE_TIMEOUT_MS, steadyFetch } from "./net.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Event } from "../orchestrator/event.ts";
 import { withStage } from "../requests/stage.ts";
@@ -50,61 +51,40 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Waits before each retry of a Bot API call whose request failed at the network level. */
-export const CALL_RETRY_DELAYS_MS = [500, 2000, 5000];
-/** The longest a Bot API call other than the long poll may take, retries included. */
-const CALL_TIMEOUT_MS = 60_000;
-
-/** Calls a Bot API method. The URL carries the token, so errors report only the method, status and body. */
+/** Calls a Bot API method with a JSON body, or a FormData one (a file upload). The URL carries the token, so errors report only the method, status and body. */
 async function call(options: Pick<TelegramDmOptions, "token" | "fetch">, method: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
-  // A dropped connection ("fetch failed") used to lose the message for good, e.g. a deploy approval nobody ever saw;
-  // retry network errors a few times before giving up. Aborts (long-poll cancel) are not retried.
   // A connection that stalls without closing (seen right after a restart) left the poll loop awaiting forever: no error,
   // no log, and the user's messages waited until the next restart. Every call now ends: a long poll a little after its
-  // own timeout, anything else after CALL_TIMEOUT_MS. The poll loop logs the timeout and polls again.
+  // own timeout, anything else after its steadyFetch limit. The poll loop logs the timeout and polls again.
   const pollSeconds = isRecord(body) && typeof body["timeout"] === "number" ? body["timeout"] : 0;
-  const limit = method === "getUpdates" ? (pollSeconds + 15) * 1000 : CALL_TIMEOUT_MS;
+  const form = body instanceof FormData ? body : undefined;
+  const limit = method === "getUpdates" ? (pollSeconds + 15) * 1000 : form !== undefined ? FILE_TIMEOUT_MS : CALL_TIMEOUT_MS;
   const deadline = AbortSignal.timeout(limit);
   const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  let response: Response | undefined;
-  for (let attempt = 0; response === undefined; attempt++) {
-    try {
-      response = await (options.fetch ?? fetch)(`${API}/bot${options.token}/${method}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal: bounded,
-      });
-    } catch (error) {
-      if (deadline.aborted && !signal?.aborted) throw new Error(`telegram ${method} gave no answer in ${limit / 1000}s`);
-      if (signal?.aborted || attempt >= CALL_RETRY_DELAYS_MS.length || !(error instanceof TypeError)) throw error;
-      await new Promise((resolve) => setTimeout(resolve, CALL_RETRY_DELAYS_MS[attempt]));
-    }
-  }
-  const text = await response.text().catch((error: unknown) => {
+  const late = (error: unknown): never => {
     if (deadline.aborted && !signal?.aborted) throw new Error(`telegram ${method} gave no answer in ${limit / 1000}s`);
     throw error;
-  });
+  };
+  // A form sets its own Content-Type (it names the boundary).
+  const init = { method: "POST", ...(form !== undefined ? { body: form } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) };
+  const response = await steadyFetch(`${API}/bot${options.token}/${method}`, init, bounded, options.fetch).catch(late);
+  const text = await response.text().catch(late);
   if (!response.ok) throw Object.assign(new Error(`telegram ${method} -> ${response.status} ${response.statusText}: ${text}`), { status: response.status });
   const json: unknown = JSON.parse(text);
   return isRecord(json) ? json["result"] : undefined;
 }
 
-/** Calls a Bot API method as multipart/form-data, carrying one file upload (sendDocument, sendPhoto). */
 /** A sent Message's id as a delivery receipt (what the send tools hand back to the agent). */
 function receiptOf(sent: unknown): { messageIds: number[] } | undefined {
   return typeof sent === "object" && sent !== null && typeof (sent as Record<string, unknown>)["message_id"] === "number" ? { messageIds: [(sent as Record<string, number>)["message_id"]!] } : undefined;
 }
 
-async function upload(options: Pick<TelegramDmOptions, "token" | "fetch">, method: string, fields: Record<string, string>, field: string, data: Uint8Array<ArrayBuffer>, fileName: string): Promise<unknown> {
+/** Calls a Bot API method as multipart/form-data, carrying one file upload (sendDocument, sendPhoto). */
+function upload(options: Pick<TelegramDmOptions, "token" | "fetch">, method: string, fields: Record<string, string>, field: string, data: Uint8Array<ArrayBuffer>, fileName: string): Promise<unknown> {
   const form = new FormData();
   for (const [key, value] of Object.entries(fields)) form.append(key, value);
   form.append(field, new Blob([data]), fileName);
-  const response = await (options.fetch ?? fetch)(`${API}/bot${options.token}/${method}`, { method: "POST", body: form });
-  const text = await response.text();
-  if (!response.ok) throw Object.assign(new Error(`telegram ${method} -> ${response.status} ${response.statusText}: ${text}`), { status: response.status });
-  const json: unknown = JSON.parse(text);
-  return isRecord(json) ? json["result"] : undefined;
+  return call(options, method, form);
 }
 
 /** getMe: false only when Telegram says the token is unauthorized; other failures throw so they never trigger re-entry. */
@@ -214,7 +194,7 @@ export function telegramStickers(options: Pick<TelegramDmOptions, "token" | "fet
     const file = await call(options, "getFile", { file_id: fileId });
     const path = isRecord(file) && typeof file["file_path"] === "string" ? file["file_path"] : undefined;
     if (path === undefined) throw new Error(`file ${fileId}: Telegram gave no file path`);
-    const response = await (options.fetch ?? fetch)(`${API}/file/bot${options.token}/${path}`);
+    const response = await (options.fetch ?? fetch)(`${API}/file/bot${options.token}/${path}`, { signal: AbortSignal.timeout(FILE_TIMEOUT_MS) });
     if (!response.ok) throw new Error(`telegram file download -> ${response.status} ${response.statusText}`);
     return { path, bytes: new Uint8Array(await response.arrayBuffer()) };
   };
