@@ -9,12 +9,23 @@ const DOMAIN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0
 
 type State = { repos: Record<string, string[]>; pending: Record<string, { repo: string; domains: string[] }> };
 
-/** Lowercased, checked domains; throws on the first one that is not a host name. */
+/** The one entry that is not a domain: the shell may open local ports (dev servers, socket tests) and reach every server on this machine's localhost. */
+export const LOCALHOST = "localhost";
+
+/** The sandbox's network options: the default domains plus the repo's own; local ports stay shut unless the repo lists LOCALHOST. */
+export function sandboxNetwork(defaults: readonly string[], extra: readonly string[] = []): { allowedDomains: string[]; allowLocalBinding?: true } {
+  return {
+    allowedDomains: [...new Set([...defaults, ...extra.filter((d) => d !== LOCALHOST)])],
+    ...(extra.includes(LOCALHOST) ? { allowLocalBinding: true as const } : {}),
+  };
+}
+
+/** Lowercased, checked domains (or LOCALHOST); throws on the first one that is not a host name. */
 export function normalizeDomains(domains: string[]): string[] {
   const out: string[] = [];
   for (const raw of domains) {
     const d = raw.trim().toLowerCase();
-    if (!DOMAIN.test(d)) throw new Error(`not a domain: ${JSON.stringify(raw)} (give a host like npm.company.com or *.company.com)`);
+    if (d !== LOCALHOST && !DOMAIN.test(d)) throw new Error(`not a domain: ${JSON.stringify(raw)} (give a host like npm.company.com or *.company.com, or localhost for local ports)`);
     if (!out.includes(d)) out.push(d);
   }
   return out;

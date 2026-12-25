@@ -7,6 +7,7 @@ import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 import type { Runner } from "../supervisor/releases.ts";
 import { insideDir } from "../supervisor/self.ts";
 import { miseShimsDir } from "../config/paths.ts";
+import { sandboxNetwork } from "./network.ts";
 
 /**
  * Code tasks: a coding agent on one of the user's GitHub repositories, on this machine, in the background (Amp's orb, local).
@@ -910,7 +911,7 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
           failIfUnavailable: true,
           autoAllowBashIfSandboxed: true,
           allowUnsandboxedCommands: false,
-          network: { allowedDomains: [...new Set([...CODE_NETWORK, ...(network ?? [])])] },
+          network: sandboxNetwork(CODE_NETWORK, network),
           // denyRead hides secrets; allowRead wins over denyRead, so the task's own dirs under rhobot's data stay readable.
           filesystem: { allowWrite: readOnly === true ? [cacheDir] : [dir, gitDir, cacheDir], denyRead: [...CODE_SECRET_PATHS, ...(options.privateDirs ?? [])], allowRead: [dir, gitDir, cacheDir] },
           credentials: { envVars: secretEnvNames(options.env).map((name) => ({ name, mode: "deny" as const })) },

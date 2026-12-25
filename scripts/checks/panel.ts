@@ -431,7 +431,7 @@ try {
     assert.equal(reread.reason("o/r"), undefined);
 
     // Per-repo sandbox domains: bad hosts are refused, widening applies only on approval, narrowing at once, and the list survives a restart.
-    const { RepoNetwork } = await import("../../src/code/network.ts");
+    const { RepoNetwork, sandboxNetwork } = await import("../../src/code/network.ts");
     const netFile = join(tmp, "code-network.json");
     const net = new RepoNetwork(netFile);
     assert.throws(() => net.missing("o/r", ["https://x.com/path"]), /not a domain/);
@@ -449,6 +449,11 @@ try {
     assert.deepEqual(net.remove("o/r", ["*.corp.com"]), ["npm.corp.com"]);
     net.remove("o/r", ["npm.corp.com"]);
     assert.deepEqual(net.list(), {});
+    // localhost opens local ports for the repo that lists it and never becomes a domain; a port is not an entry.
+    assert.deepEqual(net.missing("o/r", ["localhost"]), ["localhost"]);
+    assert.throws(() => net.missing("o/r", ["localhost:3000"]), /not a domain/);
+    assert.deepEqual(sandboxNetwork(["a.com"], ["localhost", "b.com"]), { allowedDomains: ["a.com", "b.com"], allowLocalBinding: true });
+    assert.deepEqual(sandboxNetwork(["a.com"], ["b.com"]), { allowedDomains: ["a.com", "b.com"] }, "local ports stay shut for a repo that did not ask");
   }
 
   // bu. Regression caught: the panel's Jira login runs without the cookie, lets a second login start while one is running, skips the site choice (or saves the wrong site), never leaves waiting-for-browser after the 5 min timeout, or the client keeps the old site/session after login.

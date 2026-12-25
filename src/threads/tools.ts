@@ -26,7 +26,7 @@ import { GUARDED_TOOLS, destructiveHubCall, hubIntentRefusal, intentRefusal, str
 import type { McpHub } from "../mcp/hub.ts";
 import { createMcpCli } from "../sandbox/mcpcli.ts";
 import { CLEANUP_CHOICES, SHIP_CHOICES } from "../code/code-tasks.ts";
-import { NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
+import { LOCALHOST, NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
 import { CHART_SHAPE, renderChart } from "../media/chart.ts";
 import { inputPreview } from "../observers/tool-calls.ts";
@@ -1708,13 +1708,20 @@ function codeTools(tools: AgentTools, code: NonNullable<ToolDeps["code"]>, threa
 }
 
 /** The question widening a repo's sandbox network asks (options NETWORK_CHOICES; the first allows). */
-export const CODE_NETWORK_QUESTION = (repo: string, domains: string[]) => `${repo} 코드 작업 샌드박스가 ${domains.join(", ")}에도 접속하게 열어 둘까? (기본 레지스트리·GitHub 외에 이 레포 작업에만 적용돼)`;
+export const CODE_NETWORK_QUESTION = (repo: string, domains: string[]) => {
+  const hosts = domains.filter((d) => d !== LOCALHOST);
+  const local = domains.includes(LOCALHOST);
+  return [
+    ...(hosts.length > 0 ? [`${repo} 코드 작업 샌드박스가 ${hosts.join(", ")}에도 접속하게 열어 둘까? (기본 레지스트리·GitHub 외에 이 레포 작업에만 적용돼)`] : []),
+    ...(local ? [`${repo} 코드 작업이 이 맥에서 로컬 포트를 열게 할까? 개발 서버와 소켓 테스트를 돌릴 수 있게 돼. 대신 그 작업은 이 맥에서 도는 다른 로컬 서버(개발 DB 등)에도 접속할 수 있고, 작업이 모든 주소로 연 포트는 같은 네트워크에서도 닿을 수 있어. 이 레포 작업에만 적용돼.`] : []),
+  ].join("\n");
+};
 
 /** code_network: the per-repo extra domains; adding asks the user, removing applies at once. */
 function codeNetworkTool(tools: AgentTools, network: RepoNetwork): NeutralTool {
   return def(
     "code_network",
-    "Extra domains a repo's code tasks may reach from the sandboxed shell, besides the defaults (package registries, GitHub): e.g. a private registry or an internal API its tests need. Without add/remove: the repo's list (or every repo's, without repo). add: asks the user first (a decision); on approval the domains apply from the next run (a code_send resumes a task with them). remove: applies at once. Domains are hosts like npm.company.com or *.company.com (subdomains).",
+    "Extra domains a repo's code tasks may reach from the sandboxed shell, besides the defaults (package registries, GitHub): e.g. a private registry or an internal API its tests need. Without add/remove: the repo's list (or every repo's, without repo). add: asks the user first (a decision); on approval the domains apply from the next run (a code_send resumes a task with them). remove: applies at once. Domains are hosts like npm.company.com or *.company.com (subdomains); localhost instead lets the tasks open local ports (dev servers, socket tests that fail with \"Operation not permitted\") and reach this machine's other local servers.",
     { repo: STR.optional(), add: z.array(STR).optional(), remove: z.array(STR).optional() },
     ({ repo, add, remove }) => {
       if (repo === undefined) return network.list();
