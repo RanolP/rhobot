@@ -72,7 +72,8 @@ export type DeployStep =
   | { step: "succeeded"; sha: string }
   | { step: "failed"; sha: string; stage?: string; reason?: string; threadId?: string }
   | { step: "delivered"; to: string; eventId?: string } // the deploy.* event went to `to` (thread:<id>, or router for a closed or no thread)
-  | { step: "tiered"; tier: string; areas: string[]; adaptive?: true }; // the review tier and the areas (tier.ts areaOf) the stack touched
+  | { step: "tiered"; tier: string; areas: string[]; adaptive?: true } // the review tier and the areas (tier.ts areaOf) the stack touched
+  | { step: "stamped"; check: string; ran: string }; // how it was verified when asked for: self.ts checkStamp, and what the agent says it ran ("none")
 export type DeployHistoryEntry = DeployStep & { id: string; at: string };
 
 const dir = (dataDir: string, ...parts: string[]) => join(dataDir, "supervisor", ...parts);
@@ -103,6 +104,7 @@ export type DeployRecord = {
   eventId?: string;
   tier?: string;
   areas?: string[];
+  verified?: { check: string; ran: string };
 };
 
 /** The last `limit` deploys, newest first, folded from history.jsonl; unreadable lines are skipped. */
@@ -164,6 +166,9 @@ export function readDeployHistory(dataDir: string, limit = 30): DeployRecord[] {
       case "tiered":
         r.tier = e.tier;
         if (Array.isArray(e.areas)) r.areas = e.areas;
+        break;
+      case "stamped":
+        r.verified = { check: e.check, ran: e.ran };
         break;
     }
     records.set(e.id, r);

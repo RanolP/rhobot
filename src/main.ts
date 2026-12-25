@@ -129,7 +129,7 @@ import { deliverOutcomes, pendingLayers, pendingStacks, readDeployHistory, readD
 import { runCommand } from "./supervisor/releases.ts";
 import { gitPush, gitShow, gitStatus } from "./panel/git.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "./supervisor/deploy-route.ts";
-import { ensureThreadWorktree, forkAfterWrite, forkBeforeWrite, removeThreadWorktree, sweepThreadWorktrees, selfCheck, isAncestor, layerStat, selfCommit, selfDiscard, selfRestack, threadWorktree } from "./supervisor/self.ts";
+import { ensureThreadWorktree, forkAfterWrite, forkBeforeWrite, removeThreadWorktree, sweepThreadWorktrees, selfCheck, checkStamp, worktreeTree, type CheckedTree,isAncestor, layerStat, selfCommit, selfDiscard, selfRestack, threadWorktree } from "./supervisor/self.ts";
 
 // Under the supervisor stdout/stderr go to the release log; stamp each line so log_tail can filter by time.
 if (typeof process.send === "function") stampOutput();
@@ -423,13 +423,20 @@ const activate = async () => {
     }
     return ready;
   };
+  const checkedTrees = keep<CheckedTree>("checked-trees", 200);
   const self = process.argv.includes("--supervised") && !process.argv.includes("--probe")
     ? {
         worktreeFor: (threadId: string) => threadWorktree(dataDir, threadId),
         ensure: ensureWorktree,
         forkBefore: (threadId: string, path: string) => forkBeforeWrite(runCommand, threadWorktree(dataDir, threadId), path),
         forkAfter: (threadId: string, path: string) => forkAfterWrite(runCommand, threadWorktree(dataDir, threadId), path),
-        check: async (threadId: string) => selfCheck(runCommand, process.execPath, await ensureWorktree(threadId)),
+        check: async (threadId: string) => {
+          const worktree = await ensureWorktree(threadId);
+          const tree = await worktreeTree(runCommand, worktree); // before the run: an edit made meanwhile was not checked
+          const result = await selfCheck(runCommand, process.execPath, worktree);
+          if (tree !== undefined) checkedTrees.set(threadId, { tree, ...(result.ok ? {} : { failed: result.stage }) });
+          return result;
+        },
       }
     : undefined;
   // The agent reads a GitHub repo only after the user allowed that repo once (asked on the first call).
@@ -797,7 +804,7 @@ const activate = async () => {
       if (accepted === false) throw new Error(`approval ${requestId} is no longer open; nothing was withdrawn`);
       void retireRequest(requestId, `철회됨: ${why}`);
       return { withdrawn: true };
-    }, selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string) => {
+    }, selfDeploy: async (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string, ran?: string) => {
       const worktree = await self.ensure(threadId);
       // With no layer waiting, an undeployed history (a failed or gate-refused try) is squashed into this one commit.
       const { sha, committed } = await selfCommit(runCommand, worktree, dataDir, message, { squash: pendingLayers(dataDir, threadId).length === 0 });
@@ -846,6 +853,8 @@ const activate = async () => {
       const effect = expect === undefined ? "" : `\n${expect}`;
       const approvalRequest = approve(top === undefined ? `rhobot self-deploy\n${log.join("\n")}${effect}\n${tierText}` : `rhobot self-deploy 스택 ${layers.length + 1}층 (●를 승인하면 아래 층도 함께 배포돼)\n${log.join("\n")}${effect}\n${tierText}`, aiReview);
       stagePendingDeploy(dataDir, approvalRequest, { sha, reason: message, threadId, ...(top === undefined ? {} : { base: top.sha }), ...(stat === "" ? {} : { stat }) });
+      // Observed only, "none" included, so changes nobody ran can be asked for later; it holds nothing back.
+      recordDeploy(dataDir, approvalRequest, { step: "stamped", check: await checkStamp(runCommand, worktree, sha, checkedTrees.get(threadId)), ran: ran ?? "none" });
       if (tier !== undefined) recordDeploy(dataDir, approvalRequest, { step: "tiered", tier: tier.tier, areas: [...new Set(tier.files.map(areaOf))], ...(tier.adaptive ? { adaptive: true as const } : {}) });
       // An auto-tier stack approves itself the way a user's press does; the request stays on record with its buttons retired.
       if (tier?.tier === "auto") {

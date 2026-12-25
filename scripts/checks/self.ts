@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
-import { closeSupersededDeploys, pendingLayers, readDeployHistory, readDeployQueue, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeState } from "../../src/supervisor/state.ts";
-import { changedSymbols, ensureThreadWorktree, insideDir, isAncestor, removeThreadWorktree, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../../src/supervisor/self.ts";
+import { closeSupersededDeploys, pendingLayers, readDeployHistory, readDeployQueue, recordDeploy, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, takeRequests, writeState } from "../../src/supervisor/state.ts";
+import { changedSymbols, checkStamp, worktreeTree,ensureThreadWorktree, insideDir, isAncestor, removeThreadWorktree, selfCommit, selfDelta, selfDiscard, selfRestack, selfToolPermission, threadWorktree } from "../../src/supervisor/self.ts";
 import { Requests } from "../../src/requests/requests.ts";
 import { appendOnlyFiles, areaOf, areaStreaks, changedFiles, changedLines, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../../src/supervisor/tier.ts";
 import { parseRuleVerdict } from "../../src/memory/rule-critic.ts";
@@ -35,8 +35,16 @@ try {
     assert.equal((await git(wt, "rev-parse", "HEAD")).output.trim(), base);
     await writeFile(join(wt, "a.txt"), "two\n");
     await writeFile(join(wt, ".tsbuildinfo"), "{\"rewritten\":true}\n");
+    await writeFile(join(wt, "new.txt"), "untracked\n");
+    const before = (await git(wt, "status", "--porcelain")).output;
+    const tree = await worktreeTree(runCommand, wt);
+    assert.equal((await git(wt, "status", "--porcelain")).output, before); // the real index is left alone
     const deployed = await selfCommit(runCommand, wt, dir, "self edit");
     assert.equal(deployed.committed, true);
+    // The stamp on a deploy says whether self_check saw this very tree. Regression caught: a change edited after its check, or
+    // never checked, passes for a checked one.
+    const stamp = (last?: { tree: string; failed?: string }) => checkStamp(runCommand, wt, deployed.sha, last);
+    assert.deepEqual([await stamp({ tree: tree! }), await stamp({ tree: tree!, failed: "check" }), await stamp({ tree: (await git(wt, "rev-parse", `${base}^{tree}`)).output.trim() }), await stamp()], ["passed", "failed", "stale", "none"]);
     // tsc's incremental state never rides a commit: a tracked copy made every thread's deploy conflict with the others'.
     assert.equal((await git(wt, "ls-tree", "--name-only", deployed.sha, ".tsbuildinfo")).output.trim(), "");
     assert.equal((await runCommand("git", ["log", "-1", "--format=%an <%ae> %G? %s", deployed.sha], wt)).output.trim(), "rhobot <rhobot@localhost> N self edit");
@@ -101,8 +109,10 @@ try {
     assert.deepEqual([byId.get("r1")?.status, byId.get("r1")?.threadId, byId.get("r2")?.status, byId.get(oldApproval.id)?.status, byId.get(otherThread.id)?.status], ["queued", "T9", "discarded", "superseded", "discarded"]);
     stagePendingDeploy(dir, "r3", { sha: deployed.sha, reason: "waits", threadId: "T7" });
     assert.deepEqual(readDeployQueue(dir).filter((q) => q.id === "r3").map((q) => [q.box, q.id, q.threadId]), [["pending", "r3", "T7"]]);
+    recordDeploy(dir, "r3", { step: "stamped", check: "stale", ran: "none" });
     resolvePendingDeploy(dir, "r3", false, "closed");
-    assert.equal(readDeployHistory(dir).find((r) => r.id === "r3")?.status, "closed");
+    const r3 = readDeployHistory(dir).find((r) => r.id === "r3");
+    assert.deepEqual([r3?.status, r3?.verified], ["closed", { check: "stale", ran: "none" }]);
     assert.equal((await selfCommit(runCommand, wt, dir, "again")).committed, false);
     // The user's own commit deployed elsewhere becomes the clean worktree's starting point on the next start.
     await git(wt, "checkout", "-q", "--detach");
