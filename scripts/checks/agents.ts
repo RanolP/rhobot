@@ -18,6 +18,7 @@ import { followCodexTurn } from "../../src/threads/codex-backend.ts";
 import { geminiAppBackend } from "../../src/threads/gemini-app-backend.ts";
 import type { ToolDeps } from "../../src/threads/tools.ts";
 import { eventGuides } from "../../src/threads/event-guides.ts";
+import { Transcript } from "../../src/memory/transcript.ts";
 import { tmp, unspecifiedFile, logs, until, readAll, routed, router, orchestrator, finish } from "./fixture.ts";
 
 let passed = false;
@@ -179,6 +180,42 @@ try {
   assert.equal(redeliveryPrompts.length, 2);
   assert.ok(redeliveryPrompts[0]!.includes(REDELIVERY_NOTE));
   assert.ok(!redeliveryPrompts[1]!.includes(REDELIVERY_NOTE));
+
+  // s2b. Regression caught: threads the user did not wake pile messages into their chat without seeing each other's; or the
+  // pile holds back an answer to the user, holds a message twice in one turn, or outlives the user's next word.
+  {
+    const transcript = new Transcript(join(tmp, "pile"));
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    const event = (id: string, type: string, minutesAgo: number, payload: unknown): Event => ({ id, type, source: "check", payload, createdAt: at(minutesAgo) });
+    transcript.record("other", "in", event("u1", "telegram.message", 30, { text: "hi" }));
+    transcript.record("other", "out", event("o1", "message", 20, { text: "deployed" }));
+    transcript.receipt("other", "o1", [7]);
+    transcript.record("panel", "out", event("o2", "message", 19, { text: "panel only" }));
+    const sent: unknown[] = [];
+    const refusals: string[] = [];
+    const sender = createAgentThread({
+      async run({ tools }) {
+        for (let i = 0; i < 2; i++) {
+          try { await tools.sendMessage("more"); } catch (error) { refusals.push((error as Error).message); }
+        }
+        return { sessionId: "s14", text: "ok", usage: {} };
+      },
+      async finishedTurn() { return false; },
+    }, { transcript });
+    const turn = (type: string) => sender.receive(
+      { id: `ev-${type}`, type, source: "check", payload: "x", threadId: "t3", createdAt: "" },
+      { attempt: 1, emit: (input) => sent.push(input), composing() {}, endThread() {}, thread: { origin: { interface: "TelegramDM", address: 1 }, session: () => undefined, recordSession() {}, recordUi() {} } },
+    );
+    await turn("deploy.succeeded");
+    assert.equal(refusals.length, 1);
+    assert.ok(refusals[0]!.includes("deployed") && !refusals[0]!.includes("panel only"));
+    assert.equal(sent.length, 1);
+    await turn("telegram.message");
+    assert.equal(refusals.length, 1);
+    transcript.record("other", "in", event("u2", "user.decision", 1, { requestId: "r", choice: "deploy" }));
+    await turn("deploy.succeeded");
+    assert.deepEqual([refusals.length, sent.length], [1, 5]);
+  }
 
   // s3. Regression caught: text written between tool calls counts as the turn's end, so a turn cut mid-work by a restart is
   // taken for answered and never resumed; or an earlier cut attempt hides that the redelivered one finished.
