@@ -17,7 +17,7 @@ export function chatView(d: TodoData): string {
 }
 
 /** The sidebar payload, kept live: pushed by the server on change, re-read on refresh(). */
-function useTodoData() {
+export function useTodoData() {
   const [data, setData] = createSignal<TodoData | undefined>();
   const [failed, setFailed] = createSignal(false);
   onSettled(() => {

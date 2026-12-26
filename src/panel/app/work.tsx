@@ -13,6 +13,7 @@ import { draftOf, onDraft } from "./composer.ts";
 import { type Follow, followEnd } from "./scroll.ts";
 import { widgetOf } from "./sidebar.tsx";
 import type { OnCanvas } from "./thread.tsx";
+import { todoCount, useTodoData } from "./todo.tsx";
 import { ASK_ROOM, FORM_ROOM, WorkAsk } from "./work-ask.tsx";
 import { Docs } from "./work-docs.tsx";
 import { FIND_KEY, type Found, WorkFind } from "./work-find.tsx";
@@ -413,6 +414,12 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (grip() !== undefined) return "move";
     const { mood } = doing();
     return mood === "rest" && asks().length > 0 ? "ask" : mood;
+  };
+  const { data: todos } = useTodoData();
+  /** What waits for the user in every conversation, told while she rests; 0 where the to-do window cannot be opened. */
+  const waiting = (): number => {
+    const d = todos();
+    return d === undefined || props.chat === undefined || pose() !== "rest" ? 0 : todoCount(d);
   };
   /** A window is moved and sized by its lower right corner. */
   const corner = (r: Rect): Spot => ({ x: r.x + r.w - 9, y: r.y + r.h - 10 });
@@ -1016,7 +1023,11 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
           <div class="wk-who">
             <Ara pose={pose()} arm={grip()?.arm} onClick={follow} />
             {/* The chat window already shows its own answer and questions. */}
-            <Show when={!told() && (answer() !== undefined || asks().length > 0)} fallback={<span class="wk-say">{pose() === "ask" ? "답을 기다리는 중" : doing().text}</span>}>
+            <Show when={!told() && (answer() !== undefined || asks().length > 0)} fallback={
+              <Show when={waiting() > 0} fallback={<span class="wk-say">{pose() === "ask" ? "답을 기다리는 중" : doing().text}</span>}>
+                <button type="button" class="wk-say" title="할 일 창 열기" onClick={() => goTo("todo")}>네가 볼 것 {waiting()}개</button>
+              </Show>
+            }>
               <Say doing={doing().mood === "rest" ? undefined : doing().text} said={answer()} asks={asks()} />
             </Show>
           </div>
