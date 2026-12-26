@@ -52,8 +52,8 @@ export type Sent = void | DeliveryReceipt | undefined | Promise<void | DeliveryR
 
 /** What the agent can call: handoff and exit end the session or thread (acted on after the run); the other two reach the user. */
 export type AgentTools = {
-  /** need: what kind of agent the next session should be; the router then picks it. Absent: the same agent continues. */
-  handoff(document: string, need?: string): void;
+  /** need: what kind of agent the next session should be; the router then picks it. Absent: the same agent continues. waitingFor: the outside event every next step waits on; the thread then sleeps until its next event, as after any finished turn. */
+  handoff(document: string, need?: string, waitingFor?: string): void;
   exit(): void;
   /** What will still come back to this thread (pending approvals, schedules, open questions); exit shows it before ending the thread. */
   holds?(): string[];
@@ -1507,6 +1507,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
 
       let handoff: string | undefined;
       let need: string | undefined;
+      let waitingFor: string | undefined;
       let exit = false;
       // Composing started and not yet followed by a send; the interface ends the state itself when the message lands.
       let composing = false;
@@ -1636,13 +1637,14 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       };
       try {
         const tools: AgentTools = {
-            handoff: (document, wanted) => {
+            handoff: (document, wanted, waits) => {
               if (owesReply && !answered && !handoffRefused) {
                 handoffRefused = true;
                 throw Object.assign(new Error("The user's message this turn has had no reply yet (a reaction is not one), so they would see silence while the next session starts. Send them what you have so far (the answer, or where the work stands and that it goes on), then call handoff again."), { name: "HandoffRefused" });
               }
               handoff = document;
               need = wanted;
+              waitingFor = waits;
             },
             exit: () => { exit = true; },
             holds: () => [
@@ -1849,8 +1851,13 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         // changed agent, which the next event hands off by force anyway. An idle handoff keeps the agent.
         if (!retiring && need !== undefined && thread.reassignAgent) await thread.reassignAgent(need, handoff);
         thread.recordSession({ backend: BACKEND, handoff, reason: retiring ? "idle" : "agent", at: new Date().toISOString(), ...(live?.sessionId === undefined ? {} : { from: live.sessionId }) });
-        // An agent's handoff is a transition mid-work, not a sleep: the new session starts now. An idle handoff is a sleep.
-        if (!retiring && !exit) options.continueAfterHandoff?.(threadId);
+        // An agent's handoff is a transition mid-work, not a sleep: the new session starts now. An idle handoff is a sleep, and
+        // so is one whose next steps all wait on an outside event: a session started for it would only read the document and
+        // end. A handoff to another kind of agent always starts it, since that agent is wanted for work at hand.
+        if (!retiring && !exit) {
+          if (waitingFor === undefined || need !== undefined) options.continueAfterHandoff?.(threadId);
+          else console.error(`thread ${threadId}: handed off, asleep until ${waitingFor.replace(/\s+/g, " ").slice(0, 200)}`);
+        }
       } else recordNew(run.sessionId, run.backend ?? BACKEND);
       // Every `every`-th user turn of a Claude session that goes on, a fork reviews it in the background.
       if (options.review && !idleWake && !exit && handoff === undefined && (USER_TURN_EVENTS as readonly string[]).includes(event.type) && (run.backend ?? BACKEND) === BACKEND) {
