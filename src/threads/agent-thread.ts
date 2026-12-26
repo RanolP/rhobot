@@ -1519,7 +1519,10 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
           thread.recordSession(live);
         } else if (!sameSnapshot(started, wantedSnap)) {
           const old = agents.prompts.restore(started);
-          if (idleWake) settings = old ?? wanted; // idle work belongs to the old session; the next real event hands it off
+          // Idle work belongs to the old session, and so does a turn a restart suspended (the deploy may have changed the prompt):
+          // it ends under the settings it began with, and the next real event hands the session off.
+          const goesOn = suspendedAt === event.id && old !== undefined && started.id === wantedSnap.id;
+          if (idleWake || goesOn) settings = old ?? wanted;
           else {
             const sessionId = live.sessionId;
             const document = await unbroken(() => forcedHandoff(threadId, sessionId, started, wantedSnap, old));
@@ -1556,7 +1559,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       // A redelivery that got past finishedTurn was cut mid-turn (crash or kill): tools may already have acted (a message sent,
       // a comment posted) before their results were recorded. Say so, so the agent reconciles instead of repeating effects.
       // One suspended between tool calls lost nothing: the session holds the event and every result, so it just goes on.
-      // (Not when the agent's settings changed meanwhile: that session just handed off, and the new one never saw the event.)
+      // (Not when the thread moved to another agent meanwhile: that session just handed off, and the new one never saw the event.)
       if (!idleWake && ctx.attempt > 1) prompt = suspendedAt === event.id && live?.sessionId !== undefined ? `${marker} ${RESUME_PROMPT}` : `${prompt}\n\n${REDELIVERY_NOTE}`;
       // A faded agenda item the owner's own words bring back. Never where others read the answer or in the work chat: the item may be personal.
       if (!idleWake && ctx.attempt <= 1 && options.comesToMind && OWNER_CHAT.has(event.type) && !isGuestOrigin(thread.origin) && !isWorkOrigin(thread.origin)) {
