@@ -1019,6 +1019,17 @@ try {
       assert.deepEqual(drawing({ guest: true, sendBlocks: noop }), ["send_chart", "send_blocks"]);
       assert.deepEqual(drawing({ work: true }), ["send_chart"]);
       {
+        // Bytes that are not UTF-8 (a MIDI file) reach the user unchanged; a name with a folder in it is refused.
+        const sent: { path?: string; fileName?: string }[] = [];
+        const sendFile = toolCatalog({ tools: { handoff: noop, sendMessage: noop, requestDecision: noop, sendFile: (f: { path?: string; fileName?: string }) => { sent.push(f); return {}; } } as never, threadId: "d1", deps: {} }).find((t) => t.name === "send_file")!;
+        const bytes = Buffer.from([0x4d, 0x54, 0x90, 0xff, 0x2f, 0x00]);
+        await sendFile.run({ content_base64: bytes.toString("base64"), file_name: "a.mid" });
+        assert.equal(sent[0]?.fileName, "a.mid");
+        assert.deepEqual(readText(sent[0]!.path!), bytes);
+        await assert.rejects(async () => sendFile.run({ content_base64: "AAAA", file_name: "../a.mid" }), /file_name/);
+        await assert.rejects(async () => sendFile.run({ content_base64: "not base64!", file_name: "a.mid" }), /base64/);
+      }
+      {
         const { chartSvg, ticks } = await import("../../src/media/chart.ts");        assert.deepEqual(ticks(54, 65), [52.5, 55, 57.5, 60, 62.5, 65]);
         assert.deepEqual(ticks(5, 5).length > 1, true);
         const { svg } = chartSvg({ kind: "scatter", title: "<script>", series: [{ name: "a", points: [{ x: 1.4, y: 59, label: "low" }, { x: 11.5, y: 65, label: "max" }] }] });

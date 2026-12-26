@@ -39,8 +39,9 @@ import { CRITIC_MAX_ROUNDS, type RuleCritic, type RuleEdit } from "../memory/rul
 import { supersede, type SupersedeJudge } from "../memory/supersede.ts";
 import { SHARED_WRITE_CHOICES, SharedWriteApprovals, sharedWriteApprovals, sharedWriteQuestion } from "../memory/shared-write-approvals.ts";
 import { pasteCallback } from "../mcp/oauth.ts";
-import { realpath } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
 
 /**
  * Credential stores a file tool never sends out. The agent is an untrusted caller (a prompt injection in a page or mail can ask
@@ -53,6 +54,15 @@ export function isCredentialPath(resolved: string, home = homedir()): boolean {
 async function refuseCredentialPath(path: string): Promise<void> {
   const resolved = await realpath(path).catch(() => path);
   if (isCredentialPath(resolved)) throw new Error(`refused: ${path} is inside a credential store; send_file never sends those`);
+}
+
+/** send_file's content_base64 as a file of its own in a fresh temp directory (every interface already sends a path). */
+async function writeBinary(base64: string, name: string | undefined): Promise<string> {
+  if (name === undefined || name !== basename(name) || name === "" || name === "." || name === "..") throw new Error("content_base64 needs a plain file_name");
+  if (base64 === "" || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) throw new Error("content_base64 is not valid base64");
+  const path = join(await mkdtemp(join(tmpdir(), "rhobot-file-")), name);
+  await writeFile(path, Buffer.from(base64, "base64"));
+  return path;
 }
 
 /**
@@ -964,10 +974,12 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string, cod
       tools.progress(text, done);
       return "Progress shown.";
     }),
-    def("send_file","Send a file to the user: path (an absolute local file) or content (text, with file_name). caption goes under it; as_photo sends an image as a Telegram photo instead of a document; reply_to as in send_message. The web chat shows a download link; an interface without files shows only a [파일 name] placeholder.", { path: STR.optional(), content: STR.optional(), file_name: STR.optional(), caption: STR.optional(), as_photo: z.boolean().optional(), reply_to: z.number().int().optional() }, async (a) => {
+    def("send_file","Send a file to the user: path (an absolute local file), content (text, with file_name) or content_base64 (a small binary file you made yourself, e.g. a .mid whose bytes code_run built; with file_name). caption goes under it; as_photo sends an image as a Telegram photo instead of a document; reply_to as in send_message. The web chat shows a download link; an interface without files shows only a [파일 name] placeholder.", { path: STR.optional(), content: STR.optional(), content_base64: STR.optional(), file_name: STR.optional(), caption: STR.optional(), as_photo: z.boolean().optional(), reply_to: z.number().int().optional() }, async (a) => {
       if (a.path !== undefined && !a.path.startsWith("/")) throw new Error("path must be absolute");
       if (a.path !== undefined) await refuseCredentialPath(a.path);
-      const sent = await tools.sendFile({ ...(a.path === undefined ? {} : { path: a.path }), ...(a.content === undefined ? {} : { content: a.content }), ...(a.file_name === undefined ? {} : { fileName: a.file_name }), ...(a.caption === undefined ? {} : { caption: a.caption }), ...(a.as_photo === undefined ? {} : { asPhoto: a.as_photo }), ...(a.reply_to === undefined ? {} : { replyTo: a.reply_to }) });
+      if (a.content_base64 !== undefined && (a.path !== undefined || a.content !== undefined)) throw new Error("give only one of path, content and content_base64");
+      const path = a.content_base64 === undefined ? a.path : await writeBinary(a.content_base64, a.file_name);
+      const sent = await tools.sendFile({ ...(path === undefined ? {} : { path }), ...(a.content === undefined ? {} : { content: a.content }), ...(a.file_name === undefined ? {} : { fileName: a.file_name }), ...(a.caption === undefined ? {} : { caption: a.caption }), ...(a.as_photo === undefined ? {} : { asPhoto: a.as_photo }), ...(a.reply_to === undefined ? {} : { replyTo: a.reply_to }) });
       return `File sent.${idsNote(sent)}`;
     }),
     def("react", "React to the user's message with an emoji (Telegram: one reaction per message for a non-Premium bot). Use the messageId from the event payload as it is (a number on Telegram, a string on Discord). A reaction alone can answer the user without a text reply; it also acknowledges a request before work that takes several tool calls.", { message_id: MESSAGE_ID, emoji: STR }, async ({ message_id, emoji }) => {
