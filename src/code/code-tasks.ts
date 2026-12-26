@@ -897,6 +897,12 @@ const SECRET_FILES = ["~/.netrc", "~/.git-credentials", "~/.config/git/credentia
   "~/.zshenv", "~/.zprofile", "~/.zshrc", "~/.zsh_history", "~/.bash_history", "~/.python_history", "~/.node_repl_history", "~/.psql_history"];
 /** Read again inside the denied directories: git's and mise's settings and the toolchains mise and uv installed. A SECRET_FILES path inside one stays denied (the sandbox puts the narrower deny last). */
 export const CODE_TOOLCHAIN_PATHS = ["~/.config/git", "~/.config/mise", "~/.local/share/mise", "~/.local/share/uv"];
+/** allowRead entries that let a task list, not read into, the folders above its worktree inside rhobot's private dirs: bun starts with an empty environment (no PATH) when it cannot list them. A plain path would open the whole folder; one with a glob character matches that one path only, so the last letter is written as a set. */
+export function listableParents(dir: string, privateDirs: readonly string[]): string[] {
+  const parents: string[] = [];
+  for (let d = dirname(dir); privateDirs.some((p) => insideDir(p, d)); d = dirname(d)) parents.push(`${d.slice(0, -1)}[${d.slice(-1)}]`);
+  return parents;
+}
 /** A deny names an exact path, so an editor's backup or autosave copy of a secret file (.netrc~, #.netrc#, .#.netrc#, .netrc.bak) would read through it: list those copies too. */
 function secretFileCopies(path: string): string[] {
   const slash = path.lastIndexOf("/");
@@ -1023,7 +1029,7 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
           allowUnsandboxedCommands: false,
           network: sandboxNetwork(CODE_NETWORK, network),
           // denyRead hides secrets; allowRead wins over denyRead, so the task's own dirs under rhobot's data stay readable.
-          filesystem: { allowWrite: readOnly === true ? [cacheDir] : [dir, gitDir, cacheDir], denyRead: [...CODE_SECRET_PATHS, ...(options.privateDirs ?? [])], allowRead: [dir, gitDir, cacheDir, ...CODE_TOOLCHAIN_PATHS] },
+          filesystem: { allowWrite: readOnly === true ? [cacheDir] : [dir, gitDir, cacheDir], denyRead: [...CODE_SECRET_PATHS, ...(options.privateDirs ?? [])], allowRead: [dir, gitDir, cacheDir, ...CODE_TOOLCHAIN_PATHS, ...listableParents(dir, options.privateDirs ?? [])] },
           credentials: { envVars: secretEnvNames(options.env).map((name) => ({ name, mode: "deny" as const })) },
         },
         env: {

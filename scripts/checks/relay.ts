@@ -9,7 +9,7 @@ import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
 import { RelayClient } from "../../src/relay/client.ts";
 import { SecretIntake } from "../../src/relay/secrets.ts";
 import { REMOTE_SECRETS, RemoteTasks, type RemoteDone } from "../../src/relay/remote.ts";
-import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, CodeTasks, codeStatus, codeToolPermission, coderEnv, parseVerifyBlock, pnpmVirtualStore, parseVerdict, withShims, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
+import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, CodeTasks, codeStatus, codeToolPermission, coderEnv, listableParents, parseVerifyBlock, pnpmVirtualStore, parseVerdict, withShims, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
 import { splitCodeTasksLine } from "../../src/threads/agent-thread.ts";
 import { cfgDir, defaultsDir, settingsFile, until, router, finish } from "./fixture.ts";
 
@@ -502,6 +502,8 @@ try {
         assert.ok(under(store, CODE_SECRET_PATHS) && !under(store, CODE_TOOLCHAIN_PATHS), `code task sandbox hides ${store}`);
       }
       for (const open of ["~/.config/git/config", "~/.config/mise/config.toml", "~/.local/share/mise/shims/node", "~/.local/share/uv/python"]) assert.ok(under(open, CODE_TOOLCHAIN_PATHS), `builds still read ${open}`);
+      // Regression caught: the folders above a worktree could not be listed, so bun ran with no environment and tests failed for want of PATH. Each entry must be a glob: a plain path would open rhobot's data whole.
+      assert.deepEqual(listableParents("/h/App Support/rhobot/code/work/ct_1", ["/h/.config/rhobot", "/h/App Support/rhobot"]), ["/h/App Support/rhobot/code/wor[k]", "/h/App Support/rhobot/cod[e]", "/h/App Support/rhobo[t]"], "a code task lists the folders above it, and only those");
       await rm(cdir, { recursive: true, force: true });
     }
 
