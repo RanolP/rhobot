@@ -125,6 +125,7 @@ import { bounceConflicts, coalesceQueue, settleStaleQueued } from "./supervisor/
 import { appendOnlyFiles, areaOf, areaStreaks, changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, untrustedInputs, type ReviewRound } from "./supervisor/tier.ts";
 import { claudeDeployReviewer } from "./supervisor/reviewer.ts";
 import { DeployReviewLog, unreviewedDeploys } from "./supervisor/review-log.ts";
+import { HeldApprovals } from "./supervisor/held-approvals.ts";
 
 /** The middle review tier's verdict when it leaves the approval to the user (payload: id, sha, safe, confidence, summary, findings). */
 const DEPLOY_REVIEWED_EVENT = "deploy.reviewed";
@@ -491,6 +492,7 @@ const activate = async () => {
   const layouts = keep<Layout>("panel-layouts", 200);
   const reviewLog = new DeployReviewLog(`${dataDir}/deploy-reviews.jsonl`);
   const reviewing = new Set<string>(); // approvals this process has started a review of
+  const heldApprovals = new HeldApprovals({ kept: keep("held-approvals"), settleMs: DEPLOY_SETTLE_MS, release: releaseDeployApprovals });
   const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
   const ruleCritic = claudeRuleCritic({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "rule.critic", ...stats }) });
   const supersedeJudge = claudeSupersedeJudge({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "memory.supersede", ...stats }) });
@@ -872,7 +874,7 @@ const activate = async () => {
       if (tier?.tier === "auto") {
         void retireRequest(approvalRequest, "자동 승인됨(문서만 바뀜)");
         requests.close(approvalRequest);
-        holdDeployApproval(threadId, approvalRequest);
+        heldApprovals.hold(threadId, approvalRequest);
         return { sha, committed, approvalRequest, autoApproved: true, ...(layers.length === 0 ? {} : { stackedOn: layers.map((layer) => layer.reason) }) };
       }
       // The middle tier: an LLM reviewer reads the stack's diff in the background. A safe verdict approves the way a press does.
@@ -1110,7 +1112,7 @@ const activate = async () => {
         reviewRounds.delete(threadId);
         void retireRequest(approvalRequest, `✅ AI 리뷰 통과, 자동 승인됐어(확신 ${verdict.confidence}/10${round > 1 ? `, ${round}라운드` : ""}): ${verdict.summary}`);
         requests.close(approvalRequest);
-        holdDeployApproval(threadId, approvalRequest);
+        heldApprovals.hold(threadId, approvalRequest);
         return;
       }
       const rounds = [...carried, { findings: verdict.findings, sha }];
@@ -1152,32 +1154,18 @@ const activate = async () => {
       startDeployReview({ approvalRequest: item.id, threadId: item.threadId, worktree: threadWorktree(dataDir, item.threadId), base: base.output.trim(), sha: item.sha, carried: reviewRounds.get(item.threadId) ?? [] });
     }
   }
-  // Approved stack layers held per thread until DEPLOY_SETTLE_MS pass with no further approval there; then the highest one
-  // still pending deploys and every layer below it closes as included (the same as approving the top layer alone).
-  const heldApprovals = new Map<string, { ids: Set<string>; timer: ReturnType<typeof setTimeout> }>();
-  function holdDeployApproval(threadId: string, id: string): void {
-    const held = heldApprovals.get(threadId) ?? { ids: new Set<string>(), timer: undefined as unknown as ReturnType<typeof setTimeout> };
-    clearTimeout(held.timer);
-    held.ids.add(id);
-    held.timer = setTimeout(() => releaseDeployApprovals(threadId), DEPLOY_SETTLE_MS);
-    heldApprovals.set(threadId, held);
-  }
-  function releaseDeployApprovals(threadId: string): void {
-    const held = heldApprovals.get(threadId);
-    if (held === undefined) return;
-    clearTimeout(held.timer);
-    heldApprovals.delete(threadId);
+  // When a thread's approvals settle, the highest approved layer still pending deploys and every layer below it closes as
+  // included (the same as approving the top layer alone).
+  function releaseDeployApprovals(threadId: string, ids: ReadonlySet<string>): void {
     const stack = pendingLayers(dataDir, threadId);
-    const top = stack.findLastIndex((layer) => held.ids.has(layer.id));
+    const top = stack.findLastIndex((layer) => ids.has(layer.id));
     if (top < 0) return;
     if (resolvePendingDeploy(dataDir, stack[top]!.id, true) === undefined) return;
     for (const layer of stack.slice(0, top)) closeDeployApproval(layer.id, "superseded", "위 층 승인으로 함께 배포됨");
     void coalesceQueue(runCommand, process.cwd(), dataDir, (message) => console.error(message));
   }
-  // A restart must not lose a held approval (its request is already answered): drain and shutdown release them at once.
-  const flushDeployApprovals = (): void => {
-    for (const threadId of [...heldApprovals.keys()]) releaseDeployApprovals(threadId);
-  };
+  const resumedApprovals = heldApprovals.resume();
+  if (resumedApprovals.length > 0) console.error(`deploy approvals held before the restart, taken up again: ${resumedApprovals.join(", ")}`);
   const submit =(source: string, input: Parameters<typeof orchestrator.submit>[1]) => {
     const accepted = requests.accept(input);
     // false tells an interface its answer went to no open request (answered or closed elsewhere), so it need not show it as taken.
@@ -1212,7 +1200,7 @@ const activate = async () => {
     // A stack layer's approval is debounced per thread: approvals pressed one after another (deploy 연타) become one deploy
     // of the highest approved layer once DEPLOY_SETTLE_MS pass without another, instead of one restart per layer.
     if (approved && answered !== undefined && answered.threadId !== undefined && requestId !== undefined) {
-      holdDeployApproval(answered.threadId, requestId);
+      heldApprovals.hold(answered.threadId, requestId);
       // The layers below are in this deploy whatever comes next (the highest approved layer wins), so their approvals close
       // now rather than after the settle window, and their buttons stop asking.
       for (const layer of stack.slice(0, Math.max(at, 0))) closeDeployApproval(layer.id, "superseded", "위 층 승인으로 함께 배포됨");
@@ -1500,7 +1488,7 @@ const activate = async () => {
             const input = requests.get(id) === undefined ? undefined : requests.answerInput(id, choice);
             if (input !== undefined) submit("Panel", input);
             else if (!approve) closeDeployApproval(id, "discarded", "패널에서 버림");
-            else if (item.threadId !== undefined) holdDeployApproval(item.threadId, id);
+            else if (item.threadId !== undefined) heldApprovals.hold(item.threadId, id);
             else {
               if (resolvePendingDeploy(dataDir, id, true) === undefined) return false;
               void coalesceQueue(runCommand, process.cwd(), dataDir, (message) => console.error(message));
@@ -1528,7 +1516,7 @@ const activate = async () => {
 
   // launchd stops the service with SIGTERM; a terminal stops it with SIGINT. Both shut down cleanly.
   const shutdown = async () => {
-    flushDeployApprovals();
+    heldApprovals.flush();
     clearInterval(outbox);
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
@@ -1563,7 +1551,7 @@ const activate = async () => {
   drainNow = async (withinMs) => {
     // Everything still serves here: a long tool call ends in the process that started it, and nobody waits for it.
     await untilCalm(() => taskControl?.callSince(), withinMs - DRAIN_RESERVE_MS);
-    flushDeployApprovals();
+    heldApprovals.flush();
     clearInterval(outbox);
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);

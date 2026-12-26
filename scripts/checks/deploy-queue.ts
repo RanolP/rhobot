@@ -7,6 +7,8 @@ import { claudeDeployReviewer } from "../../src/supervisor/reviewer.ts";
 import { deliverOutcomes, pendingLayers, readDeployHistory, readDeployQueue, resolvePendingDeploy, stagePendingDeploy, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../../src/supervisor/state.ts";
 import { bounceConflicts, coalesceQueue } from "../../src/supervisor/batch.ts";
 import { DeployReviewLog, unreviewedDeploys } from "../../src/supervisor/review-log.ts";
+import { HeldApprovals } from "../../src/supervisor/held-approvals.ts";
+import { keepIn } from "../../src/durable/kept.ts";
 import { tmp, finish } from "./fixture.ts";
 
 let passed = false;
@@ -137,6 +139,26 @@ try {
     log.record({ id: "judged", sha: "judged", threadId: "T1", round: 1, safe: false, confidence: 8, findings: 1, outcome: "to-agent", rebuttal: false });
     const requests = [...["lost", "judged", "running"].map((id) => ({ id, held: true as const })), { id: "users" }];
     assert.deepEqual(unreviewedDeploys(readDeployQueue(dir), requests, log.reviewed(), new Set(["running"])).map((item) => item.id), ["lost"]);
+  }
+
+  // Regression caught: an AI review approved a layer while its process was already draining (after flush), the settle timer died
+  // with the process, and the answered approval waited forever. The next process takes it up.
+  {
+    const dir = await mkdtemp(join(tmp, "ha-"));
+    const released: [string, string[]][] = [];
+    const start = (settleMs: number) => new HeldApprovals({ kept: keepIn(dir)("held-approvals"), settleMs, release: (threadId, ids) => released.push([threadId, [...ids]]) });
+    const draining = start(100_000);
+    draining.hold("T1", "a");
+    draining.flush();
+    assert.deepEqual(released.splice(0), [["T1", ["a"]]]);
+    draining.hold("T2", "b");
+    draining.hold("T2", "c");
+    assert.deepEqual(released, [], "held until it settles");
+    const next = start(10);
+    assert.deepEqual(next.resume(), ["T2"]);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.deepEqual(released.splice(0), [["T2", ["b", "c"]]]);
+    assert.deepEqual(start(10).resume(), [], "released once");
   }
 
   passed = true;
