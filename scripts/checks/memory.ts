@@ -1346,6 +1346,22 @@ try {
     assert.ok(String(await shut.find((t) => t.name === "recall")!.run({ source: "memory", path: "prepared/x.md" })).includes("ok"));
   }
 
+  // w3b. Regression caught: asking a long concept for the lines around a hit, or for the lines with some words, returns all of it.
+  {
+    const mem = new (await import("../../src/memory/okf.ts")).OkfMemory(join(tmp, "part-mem"));
+    const long = `the zebra line ${"x".repeat(400)} end`;
+    mem.write("wiki/long.md", { type: "wiki" }, [...Array.from({ length: 50 }, (_, i) => `row ${i}`), long, "after it", ...Array.from({ length: 50 }, (_, i) => `tail ${i}`)].join("\n"));
+    const recall = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem } }).find((t) => t.name === "recall")!;
+    const part = async (a: Record<string, unknown>) => String(await recall.run({ source: "memory", path: "wiki/long.md", ...a })).split("\n").slice(1);
+    const hit = mem.search("zebra")[0]!.lines[0]!.line;
+    assert.deepEqual(await part({ around: String(hit), radius: 1 }), [`${hit - 1}\trow 49`, `${hit}\t${long}`, `${hit + 1}\tafter it`]);
+    assert.deepEqual(await part({ query: "ZEBRA end" }), [`${hit}\t${long}`]);
+    assert.equal((await part({ query: "tail", limit: 3 })).length, 3);
+    assert.deepEqual(await part({ query: "nowhere" }), []);
+    await assert.rejects(async () => part({ around: "an-event-id" }), /line number/);
+    assert.equal(String(await recall.run({ source: "memory", path: "wiki/long.md" })), mem.read("wiki/long.md"));
+  }
+
   // w4. Regression caught: a Jira write goes out without the intent guard (a classifier outside the model, seeing only the
   // conversation) or the guard sees tool results, or a broken classifier blocks every write.
   {

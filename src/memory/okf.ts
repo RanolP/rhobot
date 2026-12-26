@@ -245,6 +245,23 @@ export class OkfMemory {
     return text;
   }
 
+  /**
+   * Part of a concept, as whole numbered lines: those within radius of line around (a search hit's line), or the limit
+   * lines holding the most query words with radius lines beside each. A topic wiki runs to tens of thousands of tokens,
+   * and a search hit or a patch needs a few lines of it.
+   */
+  readLines(path: string, pick: { around?: number; query?: string; radius?: number; limit?: number }, track?: AccessTrack): string {
+    const lines = this.read(path, track).split("\n");
+    const words = [...new Set((pick.query ?? "").toLowerCase().split(/\s+/).filter((w) => w !== ""))];
+    if (pick.around === undefined && words.length === 0) throw new Error("reading part of a concept needs around (a line number) or query");
+    if (pick.around !== undefined && !(Number.isInteger(pick.around) && pick.around >= 1 && pick.around <= lines.length)) throw new Error(`with path, around is a line number of the concept (1-${lines.length})`);
+    const centers = pick.around !== undefined ? [pick.around] : matchLines(lines.join("\n"), words, Math.max(1, pick.limit ?? 10)).map((l) => l.line);
+    const radius = Math.max(0, pick.radius ?? (pick.around === undefined ? 0 : 5));
+    const shown = lines.map((text, i) => ({ n: i + 1, text })).filter(({ n }) => centers.some((c) => Math.abs(c - n) <= radius));
+    const head = `[part of ${this.current(path)}: ${shown.length} of ${lines.length} lines, each after its number and a tab]`;
+    return [head, ...shown.map(({ n, text }) => `${n}\t${text}`)].join("\n");
+  }
+
   /** One concept with its frontmatter fields and body apart, path being where it is now; undefined when there is none at path. */
   concept(ref: string): (MemoryConcept & { path: string; uuid?: string; edited?: string; body: string }) | undefined {
     const path = this.current(ref);
