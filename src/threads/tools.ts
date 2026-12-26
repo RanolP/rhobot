@@ -1811,7 +1811,7 @@ function codeTools(tools: AgentTools, code: NonNullable<ToolDeps["code"]>, threa
       code.stageCleanup({ ...(ids === undefined ? {} : { ids }), ...(older_than_days === undefined ? {} : { olderThanDays: older_than_days }) }, (question) => tools.requestDecision(question, [...CLEANUP_CHOICES]).id)),
     ...(code.network === undefined ? [] : [codeNetworkTool(tools, code.network)]),
     def("code_stop", "Stop a running code task; its worktree, branch and commits stay (code_send continues it).", { id: STR }, ({ id }) => ({ stopped: code.stop(id) })),
-    def("code_status", "Code tasks: this thread's (or with all, every thread's), each with state (running, done, blocked: waits for a human answer, failed, interrupted), repo, branch, base and cost, and the last tool calls of a running one. id: that task in full, with its goal, the judge's last reason and a review's report.", { all: z.boolean().optional(), id: STR.optional() }, ({ all, id }) => codeStatus(code.list(all === true || id !== undefined ? undefined : threadId), id)),
+    def("code_status", "Code tasks: this thread's (or with all, every thread's), each with state (running, done, blocked: waits for a human answer, failed, interrupted), repo, branch, base and cost, and the last tool calls of a running one. Newest first; of the done ones only the latest, olderDone counts the rest. id: that task in full, with its goal, the judge's last reason and a review's report.", { all: z.boolean().optional(), id: STR.optional() }, ({ all, id }) => codeStatus(code.list(all === true || id !== undefined ? undefined : threadId), id)),
   ];
 }
 

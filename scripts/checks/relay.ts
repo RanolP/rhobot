@@ -173,6 +173,10 @@ try {
       assert.ok(rows.length < 3_000 && rows.includes("npm test") && rows.includes("ct_old") && rows.includes("ggg"), `${rows.length}`);
       assert.equal((codeStatus(statusOf, "ct_old") as { report: string }).report, long);
       assert.throws(() => codeStatus(statusOf, "ct_none"), /no code task/);
+      // Many finished tasks: the latest come first, the oldest are only counted, and an old unfinished one still shows.
+      const many = Array.from({ length: 200 }, (_, i) => ({ ...live, id: `ct_${i}`, state: i === 0 ? "blocked" as const : "done" as const, startedAt: new Date(i * 60_000).toISOString() }));
+      const listed = codeStatus(many) as { id?: string; olderDone?: number }[];
+      assert.deepEqual([listed.length, listed[0]?.id, listed.at(-2)?.id, listed.at(-1)?.olderDone], [42, "ct_199", "ct_0", 159]);
       // A split takes a running task along: only its owner's, the same answer twice, and code.done goes to the new thread.
       assert.deepEqual(tasks.adopt([started.id], "t9", "t2"), [], "another thread's task stays");
       const payload = { title: "x", brief: "y", codeTasks: [started.id, "ct_gone"], from: "t1" };
