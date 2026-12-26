@@ -22,7 +22,7 @@ const HOMES: readonly [string, RegExp][] = [
   ["memory", /^recall$/],
   ["web", /^(paper|pdf|youtube)_read$|^Web(Search|Fetch)$/],
   ["x", /^grokbot(_usage)?$/],
-  ["media", /^(image_edit|(image|voice)_measure|video_render|tts_batch)$/],
+  ["media", /^(image_edit|(image|voice)_measure|video_render|karaoke_video|tts_batch)$/],
   ["desktop", /^(cua|device_run|ego_browser|discord_desktop_read)$/],
   ["revng", /^revng$/],
   ["scrum", /^scrum$/],
