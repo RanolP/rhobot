@@ -174,6 +174,7 @@ export type Row = Word[];
 
 const blank = (g: Glyph | undefined) => g !== undefined && /[\s\u3000]/.test(g.ch);
 const gap = (at: number): Glyph => ({ ch: " ", start: at, end: at });
+const moveUnder = (g: Glyph, by: number): Glyph => (g.under ? { ...g, under: [g.under[0] + by, g.under[1] + by] } : g);
 
 /**
  * Cuts the chorus into rows where the singing rests, whatever lines the lyrics are written in (次期 / には / 嘘に). Only what is sung on without a rest
@@ -192,7 +193,7 @@ export function rowsOf(lines: readonly Line[]): Row[] {
       // A line that begins with a particle or a verb's ending after a line of a word or two goes on with that word.
       const clings = i === 0 && n > 0 && widthOf(lines[n - 1]!.glyphs) < 3.5 && rest < 1 && /[てでにはをがの]/.test(glyphs[0]!.ch);
       if (before && i === 0 && !clings) before.glyphs.push(gap(before.glyphs.at(-1)!.end));
-      chunks.push({ glyphs, hangul, clings, rest, seam: clings ? 2.4 : i === 0 ? 0.15 : /[\s\u3000？！?!、。]/.test(before?.glyphs.at(-1)?.ch ?? "") ? 0.8 : 2 });
+      chunks.push({ glyphs, hangul: hangul.map((g) => moveUnder(g, i === 0 ? 0 : -from)), clings, rest, seam: clings ? 2.4 : i === 0 ? 0.15 : /[\s\u3000？！?!、。]/.test(before?.glyphs.at(-1)?.ch ?? "") ? 0.8 : 2 });
     }
   }
   // best[i]: the cheapest way to set the first i phrases, and where its last row begins.
@@ -217,10 +218,11 @@ export function rowsOf(lines: readonly Line[]): Row[] {
     const row: Row = [];
     for (const { glyphs, hangul, clings } of own) {
       const last = row.at(-1);
-      if (clings && last) row[row.length - 1] = { glyphs: [...last.glyphs, ...glyphs], hangul: [...last.hangul, ...hangul] };
+      if (clings && last) row[row.length - 1] = { glyphs: [...last.glyphs, ...glyphs], hangul: [...last.hangul, ...hangul.map((g) => moveUnder(g, last.glyphs.length))] };
       else row.push({ glyphs: [...glyphs], hangul });
     }
-    while (blank(row[0]!.glyphs[0])) row[0]!.glyphs.shift();
+    const lead = row[0]!.glyphs.findIndex((g) => !blank(g));
+    row[0] = { glyphs: row[0]!.glyphs.slice(lead), hangul: row[0]!.hangul.map((g) => moveUnder(g, -lead)) };
     while (blank(row.at(-1)!.glyphs.at(-1))) row.at(-1)!.glyphs.pop();
     rows.unshift(row);
   }
@@ -228,26 +230,46 @@ export function rowsOf(lines: readonly Line[]): Row[] {
 }
 
 const readWidth = (hangul: Glyph[]) => hangul.reduce((n, g) => n + (/[가-힣]/.test(g.ch) ? 0.92 : 0.55), 0);
-/** How the Hangul of a row lies under it: its font size, and how far each word stands off the middle of its own Japanese where neighbours need the room. */
+/** Between two words that are written together the row is opened by this much of a character, so that the words can be told apart in the Hangul too. */
+const WORD_GAP = 0.25;
+const opens = (row: Row, k: number) => k < row.length - 1 && !blank(row[k]!.glyphs.at(-1));
+const rowWidth = (row: Row) => row.reduce((n, w, k) => n + widthOf(w.glyphs) + (opens(row, k) ? WORD_GAP : 0), 0);
+
+/** A word's Hangul by the characters it reads: a kana, a run of kanji under one reading, or what a syllable closed by the next kana's っ or ん ties together. */
+export function readsOf(word: Word): { from: number; to: number; hangul: Glyph[] }[] {
+  const out: { from: number; to: number; hangul: Glyph[] }[] = [];
+  for (const g of word.hangul) {
+    const [from, to] = g.under ?? [0, word.glyphs.findLastIndex((x) => !blank(x)) + 1];
+    const last = out.at(-1);
+    if (last && from < last.to) {
+      last.to = Math.max(last.to, to);
+      last.hangul.push(g);
+    } else out.push({ from, to, hangul: [g] });
+  }
+  return out;
+}
+
+/** How the Hangul of a row lies under it: its font size, and how far each reading (readsOf, word after word) stands off the middle of its own characters where neighbours need the room. */
 export function readingOf(row: Row, size: number): { px: number; off: number[] } {
+  /** room: what it keeps from the reading before it, in Hangul letters. */
+  const reads: { middle: number; width: number; room: number }[] = [];
   let x = 0;
-  const middles = row.map((w) => {
-    const own = [...w.glyphs];
-    while (blank(own.at(-1))) own.pop();
-    const middle = x + (widthOf(own) * size) / 2;
-    x += widthOf(w.glyphs) * size;
-    return middle;
-  });
-  const widths = row.map((w) => readWidth(w.hangul));
-  const px = Math.min(60, Math.floor((x + 100) / (widths.reduce((n, w) => n + w, 0) + 0.35 * (row.length - 1) || 1)));
-  const at = [...middles];
+  for (const [k, w] of row.entries()) {
+    for (const [i, r] of readsOf(w).entries()) {
+      const left = x + widthOf(w.glyphs.slice(0, r.from)) * size;
+      reads.push({ middle: left + (widthOf(w.glyphs.slice(r.from, r.to)) * size) / 2, width: readWidth(r.hangul), room: reads.length === 0 ? 0 : i === 0 ? 0.35 : 0 });
+    }
+    x += (widthOf(w.glyphs) + (opens(row, k) ? WORD_GAP : 0)) * size;
+  }
+  const px = Math.min(60, Math.floor((x + 100) / (reads.reduce((n, r) => n + r.width + r.room, 0) || 1)));
+  const at = reads.map((r) => r.middle);
   for (let round = 0; round < 200; round++) {
     for (let k = 1; k < at.length; k++) {
-      const over = at[k - 1]! + ((widths[k - 1]! + widths[k]!) / 2 + 0.35) * px - at[k]!;
+      const over = at[k - 1]! + ((reads[k - 1]!.width + reads[k]!.width) / 2 + reads[k]!.room) * px - at[k]!;
       if (over > 0) [at[k - 1], at[k]] = [at[k - 1]! - over / 2, at[k]! + over / 2];
     }
   }
-  return { px, off: at.map((v, k) => Math.round(v - middles[k]!)) };
+  return { px, off: at.map((v, k) => Math.round(v - reads[k]!.middle)) };
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -271,7 +293,7 @@ export function clipHtml(a: { concept: string; song: Pick<Song, "title" | "artis
   const body = rows.map((r, i) => {
     const show = i < 2 ? cardEnd : Math.min(ends[i - 2]! + 0.15, starts[i]! - 0.1);
     const hide = rows[i + 2] === undefined ? a.seconds : Math.min(ends[i]! + 0.15, starts[i + 2]! - 0.1);
-    const size = Math.min(ROW_PX, Math.floor(ROW_WIDTH / widthOf(r.flatMap((w) => w.glyphs))));
+    const size = Math.min(ROW_PX, Math.floor(ROW_WIDTH / rowWidth(r)));
     const { px, off } = readingOf(r, size);
     const letter = (g: Glyph, over = ""): string => {
       if (blank(g)) return `<b class="gap"></b>`;
@@ -290,9 +312,14 @@ export function clipHtml(a: { concept: string; song: Pick<Song, "title" | "artis
       return letter(g, `<em style="font-size:${n2(small)}em;width:${n2((over + 1) / small)}em;left:${n2(-0.5 / small)}em">${kana.map((k) => letter(k)).join("")}</em>`);
     };
     let html = "";
+    let n = 0;
     for (const [k, w] of r.entries()) {
-      const end = w.glyphs.findLastIndex((g) => !blank(g)) + 1;
-      html += `<span class="word">${w.glyphs.slice(0, end).map(sung).join("")}<span class="read" style="font-size:${px}px;margin-left:${off[k]}px">${w.hangul.map((g) => letter(g)).join("")}</span></span>${w.glyphs.slice(end).map(sung).join("")}`;
+      let at = 0;
+      for (const { from, to, hangul } of readsOf(w)) {
+        html += `${w.glyphs.slice(at, from).map(sung).join("")}<span class="unit">${w.glyphs.slice(from, to).map(sung).join("")}<span class="read" style="font-size:${px}px;margin-left:${off[n++]}px">${hangul.map((g) => letter(g)).join("")}</span></span>`;
+        at = to;
+      }
+      html += w.glyphs.slice(at).map(sung).join("") + (opens(r, k) ? `<b class="open"></b>` : "");
     }
     return `<div id="row${i}" class="clip row ${i % 2 === 0 ? "up" : "down"}" data-start="${n2(show)}" data-duration="${n2(Math.max(0.1, hide - show))}" data-track-index="${3 + (i % 2)}"><div class="sung" style="font-size:${size}px">${html}</div></div>`;
   }).join("\n");
@@ -319,12 +346,13 @@ html, body { margin: 0; background: ${ground}; }
 .up { top: 270px; text-align: left; }
 .down { top: 624px; text-align: right; }
 .sung { height: 166px; line-height: 166px; }
-.word { position: relative; display: inline-block; }
+.unit { position: relative; display: inline-block; }
 .read { position: absolute; top: 166px; left: 50%; transform: translateX(-50%); font-family: KR, JP; line-height: 1.3; }
 #now span { margin-left: 28px; }
 .row b { position: relative; display: inline-block; font-weight: 700; color: color-mix(in srgb, var(--part, #fff) 25%, #fff); }
 .row b::before { content: attr(data-ch); position: absolute; left: 0; top: 0; z-index: -1; color: #0C0814; -webkit-text-stroke: 10px #0C0814; }
 .row .gap { width: 0.35em; }
+.row .open { width: ${WORD_GAP}em; }
 .sung em { position: absolute; top: -34px; line-height: 1.2; text-align: center; font-style: normal; }
 .sung em b::before { -webkit-text-stroke-width: 8px; }
 .row i { position: absolute; left: 0; top: 0; font-style: normal; color: var(--part, ${SUNG}); clip-path: inset(-10% 100% -10% 0%); }

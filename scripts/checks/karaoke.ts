@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
+import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, readsOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
 import { readLines, type Glyph, type Line } from "../../src/media/karaoke-timing.ts";
 import { imageMeasure }from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
@@ -48,11 +48,16 @@ try {
   // Sung on without a rest, a row ends at a written space rather than, more evenly, inside a word.
   const spaced = parseLrc(`[00:01.00] ${"あ".repeat(12)}いる ${"う".repeat(8)}`)[0]!;
   assert.deepEqual(shown([{ ...spaced, phrases: [[0, said("가")], [12, said("나")], [15, said("다")]] }]).map((r) => r.read), ["가 나", "다"]);
-  // Each word's Hangul lies under the middle of its Japanese; where one is wider than its word, it and its neighbour make room for each other.
+  // The Hangul lies under the very characters it reads: a kana, a kanji, or both where a syllable is closed by the next kana; also in a word that begins later in its line.
+  const under = (hangul: string, ...at: [number, number][]): Glyph[] => said(hangul).map((g, k) => ({ ...g, under: at[k]! }));
+  const [spelt] = rowsOf([{ start: 0, end: 1, glyphs: said("あ黙った"), phrases: [[0, under("아", [0, 1])], [1, under("다맛타", [1, 2], [1, 3], [3, 4])]] }]);
+  assert.deepEqual(spelt!.map((w) => readsOf(w).map((r) => [text(w.glyphs.slice(r.from, r.to)), text(r.hangul)])), [[["あ", "아"]], [["黙っ", "다맛"], ["た", "타"]]]);
+  assert.deepEqual(readingOf(spelt!, 126), { px: 60, off: [0, 0, 0] });
+  // Where a reading is wider than its characters, it and its neighbour make room for each other.
   const pair = (hangul: string) => readingOf([{ glyphs: said("ああ"), hangul: said(hangul) }, { glyphs: said("い"), hangul: said("나") }], 126);
   assert.deepEqual(pair("가가"), { px: 60, off: [0, 0] });
-  const { px: small, off } = pair("가가가가가가");
-  assert.ok(off[0]! < 0 && off[1]! > 0 && 189 + off[1]! - off[0]! >= (0.92 * 3.5 + 0.35) * small - 2, `the words stand ${off.join(" ")} off at ${small}px`);
+  const { px: small, off } = pair("가가가가가가가가");
+  assert.ok(off[0]! < 0 && off[1]! > 0 && 189 + 31.5 + off[1]! - off[0]! >= (0.92 * 4.5 + 0.35) * small - 2, `the words stand ${off.join(" ")} off at ${small}px`);
   // Rests cut the rows, not the lines the lyrics are written in: lines sung on make one row, and a line with a rest in it makes two.
   const word = (ch: string, start: number, hangul: string, end = start + 0.5): Line => ({ start, end, glyphs: [...ch].map((c) => ({ ch: c, start, end })), phrases: [[0, said(hangul)]] });
   assert.deepEqual(shown([word("次期", 1, "지키"), word("には", 1.6, "니와"), word("嘘", 2.2, "우소"), word("次", 5, "츠기")]).map((r) => [r.sung, r.read]),[["次期には 嘘", "지키니와 우소"], ["次", "츠기"]]);
@@ -77,9 +82,9 @@ try {
   for (const from of [0, got.songs[1]!.at]) {
     const [left, right, before] = [await share(from + 4.95, "#FFA8FF", 262), await share(from + 4.95, "#FFA8FF", 520), await share(from + 3.6, "#FFA8FF", 262)];
     assert.ok(left > 0.08 && right < 0.02 && before < 0.02, `fill at ${from}: left ${left}, right ${right}, before ${before}`);
-    // The Hangul under it is filled along: 아이 by now, 우에 not yet.
+    // The Hangul under it is filled along: 이 under its い by now, 에 not yet.
     const read = { y: 440, width: 100, height: 70 };
-    const [said, unsaid] = [await share(from + 4.95, "#FFA8FF", 397, read), await share(from + 4.95, "#FFA8FF", 511, read)];
+    const [said, unsaid] = [await share(from + 4.95, "#FFA8FF", 394, read), await share(from + 4.95, "#FFA8FF", 660, read)];
     assert.ok(said > 0.08 && unsaid < 0.02, `Hangul at ${from}: left ${said}, right ${unsaid}`);
   }
   // A kanji sung on several notes, some long and some short, is filled a little further every tenth of a second, never back; what a singer of two sings alone has that singer's colour.

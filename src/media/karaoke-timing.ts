@@ -18,8 +18,8 @@ import type { GuideNote } from "./karaoke-guide.ts";
 import type { Note } from "./karaoke-score.ts";
 import { ffBinary } from "./video.ts";
 
-/** via: [time, share] where a character sung on several notes is part way through. ruby: the reading over this character and the `over - 1` after it. voice: which voice of the tuning files sings it alone. */
-export type Glyph = { ch: string; start: number; end: number; voice?: number;via?: [number, number][]; ruby?: { kana: Glyph[]; over: number } };
+/** via: [time, share] where a character sung on several notes is part way through. ruby: the reading over this character and the `over - 1` after it. voice: which voice of the tuning files sings it alone. under: of a Hangul letter, the characters of its line or word it reads [from, to]; without it the whole word. */
+export type Glyph = { ch: string; start: number; end: number; voice?: number; under?: [number, number]; via?: [number, number][]; ruby?: { kana: Glyph[]; over: number } };
 /** A phrase of a line: its first character and its reading in Hangul. */
 export type Phrase = [number, Glyph[]];
 /** A letter of the Hangul reading, or っ, ん, ー as they are: the unit and the share of it where its sound begins, and those where it ends. */
@@ -164,7 +164,7 @@ export function syllablesOf(morae: readonly (Glyph & { noted: boolean })[], usua
     else if (last !== undefined && isOpen(last.ch) && !(g.ch === "ん" && own)) {
       const close = g.ch === "っ" ? 19 : soft ? 21 : 4;
       const half = (via: Glyph["via"], from: number) => (via ?? []).map(([t, share]): [number, number] => [t, from + share / 2]);
-      out[out.length - 1] = { ...last, ch: String.fromCharCode(last.ch.charCodeAt(0) + close), end: g.end, via: [...half(last.via, 0), [last.end, 0.5], ...(g.start > last.end ? [[g.start, 0.5] as [number, number]] : []), ...half(g.via, 0.5)] };
+      out[out.length - 1] = { ...last, ch: String.fromCharCode(last.ch.charCodeAt(0) + close), end: g.end, ...(last.under && g.under ? { under: [last.under[0], g.under[1]] as [number, number] } : {}), via: [...half(last.via, 0), [last.end, 0.5], ...(g.start > last.end ? [[g.start, 0.5] as [number, number]] : []), ...half(g.via, 0.5)] };
     } else if (g.ch === "ん") out.push({ ...g, ch: own && !soft ? "은" : "응" });
   }
   return out;
@@ -198,7 +198,7 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
         own[from] = { ...own[from]!, ruby: { over: to - from, kana: cells.map((ch, k) => letter([ch, u, k / cells.length, u, (k + 1) / cells.length])) } };
       }
       const noted = ([, u, from]: Syllable) => timing.lines[i]!.by === "score" && times?.[u]?.[2]?.[Math.round(from * units[u]![2])] != null;
-      const read = phrases.map(([from, said]) => [from, said.map((s) => ({ ...letter(s), noted: noted(s) }))] as const);
+      const read = phrases.map(([from, said]) => [from, said.map((s) => ({ ...letter(s), under: [units[s[1]]![0], units[s[3]]![1]] as [number, number], noted: noted(s) }))] as const);
       const lengths = read.flatMap(([, said]) => said.filter((g) => !/[っんー]/.test(g.ch)).map((g) => g.end - g.start)).sort((a, b) => a - b);
       return { start: own[0]!.start, end: own.at(-1)!.end, glyphs: own, phrases: read.map(([from, said]): Phrase => [from, syllablesOf(said, lengths[lengths.length >> 1] ?? 0)]) };
     };
