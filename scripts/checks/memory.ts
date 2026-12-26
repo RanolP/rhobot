@@ -1143,6 +1143,12 @@ try {
     assert.ok(!mem.ok && mem.kind !== "cpu", JSON.stringify(mem));
     const many = await runSandbox("for (let i=0;i<10;i++) await tools.n(i); return 1;", { tools: { n: () => 1 }, limits: { maxCalls: 3 } });
     assert.ok(!many.ok && many.kind === "calls", JSON.stringify(many));
+    // Regression caught: a script that reads a few megabytes to return one line, which is what code_run is for, was killed and lost everything.
+    const page = `${"가나다라 마바사\n".repeat(110_000)}찾는 줄`;
+    const big = await runSandbox("let n = 0; for (let i = 0; i < 4; i++) n += (await tools.page()).split('\\n').filter((l) => l === '찾는 줄').length; return n;", { tools: { page: () => page }, limits: { cpuMs: 20_000 } });
+    assert.ok(big.ok && big.value === 4 && big.usage.ioBytes > 3_000_000, JSON.stringify(big));
+    const flood = await runSandbox("for (;;) await tools.page();", { tools: { page: () => page }, limits: { maxIoBytes: 2_000_000, cpuMs: 20_000 } });
+    assert.ok(!flood.ok && flood.kind === "io", JSON.stringify(flood));
     const bad = await runSandbox("await tools.nope(1)");
     assert.ok(!bad.ok && /not a function/.test(bad.error), JSON.stringify(bad));
   }

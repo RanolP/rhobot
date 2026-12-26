@@ -19,7 +19,8 @@ export const DEFAULT_LIMITS: SandboxLimits = {
   memoryBytes: 64 * 1024 * 1024,
   stackBytes: 512 * 1024,
   maxCalls: 50,
-  maxIoBytes: 1024 * 1024,
+  // A stop for a runaway loop, not a budget: reading megabytes to keep a few lines is what scripts are for, and the heap limit bounds what one holds.
+  maxIoBytes: 16 * 1024 * 1024,
   logBytes: 64 * 1024,
 };
 
