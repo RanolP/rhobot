@@ -72,13 +72,24 @@ try {
     const linked = join(mem.root, "projects/code");
     mkdirSync(linked, { recursive: true });
     const git = async (...a: string[]) => assert.equal((await runGit(["-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t", ...a], linked)).code, 0, a.join(" "));
-    await git("init", "-q");
+    const remote = join(tmp, "code.git");
+    await git("init", "-q", "--bare", remote);
+    await git("init", "-q", "-b", "main");
+    await git("remote", "add", "origin", remote);
     writeFileSync(join(linked, "n.md"), "x");
     await git("add", "-A");
     await git("commit", "-q", "-m", "a");
     await assert.rejects(new MemoryRepos(mem.root).unlink("projects/code"), /1 commit\(s\) that are not on the remote/);
     assert.ok(existsSync(join(linked, ".git")));
-    await git("update-ref", "refs/remotes/origin/main", "HEAD");
+    // Pushed once, then gone from the remote: the clone's own origin/main still says it is there.
+    await git("push", "-q", "origin", "main");
+    await git("--git-dir", remote, "update-ref", "-d", "refs/heads/main");
+    await assert.rejects(new MemoryRepos(mem.root).unlink("projects/code"), /1 commit\(s\) that are not on the remote/);
+    await git("push", "-q", "origin", "main");
+    await git("remote", "set-url", "origin", `${remote}-gone`);
+    await assert.rejects(new MemoryRepos(mem.root).unlink("projects/code"), /git fetch/);
+    assert.ok(existsSync(join(linked, ".git")));
+    await git("remote", "set-url", "origin", remote);
     await new MemoryRepos(mem.root).unlink("projects/code");
     assert.deepEqual(listDir(linked), ["n.md"]);
     // The first line of git status keeps its empty index column: " M" (unstaged) must not read as "M" (staged).

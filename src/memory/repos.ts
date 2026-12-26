@@ -64,11 +64,12 @@ export class MemoryRepos {
     return `Created private https://github.com/${repo} with a README. No memory folder is linked to it.`;
   }
 
-  /** Make a linked folder plain memory again: its files stay, only the clone's .git goes. Commits that are nowhere else stop it. */
+  /** Make a linked folder plain memory again: its files stay, only the clone's .git goes. Commits that are not on GitHub now (asked, not remembered) stop it, and so does a repository that cannot be reached. */
   async unlink(prefix: string): Promise<string> {
     const dir = this.#dir(prefix);
     if (!existsSync(join(dir, ".git"))) throw new Error(`${prefix}/ is not linked to a repository`);
-    const unpushed = (await this.#run(["rev-list", "--count", "--all", "--not", "--remotes"], dir)).trim();
+    await this.#run(["fetch", "--prune", "origin"], dir);
+    const unpushed = (await this.#run(["rev-list", "--count", "--all", "--not", "--remotes=origin"], dir)).trim();
     if (unpushed !== "0") throw new Error(`${prefix}/ has ${unpushed} commit(s) that are not on the remote; push them first`);
     rmSync(join(dir, ".git"), { recursive: true });
     return `${prefix}/ is no longer linked; its files stay as ordinary memory and the GitHub repository is untouched.`;
