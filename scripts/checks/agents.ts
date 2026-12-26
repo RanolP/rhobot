@@ -13,6 +13,7 @@ import { keepIn } from "../../src/durable/kept.ts";
 import { BACKEND, createAgentThread, REDELIVERY_NOTE, RESUME_PROMPT, toolUseIds, transcriptStamp, turnFinished, type AgentBackend, type AgentTools, type TaskControl } from "../../src/threads/agent-thread.ts";
 import type { ThreadEvent } from "@openai/codex-sdk";
 import { fileURLToPath } from "node:url";
+import { AgentCatalog, PromptStore } from "../../src/agents/agents.ts";
 import { untilCalm } from "../../src/orchestrator/calm.ts";
 import { followCodexTurn } from "../../src/threads/codex-backend.ts";
 import { geminiAppBackend } from "../../src/threads/gemini-app-backend.ts";
@@ -279,6 +280,53 @@ try {
       assert.equal(after.length, 2);
       assert.ok(after[1]!.prompt.startsWith(`[event ${waiting.id}] x`) && !after[1]!.prompt.includes(REDELIVERY_NOTE));
     }
+    await next.stop();
+  }
+
+  // s5b. Regression caught: a deploy that edits the prompt makes the turn it suspended start over in a new session.
+  {
+    const dir = await mkdtemp(join(tmp, "suspend-prompt-"));
+    const base = join(dir, "base.md");
+    writeFileSync(base, "BASE");
+    const catalog = new AgentCatalog({ dir: join(dir, "agents") });
+    const runs: { prompt: string; sessionId: string | undefined; system: string | undefined }[] = [];
+    let control: TaskControl | undefined;
+    let running!: () => void;
+    const started = new Promise<void>((resolve) => { running = resolve; });
+    const process = (first: boolean) => new Orchestrator({
+      router: new ScriptedRouter(() => "Null"),
+      interfaces: () => [],
+      threadHandler: createAgentThread({
+        async run({ prompt, sessionId, tools, agent, onResumable, suspendable }) {
+          runs.push({ prompt, sessionId, system: agent?.systemPrompt });
+          if (prompt.startsWith("[agent change]")) tools.handoff("DOC");
+          if (!first) return { sessionId: sessionId ?? "p2", text: "ok", usage: {} };
+          onResumable?.("p1");
+          const asked = new Promise<void>((resolve) => suspendable?.(resolve));
+          running();
+          await asked;
+          suspendable?.(undefined);
+          return { sessionId: "p1", text: "", usage: undefined, suspended: "clean" };
+        },
+      }, { keep: keepIn(dir), agents: { resolve: (id) => catalog.resolve(id, base), prompts: new PromptStore(join(dir, "prompts")) }, tasks: { max: 1, done() {}, control: (c) => { control = c; } } }),
+      unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, agents: catalog, log: (m) => logs.push(m),
+    });
+    const old = process(true);
+    old.start();
+    const t = old.threads.open({ interface: "Console" }, { agent: "opus" });
+    const event = old.submit("check", { type: "x", threadId: t.id, payload: "work" });
+    await started;
+    const drained = old.drain();
+    void control?.suspendAll();
+    await drained;
+    writeFileSync(base, "BASE v2");
+    const next = process(false);
+    next.start();
+    await next.idle();
+    assert.deepEqual(runs.slice(1), [{ prompt: `[event ${event.id}] ${RESUME_PROMPT}`, sessionId: "p1", system: "BASE" }], "the suspended turn goes on under its own prompt");
+    next.submit("check", { type: "x", threadId: t.id, payload: "after" });
+    await next.idle();
+    assert.deepEqual(runs.slice(2).map((r) => [r.prompt.startsWith("[agent change]"), r.sessionId, r.system]), [[true, "p1", "BASE"], [false, undefined, "BASE v2"]]);
     await next.stop();
   }
 
