@@ -200,6 +200,22 @@ async function articleDoc(body: string, finalUrl: string, markdown: boolean, sou
   return pageDoc(source === undefined ? r : { ...r, source }, finalUrl);
 }
 
+/** The article of a page that is only a shell around a frame of its own site (Naver blogs); undefined when there is none. */
+async function framedDoc(body: string, finalUrl: string, get: (url: string) => Promise<Fetched>): Promise<Doc | undefined> {
+  const { parseHTML } = await import("linkedom");
+  const host = new URL(finalUrl).host;
+  const src = [...parseHTML(body).document.querySelectorAll("frame[src], iframe[src]")]
+    .map((f) => URL.parse(f.getAttribute("src") ?? "", finalUrl))
+    .find((u) => u !== null && /^https?:$/.test(u.protocol) && u.host === host && u.href !== finalUrl);
+  if (!src) return undefined;
+  try {
+    const got = await get(src.href);
+    return got.kind === "html" ? await articleDoc(got.body, got.finalUrl, false, "read from the page's frame") : undefined;
+  } catch {
+    return undefined; // The page's own failure is the one to report, and the browser is still to come.
+  }
+}
+
 /** The readers past a plain fetch. Which of them a thread has is its host's choice (tools.ts); fetch and render are here to be replaced in checks. */
 export type Readers = {
   youtube?: (url: string, question?: string) => Promise<string>;
@@ -234,7 +250,13 @@ async function readUrl(url: string, readers: Readers): Promise<Doc | Extract<Fet
       if (got.kind === "pdf" || got.kind === "image" || got.kind === "video") return got;
       // A public JSON API (Bluesky, Mastodon) or a plain-text file comes back as its raw body, so code_run can JSON.parse it.
       if (got.kind === "json" || got.kind === "text") return { head: "", text: got.body };
-      return await articleDoc(got.body, got.finalUrl, got.kind === "markdown");
+      try {
+        return await articleDoc(got.body, got.finalUrl, got.kind === "markdown");
+      } catch (e) {
+        const framed = got.kind === "html" ? await framedDoc(got.body, got.finalUrl, (u) => get(u, ua)) : undefined;
+        if (framed === undefined) throw e;
+        return framed;
+      }
     } catch (e) {
       const why = failed(ua === UA ? "fetch" : "fetch as rhobot", e);
       rateLimited = why?.status === 429;

@@ -1558,6 +1558,10 @@ try {
     assert.match(String(await readWeb({ url }, { fetch: shell, render: shown(article("rendered")) })), /read in a browser[\s\S]*rendered rendered/);
     assert.equal(fetches, 1);
     assert.match(String(await readWeb({ url }, { fetch: shell, render: shown("<html><body></body></html>", "월요일 편성표 ".repeat(40)) })), /all visible text, menus included[\s\S]*편성표/);
+    // Regression caught: a blog whose page is only a frame around the post (Naver) gave no text at all. Another site's frame (an ad) is not the post.
+    const framed = (src: string) => async (u: string) => (u === url ? html(`<html><body><iframe src="${src}"></iframe></body></html>`) : u === "https://a.example/post?a=1&b=2" ? html(article("framed")) : html(article("advert")));
+    assert.match(String(await readWeb({ url }, { fetch: framed("/post?a=1&amp;b=2"), render: no })), /read from the page's frame[\s\S]*framed framed/);
+    await assert.rejects(readWeb({ url }, { fetch: framed("https://ads.example/x"), render: shown("", "", 403) }), /no article body.*browser: HTTP 403/);
     // Excerpts come last and are named as such; a site that said "too many requests" gets no browser.
     let rendered = 0;
     const cutUp = await readWeb({ url }, { fetch: async () => refused(429), render: async () => { rendered++; throw new Error("x"); }, excerpts: async () => "part one ... part two" });
@@ -1628,6 +1632,7 @@ try {
       const site = createServer((req, res) => {
         if (req.url === "/away") { res.writeHead(302, { location: secret }); res.end(); return; }
         res.setHeader("content-type", "text/html");
+        if (req.url === "/busy") { res.end("<body>x<script>addEventListener('load', () => setTimeout(() => { for (;;); }, 0));</script></body>"); return; }
         res.end(`<body><p id=o>start</p><script>o.textContent = "built by script"; fetch(${JSON.stringify(secret)}).then((r) => r.text()).then((t) => { o.textContent += t; }).catch(() => { o.textContent += " refused"; });</script></body>`);
       });
       await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
@@ -1639,6 +1644,8 @@ try {
         const away = await renderPage(`http://site.example:${port}/away`, at).catch(() => undefined);
         assert.ok(away === undefined || !away.html.includes("LOCAL SECRET"), away?.html);
         assert.equal(reached, 0);
+        // Regression caught: a page whose script never yields held web_read for 17 minutes, and the waiting deploy with it.
+        await assert.rejects(renderPage(`http://site.example:${port}/busy`, at, 8_000), /did not settle within 8s/);
       } finally {
         local.close();
         site.close();

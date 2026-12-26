@@ -58,7 +58,8 @@ const SLOTS = 2;
 let busy = 0;
 const waiting: (() => void)[] = [];
 
-export async function renderPage(url: string, addressOf: AddressOf): Promise<Rendered> {
+/** limitMs: one page's whole time in the browser, so a page that never answers gives its slot back. */
+export async function renderPage(url: string, addressOf: AddressOf, limitMs = 40_000): Promise<Rendered> {
   const { CHROME_PATHS } = await import("../browser/hub.ts");
   const executablePath = CHROME_PATHS.find((p) => existsSync(p));
   if (executablePath === undefined) throw new Error("no Chrome installed");
@@ -70,13 +71,19 @@ export async function renderPage(url: string, addressOf: AddressOf): Promise<Ren
     try {
       const { chromium } = await import("playwright-core");
       const browser = await chromium.launch({ executablePath, headless: true, proxy: { server: proxy.url } });
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const page = await browser.newPage({ viewport: { width: 1280, height: 1600 }, serviceWorkers: "block", acceptDownloads: false });
-        const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
-        await page.waitForLoadState("networkidle", { timeout: 6_000 }).catch(() => {});
-        const text = await page.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
-        return { status: res?.status() ?? 0, finalUrl: page.url(), html: (await page.content()).slice(0, MAX_CHARS), text: text.slice(0, MAX_CHARS) };
+        const read = async (): Promise<Rendered> => {
+          const page = await browser.newPage({ viewport: { width: 1280, height: 1600 }, serviceWorkers: "block", acceptDownloads: false });
+          const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
+          await page.waitForLoadState("networkidle", { timeout: 6_000 }).catch(() => {});
+          const text = await page.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
+          return { status: res?.status() ?? 0, finalUrl: page.url(), html: (await page.content()).slice(0, MAX_CHARS), text: text.slice(0, MAX_CHARS) };
+        };
+        // page.content() takes no timeout and never answers on a page whose scripts keep it busy.
+        return await Promise.race([read(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`the page did not settle within ${limitMs / 1000}s`)), limitMs); })]);
       } finally {
+        clearTimeout(timer);
         await browser.close().catch(() => {});
       }
     } finally {
