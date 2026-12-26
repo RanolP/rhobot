@@ -10,9 +10,10 @@ import { decodeBody } from "./charset.ts";
 import type { Rendered } from "./render.ts";
 
 const TIMEOUT_MS = 15_000;
-const PDF_TIMEOUT_MS = 60_000;
 const MAX_BYTES = 5 * 1024 * 1024;
-const MAX_PDF_BYTES = 50_000_000;
+/** A PDF or a video. */
+const LARGE_TIMEOUT_MS = 60_000;
+const MAX_LARGE_BYTES = 50_000_000;
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 /** Some sites refuse a browser's name that does not act like one, and let a reader that says what it is through. */
 const OWN_UA = "rhobot/1.0 (personal assistant; web_read)";
@@ -82,7 +83,7 @@ export async function publicAddress(host: string, resolve: Resolve = resolveHost
   return address;
 }
 
-export type BodyKind = "markdown" | "json" | "text" | "html" | "pdf" | "image";
+export type BodyKind = "markdown" | "json" | "text" | "html" | "pdf" | "image" | "video";
 
 /**
  * How a response body is read, by its content-type. Text that is not a page (raw.githubusercontent.com files, scripts,
@@ -92,6 +93,7 @@ export function bodyKind(type: string): BodyKind {
   const t = type.toLowerCase();
   if (t.includes("pdf")) return "pdf";
   if (/^\s*image\/(png|jpeg|gif|webp)\b/.test(t)) return "image";
+  if (/^\s*video\/(mp4|webm|quicktime)\b/.test(t)) return "video";
   if (/text\/(x-)?markdown/.test(t)) return "markdown";
   if (/[/+]json\b/.test(t)) return "json";
   if (t.trim() === "" || t.includes("html")) return "html";
@@ -101,6 +103,7 @@ export function bodyKind(type: string): BodyKind {
 
 type Fetched =
   | { kind: "pdf"; bytes: Uint8Array }
+  | { kind: "video"; bytes: Uint8Array; mimeType: string }
   | { kind: "image"; data: string; mimeType: string }
   | { kind: "markdown" | "json" | "text" | "html"; body: string; finalUrl: string };
 
@@ -129,11 +132,12 @@ async function fetchPublic(url: string, ua = UA): Promise<Fetched> {
     // A PDF served as a plain download shows in its first bytes only.
     const download = /octet-stream|application\/(x-)?(force-)?download/i.test(type);
     const declared = download ? "pdf" : bodyKind(type);
-    const limit = declared === "pdf" ? MAX_PDF_BYTES : MAX_BYTES;
+    const large = declared === "pdf" || declared === "video";
+    const limit = large ? MAX_LARGE_BYTES : MAX_BYTES;
     if (Number(res.headers.get("content-length") ?? "0") > limit) throw new WebReadError(`${url} is too large (${res.headers.get("content-length")} bytes).`, { final: true });
-    if (declared === "pdf") {
+    if (large) {
       clearTimeout(timer);
-      timer = setTimeout(() => abort.abort(new WebReadError(`The PDF at ${url} did not finish downloading.`)), PDF_TIMEOUT_MS);
+      timer = setTimeout(() => abort.abort(new WebReadError(`The ${declared} at ${url} did not finish downloading.`)), LARGE_TIMEOUT_MS);
     }
     const buf = await res.arrayBuffer();
     if (buf.byteLength > limit) throw new WebReadError(`${url} is too large (${buf.byteLength} bytes).`, { final: true });
@@ -143,6 +147,7 @@ async function fetchPublic(url: string, ua = UA): Promise<Fetched> {
       if (!isPdf(bytes)) throw new WebReadError(`${url} is ${download ? "a file web_read cannot show" : "named a PDF but is not one"} (content-type ${type}).`, { final: download });
       return { kind: "pdf", bytes };
     }
+    if (declared === "video") return { kind: "video", bytes: new Uint8Array(buf), mimeType: type };
     if (declared === "image") return { kind: "image", data: Buffer.from(buf).toString("base64"), mimeType: type.split(";")[0]!.trim().toLowerCase() };
     const body = decodeBody(buf, type);
     // XHTML pages come as xml too.
@@ -212,7 +217,7 @@ export const carriesKey = (raw: string): boolean => {
 };
 
 /** A public url's content, by the first reader that gets it. */
-async function readUrl(url: string, readers: Readers): Promise<Doc | Extract<Fetched, { kind: "pdf" | "image" }>> {
+async function readUrl(url: string, readers: Readers): Promise<Doc | Extract<Fetched, { kind: "pdf" | "image" | "video" }>> {
   const get = readers.fetch ?? fetchPublic;
   const tried: string[] = [];
   const failed = (reader: string, e: unknown): WebReadError | undefined => {
@@ -224,7 +229,7 @@ async function readUrl(url: string, readers: Readers): Promise<Doc | Extract<Fet
   for (const ua of [UA, OWN_UA]) {
     try {
       const got = await get(url, ua);
-      if (got.kind === "pdf" || got.kind === "image") return got;
+      if (got.kind === "pdf" || got.kind === "image" || got.kind === "video") return got;
       // A public JSON API (Bluesky, Mastodon) or a plain-text file comes back as its raw body, so code_run can JSON.parse it.
       if (got.kind === "json" || got.kind === "text") return { head: "", text: got.body };
       return await articleDoc(got.body, got.finalUrl, got.kind === "markdown");
@@ -285,8 +290,8 @@ export function withScheme(input: string): string {
   return paperRef(t) === undefined && /^([a-z0-9-]+\.)+[a-z]{2,}([/?#]|$)/i.test(t) ? `https://${t}` : t;
 }
 
-export type WebReadArgs = { url: string; pages?: string; page_image?: number; figure?: number; question?: string; offset?: number; max_chars?: number };
-export type WebImage = { data: string; mimeType: string };
+export type WebReadArgs = { url: string; pages?: string; page_image?: number; figure?: number; question?: string; at?: number; offset?: number; max_chars?: number };
+export type WebImage = { data: string; mimeType: string; note?: string };
 
 export async function readWeb(args: WebReadArgs, readers: Readers = {}): Promise<string | WebImage> {
   const { pages, page_image, figure, question, offset = 0, max_chars: maxChars = 60_000 } = args;
@@ -334,6 +339,7 @@ export async function readWeb(args: WebReadArgs, readers: Readers = {}): Promise
     return cut(got);
   }
   if (got.kind === "image") return { data: got.data, mimeType: got.mimeType };
+  if (got.kind === "video") return (await import("../media/frames.ts")).videoFrames(got.bytes, got.mimeType, args.at);
   const { pdfPageImage, pdfText } = await import("../papers/pdf.ts");
   return page_image === undefined ? pdfText(got.bytes, pages, maxChars) : pdfPageImage(got.bytes, page_image);
 }
