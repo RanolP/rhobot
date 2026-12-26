@@ -361,10 +361,12 @@ try {
       const sent: { url: string; body: { threadId: string; edits?: unknown; dataModel?: unknown } }[] = [];
       const timers: (() => void)[] = [];
       const body = { dataset: { thread: "here" } };
+      const heard: Record<string, (e: unknown) => void> = {};
+      const frames: Node[] = [];
       const client = new Function("document", "fetch", "toast", "addEventListener", "setTimeout", "clearTimeout", `${SURFACE_SCRIPT}; return { renderSurface };`)(
-        { createElement: node, body },
+        { createElement: node, body, querySelectorAll: () => frames },
         async (url: string, init: { body: string }) => { sent.push({ url, body: JSON.parse(init.body) as (typeof sent)[number]["body"] }); return { ok: true, json: async () => ({ rev: 7 }) }; },
-        () => {}, () => {}, (f: () => void) => timers.push(f), () => {},
+        () => {}, (type: string, f: (e: unknown) => void) => { heard[type] = f; }, (f: () => void) => timers.push(f), () => {},
       ) as { renderSurface: (el: Node) => void };
       const el = node();
       el.dataset["surface"] = "plan";
@@ -399,6 +401,22 @@ try {
       assert.deepEqual(sent.slice(1).map((s) => s.url), ["/api/ui/edit", "/api/ui/action"]);
       assert.deepEqual(sent.at(-1)?.body.dataModel, { done: true, by: "train", pin: "1234" });
       assert.ok(!JSON.stringify(sent.filter((s) => s.url === "/api/ui/edit")).includes("1234"), "a password was written down");
+      // Html: the agent's page is shut in (no same origin, no network), a value cannot close its script, and only its own frame sets the bound value.
+      const page = node();
+      page.dataset["surface"] = "roll";
+      page.dataset["json"] = JSON.stringify({ rev: 1, components: [{ id: "root", component: "Html", html: "<b>roll</b>", value: { "@path": "/notes" } }], dataModel: { notes: ["</script>"] } });
+      client.renderSurface(page);
+      const frame = page.kids[0] as Node;
+      assert.equal(frame["sandbox"], "allow-scripts allow-downloads");
+      const doc = String(frame["srcdoc"]);
+      assert.ok(doc.includes("default-src 'none'") && doc.includes("<b>roll</b>") && doc.split("</script>").length === 2, doc);
+      frame["contentWindow"] = {};
+      frames.push(frame);
+      heard["message"]?.({ source: {}, data: { rhobotSet: true, value: ["stranger"] } });
+      heard["message"]?.({ source: frame["contentWindow"], data: { rhobotSet: true, value: ["C3"] } });
+      timers.at(-1)?.();
+      await flushed();
+      assert.deepEqual(sent.at(-1)?.body.edits, [{ path: "/notes", value: ["C3"] }]);
     }
     // The view carries the stream's stamp, so a thread switch (which reconnects the stream and gets the stamp pushed at
     // once) does not read the same view twice.

@@ -266,6 +266,18 @@ function drawChart(surface, c, scope, host) {
     host.appendChild(legend);
   }
 }
+// Html (rhobot extension): a page the agent wrote for this one use, when no component fits it. It runs in an opaque origin with
+// no network, so it reaches neither the panel nor the outside; rhobot.set(value) is its only way out, into the bound value.
+const HTML_HEAD = '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; media-src data: blob:; font-src data:">'
+  + "<style>:root{color-scheme:light dark;--bg:light-dark(#fff,#1a2140);--card:light-dark(#e6eefb,#252e54);--border:light-dark(#c3d0ea,#3a4775);--fg:light-dark(#1a2540,#eef2ff);--hint:light-dark(#53607f,#adb9de);--accent:light-dark(#a01f80,#ff9bdc)}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}</style>";
+function htmlPage(html, value) {
+  const json = (JSON.stringify(value === undefined ? null : value) || "null").replace(/</g, "\\u003c");
+  return "<!doctype html><html><head>" + HTML_HEAD + "<scr" + "ipt>window.rhobot={value:" + json + ",set(v){this.value=v;parent.postMessage({rhobotSet:true,value:v},'*')}}</scr" + "ipt></head><body>" + html + "</body></html>";
+}
+addEventListener("message", (e) => {
+  if (!e.data || e.data.rhobotSet !== true) return;
+  [...document.querySelectorAll("iframe.ui-html")].forEach((f) => { if (f.contentWindow === e.source && f._set) f._set(e.data.value); });
+});
 const redrawCharts = (surface) => (surface._charts || []).forEach((f) => f());
 function build(surface, id, scope, depth) {
   const c = surface._comps[id];
@@ -428,6 +440,16 @@ function build(surface, id, scope, depth) {
       const draw = () => { try { drawChart(surface, c, scope, host); } catch (e) { host.textContent = "(chart could not be drawn: " + e + ")"; } };
       (surface._charts = surface._charts || []).push(draw);
       draw();
+      break;
+    }
+    case "Html": {
+      node = el("iframe", "ui-html");
+      node.sandbox = "allow-scripts allow-downloads";
+      node.allow = "autoplay";
+      node.title = show(r(c.title));
+      node.style.height = Math.min(1600, Math.max(80, Number(c.height) || 360)) + "px";
+      node._set = write;
+      node.srcdoc = htmlPage(show(r(c.html)), r(c.value));
       break;
     }
     default: node = el("div", "ui-unknown", "(unsupported component " + show(c.component) + ")");
