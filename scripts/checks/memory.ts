@@ -1489,7 +1489,31 @@ try {
     assert.equal(bodyKind("text/html; charset=utf-8"), "html");
     assert.equal(bodyKind("application/json"), "json");
     assert.deepEqual(["image/png", "application/pdf", "application/javascript", "application/rss+xml", "application/xhtml+xml"].map(bodyKind), ["image", "pdf", "text", "text", "html"]);
-    assert.throws(() => bodyKind("video/mp4"));
+    assert.throws(() => bodyKind("audio/mpeg"));
+    // Regression caught: a video file was refused, so a post whose content is only in its video was filed as having none.
+    assert.equal(bodyKind("video/mp4"), "video");
+    {
+      const { execFileSync } = await import("node:child_process");
+      const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const { ffBinary } = await import("../../src/media/video.ts");
+      const { readWeb } = await import("../../src/web/read.ts");
+      const dir = mkdtempSync(join(tmpdir(), "check-frames-"));
+      try {
+        const file = join(dir, "v.mp4");
+        execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=10", "-pix_fmt", "yuv420p", file]);
+        const fetch = async () => ({ kind: "video" as const, bytes: new Uint8Array(readFileSync(file)), mimeType: "video/mp4" });
+        for (const at of [undefined, 2]) {
+          const got = await readWeb({ url: "https://a.example/v.mp4", ...(at === undefined ? {} : { at }) }, { fetch });
+          assert.ok(typeof got !== "string" && got.mimeType === "image/jpeg" && got.data.startsWith("/9j/"));
+          assert.match(got.note ?? "", at === undefined ? /^\[video, 3s: 9 moments/ : /the moment at 2s/);
+        }
+        await assert.rejects(readWeb({ url: "https://a.example/v.mp4", at: 9 }, { fetch }), /3s long/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
     // The last one is how a URL spells ::ffff:127.0.0.1; it passed as a public address.
     for (const ip of ["::ffff:7f00:1","127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.0.1", "169.254.169.254", "100.100.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"]) assert.equal(privateAddress(ip), true, ip);
     for (const ip of ["8.8.8.8", "172.32.0.1", "2606:4700::1111"]) assert.equal(privateAddress(ip), false, ip);
