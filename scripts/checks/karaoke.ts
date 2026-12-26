@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, readsOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
+import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
 import { readLines, type Glyph, type Line } from "../../src/media/karaoke-timing.ts";
 import { imageMeasure }from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
@@ -48,11 +48,6 @@ try {
   // Sung on without a rest, a row ends at a written space rather than, more evenly, inside a word.
   const spaced = parseLrc(`[00:01.00] ${"あ".repeat(12)}いる ${"う".repeat(8)}`)[0]!;
   assert.deepEqual(shown([{ ...spaced, phrases: [[0, said("가")], [12, said("나")], [15, said("다")]] }]).map((r) => r.read), ["가 나", "다"]);
-  // The Hangul lies under the very characters it reads: a kana, a kanji, or both where a syllable is closed by the next kana; also in a word that begins later in its line.
-  const under = (hangul: string, ...at: [number, number][]): Glyph[] => said(hangul).map((g, k) => ({ ...g, under: at[k]! }));
-  const [spelt] = rowsOf([{ start: 0, end: 1, glyphs: said("あ黙った"), phrases: [[0, under("아", [0, 1])], [1, under("다맛타", [1, 2], [1, 3], [3, 4])]] }]);
-  assert.deepEqual(spelt!.map((w) => readsOf(w).map((r) => [text(w.glyphs.slice(r.from, r.to)), text(r.hangul)])), [[["あ", "아"]], [["黙っ", "다맛"], ["た", "타"]]]);
-  assert.deepEqual(readingOf(spelt!, 126), { px: 60, off: [0, 0, 0] });
   // Where a reading is wider than its characters, it and its neighbour make room for each other, and the first stays clear of the count at its left.
   const pair = (hangul: string) => readingOf([{ glyphs: said("ああ"), hangul: said(hangul) }, { glyphs: said("い"), hangul: said("나") }], 126);
   assert.deepEqual(pair("가가"), { px: 60, off: [0, 0] });
@@ -82,10 +77,12 @@ try {
   for (const from of [0, got.songs[1]!.at]) {
     const [left, right, before] = [await share(from + 4.95, "#FFA8FF", 262), await share(from + 4.95, "#FFA8FF", 520), await share(from + 3.6, "#FFA8FF", 262)];
     assert.ok(left > 0.08 && right < 0.02 && before < 0.02, `fill at ${from}: left ${left}, right ${right}, before ${before}`);
-    // The Hangul under it is filled along: 이 under its い by now, 에 not yet.
+    // The Hangul stands in one piece under the middle of its word, not letter by letter under あ and え, and is filled along: 아이 by now, 우에 not yet.
     const read = { y: 440, width: 100, height: 70 };
-    const [said, unsaid] = [await share(from + 4.95, "#FFA8FF", 394, read), await share(from + 4.95, "#FFA8FF", 660, read)];
+    const [said, unsaid] = [await share(from + 4.95, "#FFA8FF", 394, read), await share(from + 4.95, "#FFA8FF", 522, read)];
     assert.ok(said > 0.08 && unsaid < 0.02, `Hangul at ${from}: left ${said}, right ${unsaid}`);
+    const [whole, beside] = [await share(from + 4.95, "#FFFFFF", 522, read), await share(from + 4.95, "#FFA8FF", 262, read)];
+    assert.ok(whole > 0.08 && beside < 0.02, `the word's Hangul at ${from}: in the middle ${whole}, at its left edge ${beside}`);
   }
   // A kanji sung on several notes, some long and some short, is filled a little further every tenth of a second, never back; what a singer of two sings alone has that singer's colour.
   const parts = [{ name: "가", color: "#FFD24A" }, { name: "나", color: "#6CC4FF" }];

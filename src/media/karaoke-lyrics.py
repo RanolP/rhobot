@@ -115,8 +115,8 @@ def read_line(tagger, text, readings):
                 glue = katakana = False
                 continue
             was, katakana = katakana, all("ァ" <= c <= "ヶ" or c == "ー" for c in surface)
-            # A helping verb goes with a bare stem or noun before it (走り出す, 勉強する); after て it is a word of its own (憑かれて 仕舞いたい), unless it lost its first sound (千切れてく).
-            helps = sub == "非自立可能" and pos in ("動詞", "形容詞") and (before[1] == "動詞" or lemma == "為る" and before[1] in ("名詞", "形状詞") or lemma == "行く" and before[0] in ("て", "で") and surface[0] not in "いゆ行")
+            # A helping verb goes with a bare stem or noun before it (走り出す, 勉強する, 強すぎる); after て it is a word of its own (憑かれて 仕舞いたい), unless it lost its first sound (千切れてく).
+            helps = sub == "非自立可能" and pos in ("動詞", "形容詞") and (before[1] == "動詞" or lemma == "為る" and before[1] in ("名詞", "形状詞") or lemma == "過ぎる" and before[1] in ("形容詞", "形状詞") or lemma == "行く" and before[0] in ("て", "で") and surface[0] not in "いゆ行")
             joined = phrases and not spaced and (glue or katakana and was or pos in ("助詞", "助動詞", "接尾辞") and surface not in ("程", "ほど") or helps or surface == "い" and before[0] == "か")
             if not joined:
                 phrases.append([found, []])

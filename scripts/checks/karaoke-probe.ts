@@ -10,9 +10,9 @@ try {
   // Readings: は as a particle, kanji by the dictionary or by the note, a helping verb with its verb, and Korean spelling of っ and ん.
   const readOf = async (texts: string[], readings = {}) => (await readLines(texts.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), readings)).lines;
   const hangulOf = (line: Line) => line.phrases!.map((p) => p[1].map((g) => g.ch).join("")).join(" ");
-  const texts = ["僕は行ってしまった", "君が欲しいの don't stop", "煩い本", "とり憑かれて仕舞いたい", "千切れてく"];
-  const [r1, r2, r3, r4, r5] = await readOf(texts, { 煩い: "うるさい" });
-  assert.deepEqual(applyTiming(texts.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), { lines: [r1!, r2!, r3!, r4!, r5!] }).lines.map(hangulOf), ["보쿠와 잇테 시맛타", "키미가 호시이노 don't stop", "우루사이 혼", "토리츠카레테 시마이타이", "치기레테쿠"]);
+  const texts = ["僕は行ってしまった", "君が欲しいの don't stop", "煩い本", "とり憑かれて仕舞いたい", "千切れてく", "風強すぎて"];
+  const [r1, r2, r3, r4, r5, r6] = await readOf(texts, { 煩い: "うるさい" });
+  assert.deepEqual(applyTiming(texts.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), { lines: [r1!, r2!, r3!, r4!, r5!, r6!] }).lines.map(hangulOf), ["보쿠와 잇테 시맛타", "키미가 호시이노 don't stop", "우루사이 혼", "토리츠카레테 시마이타이", "치기레테쿠", "카제 츠요스기테"]);
   // Kanji carry their reading, kana do not.
   assert.deepEqual(r4!.ruby, [[2, 3, "つ"], [6, 8, "しま"]]);
   // 僕 is two morae: its share of a line is twice that of は.
