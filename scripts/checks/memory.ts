@@ -1032,6 +1032,8 @@ try {
         const sent: { path?: string; fileName?: string }[] = [];
         const sendFile = toolCatalog({ tools: { handoff: noop, sendMessage: noop, requestDecision: noop, sendFile: (f: { path?: string; fileName?: string }) => { sent.push(f); return {}; } } as never, threadId: "d1", deps: {} }).find((t) => t.name === "send_file")!;
         const bytes = Buffer.from([0x4d, 0x54, 0x90, 0xff, 0x2f, 0x00]);
+        const [home, own] = [process.env["HOME"], await mkdtemp(join(tmpdir(), "sent-"))];
+        process.env["HOME"] = own;
         await sendFile.run({ content_base64: bytes.toString("base64"), file_name: "a.mid" });
         assert.equal(sent[0]?.fileName, "a.mid");
         assert.deepEqual(readText(sent[0]!.path!), bytes);
@@ -1041,6 +1043,16 @@ try {
         const hidden = Buffer.from(`\x00\xff key 123456789:${"AA"}${"b".repeat(33)}\n`, "latin1").toString("base64");
         await assert.rejects(async () => sendFile.run({ content_base64: hidden, file_name: "a.mid" }), /credential gate/);
         assert.equal(sent.length, 1);
+        // What was sent stays as it was sent, under its name, though the original is written over and then deleted.
+        const film = join(own, "film.mp4");
+        writeFileSync(film, "first");
+        await sendFile.run({ path: film });
+        writeFileSync(film, "second");
+        await rm(film);
+        assert.equal(readText(sent[1]!.path!, "utf8"), "first");
+        assert.ok(sent[1]!.path!.endsWith("/film.mp4"));
+        process.env["HOME"] = home;
+        await rm(own, { recursive: true, force: true });
       }
       {
         const { chartSvg, ticks } = await import("../../src/media/chart.ts");        assert.deepEqual(ticks(54, 65), [52.5, 55, 57.5, 60, 62.5, 65]);

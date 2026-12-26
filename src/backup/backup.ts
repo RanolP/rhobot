@@ -12,7 +12,7 @@ import { copyDatabase, STATE_DB } from "../durable/kept.ts";
 const run = promisify(execFile);
 
 /** Rebuildable or bulky entries of the data directory that the snapshot skips (backups is the local staging area). */
-export const BACKUP_EXCLUDES = ["releases", "self", "code", "agent-cwd", "codex-cwd", "capture-api-bodies", "relay-deploy", "node_modules", "backups"];
+export const BACKUP_EXCLUDES = ["releases", "self", "code", "agent-cwd", "codex-cwd", "capture-api-bodies", "relay-deploy", "node_modules", "backups", "sent-files"];
 
 /** The R2 bucket snapshots go to unless RHOBOT_BACKUP_BUCKET names another. */
 export const DEFAULT_BUCKET = "rhobot-backup";

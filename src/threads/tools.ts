@@ -40,9 +40,11 @@ import { CRITIC_MAX_ROUNDS, type RuleCritic, type RuleEdit } from "../memory/rul
 import { supersede, type SupersedeJudge } from "../memory/supersede.ts";
 import { SHARED_WRITE_CHOICES, SharedWriteApprovals, sharedWriteApprovals, sharedWriteQuestion } from "../memory/shared-write-approvals.ts";
 import { pasteCallback } from "../mcp/oauth.ts";
-import { mkdtemp, realpath, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { constants } from "node:fs";
+import { copyFile, mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { defaultPaths } from "../config/paths.ts";
 
 /**
  * Credential stores a file tool never sends out. The agent is an untrusted caller (a prompt injection in a page or mail can ask
@@ -57,11 +59,27 @@ async function refuseCredentialPath(path: string): Promise<void> {
   if (isCredentialPath(resolved)) throw new Error(`refused: ${path} is inside a credential store; send_file never sends those`);
 }
 
-/** send_file's content_base64 as a file of its own in a fresh temp directory (every interface already sends a path). */
+const sentDir = async (): Promise<string> => {
+  const all = join(defaultPaths().dataDir, "sent-files");
+  await mkdir(all, { recursive: true });
+  return mkdtemp(join(all, "f-"));
+};
+
+/**
+ * A copy of the file as it is sent: the panel opens it from the conversation long after, when the original may be deleted or
+ * written over. A clone where the disk can (APFS), so it takes room only once the original changes.
+ */
+async function keepSent(path: string): Promise<string> {
+  const copy = join(await sentDir(), basename(path));
+  await copyFile(await realpath(path), copy, constants.COPYFILE_FICLONE);
+  return copy;
+}
+
+/** send_file's content_base64 as a file of its own (every interface already sends a path). */
 async function writeBinary(base64: string, name: string | undefined): Promise<string> {
   if (name === undefined || name !== basename(name) || name === "" || name === "." || name === "..") throw new Error("content_base64 needs a plain file_name");
   if (base64 === "" || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) throw new Error("content_base64 is not valid base64");
-  const path = join(await mkdtemp(join(tmpdir(), "rhobot-file-")), name);
+  const path = join(await sentDir(), name);
   await writeFile(path, Buffer.from(base64, "base64"));
   return path;
 }
@@ -999,7 +1017,7 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string, cod
       if (a.path !== undefined && !a.path.startsWith("/")) throw new Error("path must be absolute");
       if (a.path !== undefined) await refuseCredentialPath(a.path);
       if (a.content_base64 !== undefined && (a.path !== undefined || a.content !== undefined)) throw new Error("give only one of path, content and content_base64");
-      const path = a.content_base64 === undefined ? a.path : await writeBinary(a.content_base64, a.file_name);
+      const path = a.content_base64 !== undefined ? await writeBinary(a.content_base64, a.file_name) : a.path !== undefined && a.content === undefined ? await keepSent(a.path) : a.path;
       const sent = await tools.sendFile({ ...(path === undefined ? {} : { path }), ...(a.content === undefined ? {} : { content: a.content }), ...(a.file_name === undefined ? {} : { fileName: a.file_name }), ...(a.caption === undefined ? {} : { caption: a.caption }), ...(a.as_photo === undefined ? {} : { asPhoto: a.as_photo }), ...(a.reply_to === undefined ? {} : { replyTo: a.reply_to }) });
       return `File sent.${idsNote(sent)}`;
     }),
