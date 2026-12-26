@@ -19,11 +19,21 @@ export type Subscription = WatchSource & { note?: string; title?: string; group?
 export type SubscriptionLabel = { title?: string; group?: string };
 export const WATCH_SOURCE = "Watch";
 
-/** Official rule: rss.item events of every feed are held until quietMs without news (or maxWaitMs since the first), then arrive as one batch. */
-export function rssDebounce(quietMs = 120_000, maxWaitMs = 600_000): Rule {
+const CAFE_LIST = "https://apis.naver.com/cafe-web/";
+
+/**
+ * Official rule: rss.item events of every feed are held for windowMs since the first, then arrive as one batch: feeds are polled hourly, so a shorter
+ * window wakes the news thread every hour for an item or two. A Naver Cafe board is watched to act on a post, not to read news: it waits only two minutes.
+ */
+export function rssDebounce(windowMs = 3 * 3_600_000): Rule {
   return {
     name: "rss-debounce",
-    evaluate: (event) => (event.type === "rss.item" ? { key: "rss", quietMs, maxWaitMs } : "pass"),
+    evaluate: (event) => {
+      if (event.type !== "rss.item") return "pass";
+      const url = (event.payload as { url?: unknown } | null)?.url;
+      if (typeof url === "string" && url.startsWith(CAFE_LIST)) return { key: `rss:${url}`, quietMs: 120_000, maxWaitMs: 600_000 };
+      return { key: "rss", quietMs: windowMs, maxWaitMs: windowMs };
+    },
   };
 }
 const EXCERPT = 2000;

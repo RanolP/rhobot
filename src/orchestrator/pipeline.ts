@@ -93,7 +93,11 @@ export class Pipeline {
     const { key, quietMs, maxWaitMs } = verdict;
     let buffer = this.#buffers.get(key);
     if (!buffer) {
-      buffer = { events: [], quiet: undefined, max: setTimeout(() => this.#flush(key), maxWaitMs) };
+      // Measured from the event, not from now: a buffer rebuilt after a restart must not start its wait over, or frequent deploys postpone it forever.
+      // An overdue one still waits a second, so the rest of the replayed events join it.
+      const age = Date.now() - Date.parse(event.createdAt);
+      const left = age > 0 ? Math.max(maxWaitMs - age, Math.min(maxWaitMs, 1000)) : maxWaitMs;
+      buffer = { events: [], quiet: undefined, max: setTimeout(() => this.#flush(key), left) };
       this.#buffers.set(key, buffer);
     }
     buffer.events.push(event);

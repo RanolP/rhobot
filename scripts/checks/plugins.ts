@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { FileWatcher, fileDebounce } from "../../src/sources/files.ts";
+import { rssDebounce } from "../../src/sources/watch.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "../../src/supervisor/deploy-route.ts";
 import { createWebChat } from "../../src/interfaces/web-chat.ts";
 import { McpHub, IDLE_MS } from "../../src/mcp/hub.ts";
@@ -192,6 +193,25 @@ try {
   assert.equal(buf3Router.requests.length, 0); // members were finished by the release, the batch by its delivery
   await buf3.stop();
   delete rulesByType["held"];
+
+  // be2. Regression caught: a buffer rebuilt after a restart waits its whole maxWaitMs again, so frequent deploys postpone a long window forever;
+  // or an overdue buffer is released before the other replayed events join it.
+  const oldBatches: Event[][] = [];
+  const oldPipe = new Pipeline({ rules: () => [prio("hold", { key: "o", quietMs: 3_600_000, maxWaitMs: 3_600_000 })], release: (_, events) => oldBatches.push(events), log: (m) => logs.push(m) });
+  const hoursAgo = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  oldPipe.accept({ id: "o1", type: "x", source: "s", payload: 1, createdAt: hoursAgo });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  oldPipe.accept({ id: "o2", type: "x", source: "s", payload: 2, createdAt: hoursAgo });
+  await until(() => oldBatches.length === 1, "overdue buffer to release");
+  assert.deepEqual(oldBatches[0]?.map((e) => e.id), ["o1", "o2"]);
+  oldPipe.stop();
+
+  // be3. Regression caught: feed news wakes its thread every hour again, or a cafe board's post waits for the news window.
+  const rssRule = rssDebounce();
+  const rssHold = (url: string) => rssRule.evaluate({ id: "r", type: "rss.item", source: "Watch", payload: { url }, createdAt: "" });
+  const cafe = "https://apis.naver.com/cafe-web/cafe2/ArticleListV2dot1.json?search.clubid=1";
+  assert.deepEqual(rssHold("https://example.com/rss"), { key: "rss", quietMs: 10_800_000, maxWaitMs: 10_800_000 });
+  assert.deepEqual(rssHold(cafe), { key: `rss:${cafe}`, quietMs: 120_000, maxWaitMs: 600_000 });
 
   // bf. Regression caught: events arriving while a thread is mid-turn start their own turns instead of merging into one prompt for the next turn.
   const bfPrompts: string[] = [];
