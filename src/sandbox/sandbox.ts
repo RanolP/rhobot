@@ -14,7 +14,8 @@ export type SandboxLimits = {
 };
 
 export const DEFAULT_LIMITS: SandboxLimits = {
-  cpuMs: 5000,
+  // A stop for a runaway loop too: a few context regexes over a page already take 5 to 10 s in QuickJS, and a killed script loses every read it made.
+  cpuMs: 30_000,
   wallMs: 120_000,
   memoryBytes: 64 * 1024 * 1024,
   stackBytes: 512 * 1024,
