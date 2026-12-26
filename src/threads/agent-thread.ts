@@ -26,7 +26,7 @@ import type { Event as RhobotEvent, InterfaceRef } from "../orchestrator/event.t
 import { OWNER_CHAT } from "../orchestrator/chat.ts";
 import type { DeliveryReceipt } from "../interfaces/interface.ts";
 import type { Rollovers, ThreadRegistry } from "../orchestrator/threads.ts";
-import type { Requests } from "../requests/requests.ts";
+import { askPayload, type Requests } from "../requests/requests.ts";
 import type { JiraReads } from "../jira/cards.ts";
 import type { JiraFlow } from "../jira/flow.ts";
 import type { JiraEdit } from "../jira/edit.ts";
@@ -1615,13 +1615,14 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         if (!options.scheduler) throw new Error("scheduling is not available");
         return options.scheduler;
       };
-      // The question is a message to the origin interface; payload.request tells it to render an answer affordance.
-      // held: the buttons wait until something else hands the decision to the user (the interface's release).
+      // The question is a message to the origin interface.
+      // held: the user has nothing to do yet, so nothing is sent; whoever releases the request sends it (main.ts askReleased).
       const ask = (kind: "input" | "decision", question: string, choices?: string[], held?: boolean) => {
         if (!options.requests) throw new Error("user requests are not available");
         const request = options.requests.open(threadId, kind, question, choices, held);
+        if (held === true) return { id: request.id };
         answered = true;
-        ctx.emit({ type: "message", threadId, target: thread.origin, payload: { text: question, request: { id: request.id, kind, ...(choices === undefined ? {} : { options: choices }), ...(held === true ? { held: true } : {}) } } });
+        ctx.emit({ type: "message", threadId, target: thread.origin, payload: askPayload(request) });
         return { id: request.id };
       };
 

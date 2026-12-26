@@ -9,7 +9,6 @@ import type { Interface, Submit } from "./interface.ts";
 import { FILE_TIMEOUT_MS, steadyFetch } from "./net.ts";
 import { SECRETS } from "../supervisor/tree-guard.ts";
 import { currentPrivateTerms } from "../guard/outbound.ts";
-import { withStage } from "../requests/stage.ts";
 
 export const DISCORD = "DiscordDM";
 const API = "https://discord.com/api/v10";
@@ -189,8 +188,8 @@ export function discordMainRule(main: () => string | undefined, unclaimed: (even
  */
 export type DiscordDmOptions = { token: string; log: (message: string) => void; external?: boolean; keep?: Keep };
 
-/** channel and content: where the question's last message is and what it says, so retire/release can edit it in place. held: buttons not shown yet. */
-type Asked = { id: string; kind: string; options: string[]; at?: number; channel?: string; content?: string; held?: boolean };
+/** channel and content: where the question's last message is and what it says, so retire can edit it in place. */
+type Asked = { id: string; kind: string; options: string[]; at?: number; channel?: string; content?: string };
 /** How long a free-text question waits for the next plain message to be its answer. */
 const INPUT_TTL_MS = 30 * 60_000;
 /** An interaction token can edit its response for 15 minutes; a little short of that, the answer goes to the DM instead. */
@@ -205,8 +204,6 @@ export function createDiscordDm(options: DiscordDmOptions): {
   start(submit: Submit): Promise<void>;
   stop(): void;
   retire(requestId: string, note: string): Promise<void>;
-  release(requestId: string, note: string): Promise<void>;
-  stage(requestId: string, stage: string): Promise<void>;
   dispatch(t: string, d: unknown, ack?: 5 | 6): void;
 } {
   const headers = { Authorization: `Bot ${options.token}`, "Content-Type": "application/json" };
@@ -314,8 +311,6 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const opts = request && Array.isArray(request["options"]) ? request["options"].map(String) : [];
       // A decision's options become buttons (Discord allows 5 rows of 5); past that it is answered in the panel, not by text.
       const asButtons = opts.length > 0 && opts.length <= 25;
-      // request.held: someone else answers first (the AI deploy review); the buttons come later with release().
-      const held = request?.["held"] === true;
       const hint = opts.length > 0 && !asButtons ? `\n${opts.map((o, i) => `${i + 1}) ${o}`).join("\n")}\n(선택지가 많아 버튼을 못 달았어, 패널에서 골라 줘)` : "";
       // A question carries when it was asked as a Discord timestamp ("3분 전", kept current by the client): a stuck one shows.
       const askedAt = request ? `\n🕒 <t:${Math.floor(Date.now() / 1000)}:R>` : "";
@@ -323,7 +318,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
       // A link button's url is capped at 512 characters (a secret page's one-time key is longer): such a link goes in the text.
       const longLink = button !== undefined && (button["url"] as string).length > 512;
       const body = htmlToDiscord(text) + (longLink ? `\n[${button["text"] as string}](${button["url"] as string})` : "") + hint + askedAt;
-      const rows: Json[] = asButtons && !held ? decisionRows(opts) : [];
+      const rows: Json[] = asButtons ? decisionRows(opts) : [];
       if (button !== undefined && !longLink) rows.push({ type: 1, components: [{ type: 2, style: 5, label: label(button["text"] as string), url: button["url"] }] });
       const parts = chunks(body);
       const ids: string[] = [];
@@ -334,7 +329,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
       }
       const last = ids.at(-1);
       if (request && last !== undefined) {
-        asked.set(last, { id: request["id"] as string, kind: String(request["kind"] ?? "input"), options: opts, at: Date.now(), channel, content: parts.at(-1) ?? "", ...(held && asButtons ? { held: true } : {}) });
+        asked.set(last, { id: request["id"] as string, kind: String(request["kind"] ?? "input"), options: opts, at: Date.now(), channel, content: parts.at(-1) ?? "" });
       }
       return { where: `discord DM ${channel}` };
     },
@@ -493,28 +488,6 @@ export function createDiscordDm(options: DiscordDmOptions): {
       asked.delete(messageId);
       if (at.channel === undefined || at.content === undefined) return;
       await edit(messageId, at, `${at.content}\n⏭ ${note}`, []).catch((e: unknown) => options.log(`discord: retiring ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
-    },
-    /** A held decision's progress (where the AI review is): its stage section is rewritten in place, still without buttons. Never throws. */
-    async stage(requestId, stage) {
-      const found = findAsked(requestId);
-      if (found === undefined) return;
-      const [messageId, at] = found;
-      if (at.channel === undefined || at.content === undefined || at.held !== true) return;
-      const content = withStage(at.content, stage).slice(0, MAX_LEN);
-      if (content === at.content) return;
-      asked.set(messageId, { ...at, content });
-      await edit(messageId, at, content, []).catch((e: unknown) => options.log(`discord: staging ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
-    },
-    /** A held decision now needs the user: the note joins the message and its buttons appear. Never throws. */
-    async release(requestId, note) {
-      const found = findAsked(requestId);
-      if (found === undefined) return;
-      const [messageId, at] = found;
-      if (at.channel === undefined || at.content === undefined || at.held !== true) return;
-      const content = `${at.content}\n${htmlToDiscord(note)}`.slice(0, MAX_LEN);
-      const { held: _held, ...kept } = at;
-      asked.set(messageId, { ...kept, content });
-      await edit(messageId, at, content, decisionRows(at.options)).catch((e: unknown) => options.log(`discord: releasing ${requestId} failed: ${e instanceof Error ? e.message : String(e)}`));
     },
     async start(submit) {
       const app = (await rest("GET", "/oauth2/applications/@me")) as Json;

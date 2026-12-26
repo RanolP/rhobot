@@ -113,8 +113,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, watch, writeFileSync
 import { keepIn } from "./durable/kept.ts";
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
-import { Requests } from "./requests/requests.ts";
-import { STAGE_MARK } from "./requests/stage.ts";
+import { askPayload, Requests } from "./requests/requests.ts";
 import { rememberGuests } from "./threads/guest.ts";
 import { livePrompt, usePrompts } from "./config/prompts.ts";
 import type { Router } from "./router/router.ts";
@@ -235,10 +234,6 @@ let slackOpenThread: (address: string) => string | undefined = () => undefined;
 const slack = slackBot && slackApp ? createSlack({ openThread: (address) => slackOpenThread(address), botToken: slackBot, appToken: slackApp, ...(slackOwner ? { ownerId: slackOwner.trim() } : {}), ...(loungeAuto ? { lounge, loungeNews: loungeMode !== "chatter" } : {}), addressed: claudeAddressed({ oauthToken }), keep, secrets: keyringStore(), log: (message) => console.error(message) }) : undefined;
 /** A request answered or closed without its buttons: every chat interface that showed it retires them (never throws). */
 const retireRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.retire(id, note), discord?.retire(id, note)]);
-/** A held decision now needs the user: its buttons appear wherever it was asked (never throws). */
-const releaseRequest = (id: string, note: string): Promise<unknown> => Promise.all([telegram?.release(id, note), discord?.release(id, note)]);
-/** A held decision's progress line (where the AI review is) rewritten in place wherever it was asked (never throws). */
-const stageRequest = (id: string, stage: string): Promise<unknown> => Promise.all([telegram?.stage(id, stage), discord?.stage(id, stage)]);
 const jiraAuth = new JiraAuth({ store: keyringStore() });
 const jiraMcp = new JiraMcp({ auth: jiraAuth });
 const jira = new JiraReads(jiraMcp);
@@ -856,23 +851,20 @@ const activate = async () => {
       // Adaptive widening: areas with a run of incident-free deploys may move a small core change down to AI review.
       // A thread that read third-party text (an RSS item, a GitHub notification) never approves itself: prompt injection.
       const tier = files === undefined ? undefined : classifyTier(files, await changedLines(runCommand, worktree, good, sha), areaStreaks(readDeployHistory(dataDir, 500)), untrustedInputs(transcript.incomingTypes(threadId)), await appendOnlyFiles(runCommand, worktree, good, sha));
-      // The review tier holds the buttons back: the AI reviewer answers first, and only a verdict it will not approve hands it to the user.
+      // Only a layer the user must decide on reaches the chat. The review tier is held: the AI reviewer answers first, and only a
+      // verdict it will not approve sends it to the user (askReleased). The auto tier approves itself below and is never sent.
       const aiReview = tier?.tier === "review";
       const round = carried.length + 1;
-      // The stage line says which step the review is at, not just "in review": the reviewer reading a first diff, a fixed
-      // layer, or rhobot's written rebuttal; deploy.reviewed below rewrites it while rhobot answers.
-      const reading = round === 1 ? "리뷰어가 diff를 읽는 중" : carried.at(-1)?.sha === sha ? "rhobot의 반박을 리뷰어가 다시 보는 중" : "rhobot이 고친 층을 리뷰어가 다시 보는 중";
-      const tierText = `${tier === undefined ? "리뷰 등급: 사람(diff 확인 실패)" : tierLine(tier)}${aiReview ? `\n${STAGE_MARK}AI 리뷰 ${round}/${REVIEW_MAX_ROUNDS}라운드: ${reading}…` : ""}`;
+      const tierText = tier === undefined ? "리뷰 등급: 사람(diff 확인 실패)" : tierLine(tier);
       // The approver judges the layer by its effect, not only its intent: what should look different, and what would mean rolling back.
       const effect = expect === undefined ? "" : `\n${expect}`;
-      const approvalRequest = approve(top === undefined ? `rhobot self-deploy\n${log.join("\n")}${effect}\n${tierText}` : `rhobot self-deploy 스택 ${layers.length + 1}층 (●를 승인하면 아래 층도 함께 배포돼)\n${log.join("\n")}${effect}\n${tierText}`, aiReview);
+      const approvalRequest = approve(top === undefined ? `rhobot self-deploy\n${log.join("\n")}${effect}\n${tierText}` : `rhobot self-deploy 스택 ${layers.length + 1}층 (●를 승인하면 아래 층도 함께 배포돼)\n${log.join("\n")}${effect}\n${tierText}`, aiReview || tier?.tier === "auto");
       stagePendingDeploy(dataDir, approvalRequest, { sha, reason: message, threadId, ...(top === undefined ? {} : { base: top.sha }), ...(stat === "" ? {} : { stat }) });
       // Observed only, "none" included, so changes nobody ran can be asked for later; it holds nothing back.
       recordDeploy(dataDir, approvalRequest, { step: "stamped", check: await checkStamp(runCommand, worktree, sha, checkedTrees.get(threadId)), ran: ran ?? "none" });
       if (tier !== undefined) recordDeploy(dataDir, approvalRequest, { step: "tiered", tier: tier.tier, areas: [...new Set(tier.files.map(areaOf))], ...(tier.adaptive ? { adaptive: true as const } : {}) });
-      // An auto-tier stack approves itself the way a user's press does; the request stays on record with its buttons retired.
+      // An auto-tier stack approves itself the way a user's press does.
       if (tier?.tier === "auto") {
-        void retireRequest(approvalRequest, "자동 승인됨(문서만 바뀜)");
         requests.close(approvalRequest);
         heldApprovals.hold(threadId, approvalRequest);
         return { sha, committed, approvalRequest, autoApproved: true, ...(layers.length === 0 ? {} : { stackedOn: layers.map((layer) => layer.reason) }) };
@@ -1110,7 +1102,6 @@ const activate = async () => {
       if (reviewApproves(verdict)) {
         logRound("approved");
         reviewRounds.delete(threadId);
-        void retireRequest(approvalRequest, `✅ AI 리뷰 통과, 자동 승인됐어(확신 ${verdict.confidence}/10${round > 1 ? `, ${round}라운드` : ""}): ${verdict.summary}`);
         requests.close(approvalRequest);
         heldApprovals.hold(threadId, approvalRequest);
         return;
@@ -1123,8 +1114,7 @@ const activate = async () => {
         logRound("to-user");
         reviewRounds.delete(threadId);
         const dispute = round > 1 ? `rhobot과 ${round}라운드 핑퐁했는데 합의 못 했어. ` : "";
-        requests.release(approvalRequest);
-        void releaseRequest(approvalRequest, nothingToAnswer
+        askReleased(approvalRequest, nothingToAnswer
           ? `⚠️ AI 리뷰는 지적 없이 safe인데 확신이 ${verdict.confidence}/10이라 직접 승인해 줘: ${verdict.summary}`
           : `⚠️ ${dispute}AI 리뷰가 직접 확인해 달래(확신 ${verdict.confidence}/10): ${verdict.summary}\n${verdict.findings.map((f) => `• ${f}`).join("\n")}`);
         toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: true, ...verdict });
@@ -1132,16 +1122,20 @@ const activate = async () => {
       }
       logRound("to-agent");
       reviewRounds.set(threadId, rounds);
-      void stageRequest(approvalRequest, `${STAGE_MARK}AI 리뷰 ${round}/${REVIEW_MAX_ROUNDS}라운드: 지적 ${verdict.findings.length}개${verdict.safe ? "" : "(unsafe)"} → rhobot이 고치거나 반박하는 중…\n${verdict.findings.map((f) => `• ${f.length > 140 ? `${f.slice(0, 140)}…` : f}`).join("\n")}`);
       toThread(threadId, DEPLOY_REVIEWED_EVENT, { id: approvalRequest, sha, round, maxRounds: REVIEW_MAX_ROUNDS, escalated: false, ...verdict, next: "지적마다 코드로 확인해: 맞으면 고쳐 self_deploy, 틀리면 고치지 말고 같은 message와 review_reply(지적별 반박과 file:line 근거)로 self_deploy. 사용자에게 알리지 않는다." });
     }, (error: unknown) => {
       console.error(`deploy review ${approvalRequest} failed: ${error instanceof Error ? error.message : String(error)}`);
       reviewRounds.delete(threadId);
-      if (waiting()) {
-        requests.release(approvalRequest);
-        void releaseRequest(approvalRequest, "⚠️ AI 리뷰가 실패해서 직접 승인이 필요해");
-      }
+      if (waiting()) askReleased(approvalRequest, "⚠️ AI 리뷰가 실패해서 직접 승인이 필요해");
     });
+  }
+  // A held approval now needs the user: it is sent for the first time, with its buttons. The thread may have ended while the
+  // review ran, and its journal carries the message, so it is reopened first.
+  function askReleased(id: string, note: string): void {
+    const request = requests.release(id);
+    if (request === undefined) return;
+    orchestrator.reviveThread(request.threadId);
+    if (!orchestrator.say(request.threadId, askPayload(request, note))) console.error(`approval ${id} of thread ${request.threadId} needs the user but could not be sent; it waits in the panel`);
   }
   // A review runs in this process, so a restart (every deploy) loses it and its approval would wait forever: an approval
   // still held whose review left no verdict is reviewed again. The diff starts at the merge base: the good version may

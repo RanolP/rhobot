@@ -7,7 +7,6 @@ import type { Interface, Submit } from "./interface.ts";
 import { CALL_TIMEOUT_MS, FILE_TIMEOUT_MS, steadyFetch } from "./net.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Event } from "../orchestrator/event.ts";
-import { withStage } from "../requests/stage.ts";
 
 const MAX_TEXT = 4096;
 /** Between the blocks of a draft several threads hold at once. */
@@ -276,7 +275,7 @@ export function telegramMainRule(main: () => string | undefined, unclaimed?: (ev
 }
 
 /** Telegram DM: messages from allowed users become events; a message delivered here goes to the chat id in its address. */
-export function createTelegramDm(options: TelegramDmOptions): { iface: Interface; stickers: ReturnType<typeof telegramStickers>; start(submit: Submit): void; stop(): void; pollOnce(submit: Submit, signal?: AbortSignal): Promise<void>; retire(requestId: string, note: string): Promise<void>; release(requestId: string, note: string): Promise<void>; stage(requestId: string, stage: string): Promise<void>; verifyInitData(initData: string, maxAgeS?: number): number | undefined; setMenuApp(url: string): Promise<void> } {
+export function createTelegramDm(options: TelegramDmOptions): { iface: Interface; stickers: ReturnType<typeof telegramStickers>; start(submit: Submit): void; stop(): void; pollOnce(submit: Submit, signal?: AbortSignal): Promise<void>; retire(requestId: string, note: string): Promise<void>; verifyInitData(initData: string, maxAgeS?: number): number | undefined; setMenuApp(url: string): Promise<void> } {
   const allowed = new Set(options.allowedUserIds);
   const keep = options.keep ?? keepNothing;
   const told = keep<true>("telegram-told");
@@ -864,8 +863,6 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
       const request = isRecord(event.payload) && isRecord(event.payload["request"]) ? event.payload["request"] : undefined;
       const requestId = request !== undefined && typeof request["id"] === "string" ? request["id"] : undefined;
       const choices = request !== undefined && Array.isArray(request["options"]) ? request["options"].map(String) : [];
-      // request.held: a decision someone else answers first (the AI deploy review); its buttons come later with release().
-      const held = request?.["held"] === true;
       // A link button (send_message's button): payload.body is the text without the link, which rides on the button instead;
       // webApp opens it as a Mini App (Telegram allows web_app buttons in private chats, which a DM is).
       const button = isRecord(event.payload) && isRecord(event.payload["button"]) && typeof event.payload["button"]["text"] === "string" && typeof event.payload["button"]["url"] === "string" ? event.payload["button"] : undefined;
@@ -890,7 +887,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
           const markup =
             i < parts.length - 1 ? undefined
             : requestId === undefined ? buttonMarkup
-            : request?.["kind"] === "decision" ? held ? undefined : { inline_keyboard: choices.map((text, index) => [{ text, callback_data: `d:${requestId}:${index}` }]) }
+            : request?.["kind"] === "decision" ? { inline_keyboard: choices.map((text, index) => [{ text, callback_data: `d:${requestId}:${index}` }]) }
             : undefined;
           // The reply rides on the first chunk.
           const base = { chat_id: chatId, text: part, ...(i === 0 ? reply : inTopic), ...(markup === undefined ? {} : { reply_markup: markup }) };
@@ -906,7 +903,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
               options.log(`telegram: pinChatMessage ${sent["message_id"]} failed: ${error instanceof Error ? error.message : JSON.stringify(error)}`);
             });
           }
-          if ((markup !== undefined || (held && i === parts.length - 1) || (isInput && i === parts.length - 1)) && requestId !== undefined) {
+          if ((markup !== undefined || (isInput && i === parts.length - 1)) && requestId !== undefined) {
             const state = await load();
             if (request?.["kind"] === "decision") {
               state.decisions[requestId] = choices;
@@ -994,35 +991,6 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
         await call(options, "editMessageText", { chat_id: at.chatId, message_id: at.messageId, text: `${at.text}\n\n⏭ ${note}`.slice(0, MAX_TEXT) });
       } catch (error) {
         options.log(`telegram: retiring ${requestId} failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    },
-    /** A held decision's progress (where the AI review is): its stage section is rewritten in place, still without buttons. Never throws. */
-    async stage(requestId, stage) {
-      try {
-        const state = await load();
-        const at = state.sent[requestId];
-        if (at === undefined || state.decisions[requestId] === undefined) return;
-        const text = withStage(at.text, stage).slice(0, MAX_TEXT);
-        if (text === at.text) return;
-        at.text = text;
-        await save();
-        await call(options, "editMessageText", { chat_id: at.chatId, message_id: at.messageId, text });
-      } catch (error) {
-        options.log(`telegram: staging ${requestId} failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    },
-    /** A held decision (request.held) now needs the user: the note joins the message and its buttons appear. Never throws. */
-    async release(requestId, note) {
-      try {
-        const state = await load();
-        const at = state.sent[requestId];
-        const choices = state.decisions[requestId];
-        if (at === undefined || choices === undefined) return;
-        at.text = `${at.text}\n\n${note}`.slice(0, MAX_TEXT);
-        await save();
-        await call(options, "editMessageText", { chat_id: at.chatId, message_id: at.messageId, text: at.text, reply_markup: { inline_keyboard: choices.map((text, index) => [{ text, callback_data: `d:${requestId}:${index}` }]) } });
-      } catch (error) {
-        options.log(`telegram: releasing ${requestId} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     },
     start(submit) {
