@@ -419,7 +419,7 @@ async function backingFile(song: Song, dir: string): Promise<string> {
   if (Number(res.headers.get("content-length") ?? 0) > MAX_BACKING_BYTES) throw new Error("backing: the download is over 1 GB");
   let bytes = Buffer.from(await res.arrayBuffer());
   if (bytes.subarray(0, 2).toString("latin1") === "PK") {
-    const entries = readZip(bytes);
+    const entries = readZip(bytes, "shift_jis");
     const want = decodeURIComponent(part);
     const path = chooseTrack(entries.map((e) => e.path), want);
     if (path === undefined) throw new Error(`backing: which file? Name one after # in 반주: ${entries.map((e) => e.path).slice(0, 30).join(", ")}`);
@@ -555,7 +555,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
     const studio = await openStudio();
     try {
       const left = [...cuts.entries()];
-      // Two at a time: more share the same processor and end no sooner.
+      // Three at a time: more share the same processor and end no sooner.
       const some = async () => {
         for (let next = left.shift(); next !== undefined; next = left.shift()) {
           const [i, c] = next;
@@ -563,7 +563,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
           log(`${i + 1}/${cuts.length} ${c.song.title}`);
         }
       };
-      await Promise.all([some(), some()]);
+      await Promise.all([some(), some(), some()]);
     } finally {
       await studio.close();
     }

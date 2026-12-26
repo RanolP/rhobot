@@ -20,20 +20,19 @@ const json = (result: unknown): Record<string, unknown> => {
 };
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
-const korean = new TextDecoder("euc-kr");
 
-/** Entry names: UTF-8 when flagged or valid, else CP949 (Korean Windows zips leave the flag off). */
-const decodeName = (bytes: Buffer, flaggedUtf8: boolean): string => {
+/** Entry names: UTF-8 when flagged or valid, else as the maker's Windows wrote them (it leaves the flag off). */
+const decodeName = (bytes: Buffer, flaggedUtf8: boolean, windows: "euc-kr" | "shift_jis"): string => {
   if (flaggedUtf8) return bytes.toString("utf8");
   try {
     return utf8.decode(bytes);
   } catch {
-    return korean.decode(bytes);
+    return new TextDecoder(windows).decode(bytes);
   }
 };
 
-/** Reads every file entry of a zip (store and deflate; no zip64, no encryption). Directories and macOS metadata are left out. */
-export function readZip(zip: Buffer): Entry[] {
+/** Reads every file entry of a zip (store and deflate; no zip64, no encryption). Directories and macOS metadata are left out. windows: how names that are not UTF-8 are written, by the country the zip comes from. */
+export function readZip(zip: Buffer, windows: "euc-kr" | "shift_jis" = "euc-kr"): Entry[] {
   let eocd = -1;
   for (let i = zip.length - 22; i >= Math.max(0, zip.length - 22 - 0xffff); i--) {
     if (zip.readUInt32LE(i) === 0x06054b50) {
@@ -55,7 +54,7 @@ export function readZip(zip: Buffer): Entry[] {
     const extraLength = zip.readUInt16LE(at + 30);
     const commentLength = zip.readUInt16LE(at + 32);
     const local = zip.readUInt32LE(at + 42);
-    const path = decodeName(zip.subarray(at + 46, at + 46 + nameLength), (flags & 0x800) !== 0).replace(/\\/g, "/");
+    const path = decodeName(zip.subarray(at + 46, at + 46 + nameLength), (flags & 0x800) !== 0, windows).replace(/\\/g, "/");
     at += 46 + nameLength + extraLength + commentLength;
     if (path.endsWith("/") || path.startsWith("__MACOSX/") || path.split("/").pop() === ".DS_Store") continue;
     if ((flags & 1) !== 0) throw new Error(`${path}: encrypted entries are not supported`);

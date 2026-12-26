@@ -76,7 +76,7 @@ function vpr(json: string): Note[][] {
 /** The notes of every voice in a tuning file. want: part of the file's name, when a zip holds several. */
 export function readScore(bytes: Buffer, want = ""): Note[][] {
   if (bytes.subarray(0, 2).toString("latin1") === "PK") {
-    const entries = readZip(bytes);
+    const entries = readZip(bytes, "shift_jis");
     const sequence = entries.find((e) => e.path === "Project/sequence.json");
     if (sequence !== undefined) return readScore(Buffer.from(sequence.data));
     const scores = entries.filter((e) => /\.(ustx?|vpr)$/i.test(e.path) && e.path.includes(want));

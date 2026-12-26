@@ -39,6 +39,20 @@ try {
   const [open] = readScore(Buffer.from("bpm: 100\ntempos:\n- position: 0\n  bpm: 120\nvoice_parts:\n- duration: 960\n  name: a\n  track_no: 0\n  position: 480\n  notes:\n  - position: 0\n    duration: 480\n    tone: 60\n    lyric: あ\n    pitch:\n      data: []\n  - position: 480\n    duration: 480\n    tone: 60\n    lyric: +~\n"));
   assert.deepEqual(open, [[0.5, 1, "あ", 60], [1, 1.5, "+~", 60]]);
   assert.throws(() => readScore(Buffer.from("<html>")), /not UST/);
+  // A zip made on a Japanese Windows names its files in Shift_JIS: one of two is chosen by its name (メイン, ハモ).
+  const stored = [["8381834383932e757374", "ka"], ["836e83822e757374", "sa"]].map(([hex, lyric]) => ({ name: Buffer.from(hex!, "hex"), data: Buffer.from(`[#SETTING]\r\nTempo=120\r\n${note(480, lyric!)}[#TRACKEND]`) }));
+  const [files, index]: Buffer[][] = [[], []];
+  let offset = 0;
+  for (const { name, data } of stored) {
+    const [local, central] = [Buffer.alloc(30), Buffer.alloc(46)];
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(name.length, 26);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt32LE(data.length, 20); central.writeUInt16LE(name.length, 28); central.writeUInt32LE(offset, 42);
+    files!.push(local, name, data); index!.push(central, name);
+    offset += 30 + name.length + data.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(2, 10); end.writeUInt32LE(offset, 16);
+  assert.equal(readScore(Buffer.concat([...files!, ...index!, end]), "メイン")[0]![0]![2], "ka");
   // Lyrics laid on the notes: each line's words take their notes' times, whatever the written times are within a line, and what is sung otherwise than read is told.
   const words = parseLrc("[00:01.00] 僕の空\n[00:04.00] 永遠に空を見るの\n[00:07.00] 君の声\n[00:10.00] 夜の雨");
   const tuned = [["bo", 11], ["ku", 11.2], ["no", 11.5], ["so", 12], ["ra", 12.3], ["to", 14], ["wa", 14.4], ["ni", 14.9], ["so", 15], ["ra", 15.2], ["o", 15.4], ["mi", 15.6], ["ru", 15.8], ["no", 16], ["ki", 17], ["mi", 17.1], ["-", 17.3], ["no", 17.9], ["ko", 18.2], ["e", 18.5], ["yo", 20], ["ru", 20.3], ["no", 20.6], ["a", 21], ["me", 21.3]].map(([l, at], i, all): Note => [at as number, Math.min((at as number) + 0.4, (all[i + 1]?.[1] as number) ?? 99), l as string, 60 + (i % 5)]);
