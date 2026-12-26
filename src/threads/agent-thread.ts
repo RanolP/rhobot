@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { defaultPaths } from "../config/paths.ts";
@@ -307,39 +307,17 @@ const toolPath = (input: unknown): string | undefined => {
 /** Tools whose call counts as reaching the user (or ending/transferring the thread) in a turn. */
 export const USER_FACING_TOOLS = ["send_message", "react", "send_sticker", "send_file", "send_chart", "send_blocks", "show_ui", "request_input", "request_decision", "handoff", "exit"] as const;
 
-/** The Stop hook's verdict: a turn that ends in text the user cannot see, without a user-facing tool call, is sent back once per turn.
- * stop_hook_active alone does not bound it: the SDK nags an empty final answer ("no visible output"), which starts a fresh stop
- * with stop_hook_active false, so the hook and the nag would ping-pong; blocked (this turn was already sent back) ends that. */
+/** The final text of a turn with nothing to tell the user. An empty end is no way to say so: the SDK answers it with a "no visible
+ * output" nag, and turnFinished cannot tell it from a cut turn. This line is what the model writes there by itself. */
+export const QUIET_END = "No response requested.";
+
+/** The Stop hook's verdict: a turn that ends in text the user cannot see, without a user-facing tool call, is sent back once per turn;
+ * QUIET_END says the silence is meant. stop_hook_active alone does not bound it: after an SDK nag (see QUIET_END) a stop comes with
+ * stop_hook_active false again, so blocked (this turn was already sent back) does. */
 export function stopDecision(input: { lastText: string | undefined; reached: boolean; active: boolean; blocked?: boolean }): { decision: "block"; reason: string } | undefined {
-  if (input.active || input.blocked === true || input.reached || (input.lastText ?? "").trim() === "") return undefined;
-  return { decision: "block", reason: "최종 응답 텍스트는 사용자에게 보이지 않는다. 전할 말이 있으면 start_message를 호출한 뒤 send_message(또는 show_ui)로 보내고, 전할 말이 없으면 텍스트 없이 끝내라." };
-}
-
-/** Whether this turn's one send-back is spent: by the hook's own block, or by an empty end, which draws the SDK's
- * "no visible output" nag; the line answering that nag is not sent back again (otherwise every quiet turn costs two extra rounds). */
-export function stopSpent(spent: boolean, lastText: string | undefined, blockedNow: boolean): boolean {
-  return spent || blockedNow || (lastText ?? "").trim() === "";
-}
-
-/** Whether the latest user entry of a session transcript (JSONL tail) is the SDK's "no visible output" nag. The SDK nags an
- * empty end without running the Stop hook, so stopSpent never sees that end; the transcript is where the nag shows. */
-export function answersNag(transcriptTail: string): boolean {
-  // Walk back past the closing answer (assistant entries), then read what came between it and the assistant entry before.
-  const lines = transcriptTail.split("\n");
-  let pastAnswer = false;
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i]?.trim();
-    if (!line) continue;
-    let entry: unknown;
-    try { entry = JSON.parse(line); } catch { continue; }
-    if (typeof entry !== "object" || entry === null) continue;
-    const type = (entry as { type?: unknown }).type;
-    if (type === "assistant") { if (pastAnswer) return false; continue; }
-    if (line.includes("no visible output")) return true;
-    // Bookkeeping entries (hook progress, system notes, snapshots) are written around the answer; only a user entry ends it.
-    if (type === "user") pastAnswer = true;
-  }
-  return false;
+  const text = (input.lastText ?? "").trim();
+  if (input.active || input.blocked === true || input.reached || text === "" || text === QUIET_END) return undefined;
+  return { decision: "block", reason: `최종 응답 텍스트는 사용자에게 보이지 않는다. 전할 말이 있으면 start_message를 호출한 뒤 send_message(또는 show_ui)로 보내고, 전할 말이 없으면 다른 말 없이 "${QUIET_END}" 한 줄로 끝내라.` };
 }
 
 /** The log line for a request the model's safeguards refused: retried on another model (which then answers in its place), or the turn
@@ -350,21 +328,6 @@ export function refusalLine(threadId: string, message: { type: string; subtype?:
   if (message.subtype === "model_refusal_fallback") return `model refusal (thread ${threadId}): ${message.original_model} → ${message.fallback_model}, ${why}`;
   if (message.subtype === "model_refusal_no_fallback") return `model refusal (thread ${threadId}): ${message.original_model}, no fallback, ${why}`;
   return undefined;
-}
-
-/** The last bytes of a file ("" when it cannot be read). */
-function fileTail(path: string | undefined, bytes = 65_536): string {
-  if (path === undefined) return "";
-  try {
-    const size = statSync(path).size;
-    const fd = openSync(path, "r");
-    try {
-      const length = Math.min(bytes, size);
-      const buf = Buffer.alloc(length);
-      readSync(fd, buf, 0, length, size - length);
-      return buf.toString("utf8");
-    } finally { closeSync(fd); }
-  } catch { return ""; }
 }
 
 /** The text a steering hook hands the model: the user's messages that came in during the turn; undefined when there are none. */
@@ -705,9 +668,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
             const text = steerText(tools.steer?.() ?? []);
             if (text !== undefined) return { decision: "block" as const, reason: text };
             if (textIsReport === true) return {};
-            if (!stopBlocked && answersNag(fileTail(input.transcript_path))) stopBlocked = true;
             const verdict = stopDecision({ lastText: input.last_assistant_message, reached, active: input.stop_hook_active, blocked: stopBlocked });
-            stopBlocked = stopSpent(stopBlocked, input.last_assistant_message, verdict !== undefined);
+            if (verdict !== undefined) stopBlocked = true;
             return verdict ?? {};
           }],
         }],

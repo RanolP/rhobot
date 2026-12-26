@@ -1,6 +1,6 @@
 // Checks: panel-http. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
@@ -18,7 +18,7 @@ import { SURFACE_SCRIPT } from "../../src/panel/surface-client.ts";
 import type { WorkLog } from "../../src/panel/work.ts";
 import { foldSurfaces, showSurfaces, validateA2ui } from "../../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../../src/threads/message-lint.ts";
-import { answersNag, refusalLine, stopDecision, stopSpent } from "../../src/threads/agent-thread.ts";
+import { QUIET_END, refusalLine, stopDecision } from "../../src/threads/agent-thread.ts";
 import { ThreadRegistry } from "../../src/orchestrator/threads.ts";
 import { Supervisor } from "../../src/supervisor/supervisor.ts";
 import { Watch } from "../../src/sources/watch.ts";
@@ -117,31 +117,12 @@ try {
     assert.equal(stopDecision({ lastText: "hi", reached: false, active: true }), undefined);
     // Already sent back this turn: the SDK's "no visible output" nag restarts with active false, and must not ping-pong
     assert.equal(stopDecision({ lastText: "hi", reached: false, active: false, blocked: true }), undefined);
-    // A quiet end (empty text) draws the SDK nag; the line answering it is not blocked again
-    {
-      let spent = stopSpent(false, "", false);
-      assert.equal(spent, true);
-      assert.equal(stopDecision({ lastText: "기다리는 중이야.", reached: false, active: false, blocked: spent }), undefined);
-      assert.equal(stopSpent(false, "hi", false), false);
-      spent = stopSpent(false, "hi", true);
-      assert.equal(spent, true);
-    }
-    // The SDK nags an empty end without running Stop, so the nag is read from the transcript: the line answering it is not blocked
-    {
-      const tool = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "x" }] } });
-      const result = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "ok" }] } });
-      const nag = JSON.stringify({ type: "user", message: { content: "[Your previous response had no visible output. Please continue and produce a user-visible response.]" } });
-      const answer = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "기다리는 중이야." }] } });
-      assert.equal(answersNag([tool, result, nag, answer].join("\n")), true);
-      assert.equal(answersNag([tool, result, answer].join("\n")), false);
-      assert.equal(answersNag([nag, tool, result, answer].join("\n")), false);
-      assert.equal(answersNag(""), false);
-      // The CLI writes bookkeeping entries (Stop hook progress, system notes) after the answer; they must not hide the nag
-      const progress = JSON.stringify({ type: "progress", data: { type: "hook_progress", hookEvent: "Stop" } });
-      const system = JSON.stringify({ type: "system", subtype: "stop_hook_summary" });
-      assert.equal(answersNag([tool, result, nag, answer, progress, system].join("\n")), true);
-      assert.equal(answersNag([tool, result, answer, progress].join("\n")), false);
-    }
+    // A quiet turn has one ending that neither the hook nor the SDK's nag sends back; the hook, and the prompt every turn reads,
+    // must name that same line. Text that only starts with it is still an answer the user would miss.
+    assert.equal(stopDecision({ lastText: `${QUIET_END}\n`, reached: false, active: false }), undefined);
+    assert.equal(stopDecision({ lastText: `${QUIET_END} 배포는 실패했어.`, reached: false, active: false })?.decision, "block");
+    assert.ok(stopDecision({ lastText: "hi", reached: false, active: false })?.reason.includes(QUIET_END));
+    assert.ok((await readFile(new URL("../../config/agent-thread.md", import.meta.url), "utf8")).includes(QUIET_END));
     // A refused request leaves a log line, whether another model answered in its place or the turn ended
     assert.match(refusalLine("t1", { type: "system", subtype: "model_refusal_fallback", original_model: "a", fallback_model: "b", api_refusal_category: "bio" }) ?? "", /thread t1\): a → b, category bio/);
     assert.match(refusalLine("t1", { type: "system", subtype: "model_refusal_no_fallback", original_model: "a", api_refusal_category: null }) ?? "", /a, no fallback, category unknown/);
