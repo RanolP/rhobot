@@ -53,11 +53,11 @@ try {
   const [spelt] = rowsOf([{ start: 0, end: 1, glyphs: said("あ黙った"), phrases: [[0, under("아", [0, 1])], [1, under("다맛타", [1, 2], [1, 3], [3, 4])]] }]);
   assert.deepEqual(spelt!.map((w) => readsOf(w).map((r) => [text(w.glyphs.slice(r.from, r.to)), text(r.hangul)])), [[["あ", "아"]], [["黙っ", "다맛"], ["た", "타"]]]);
   assert.deepEqual(readingOf(spelt!, 126), { px: 60, off: [0, 0, 0] });
-  // Where a reading is wider than its characters, it and its neighbour make room for each other.
+  // Where a reading is wider than its characters, it and its neighbour make room for each other, and the first stays clear of the count at its left.
   const pair = (hangul: string) => readingOf([{ glyphs: said("ああ"), hangul: said(hangul) }, { glyphs: said("い"), hangul: said("나") }], 126);
   assert.deepEqual(pair("가가"), { px: 60, off: [0, 0] });
   const { px: small, off } = pair("가가가가가가가가");
-  assert.ok(off[0]! < 0 && off[1]! > 0 && 189 + 31.5 + off[1]! - off[0]! >= (0.92 * 4.5 + 0.35) * small - 2, `the words stand ${off.join(" ")} off at ${small}px`);
+  assert.ok(126 + off[0]! - 0.92 * 4 * small >= -11 && off[1]! > 0 && 189 + 31.5 + off[1]! - off[0]! >= (0.92 * 4.5 + 0.35) * small - 2, `the words stand ${off.join(" ")} off at ${small}px`);
   // Rests cut the rows, not the lines the lyrics are written in: lines sung on make one row, and a line with a rest in it makes two.
   const word = (ch: string, start: number, hangul: string, end = start + 0.5): Line => ({ start, end, glyphs: [...ch].map((c) => ({ ch: c, start, end })), phrases: [[0, said(hangul)]] });
   assert.deepEqual(shown([word("次期", 1, "지키"), word("には", 1.6, "니와"), word("嘘", 2.2, "우소"), word("次", 5, "츠기")]).map((r) => [r.sung, r.read]),[["次期には 嘘", "지키니와 우소"], ["次", "츠기"]]);

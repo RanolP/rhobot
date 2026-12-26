@@ -1,7 +1,7 @@
 /**
  * Random-chorus karaoke videos from a memory note, without a model: the note's songs of one concept are shuffled, each chorus is cut out of
  * its published off-vocal track, lyrics come from lrclib and their times from the singing itself (karaoke-timing.ts), and one clip per song
- * (HyperFrames) is joined into a video with a description for YouTube. Lyrics are fetched for each run; they stay only in the finished picture.
+ * (karaoke-film.ts) is joined into a video with a description for YouTube. Lyrics are fetched for each run; they stay only in the finished picture.
  * The screen is laid out as Korean karaoke machines (TJ) show Japanese songs: two large rows, each with its reading in Hangul under it, and the
  * melody of the tuning file is played faintly under the backing (karaoke-guide.ts).
  *
@@ -13,18 +13,18 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { defaultPaths } from "../config/paths.ts";
 import { readZip } from "../mcp/drive-unzip.ts";
 import { followPublic } from "../web/read.ts";
 import { durationOf } from "./frames.ts";
+import { FPS, HEIGHT, openStudio, WIDTH, type Sheet, type Show, type Sweep } from "./karaoke-film.ts";
 import { guideLine, guideWav, type GuideNote } from "./karaoke-guide.ts";
 import { readScore, type Note } from "./karaoke-score.ts";
 import { applyTiming, bareTitle, ffmpeg, inputOf, later, made, timeLines, type Glyph, type Line, type Phrase, type Timing } from "./karaoke-timing.ts";
 import { formatOf } from "./measure.ts";
-import { videoRender } from "./video.ts";
 
 /** A singer of a song with several, and the colour of what they sing alone. */
 export type Part = { name: string; color: string };
@@ -32,7 +32,6 @@ export type Song = { parts?: Part[]; id: string; title: string; korean?: string;
 export type Concept = { name: string; songs: Song[] };
 type LyricsItem = { trackName?: string; duration?: number; hasWordSync?: boolean; syncedLyrics?: string | null; lyricsfile?: string | null };
 
-const FPS = 30;
 /** Seconds of backing heard before the first word: the title card, then the first rows with a count of four. */
 const LEAD = 5;
 const CARD = 2.4;
@@ -269,125 +268,130 @@ export function readingOf(row: Row, size: number): { px: number; off: number[] }
       if (over > 0) [at[k - 1], at[k]] = [at[k - 1]! - over / 2, at[k]! + over / 2];
     }
   }
+  // To the left of the row is the count.
+  for (const [k, { width, room }] of reads.entries()) at[k] = Math.max(at[k]!, (k === 0 ? -10 : at[k - 1]! + (reads[k - 1]!.width / 2 + room) * px) + (width / 2) * px);
   return { px, off: at.map((v, k) => Math.round(v - reads[k]!.middle)) };
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 /** Sung characters, on every ground. */
 const SUNG = "#FFA8FF";
-/** Dark ground, two lights drifting on it, and the title card's two ends. */
+/** Dark ground, two lights on it, and the title card's two ends. */
 const LOOKS = [["#0B1730", "#2E6FA8", "#7A4FC0", "#1F6FA8", "#7A4FC0"], ["#22101E", "#B0486E", "#5B3FA0", "#B25A10", "#B0404A"], ["#0A201C", "#2C8C74", "#2F5FA0", "#1E7A62", "#2F6FA8"], ["#170F2C", "#6A48C8", "#B0487A", "#5A3FB0", "#B0487A"], ["#24140A", "#B8692A", "#8A2F4A", "#A8561A", "#A03A50"]] as const;
 const n2 = (n: number) => Number(n.toFixed(3));
 
-/** One song's clip as a HyperFrames composition: a title card, a count of four, then two rows at a time, each character filled while it is sung. */
-export function clipHtml(a: { concept: string; song: Pick<Song, "title" | "artist" | "korean" | "parts">; index: number; total: number; start: number; seconds: number; lines: Line[] }): string {
-  const [ground, light, light2, card, card2] = LOOKS[a.index % LOOKS.length]!;
+/** Where the two rows stand on the screen: the room of one with its ruby and Hangul, beside the count. In it, from its top, what of a letter's kind is filled. */
+const [SLOT_X, SLOT_H, SLOT_TOPS] = [240, 290, [230, 584]] as const;
+const BANDS = { ruby: [0, 60], sung: [60, 200], read: [200, SLOT_H] } as const;
+
+/** One song's clip, to be filmed (karaoke-film.ts): a title card, a count of four, then two rows at a time, each character filled while it is sung. */
+export function clipSheet(a: { concept: string; song: Pick<Song, "title" | "artist" | "korean" | "parts">; index: number; total: number; start: number; seconds: number; lines: Line[] }): Sheet {
+  const [ground, light, light2, left, right] = LOOKS[a.index % LOOKS.length]!;
   const rows = rowsOf(a.lines).map((r) => r.map((w): Word => ({ hangul: w.hangul.map((g) => later(g, -a.start)), glyphs: w.glyphs.map((g) => later(g, -a.start)) })));
   const starts = rows.map((r) => r[0]!.glyphs[0]!.start);
   const ends = rows.map((r) => r.at(-1)!.glyphs.at(-1)!.end);
   const first = starts[0] ?? 0;
   const cardEnd = Math.max(0.5, Math.min(CARD, first - 2.2));
   const counts = first - 2 > cardEnd;
-  // Of every filled letter, in the order it stands in the page: points of [when, what share is filled].
-  const fills: [number, number][][] = [];
-  const body = rows.map((r, i) => {
+  const shows: Show[] = [];
+  const sweeps: Sweep[] = [];
+  // The sheet: pieces of the screen on their ground, one under the other.
+  const panels: string[] = [];
+  let height = 0;
+  const piece = (inner: string, y: number, h: number): number => {
+    panels.push(`<div class="panel" style="height:${h}px"><div class="screen" style="top:${-y}px"><div class="light" id="l1"></div><div class="light" id="l2"></div>${inner}</div></div>`);
+    height += h;
+    return height - h;
+  };
+  const name = a.song.korean ?? a.song.title;
+  const titleSize = Math.min(120, Math.floor(1400 / widthOf([...a.song.title].map((ch) => ({ ch, start: 0, end: 0 })))));
+  const card = `<div id="box"><div id="title" style="font-size:${titleSize}px">${esc(a.song.title)}</div>${a.song.korean ? `<div id="korean">${esc(a.song.korean)}</div>` : ""}<div id="artist">${esc(a.song.artist)}</div></div><div class="info" style="left:180px;width:1050px"><em>랜덤사비</em>${esc(a.concept)}</div><div class="info" style="left:1290px;width:450px"><em>곡</em>${a.index + 1} / ${a.total}</div>`;
+  const now = `<div id="now">${esc(name)} · ${esc(a.song.artist)}${a.song.parts ? [...a.song.parts, { name: "같이", color: SUNG }].map((p) => `<span style="color:${p.color}">${esc(p.name)}</span>`).join("") : ""}</div>`;
+  shows.push({ at: 0, x: 0, y: 0, w: WIDTH, h: HEIGHT, sheetY: piece(card, 0, HEIGHT) });
+  const bare = piece(now, 0, HEIGHT);
+  shows.push({ at: cardEnd, x: 0, y: 0, w: WIDTH, h: HEIGHT, sheetY: bare });
+  if (counts) {
+    const strips = piece(["", "on", "past"].map((state, s) => `<div class="count ${state}" style="left:${s * SLOT_X}px">${[4, 3, 2, 1].map((n) => `<b>${n}</b>`).join("")}</div>`).join(""), 0, HEIGHT);
+    shows.push({ at: first - 2, x: 0, y: 0, w: SLOT_X, h: HEIGHT, sheetY: strips });
+    for (let k = 0; k < 4; k++) for (const s of [1, 2]) shows.push({ at: first - 2.5 + (k + s) * 0.5, x: k * 60, y: 0, w: 60, h: HEIGHT, sheetX: s * SLOT_X + k * 60, sheetY: strips });
+    shows.push({ at: first, x: 0, y: 0, w: SLOT_X, h: HEIGHT, sheetY: bare });
+  }
+  for (const [i, r] of rows.entries()) {
     const show = i < 2 ? cardEnd : Math.min(ends[i - 2]! + 0.15, starts[i]! - 0.1);
     const hide = rows[i + 2] === undefined ? a.seconds : Math.min(ends[i]! + 0.15, starts[i + 2]! - 0.1);
     const size = Math.min(ROW_PX, Math.floor(ROW_WIDTH / rowWidth(r)));
     const { px, off } = readingOf(r, size);
-    const letter = (g: Glyph, over = ""): string => {
+    const top = SLOT_TOPS[i % 2]!;
+    const filledAt = height + SLOT_H;
+    const letter = (g: Glyph, kind: keyof typeof BANDS, over = ""): string => {
       if (blank(g)) return `<b class="gap"></b>`;
       // Two voices at once may need the row's place before it is sung out: it still leaves the screen filled.
       const [from, to] = [Math.min(g.start, hide - 0.15), Math.min(g.end, hide - 0.1)];
       const points = [[from, 0], ...(g.via ?? []).filter(([t]) => t > from + 0.01 && t < to - 0.01), [Math.max(from + 0.04, to), 1]] as [number, number][];
-      fills.push(points.map(([t, share]) => [n2(t), n2(share)]));
+      const [from_, to_] = BANDS[kind];
+      const n = sweeps.push({ points, after: show, y: top + from_, h: to_ - from_, sheetY: filledAt + from_ }) - 1;
       const part = g.voice === undefined ? undefined : a.song.parts?.[g.voice];
-      return `<b${part ? ` style="--part:${part.color}"` : ""} data-ch="${esc(g.ch)}">${over}${esc(g.ch)}<i>${esc(g.ch)}</i></b>`;
+      return `<b${part ? ` style="--part:${part.color}"` : ""} data-sweep="${n}" data-ch="${esc(g.ch)}">${over}${esc(g.ch)}</b>`;
     };
     const sung = (g: Glyph) => {
-      if (!g.ruby) return letter(g);
+      if (!g.ruby) return letter(g, "sung");
       // A reading wider than its kanji may lean a little over the neighbours; a longer one is drawn smaller.
       const { kana, over } = g.ruby;
       const small = Math.min(0.36, (over + 0.4) / kana.reduce((n, k) => n + k.ch.length, 0));
-      return letter(g, `<em style="font-size:${n2(small)}em;width:${n2((over + 1) / small)}em;left:${n2(-0.5 / small)}em">${kana.map((k) => letter(k)).join("")}</em>`);
+      return letter(g, "sung", `<em style="font-size:${n2(small)}em;width:${n2((over + 1) / small)}em;left:${n2(-0.5 / small)}em">${kana.map((k) => letter(k, "ruby")).join("")}</em>`);
     };
     let html = "";
     let n = 0;
     for (const [k, w] of r.entries()) {
       let at = 0;
       for (const { from, to, hangul } of readsOf(w)) {
-        html += `${w.glyphs.slice(at, from).map(sung).join("")}<span class="unit">${w.glyphs.slice(from, to).map(sung).join("")}<span class="read" style="font-size:${px}px;margin-left:${off[n++]}px">${hangul.map((g) => letter(g)).join("")}</span></span>`;
+        html += `${w.glyphs.slice(at, from).map(sung).join("")}<span class="unit">${w.glyphs.slice(from, to).map(sung).join("")}<span class="read" style="font-size:${px}px;margin-left:${off[n++]}px">${hangul.map((g) => letter(g, "read")).join("")}</span></span>`;
         at = to;
       }
       html += w.glyphs.slice(at).map(sung).join("") + (opens(r, k) ? `<b class="open"></b>` : "");
     }
-    return `<div id="row${i}" class="clip row ${i % 2 === 0 ? "up" : "down"}" data-start="${n2(show)}" data-duration="${n2(Math.max(0.1, hide - show))}" data-track-index="${3 + (i % 2)}"><div class="sung" style="font-size:${size}px">${html}</div></div>`;
-  }).join("\n");
-  const name = a.song.korean ?? a.song.title;
-  const titleSize = Math.min(120, Math.floor(1400 / widthOf([...a.song.title].map((ch) => ({ ch, start: 0, end: 0 })))));
-  return `<!doctype html>
+    const row = (state: string) => piece(`<div class="row ${i % 2 === 0 ? "up" : "down"} ${state}" style="font-size:${size}px">${html}</div>`, top, SLOT_H);
+    // It stays until the next row of its place covers it.
+    shows.push({ at: show, x: SLOT_X, y: top, w: WIDTH - SLOT_X, h: SLOT_H, sheetY: row("") });
+    row("done");
+  }
+  const html = `<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><style>
 @font-face { font-family: JP; src: local('Hiragino Sans W7'), local('HiraginoSans-W7'); }
 @font-face { font-family: KR; src: local('Apple SD Gothic Neo Bold'), local('AppleSDGothicNeo-Bold'); }
-html, body { margin: 0; background: ${ground}; }
-#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: ${ground}; color: #fff; font-family: JP, KR, sans-serif; font-weight: 700; }
+body { margin: 0; background: ${ground}; }
+::-webkit-scrollbar { display: none; }
+.panel { position: relative; width: ${WIDTH}px; overflow: hidden; }
+.screen { position: absolute; left: 0; width: ${WIDTH}px; height: ${HEIGHT}px; overflow: hidden; background: ${ground}; color: #fff; font-family: JP, KR, sans-serif; font-weight: 700; }
 .light { position: absolute; width: 1500px; height: 1500px; border-radius: 50%; opacity: 0.55; }
-#l1 { left: -500px; top: -700px; background: radial-gradient(circle, ${light} 0%, transparent 68%); }
-#l2 { left: 900px; top: 200px; background: radial-gradient(circle, ${light2} 0%, transparent 68%); }
-#card { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
-#box { position: absolute; left: 180px; top: 270px; width: 1560px; height: 380px; background: linear-gradient(90deg, ${card}, ${card2}); display: flex; flex-direction: column; align-items: center; justify-content: center; }
+#l1 { left: -150px; top: -570px; background: radial-gradient(circle, ${light} 0%, transparent 68%); }
+#l2 { left: 520px; top: 80px; background: radial-gradient(circle, ${light2} 0%, transparent 68%); }
+#box { position: absolute; left: 180px; top: 270px; width: 1560px; height: 380px; background: linear-gradient(90deg, ${left}, ${right}); display: flex; flex-direction: column; align-items: center; justify-content: center; }
 #title { line-height: 1.3; white-space: nowrap; }
 #korean { font-family: KR; font-size: 52px; line-height: 1.4; }
 #artist { font-size: 44px; line-height: 1.4; margin-top: 10px; }
 .info { position: absolute; top: 676px; height: 62px; border-bottom: 2px solid #ffffff99; font-family: KR; font-size: 38px; line-height: 1.4; white-space: nowrap; }
 .info em { font-style: normal; color: #FFE680; margin-right: 18px; }
 #now { position: absolute; left: 255px; top: 72px; width: 1470px; font-family: KR, JP; font-size: 38px; line-height: 1.4; white-space: nowrap; }
-.row { position: absolute; left: 255px; width: ${ROW_WIDTH}px; white-space: nowrap; isolation: isolate; }
-.up { top: 270px; text-align: left; }
-.down { top: 624px; text-align: right; }
-.sung { height: 166px; line-height: 166px; }
+.row { position: absolute; left: 255px; width: ${ROW_WIDTH}px; height: 166px; line-height: 166px; white-space: nowrap; isolation: isolate; }
+.up { top: ${SLOT_TOPS[0] + 40}px; text-align: left; }
+.down { top: ${SLOT_TOPS[1] + 40}px; text-align: right; }
 .unit { position: relative; display: inline-block; }
 .read { position: absolute; top: 166px; left: 50%; transform: translateX(-50%); font-family: KR, JP; line-height: 1.3; }
 #now span { margin-left: 28px; }
 .row b { position: relative; display: inline-block; font-weight: 700; color: color-mix(in srgb, var(--part, #fff) 25%, #fff); }
+.done b { color: var(--part, ${SUNG}); }
 .row b::before { content: attr(data-ch); position: absolute; left: 0; top: 0; z-index: -1; color: #0C0814; -webkit-text-stroke: 10px #0C0814; }
 .row .gap { width: 0.35em; }
 .row .open { width: ${WORD_GAP}em; }
-.sung em { position: absolute; top: -34px; line-height: 1.2; text-align: center; font-style: normal; }
-.sung em b::before { -webkit-text-stroke-width: 8px; }
-.row i { position: absolute; left: 0; top: 0; font-style: normal; color: var(--part, ${SUNG}); clip-path: inset(-10% 100% -10% 0%); }
-#count { position: absolute; left: 0; top: 0; width: 240px; height: 1080px; }
-#count u { position: absolute; top: 0; width: 60px; height: 1080px; background: #4B3A80; opacity: 0.45; }
-#count s { position: absolute; top: 0; width: 60px; height: 1080px; background: #9673FF; opacity: 0; }
-#count b { position: absolute; top: 505px; width: 60px; text-align: center; font-size: 56px; line-height: 70px; font-style: italic; color: #fff; }
-</style></head><body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="${a.seconds}" data-width="1920" data-height="1080">
-<div id="ground" class="clip" data-start="0" data-duration="${a.seconds}" data-track-index="0"><div id="l1" class="light"></div><div id="l2" class="light"></div></div>
-<div id="card" class="clip" data-start="0" data-duration="${n2(cardEnd)}" data-track-index="1"><div id="box"><div id="title" style="font-size:${titleSize}px">${esc(a.song.title)}</div>${a.song.korean ? `<div id="korean">${esc(a.song.korean)}</div>` : ""}<div id="artist">${esc(a.song.artist)}</div></div><div class="info" style="left:180px;width:1050px"><em>랜덤사비</em>${esc(a.concept)}</div><div class="info" style="left:1290px;width:450px"><em>곡</em>${a.index + 1} / ${a.total}</div></div>
-<div id="now" class="clip" data-start="${n2(cardEnd)}" data-duration="${n2(a.seconds - cardEnd)}" data-track-index="2">${esc(name)} · ${esc(a.song.artist)}${a.song.parts ? [...a.song.parts, { name: "같이", color: SUNG }].map((p) => `<span style="color:${p.color}">${esc(p.name)}</span>`).join("") : ""}</div>
-${counts ? `<div id="count" class="clip" data-start="${n2(first - 2)}" data-duration="2" data-track-index="5">${[4, 3, 2, 1].map((n, k) => `<u style="left:${k * 60}px"></u><s id="c${n}" style="left:${k * 60}px"></s><b style="left:${k * 60}px">${n}</b>`).join("")}</div>` : ""}
-${body}
-<script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
-<script>
-const tl = gsap.timeline({ paused: true });
-tl.fromTo("#l1", { x: 0, y: 0 }, { x: 700, y: 260, duration: ${a.seconds}, ease: "sine.inOut" }, 0);
-tl.fromTo("#l2", { x: 0, y: 0 }, { x: -760, y: -240, duration: ${a.seconds}, ease: "sine.inOut" }, 0);
-${counts ? [4, 3, 2, 1].map((n, k) => `tl.fromTo("#c${n}", { opacity: 0 }, { opacity: 1, duration: 0.04 }, ${n2(first - 2 + k * 0.5)}); tl.fromTo("#c${n}", { opacity: 1 }, { opacity: 0.35, duration: 0.1, immediateRender: false }, ${n2(first - 1.52 + k * 0.5)});`).join("\n") : ""}
-const fills = ${JSON.stringify(fills)};
-// The fill is set from the clock alone. Tweens of clip-path are drawn only every few frames here, and several in a row on one letter ran backwards.
-const letters = [...document.querySelectorAll(".row i")];
-const filled = (points, t) => {
-  const n = points.findIndex((p) => p[0] > t);
-  if (n < 1) return n === 0 ? 0 : 1;
-  const [[a, from], [b, to]] = [points[n - 1], points[n]];
-  return from + ((to - from) * (t - a)) / (b - a);
-};
-const clock = { t: 0 };
-const paint = () => letters.forEach((el, k) => { el.style.clipPath = "inset(-10% " + (100 - filled(fills[k], clock.t) * 100).toFixed(2) + "% -10% 0%)"; });
-tl.fromTo(clock, { t: 0 }, { t: ${a.seconds}, duration: ${a.seconds}, ease: "none", onUpdate: paint }, 0);
-window.__timelines = window.__timelines || {};
-window.__timelines["main"] = tl;
-</script></div></body></html>`;
+.row em { position: absolute; top: -34px; line-height: 1.2; text-align: center; font-style: normal; }
+.row em b::before { -webkit-text-stroke-width: 8px; }
+.count { position: absolute; top: 0; width: ${SLOT_X}px; height: ${HEIGHT}px; display: flex; }
+.count b { width: 60px; box-sizing: border-box; padding-top: 505px; text-align: center; font-size: 56px; line-height: 70px; font-style: italic; background: #4B3A8073; }
+.count.on b { background: #9673FF; }
+.count.past b { background: #654DA8AA; }
+</style></head><body>${panels.join("\n")}</body></html>`;
+  return { html, height, seconds: a.seconds, shows, sweeps };
 }
 
 /** The one off-vocal track in a downloaded folder: the file the note names, else the plain mix rather than a stem or another key. */
@@ -505,13 +509,16 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
   const order = shuffled(concept.songs.filter((s) => o.only === undefined || o.only.includes(s.title)), seed);
   const skipped: { title: string; why: string }[] = [];
   const cuts: { song: Song; file: string; timing: string; odd: string[]; guide: GuideNote[]; moved: number; start: number; seconds: number; lines: Line[] }[] = [];
+  // The lyrics of the songs likely to be used are asked for together: one by one the waiting adds up.
+  const asked = new Map(order.filter((s) => s.backing !== undefined).slice(0, Math.min(o.count ?? 10, 10)).map((s) => [s, lyrics(s)]));
+  for (const early of asked.values()) early.catch(() => {});
   for (const song of order) {
     if (cuts.length === (o.count ?? Infinity)) break;
     try {
       const file = await backing(song);
       const length = durationOf(await ffmpeg(await inputOf(file)));
       if (length === undefined) throw new Error("the backing's length could not be read");
-      const found = pickLyrics(await lyrics(song), length, song.title);
+      const found = pickLyrics(await (asked.get(song) ?? lyrics(song)), length, song.title);
       if (found === undefined) throw new Error(`no timed lyrics for a track of ${Math.round(length)}s`);
       const times = await timing(song, file, length, found.lines);
       const timed = applyTiming(found.lines, times, found.words);
@@ -538,21 +545,27 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
   const work = await mkdtemp(join(tmpdir(), "karaoke-"));
   try {
     let at = 0;
-    const songs: { song: Song; at: number }[] = [];
-    for (const [i, c] of cuts.entries()) {
-      const project = join(work, `p${i}`);
-      await mkdir(project);
-      await writeFile(join(project, "index.html"), clipHtml({ concept: concept.name, song: c.song, index: i, total: cuts.length, start: c.start, seconds: c.seconds, lines: c.lines }));
-      const render = JSON.parse(await videoRender({ project })) as { ok: boolean; path?: string; stage?: string; report?: string; error?: string };
-      if (!render.ok || render.path === undefined) throw new Error(`${c.song.title}: ${render.stage} failed: ${render.error ?? render.report ?? ""}`);
-      await copyFile(render.path, join(work, `${i}.mp4`));
+    const songs = cuts.map((c) => ({ song: c.song, at: (at += c.seconds) - c.seconds }));
+    const sound = async (c: (typeof cuts)[number], i: number) => {
       const [wav, guide] = [join(work, `${i}.wav`), join(work, `${i}-guide.wav`)];
       await writeFile(guide, guideWav(c.guide, c.seconds));
       const mix = `[0:a]atrim=0:${c.seconds},loudnorm=I=-14:TP=-1.5,aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${c.seconds}[band];[band][1:a]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.84:level=0,afade=t=in:d=0.4,afade=t=out:st=${n2(c.seconds - 0.7)}:d=0.7,atrim=0:${c.seconds}[out]`;
       made(wav, await ffmpeg(["-ss", String(c.start), ...(await inputOf(c.file)), ...(await inputOf(guide)), "-filter_complex", mix, "-map", "[out]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", wav]));
-      songs.push({ song: c.song, at });
-      at += c.seconds;
-      log(`${i + 1}/${cuts.length} ${c.song.title}`);
+    };
+    const studio = await openStudio();
+    try {
+      const left = [...cuts.entries()];
+      // Two at a time: more share the same processor and end no sooner.
+      const some = async () => {
+        for (let next = left.shift(); next !== undefined; next = left.shift()) {
+          const [i, c] = next;
+          await Promise.all([studio.film(clipSheet({ concept: concept.name, song: c.song, index: i, total: cuts.length, start: c.start, seconds: c.seconds, lines: c.lines }), join(work, `${i}.mp4`)), sound(c, i)]);
+          log(`${i + 1}/${cuts.length} ${c.song.title}`);
+        }
+      };
+      await Promise.all([some(), some()]);
+    } finally {
+      await studio.close();
     }
     for (const kind of ["mp4", "wav"]) await writeFile(join(work, `${kind}.txt`), cuts.map((_, i) => `file '${i}.${kind}'`).join("\n"));
     const out = join(given.out ?? join(karaokeDir(), "out"), `${concept.name.replace(/[/\\:]/g, "-")}-${seed}`);
