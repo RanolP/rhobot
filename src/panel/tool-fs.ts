@@ -14,7 +14,7 @@ export type ToolUse = { op: "run" | "open" | "find"; at: string[]; find?: string
 /** Tools whose name does not begin with their folder's. Any other lies in the folder its first word names (jira_search: jira/search). */
 const HOMES: readonly [string, RegExp][] = [
   ["schedule", /^schedule$/],
-  ["deploy", /^(self_(deploy\w*|check|rm)|review_bench)$/],
+  ["deploy", /^(self_(deploy\w*|check|rm)|(review|prompt)_bench)$/],
   ["thread", /^(exit|handoff|(split|close)_thread|mark_channel|thread_import|delegate_task|remote_task)$/],
   ["chat", /^(send_\w+|start_message|react|progress|request_(input|decision|withdraw)|show_(ui|widget)|arrange_windows|pin_message|topic_manage|telegram_\w+|panel_login_send|work_share)$/],
   ["initiative", /^drive_(status|dial)$/],

@@ -617,7 +617,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly N
     ...(allow("github") && deps.github?.issues && deps.memory && threadId !== undefined ? [githubIssuesTool(tools, deps.github.issues, deps.memory, threadId)] : []),
     ...(allow("github") && deps.code && threadId !== undefined ? codeTools(tools, deps.code, threadId) : []),
     ...(allow("jira") && deps.jira ? jiraTools(deps.jira, threadId ?? "") : []),
-    ...(allow("self") && deps.deploy ? [...selfTools(deps.deploy), gitTool(deps.deploy), lspTool(deps.deploy), reviewBenchTool(deps.deploy)] : []),
+    ...(allow("self") && deps.deploy ? [...selfTools(deps.deploy), gitTool(deps.deploy), lspTool(deps.deploy), reviewBenchTool(deps.deploy), promptBenchTool(deps.deploy)] : []),
   ];
 }
 
@@ -775,6 +775,24 @@ function reviewBenchTool({ worktree, ensure }: { worktree: string; ensure?(): Pr
       }
       if (a.reviewer === "openai:models") return b.openaiModels(deps);
       return b.reviewBench(deps, { reviewer: a.reviewer, items: a.items ?? [], ...(a.effort === undefined ? {} : { effort: a.effort }), ...(a.concurrency === undefined ? {} : { concurrency: a.concurrency }) });
+    },
+  );
+}
+
+/** Shows what a prompt edit changes: the same conversation under the prompt file before and after it. */
+function promptBenchTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
+  return def(
+    "prompt_bench",
+    `Replay a conversation under two or more versions of a prompt file of rhobot's worktree and return what the model would do next under each (tool calls it would make, message it would send), to see whether a prompt edit changes behaviour before or after self_deploy. Nothing runs or is sent: no tools, one turn, on the Claude subscription. refs: commits to compare, the old one first (e.g. ["<sha>^", "<sha>"]; commit the edit first). cases: {label, conversation}: the lines leading up to the event, ending with it, copied from recall, plus whatever facts the turn had. Take the case that caused the edit and one or two neighbours it should not change. repeat: answers per version (default 3; one alone may be chance). file: default config/agent-thread.md. Only that file is the system prompt: memory blocks and skills are absent unless written into the conversation. You read and judge the answers.`,
+    { refs: z.array(STR).min(2).max(3), cases: z.array(z.object({ label: STR, conversation: STR })).min(1).max(6), repeat: z.number().int().min(1).max(5).optional(), file: STR.optional(), model: STR.optional(), effort: z.enum(["low", "medium", "high", "xhigh"]).optional() },
+    async (a) => {
+      await ensure?.();
+      const b = await import("../research/prompt-bench.ts");
+      const secrets = await import("../config/secrets.ts");
+      const token = (await secrets.keyringStore().get(secrets.SECRET_NAMES.claudeToken))?.trim();
+      if (!token) throw new Error("Claude token is not stored");
+      const versions = await b.promptVersions(worktree, a.file ?? "config/agent-thread.md", a.refs);
+      return b.promptBench(b.claudeAsk(token, a.model ?? "opus", a.effort), versions, a.cases, a.repeat ?? 3);
     },
   );
 }
