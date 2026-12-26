@@ -9,7 +9,7 @@ import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
 import { RelayClient } from "../../src/relay/client.ts";
 import { SecretIntake } from "../../src/relay/secrets.ts";
 import { REMOTE_SECRETS, RemoteTasks, type RemoteDone } from "../../src/relay/remote.ts";
-import { CODE_SECRET_PATHS, CodeTasks, codeStatus, codeToolPermission, coderEnv, parseVerifyBlock, pnpmVirtualStore, parseVerdict, withShims, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
+import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, CodeTasks, codeStatus, codeToolPermission, coderEnv, parseVerifyBlock, pnpmVirtualStore, parseVerdict, withShims, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
 import { splitCodeTasksLine } from "../../src/threads/agent-thread.ts";
 import { cfgDir, defaultsDir, settingsFile, until, router, finish } from "./fixture.ts";
 
@@ -477,6 +477,12 @@ try {
         assert.equal(path.split(":").filter((d) => d === "/m/sh ims").length, 1, path);
       }
       for (const copy of ["~/.netrc~", "~/#.netrc#", "~/.#.netrc#", "~/.git-credentials.bak", "~/.config/git/credentials", "~/.cargo/credentials.toml"]) assert.ok(CODE_SECRET_PATHS.includes(copy), `code task sandbox hides ${copy}: a backup copy or another store must not read past the deny`);
+      // Regression caught: a probe inside the sandbox could read browser and chat app profiles, CLI logins and shell histories, which a list of known stores had missed.
+      const under = (path: string, dirs: readonly string[]): boolean => dirs.some((d) => path === d || path.startsWith(`${d}/`));
+      for (const store of ["~/Library/Application Support/Firefox/Profiles", "~/Library/Application Support/Slack/Cookies", "~/Library/Preferences/.wrangler/config/default.toml", "~/.config/rclone/rclone.conf", "~/.config/a-cli-installed-later/token", "~/.local/share/amp/secrets.json", "~/.gemini/oauth_creds.json", "~/.claude.json", "~/.secrets.env", "~/.zsh_history"]) {
+        assert.ok(under(store, CODE_SECRET_PATHS) && !under(store, CODE_TOOLCHAIN_PATHS), `code task sandbox hides ${store}`);
+      }
+      for (const open of ["~/.config/git/config", "~/.config/mise/config.toml", "~/.local/share/mise/shims/node", "~/.local/share/uv/python"]) assert.ok(under(open, CODE_TOOLCHAIN_PATHS), `builds still read ${open}`);
       await rm(cdir, { recursive: true, force: true });
     }
 
