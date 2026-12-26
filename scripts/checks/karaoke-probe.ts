@@ -52,6 +52,9 @@ try {
   const second = one([["ka", 13.7], ["ki", 13.9], ["na", 14.1], ["ra", 14.3], ["su", 14.5]]);
   const rolled = (await readLines(roll, {}, [first, second])).lines;
   assert.ok(rolled[1]!.times!.slice(-3).every((t) => t !== null && t[1] < 4), `the roll ends at ${JSON.stringify(rolled[1]!.times)}`);
+  // Whose voice sings a line, and none in particular where both do.
+  assert.deepEqual([rolled[0]!.voices, rolled[2]!.voices], [[0, 0, 0], [1, 1, 1, 1, 1]]);
+  assert.deepEqual((await readLines(roll, {}, [first, [...first, ...second]])).lines[0]!.voices, [null, null, null]);
   assert.deepEqual(rolled[3]!.times!.map((t) => t && Math.round(t[0] * 10) / 10), [6.3, 6.6, 7.3, 7.6]);
 
   passed = true;

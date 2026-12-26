@@ -4,7 +4,7 @@ args.json: {lines: [{text, start, end}], readings: {surface: kana}} with the tim
 excerpt), excerpt.wav (the excerpt itself) and backing.wav in the dir, the excerpt is found in the backing and every line it holds is aligned.
 scores in args, the voices of a tuning file as [[start, end, lyric, pitch]], give the times of the lines that fit them; the voice then only says where that file lies.
 result.json: {lines: [{units: [[from, to, morae]], phrases: [[from, syllables in Hangul (spell)]], ruby: [[from, to, kana] over kanji],
-times?: [[start, end, [start or null per mora]?] per unit], score?}], melody?: [[start, end, pitch]], offset?, peak?, moved?}.
+times?: [[start, end, [start or null per mora]?] per unit], voices?: [which of scores sings it, or null, per unit], score?}], melody?: [[start, end, pitch]], offset?, peak?, moved?}.
 A unit is a stretch of characters that share a reading; its times are seconds of the backing.
 """
 import json
@@ -509,6 +509,27 @@ def sing(lines, read, tracks):
                 times[x] = [at, at + step * size[x]]
                 at = times[x][1]
 
+    def voices(i, times):
+        """Which of the tracks sings each unit: its number, or None where several do or none is found. What has no note of its own goes with the unit before it."""
+        out = []
+        for u, t in enumerate(times):
+            begins = t[2] if t and len(t) > 2 else [t[0]] if t else []
+            asked = [(x, s) for x, s in zip(begins, [s for v, s, _ in said[i] if v == u] or [None]) if x is not None]
+            # Two voices may sing other words at once: the one with this sound is meant, unless the file spells it otherwise.
+            for strict in (True, False):
+                got = [v for v, notes in enumerate(sung[: len(tracks)]) if asked and 2 * sum(any(abs(n[0] - x) < 0.04 and (not strict or n[2] == s) for n in notes) for x, s in asked) >= len(asked)]
+                if got:
+                    break
+            out.append(got or None)
+        for u in [*range(1, len(out)), *range(len(out) - 2, -1, -1)]:
+            out[u] = out[u] or out[u - 1 if u and out[u - 1] else u + 1 if u + 1 < len(out) else u]
+        # A single unit unlike those beside it is a harmony that sets in a moment early or late, not a singer's turn.
+        for u in range(len(out)):
+            beside = [out[x] for x in (u - 1, u + 1) if 0 <= x < len(out)]
+            if len(out) > 3 and all(v != out[u] for v in beside) and all(v == beside[0] for v in beside):
+                out[u] = beside[0]
+        return [v[0] if v and len(v) == 1 else None for v in out]
+
     whole = []
     for notes in sung:
         by = {}
@@ -525,7 +546,7 @@ def sing(lines, read, tracks):
             times = [None] * len(read[i][0])
             foreign(i, times, lag)
             if any(times):
-                out[i] = (times, 1.0, [])
+                out[i] = (times, 1.0, [], voices(i, times))
             continue
         found = []
         for notes, by in zip(sung, whole):
@@ -548,7 +569,7 @@ def sing(lines, read, tracks):
                     times[u] = t
         foreign(i, times, lag)
         fill(i, times)
-        out[i] = (times, round(found[0][0], 2), odd)
+        out[i] = (times, round(found[0][0], 2), odd, voices(i, times))
     return out, lag
 
 
@@ -621,7 +642,7 @@ def tune(lines, read, tracks, voiced, offset, heard):
     if lag is None:
         return {}, {"why": "the lyrics do not fit the tuning file"}, []
     if offset is None:
-        placed = {i: ([later(t, -lag) for t in times], r, odd) for i, (times, r, odd) in sung.items()}
+        placed = {i: ([later(t, -lag) for t in times], *rest) for i, (times, *rest) in sung.items()}
         return placed, {"lines": len(placed), "by": "written times"}, melody(tracks, -lag)
 
     def judge(placed):
@@ -645,7 +666,7 @@ def tune(lines, read, tracks, voiced, offset, heard):
     quarters = [starts[k * len(starts) // 4 : (k + 1) * len(starts) // 4] for k in range(4)] if len(tracks) == 1 else []
     said = {"lines": len(sung), "pairs": [of, count, round(near, 3)], "written": round(-lag, 3), "voice": [round(by, 3), clear, n], "band": [round(exact, 3), firm], "quarters": [round(settle(q, exact, 0.1, band)[0] - exact, 3) for q in quarters]}
     key, said["key"] = key_of(tracks, exact - offset, singing, 22050)
-    return {i: ([later(t, exact) for t in times], r, odd) for i, (times, r, odd) in sung.items()}, said, melody(tracks, exact, key)
+    return {i: ([later(t, exact) for t in times], *rest) for i, (times, *rest) in sung.items()}, said, melody(tracks, exact, key)
 
 
 def main():
@@ -664,9 +685,9 @@ def main():
         placed, _ = align(lines, read, offset, *heard)
     if args.get("scores"):
         tuned, result["tuned"], result["melody"] = tune(lines, read, args["scores"], placed, offset, heard)
-        for i, (times, score, odd) in tuned.items():
+        for i, (times, score, odd, voices) in tuned.items():
             placed[i] = (times, score)
-            result["lines"][i].update(by="score", odd=odd)
+            result["lines"][i].update(by="score", odd=odd, voices=voices)
     result["moved"] = round(agreed(lines, placed), 3)
     for i, (times, score) in placed.items():
         result["lines"][i].update(times=times, score=score)

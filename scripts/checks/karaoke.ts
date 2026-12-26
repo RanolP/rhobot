@@ -76,6 +76,26 @@ try {
     const [said, unsaid] = [await share(from + 4.95, "#FFA8FF", 258, read), await share(from + 4.95, "#FFA8FF", 372, read)];
     assert.ok(said > 0.08 && unsaid < 0.02, `Hangul at ${from}: left ${said}, right ${unsaid}`);
   }
+  // A kanji sung on several notes, some long and some short, is filled a little further every tenth of a second, never back; what a singer of two sings alone has that singer's colour.
+  const parts = [{ name: "가", color: "#FFD24A" }, { name: "나", color: "#6CC4FF" }];
+  const two = await makeKaraoke([{ name: "둘", songs: [{ ...songs[0]!.songs[0]!, parts }] }], { concept: "둘", seed: 1 }, {
+    backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: "[00:04.00] 脆\n[00:06.00] かきくけ\n[00:08.00]" }], out: dir,
+    timing: async () => ({ lines: [
+      { units: [[0, 1, 4]], phrases: [[0, []]], by: "score", times: [[4, 5.6, [4, 4.2, 5, 5.3]]], voices: [0] },
+      { units: [[0, 4, 4]], phrases: [[0, []]], by: "score", times: [[6, 7, [6, 6.25, 6.5, 6.75]]], voices: [1] },
+    ] }),
+  });
+  const spanOf = (at: number, tint: [number, number, number], width: number) => {
+    const raw = spawnSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-ss", String(at), "-i", two.video, "-frames:v", "1", "-vf", `crop=${width}:120:255:290`, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], { maxBuffer: 1e8 }).stdout;
+    let n = 0;
+    for (let p = 0; p < raw.length; p += 3) if (tint.every((v, k) => Math.abs(raw[p + k]! - v) < 40)) n++;
+    return n;
+  };
+  const grown = Array.from({ length: 16 }, (_, k) => spanOf(4.05 + k * 0.1, [255, 210, 74], 126));
+  assert.ok(grown.every((n, k) => k === 0 || n >= grown[k - 1]! - 20) && new Set(grown).size > 11 && grown.at(-1)! > 5000, `the kanji's fill: ${grown.join(" ")}`);
+  const sung = [spanOf(6.9, [108, 196, 255], 1470), spanOf(6.9, [255, 168, 255], 1470)];
+  assert.ok(sung[0]! > 3000 && sung[1]! < 50, `the second singer's colour, and the common one: ${sung.join(" ")}`);
+
   // The melody (880 Hz) sounds under the band (440 Hz), but not what the file sings before the first word.
   assert.equal(got.songs[0]!.guide, "2 notes");
   const loud = (at: number) => Number(/max_volume: (-?[\d.]+)/.exec(spawnSync(ffBinary("ffmpeg")!, ["-ss", String(at), "-t", "0.4", "-i", got.video, "-vn", "-af", "bandpass=f=880:width_type=h:w=60,bandpass=f=880:width_type=h:w=60,volumedetect", "-f", "null", "-"], { encoding: "utf8" }).stderr)?.[1]);

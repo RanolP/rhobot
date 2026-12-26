@@ -18,16 +18,16 @@ import type { GuideNote } from "./karaoke-guide.ts";
 import type { Note } from "./karaoke-score.ts";
 import { ffBinary } from "./video.ts";
 
-/** via: [time, share] where a character sung on several notes is part way through. ruby: the reading over this character and the `over - 1` after it. */
-export type Glyph = { ch: string; start: number; end: number; via?: [number, number][]; ruby?: { kana: Glyph[]; over: number } };
+/** via: [time, share] where a character sung on several notes is part way through. ruby: the reading over this character and the `over - 1` after it. voice: which voice of the tuning files sings it alone. */
+export type Glyph = { ch: string; start: number; end: number; voice?: number;via?: [number, number][]; ruby?: { kana: Glyph[]; over: number } };
 /** A phrase of a line: its first character and its reading in Hangul. */
 export type Phrase = [number, Glyph[]];
 /** A letter of the Hangul reading: the unit and the share of it where its sound begins, and those where it ends. */
 type Syllable = [string, number, number, number, number];
 /** A sung line: its glyphs with the time each is sung, and its phrases once it is read. */
 export type Line = { start: number; end: number; glyphs: Glyph[]; phrases?: Phrase[] };
-/** units: [from, to, how many morae] of characters read together. times are theirs [start, end, the start of each mora], by the tuning file (by: "score") or the voice. odd: [characters, our reading, what the tuning file sings]. */
-export type Reading = { units: [number, number, number][]; phrases: [number, Syllable[]][]; ruby?: [number, number, string][]; times?: ([number, number, (number | null)[]?] | null)[]; score?: number; by?: "score"; odd?: [string, string, string][] };
+/** units: [from, to, how many morae] of characters read together. times are theirs [start, end, the start of each mora], by the tuning file (by: "score") or the voice. odd: [characters, our reading, what the tuning file sings]. voices: the voice that sings each unit, null for several. */
+export type Reading = { voices?: (number | null)[];units: [number, number, number][]; phrases: [number, Syllable[]][]; ruby?: [number, number, string][]; times?: ([number, number, (number | null)[]?] | null)[]; score?: number; by?: "score"; odd?: [string, string, string][] };
 /** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. melody: the tuning file's notes in the backing's time. */
 export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: object; melody?: GuideNote[] };
 
@@ -143,8 +143,9 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
   const heardAt = timing.lines.map((r) => (r.times?.some((t) => t !== null) ? r.times : undefined));
   const moved = timing.moved ?? 0;
   const out = lines.map((line, i): Line => {
-    const { units, phrases, ruby } = timing.lines[i]!;
+    const { units, phrases, ruby, voices } = timing.lines[i]!;
     if (units.length === 0) return { ...line, phrases: [] };
+    const voiced = (u: number) => (voices?.[u] == null ? {} : { voice: voices[u]! });
     const times = heardAt[i];
     /** The line with its readings, whose letters are filled by the clock of the characters under them: points of [time, share] through each unit. */
     const read = (glyphs: Glyph[], points: [number, number][][]): Line => {
@@ -155,7 +156,7 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
       };
       const letter = ([ch, u, from, v, to]: Syllable): Glyph => {
         const via = u === v ? points[u]!.filter((p) => p[1] > from + 1e-6 && p[1] < to - 1e-6).map(([t, s]): [number, number] => [t, (s - from) / (to - from)]) : [];
-        return { ch, start: at(u, from), end: at(v, to), ...(via.length > 0 ? { via } : {}) };
+        return { ch, start: at(u, from), end: at(v, to), ...voiced(u), ...(via.length > 0 ? { via } : {}) };
       };
       const own = [...glyphs];
       for (const [u, [from, to]] of units.entries()) for (let c = from; c < to; c++) own[c] = letter([own[c]!.ch, u, (c - from) / (to - from), u, (c - from + 1) / (to - from)]);
@@ -199,7 +200,7 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
     for (let c = 0, u = 0; c < glyphs.length; c++) {
       while (u < units.length && units[u]![1] <= c) u++;
       const unit = units[u];
-      if (unit === undefined || c < unit[0]) glyphs[c] = { ...glyphs[c]!, start: last, end: last };
+      if (unit === undefined || c < unit[0]) glyphs[c] = { ...glyphs[c]!, start: last, end: last, ...voiced(Math.max(0, u - 1)) };
       else last = spans[u]![1];
     }
     return read(glyphs, spans.map(([from, to], u) => {
