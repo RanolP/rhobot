@@ -1159,9 +1159,15 @@ export function critiqueSharedPromptWrites(tools: NeutralTool[], critic: RuleCri
 export function memoryRepoTool(repos: MemoryRepos, memory: OkfMemory): NeutralTool {
   return def(
     "memory_repo",
-    "Keep one folder of the shared memory (prefix, e.g. personal/taste; the name it had before a move still works) as its own GitHub repository, so that part (e.g. a taste library) lives and is shared on its own while search and memory_write still see it. action link: create repo (owner/name) as private when it does not exist and clone it into the memory folder prefix (must be absent or empty; move notes in after with memory_write). action status: uncommitted changes and unpushed commits. action pull: bring in commits made to the repository elsewhere (e.g. a shipped code task), rebasing local commits and keeping uncommitted notes. action push: commit every change under prefix with message and push. Push publishes to GitHub: call it only after the user approved that push (request_decision listing what changes), or under a standing approval the user gave for that repository.",
-    { action: z.enum(["link", "status", "pull", "push"]), prefix: STR, repo: STR.optional(), message: STR.optional() },
+    "Keep one folder of the shared memory (prefix, e.g. personal/taste; the name it had before a move still works) as its own GitHub repository, so that part (e.g. a taste library) lives and is shared on its own while search and memory_write still see it. action link: create repo (owner/name) as private when it does not exist and clone it into the memory folder prefix (must be absent or empty; move notes in after with memory_write). action status: uncommitted changes and unpushed commits. action pull: bring in commits made to the repository elsewhere (e.g. a shipped code task), rebasing local commits and keeping uncommitted notes. action push: commit every change under prefix with message and push. Push publishes to GitHub: call it only after the user approved that push (request_decision listing what changes), or under a standing approval the user gave for that repository. action unlink: the folder becomes ordinary memory again (files stay, GitHub untouched; refused while commits are unpushed). action create: only a new private repository with a README, no memory folder (give repo, no prefix): use this, not link, for a code project, after the user agreed to create it.",
+    { action: z.enum(["link", "status", "pull", "push", "unlink", "create"]), prefix: STR.optional(), repo: STR.optional(), message: STR.optional() },
     ({ action, prefix: asked, repo, message }) => {
+      if (action === "create") {
+        if (repo === undefined) throw new Error("create needs repo (owner/name)");
+        if (asked !== undefined) throw new Error("create links no memory folder: leave prefix out, or use link to keep a memory folder in the repository");
+        return repos.create(repo);
+      }
+      if (asked === undefined) throw new Error(`${action} needs prefix`);
       const prefix = memory.current(`${asked}/index.md`).slice(0, -"/index.md".length);
       if (action === "link") {
         if (repo === undefined) throw new Error("link needs repo (owner/name)");
@@ -1169,6 +1175,7 @@ export function memoryRepoTool(repos: MemoryRepos, memory: OkfMemory): NeutralTo
       }
       if (action === "status") return repos.status(prefix);
       if (action === "pull") return repos.pull(prefix);
+      if (action === "unlink") return repos.unlink(prefix);
       if (message === undefined) throw new Error("push needs message");
       return repos.push(prefix, message);
     },

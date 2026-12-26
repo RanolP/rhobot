@@ -60,6 +60,27 @@ try {
     const tool = memoryRepoTool(new MemoryRepos(mem.root, { git: async (_a, cwd) => (cwds.push(cwd), { code: 0, stdout: "", stderr: "" }) }), mem);
     for (const prefix of ["taste", "personal/taste"]) await tool.run({ action: "status", prefix });
     assert.deepEqual([...new Set(cwds)], [join(mem.root, "personal/taste")]);
+    // A code project's repository is made without a memory folder; one linked by mistake is let go with its notes kept,
+    // but not while a commit is only in the clone (real git, since the refusal rests on what rev-list says).
+    const made: string[][] = [];
+    const creating = memoryRepoTool(new MemoryRepos(mem.root, { gh: async (a) => (made.push(a), { code: 0, stdout: "", stderr: "" }) }), mem);
+    assert.throws(() => creating.run({ action: "create", repo: "me/code", prefix: "projects/code" }), /leave prefix out/);
+    await creating.run({ action: "create", repo: "me/code" });
+    assert.deepEqual(made, [["repo", "create", "me/code", "--private", "--add-readme"]]);
+    assert.ok(!existsSync(join(mem.root, "projects")));
+    const { runGit } = await import("../../src/memory/repos.ts");
+    const linked = join(mem.root, "projects/code");
+    mkdirSync(linked, { recursive: true });
+    const git = async (...a: string[]) => assert.equal((await runGit(["-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t", ...a], linked)).code, 0, a.join(" "));
+    await git("init", "-q");
+    writeFileSync(join(linked, "n.md"), "x");
+    await git("add", "-A");
+    await git("commit", "-q", "-m", "a");
+    await assert.rejects(new MemoryRepos(mem.root).unlink("projects/code"), /1 commit\(s\) that are not on the remote/);
+    assert.ok(existsSync(join(linked, ".git")));
+    await git("update-ref", "refs/remotes/origin/main", "HEAD");
+    await new MemoryRepos(mem.root).unlink("projects/code");
+    assert.deepEqual(listDir(linked), ["n.md"]);
     // The first line of git status keeps its empty index column: " M" (unstaged) must not read as "M" (staged).
     const unstaged = new MemoryRepos(mem.root, { git: async (a) => ({ code: 0, stdout: a[0] === "status" ? " M a.md\n M b.md\n" : "0\n", stderr: "" }) });
     assert.equal(await unstaged.status("personal/taste"), " M a.md\n M b.md\nunpushed commits: 0");

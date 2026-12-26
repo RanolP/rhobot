@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { repoOf } from "../github/reads.ts";
 import { runGh, type GhRunner } from "../sources/github.ts";
@@ -29,7 +29,7 @@ const PREFIX =/^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/;
 /**
  * A folder of the memory bundle kept as its own git repository (a private GitHub repo cloned in place), so one part of
  * the memory (a taste library, say) can live and be shared on its own. The folder stays inside the bundle, so search,
- * recall and memory_write see it like any other concept; only link (create + clone), status and push touch git.
+ * recall and memory_write see it like any other concept; only the methods here touch git.
  */
 export class MemoryRepos {
   readonly #root: string;
@@ -53,6 +53,25 @@ export class MemoryRepos {
     const r = await this.#git(args, cwd);
     if (r.code !== 0) throw new Error(`git ${args.join(" ")} exited ${String(r.code)}: ${(r.stderr || r.stdout).slice(0, 500)}`);
     return r.stdout;
+  }
+
+  /** A new private repository outside the memory (a code project). Its README gives it the first commit a code task branches from. */
+  async create(repoInput: string): Promise<string> {
+    const repo = repoOf(repoInput);
+    const made = await this.#gh(["repo", "create", repo, "--private", "--add-readme"]);
+    if (made.missing) throw new Error("gh is not installed; install it and run gh auth login");
+    if (made.code !== 0) throw new Error(`gh repo create ${repo} --private --add-readme exited ${String(made.code)}: ${(made.stderr || made.stdout).slice(0, 500)}`);
+    return `Created private https://github.com/${repo} with a README. No memory folder is linked to it.`;
+  }
+
+  /** Make a linked folder plain memory again: its files stay, only the clone's .git goes. Commits that are nowhere else stop it. */
+  async unlink(prefix: string): Promise<string> {
+    const dir = this.#dir(prefix);
+    if (!existsSync(join(dir, ".git"))) throw new Error(`${prefix}/ is not linked to a repository`);
+    const unpushed = (await this.#run(["rev-list", "--count", "--all", "--not", "--remotes"], dir)).trim();
+    if (unpushed !== "0") throw new Error(`${prefix}/ has ${unpushed} commit(s) that are not on the remote; push them first`);
+    rmSync(join(dir, ".git"), { recursive: true });
+    return `${prefix}/ is no longer linked; its files stay as ordinary memory and the GitHub repository is untouched.`;
   }
 
   /** Create repo on GitHub as private when it does not exist, then clone it into the memory folder prefix (absent or empty). */
