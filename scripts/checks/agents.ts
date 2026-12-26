@@ -183,7 +183,8 @@ try {
   assert.ok(!redeliveryPrompts[1]!.includes(REDELIVERY_NOTE));
 
   // s2b. Regression caught: threads the user did not wake pile messages into their chat without seeing each other's; or the
-  // pile holds back an answer to the user, holds a message twice in one turn, or outlives the user's next word.
+  // pile holds back an answer to the user, holds a message twice in one turn, or outlives the user's next word; or an
+  // answer given in the panel hides the pile, or a question already in the chat is missing from it and gets asked again.
   {
     const transcript = new Transcript(join(tmp, "pile"));
     const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
@@ -192,6 +193,10 @@ try {
     transcript.record("other", "out", event("o1", "message", 20, { text: "deployed" }));
     transcript.receipt("other", "o1", [7]);
     transcript.record("panel", "out", event("o2", "message", 19, { text: "panel only" }));
+    transcript.record("other", "out", event("o3", "message", 18, { text: "approve it?", request: { id: "q1", kind: "decision", options: ["deploy"] } }));
+    transcript.receipt("other", "o3", [8]);
+    transcript.record("panel", "in", event("u0", "user.decision", 17, { requestId: "p1", choice: "ok" }));
+    assert.deepEqual(transcript.sentSinceUser().map((e) => [e.text, e.requestId]), [["deployed", undefined], ["approve it? [선택지: deploy]", "q1"]]);
     const sent: unknown[] = [];
     const refusals: string[] = [];
     const sender = createAgentThread({

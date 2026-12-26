@@ -178,17 +178,22 @@ export class Transcript {
 
   /**
    * What every thread sent to the user's Telegram chat (only its deliveries leave message ids) since they last wrote or
-   * answered there, oldest first; questions put to them are not counted. Looks back SENT_WINDOW_MS at most.
+   * answered there, oldest first, questions included (requestId). An answer given in a thread that never delivered there
+   * (the panel) is not a word in this chat. Looks back SENT_WINDOW_MS at most.
    */
   sentSinceUser(now = Date.now()): TranscriptEntry[] {
     const from = now - SENT_WINDOW_MS;
     const since = new Date(from).toISOString();
     const recent = this.#threads()
       .filter((id) => statSync(join(this.#dir, `${id}.jsonl`)).mtimeMs >= from)
-      .flatMap((id) => this.#read(id).filter((e) => e.at >= since));
+      .flatMap((id) => {
+        const entries = this.#read(id);
+        const here = entries.some((e) => e.direction === "out" && e.messageIds !== undefined);
+        return entries.filter((e) => e.at >= since && (here || !USER_ANSWER_TYPES.has(e.type)));
+      });
     const spoke = recent.reduce((at, e) => (e.direction === "in" && (e.type === "telegram.message" || USER_ANSWER_TYPES.has(e.type)) && e.at > at ? e.at : at), "");
     return recent
-      .filter((e) => e.direction === "out" && e.type === "message" && e.requestId === undefined && e.messageIds !== undefined && e.at > spoke)
+      .filter((e) => e.direction === "out" && e.type === "message" && e.messageIds !== undefined && e.at > spoke)
       .sort((a, b) => a.at.localeCompare(b.at));
   }
 
