@@ -102,14 +102,19 @@ try {
   }
 
   // dt. Regression caught: a fresh dispatch still forks the thread's session (and so inherits its full context), or a plain one
-  // no longer does.
+  // no longer does; or a dispatch cannot list schedules (its thread's by default) and threads, or can add a schedule.
   {
+    const dtListed: unknown[] = [];
     const dtRuns: { prompt: string; sessionId?: string; fork?: boolean }[] = [];
     const dtDone: string[] = [];
     const dtBackend: AgentBackend = {
       async run({ prompt, sessionId, fork, tools }) {
         if (prompt.startsWith("[background task")) {
           dtRuns.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }), ...(fork === undefined ? {} : { fork }) });
+          if (fork === true) {
+            dtListed.push(tools.listSchedules(), tools.listSchedules("other"), tools.listThreads().map((t) => t.id));
+            assert.throws(() => tools.schedule({ text: "x", in: "1h" }), /background task/);
+          }
           return { sessionId: "dt-task", text: "report", usage: {} };
         }
         if (sessionId !== undefined) {
@@ -120,7 +125,7 @@ try {
       },
     };
     const dtDir = join(tmp, "dispatch-dt");
-    const dtOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(dtBackend, { tasks: { max: 3, done: (_threadId, r) => { dtDone.push(`${r.title}:${r.text}`); } } }), unspecifiedFile: join(dtDir, "u.jsonl"), dataDir: dtDir, log: (m) => logs.push(m) });
+    const dtOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(dtBackend, { scheduler: { add: () => { throw new Error("added"); }, list: (id: string) => [`of ${id}`], cancel: () => false } as never, threads: { list: () => dtOrch.threads.list(), lastActivity: () => undefined }, tasks: { max: 3, done: (_threadId, r) => { dtDone.push(`${r.title}:${r.text}`); } } }), unspecifiedFile: join(dtDir, "u.jsonl"), dataDir: dtDir, log: (m) => logs.push(m) });
     dtOrch.start();
     dtOrch.submit("Console", { type: "stdin", payload: "one" });
     await dtOrch.idle();
@@ -135,6 +140,7 @@ try {
     assert.deepEqual([fresh?.sessionId, fresh?.fork], [undefined, undefined]);
     assert.ok(fresh?.prompt.includes("you do not see its conversation") && fresh.prompt.includes("read many"));
     assert.deepEqual(dtDone.sort(), ["fresh:report", "plain:report"]);
+    assert.deepEqual(dtListed, [[`of ${dtThread.id}`], ["of other"], [dtThread.id]]);
     assert.equal(dtOrch.threads.session(dtThread.id)?.sessionId, "dt-s");
   }
 

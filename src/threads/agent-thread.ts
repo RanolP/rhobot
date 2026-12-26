@@ -1299,7 +1299,20 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
     }
   };
   const noMessage = () => { throw new Error("not available in a background task: nobody is messaged; the final text of your last turn is the report the thread gets"); };
-  const taskTools: AgentTools = { handoff: noMessage, exit: () => {}, startMessage: () => {}, sendMessage: noMessage, progress: noMessage, sendFile: noMessage, react: noMessage, sendSticker: noMessage, schedule: noMessage, listSchedules: noMessage, cancelSchedule: noMessage, listThreads: noMessage, requestInput: noMessage, requestDecision: noMessage, showUi: noMessage };
+  const scheduler = () => {
+    if (!options.scheduler) throw new Error("scheduling is not available");
+    return options.scheduler;
+  };
+  const listThreads = (): ThreadListing[] => {
+    const registry = options.threads;
+    if (!registry) throw new Error("thread listing is not available");
+    return registry.list().map((t) => {
+      const rollovers = registry.rollovers?.(t.id);
+      return { id: t.id, origin: t.origin, agent: t.agent, ...(t.auto ? { auto: true as const } : {}), ...(registry.lastActivity(t.id) === undefined ? {} : { lastActivity: registry.lastActivity(t.id) as string }), ...(rollovers && rollovers.count > 0 ? { rollovers } : {}) };
+    });
+  };
+  /** A fork beside the thread (a background task, a side question) reads what the thread reads, schedules and threads too; it only reaches nobody. */
+  const taskTools = (threadId: string): AgentTools => ({ handoff: noMessage, exit: () => {}, startMessage: () => {}, sendMessage: noMessage, progress: noMessage, sendFile: noMessage, react: noMessage, sendSticker: noMessage, schedule: noMessage, listSchedules: (thread) => scheduler().list(thread ?? threadId), cancelSchedule: noMessage, listThreads, requestInput: noMessage, requestDecision: noMessage, showUi: noMessage });
   /** One dispatch run (a first start or a resume): it ends in task.done, or, when suspended, in tasks.suspended for the next process. */
   const launch = (t: BackgroundTasks, threadId: string, id: string, title: string, eventType: string, agentId: string | undefined, request: { prompt: string; sessionId?: string; fork?: boolean; agent?: ResolvedAgent }) => {
     runningTasks.set(threadId, (runningTasks.get(threadId) ?? 0) + 1);
@@ -1313,7 +1326,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         // fewer calls, and Opus 5.6 at low scores above the Opus 5.5 that ran them before (Artificial Analysis Index 59 vs 55 at max).
         effort: "low",
         textIsReport: true,
-        tools: taskTools,
+        tools: taskTools(threadId),
         onSession: (sessionId) => t.session?.(id, sessionId),
         suspendable: (suspend, callSince) => {
           if (suspend === undefined) {
@@ -1448,7 +1461,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         fork: true,
         prompt: `${ASIDE_PROMPT}\n\n${question}`,
         textIsReport: true,
-        tools: taskTools,
+        tools: taskTools(threadId),
         ...(turn.agent === undefined ? {} : { agent: turn.agent }),
       });
       if (run.stats !== undefined) options.onRunStats?.({ threadId, eventType: "btw", ...(turn.agentId === undefined ? {} : { agent: turn.agentId }), stats: run.stats });
@@ -1579,10 +1592,6 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         prompt = `[이 스레드의 대화가 새 세션으로 이어지는 중이다. 같은 대화이니 처음 만나는 듯 굴거나 상황을 다시 묻지 말고, 이어서 말한다.]\n${live.handoff}${tail}${skills}\n\n${prompt}`;
       }
 
-      const scheduler = () => {
-        if (!options.scheduler) throw new Error("scheduling is not available");
-        return options.scheduler;
-      };
       // The question is a message to the origin interface.
       // held: the user has nothing to do yet, so nothing is sent; whoever releases the request sends it (main.ts askReleased).
       const ask = (kind: "input" | "decision", question: string, choices?: string[], held?: boolean) => {
@@ -1734,14 +1743,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             runSchedule: (id) => scheduler().run?.(threadId, id) ?? false,
             pauseSchedule: (id, paused, thread) => scheduler().pause?.(thread ?? threadId, id, paused) ?? false,
             reportSchedule: (id, ok, note) => scheduler().report?.(threadId, id, ok, note) ?? false,
-            listThreads: () => {
-              const registry = options.threads;
-              if (!registry) throw new Error("thread listing is not available");
-              return registry.list().map((t) => {
-                const rollovers = registry.rollovers?.(t.id);
-                return { id: t.id, origin: t.origin, agent: t.agent, ...(t.auto ? { auto: true as const } : {}), ...(registry.lastActivity(t.id) === undefined ? {} : { lastActivity: registry.lastActivity(t.id) as string }), ...(rollovers && rollovers.count > 0 ? { rollovers } : {}) };
-              });
-            },
+            listThreads,
             ...(options.threads?.busy && options.threads.close && !retiring
               ? {
                   threadHolds: (id: string) => {
