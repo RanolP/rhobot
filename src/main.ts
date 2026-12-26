@@ -1532,6 +1532,7 @@ const activate = async () => {
     drive.stop();
     stress.stop();
     requests.stop();
+    codeTasks.stopping();
     await plugins.stop();
     settingsWatcher.close();
     fileWatcher.stop();
@@ -1577,6 +1578,7 @@ const activate = async () => {
     // One that does not get there in time is cut with the process and replays from its recorded session.
     await Promise.race([Promise.all([orchestrator.drain(), taskControl?.suspendAll()]), new Promise((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS))]);
     requests.stop();
+    codeTasks.stopping();
     await plugins.stop();
     // Tell the supervisor the work is done so it holds requests at the proxy, then wait for its go before the panel closes
     // (an older supervisor never answers, hence the cap).

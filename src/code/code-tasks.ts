@@ -60,12 +60,12 @@ export type CodeTask = {
   sha?: string;
   /** review: its last report, for a verify of it. */
   report?: string;
-  /** Times this run was resumed after a rhobot restart (reset by code_send); capped so a crash loop cannot resume forever. */
+  /** Times in a row this run was resumed after rhobot died (reset by code_send and by a restart in good order); capped so a crash loop cannot resume forever. */
   restarts?: number;
   /** Steering sent while it ran that has not reached the agent yet; kept on disk so a restart does not lose it. */
   queued?: string[];
 };
-/** Resumes of one run after restarts before it is reported interrupted instead. */
+/** Resumes of one run after crashes before it is reported interrupted instead. */
 const MAX_RESTARTS = 3;
 /** sha: the commit the user was asked about; only that commit is pushed (absent on ships staged before it was recorded). */
 /** direct: push the commits onto the base branch as a fast-forward (a repo the user commits to directly), no PR. */
@@ -191,6 +191,12 @@ export class CodeTasks {
       const why = t.sessionId === undefined ? "before its session started" : !existsSync(t.dir) ? "and its worktree is gone" : `${restarts} times in a row`;
       void this.#report(t, false, `rhobot restarted while this task ran (${why}), so it stopped. ${existsSync(t.dir) ? "Its worktree, commits and session remain: code_send continues it." : "Start a new code_task."}`);
     }
+  }
+
+  /** Before a restart rhobot makes itself (a deploy, a stop): the process got here in good order, so it is no part of a crash loop. */
+  stopping(): void {
+    for (const id of this.#live.keys()) delete this.#tasks.get(id)?.restarts;
+    this.#save();
   }
 
   list(threadId?: string): Omit<CodeTask, "dir">[] {
