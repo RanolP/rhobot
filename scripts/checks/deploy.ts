@@ -570,6 +570,10 @@ try {
       assert.match(await run("ls fastmail/"), /^fastmail create_event Create an event\.$/m);
       assert.match(await run("ls down"), /not logged in/);
       await assert.rejects(run("ls nope"), /no server "nope"/);
+      // Regression caught: `fastmail --help` was "no tool", and a wrong tool name in a server did not say the right ones.
+      for (const line of ["fastmail --help", "fastmail", "fastmail/"]) assert.match(await run(line), /^fastmail create_event Create an event\.$/m, line);
+      await assert.rejects(run("fastmail make_event --title x"), /no tool "make_event" in fastmail: create_event, delete_email/);
+      await assert.rejects(run("nope --help"), /no tool "nope --help"/);
       assert.match(await run("search web"), /^executor parallel/);
       const eventHelp = await run("fastmail create_event --help");
       assert.ok(eventHelp.includes("--title <string> (required)") && eventHelp.includes('"start"'), eventHelp);

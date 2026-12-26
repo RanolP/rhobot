@@ -206,8 +206,13 @@ export function createMcpCli(list: readonly CliTool[], servers?: readonly string
       out = await found.tool.call(JSON.parse(head.slice(head.indexOf("{"))) as Record<string, unknown>);
     } else {
       const found = resolve(tools, w);
-      if (found === undefined) throw new Error(`no tool ${JSON.stringify(w.slice(0, 2).join(" "))}; mcp('ls') lists them`);
-      out = found.rest.includes("--help") ? help(found.tool) : await found.tool.call({ ...args(found.tool, found.rest), ...input });
+      const server = w[0]?.replace(/\/$/, "") ?? "";
+      if (found === undefined && servers?.includes(server)) {
+        // A server is a directory: its bare name or --help lists it, and a wrong tool in it is answered with the right names.
+        if (w.slice(1).every((x) => x === "--help")) out = ls(server);
+        else throw new Error(`no tool ${JSON.stringify(w[1])} in ${server}: ${inside(server).map((t) => t.name.slice(server.length + 2)).join(", ") || ls(server)}`);
+      } else if (found === undefined) throw new Error(`no tool ${JSON.stringify(w.slice(0, 2).join(" "))}; mcp('ls') lists them`);
+      else out = found.rest.includes("--help") ? help(found.tool) : await found.tool.call({ ...args(found.tool, found.rest), ...input });
     }
     for (const f of filters) out = filter(out, f);
     return out;
