@@ -1,11 +1,11 @@
 // Checks: the karaoke pipeline's parsing and timing, and one real two-clip video whose fill is measured in the picture. Run alone: node scripts/checks/karaoke.ts.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseTrack, chorusOf, joinShort, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, rowsOf, shuffled } from "../../src/media/karaoke.ts";
-import { readLines } from "../../src/media/karaoke-timing.ts";
+import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, rowsOf, shuffled } from "../../src/media/karaoke.ts";
+import { readLines, type Glyph, type Line } from "../../src/media/karaoke-timing.ts";
 import { imageMeasure }from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
 import { finish } from "./fixture.ts";
@@ -41,13 +41,17 @@ try {
   assert.deepEqual([cut.start, cut.lines.map((l) => l.start)], [0, [4, 6]]);
   assert.deepEqual(chorusOf({ from: 4, to: 8 }, parseLrc(lrc), 2)!.lines.map((l) => l.start), [6]);
   const long = parseLrc(`[00:01.00] ${"あ".repeat(12)} ${"い".repeat(9)}うう`)[0]!;
-  assert.deepEqual(rowsOf({ ...long, phrases: [[0, "가"], [13, "나"], [22, "다"]] }).map((r) => [r.glyphs.length, r.hangul]), [[12, "가"], [11, "나 다"]]);
-  // A row ends at a written space rather than, more evenly, inside a word; lines of a word each make one row, but not over a rest.
+  const said = (hangul: string): Glyph[] => [...hangul].map((ch) => ({ ch, start: 0, end: 0 }));
+  const text = (glyphs: Glyph[]) => glyphs.map((g) => g.ch).join("");
+  assert.deepEqual(rowsOf([{ ...long, phrases: [[0, said("가")], [13, said("나")], [22, said("다")]] }]).map((r) => [r.glyphs.length, text(r.hangul)]), [[12, "가"], [11, "나 다"]]);
+  // Sung on without a rest, a row ends at a written space rather than, more evenly, inside a word.
   const spaced = parseLrc(`[00:01.00] ${"あ".repeat(12)}いる ${"う".repeat(8)}`)[0]!;
-  assert.deepEqual(rowsOf({ ...spaced, phrases: [[0, "가"], [12, "나"], [15, "다"]] }).map((r) => r.hangul), ["가 나", "다"]);
-  const word = (text: string, start: number, hangul: string) => ({ start, end: start + 0.5, glyphs: [...text].map((ch) => ({ ch, start, end: start + 0.5 })), phrases: [[0, hangul]] as [number, string][] });
-  const short = joinShort([word("次期", 1, "지키"), word("には", 1.6, "니와"), word("嘘", 2.2, "우소"), word("次", 5, "츠기")]);
-  assert.deepEqual(short.map((l) => [l.glyphs.map((g) => g.ch).join(""), l.phrases]), [["次期には 嘘", [[0, "지키니와"], [5, "우소"]]], ["次", [[0, "츠기"]]]]);
+  assert.deepEqual(rowsOf([{ ...spaced, phrases: [[0, said("가")], [12, said("나")], [15, said("다")]] }]).map((r) => text(r.hangul)), ["가 나", "다"]);
+  // Rests cut the rows, not the lines the lyrics are written in: lines sung on make one row, and a line with a rest in it makes two.
+  const word = (ch: string, start: number, hangul: string, end = start + 0.5): Line => ({ start, end, glyphs: [...ch].map((c) => ({ ch: c, start, end })), phrases: [[0, said(hangul)]] });
+  assert.deepEqual(rowsOf([word("次期", 1, "지키"), word("には", 1.6, "니와"), word("嘘", 2.2, "우소"), word("次", 5, "츠기")]).map((r) => [text(r.glyphs), text(r.hangul)]), [["次期には 嘘", "지키니와 우소"], ["次", "츠기"]]);
+  const [head, tail] = [word("ああああ ", 1, "가", 2), word("いいいい", 2.5, "나", 3.5)];
+  assert.deepEqual(rowsOf([{ start: 1, end: 3.5, glyphs: [...head.glyphs, ...tail.glyphs], phrases: [[0, said("가")], [5, said("나")]] }]).map((r) => text(r.hangul)), ["가", "나"]);
   assert.equal(chooseTrack(["f/+4/x_offvocal_[Master].wav", "f/x_offvocal_[NoMaster].wav", "f/x_offvocal_[Master].wav"], ""), "f/x_offvocal_[Master].wav");
   assert.equal(chooseTrack(["a.wav", "b.wav"], ""), undefined);
   assert.deepEqual(shuffled([1, 2, 3, 4, 5], 7), shuffled([1, 2, 3, 4, 5], 7));
@@ -55,19 +59,28 @@ try {
   const tone = join(dir, "tone.wav");
   execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", tone]);
   const songs = [{ name: "시험", songs: concepts[0]!.songs.map((s) => ({ ...s, shift: 0 })) }];
-  const got = await makeKaraoke(songs, { concept: "시험", seed: 1 }, { backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: lrc }], timing: (_s, _f, _n, lines) => readLines(lines, {}), out: dir });
+  const got = await makeKaraoke(songs, { concept: "시험", seed: 1 }, { backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: lrc }], timing: async (_s, _f, _n, lines) => ({ ...(await readLines(lines, {})), melody: [[2, 3, 81], [4.2, 4.8, 81], [4.7, 5.4, 81]] }), out: dir });
   assert.deepEqual([got.songs.length, got.skipped.length], [2, 0]);
   assert.ok(readFileSync(got.description, "utf8").includes("© 作者"));
   // The first row is four kana sung from 4s on over 1.8s: at 4.95s its first half is filled and its second is not. The second clip runs on its own clock.
-  const share = async (at: number, color: string, x: number) => {
-    const { result } = await imageMeasure({ source: got.video, op: "colors", at, region: { x, y: 290, width: 220, height: 126 }, tolerance: 40 });
+  const share = async (at: number, color: string, x: number, region = { y: 290, width: 220, height: 126 }) => {
+    const { result } = await imageMeasure({ source: got.video, op: "colors", at, region: { x, ...region }, tolerance: 40 });
     const near = (c: string) => [1, 3, 5].every((i) => Math.abs(parseInt(c.slice(i, i + 2), 16) - parseInt(color.slice(i, i + 2), 16)) < 40);
     return (result["palette"] as { color: string; share: number }[]).filter((p) => near(p.color)).reduce((n, p) => n + p.share, 0);
   };
   for (const from of [0, got.songs[1]!.at]) {
     const [left, right, before] = [await share(from + 4.95, "#FFA8FF", 262), await share(from + 4.95, "#FFA8FF", 520), await share(from + 3.6, "#FFA8FF", 262)];
     assert.ok(left > 0.08 && right < 0.02 && before < 0.02, `fill at ${from}: left ${left}, right ${right}, before ${before}`);
+    // The Hangul under it is filled along: 아이 by now, 우에 not yet.
+    const read = { y: 440, width: 100, height: 70 };
+    const [said, unsaid] = [await share(from + 4.95, "#FFA8FF", 258, read), await share(from + 4.95, "#FFA8FF", 372, read)];
+    assert.ok(said > 0.08 && unsaid < 0.02, `Hangul at ${from}: left ${said}, right ${unsaid}`);
   }
+  // The melody (880 Hz) sounds under the band (440 Hz), but not what the file sings before the first word.
+  assert.equal(got.songs[0]!.guide, "2 notes");
+  const loud = (at: number) => Number(/max_volume: (-?[\d.]+)/.exec(spawnSync(ffBinary("ffmpeg")!, ["-ss", String(at), "-t", "0.4", "-i", got.video, "-vn", "-af", "bandpass=f=880:width_type=h:w=60,bandpass=f=880:width_type=h:w=60,volumedetect", "-f", "null", "-"], { encoding: "utf8" }).stderr)?.[1]);
+  const [with_, without, early] = [loud(4.3), loud(6.5), loud(2.3)];
+  assert.ok(with_ > without + 4 && with_ < -14 && early < with_ - 4, `melody ${with_}, without ${without}, before the words ${early}`);
 
   passed = true;
 } finally {

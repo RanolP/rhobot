@@ -4,8 +4,8 @@
  */
 import { readZip } from "../mcp/drive-unzip.ts";
 
-/** Start and end in seconds of the file's own time, and the lyric as written. */
-export type Note = [number, number, string];
+/** Start and end in seconds of the file's own time, the lyric as written, and the MIDI note number. */
+export type Note = [number, number, string, number];
 /** Ticks in a quarter note, in all three formats. */
 const QUARTER = 480;
 
@@ -34,7 +34,7 @@ const decode = (bytes: Uint8Array): string => {
 
 function ust(text: string): Note[][] {
   const tempos: { tick: number; bpm: number }[] = [];
-  const raw: [number, number, string][] = [];
+  const raw: Note[] = [];
   let tick = 0;
   for (const block of text.split(/^(?=\[#)/m)) {
     const field = (name: string) => new RegExp(`^${name}=(.*?)\\s*$`, "m").exec(block)?.[1];
@@ -42,11 +42,11 @@ function ust(text: string): Note[][] {
     if (bpm > 0) tempos.push({ tick, bpm });
     if (!/^\[#\d+\]/.test(block)) continue;
     const length = Number(field("Length") ?? 0);
-    raw.push([tick, tick + length, field("Lyric") ?? ""]);
+    raw.push([tick, tick + length, field("Lyric") ?? "", Number(field("NoteNum") ?? 60)]);
     tick += length;
   }
   const at = clock(tempos);
-  return [raw.map(([a, b, lyric]) => [at(a), at(b), lyric])];
+  return [raw.map(([a, b, lyric, pitch]) => [at(a), at(b), lyric, pitch])];
 }
 
 /** The part of USTX's YAML that is needed, in the fixed order OpenUtau writes it. */
@@ -60,17 +60,17 @@ function ustx(text: string): Note[][] {
     const head = [...(parts[i - 1] ?? "").matchAll(/track_no: (\d+)\s+position: (\d+)/g)].at(-1);
     if (head === undefined) continue;
     const from = Number(head[2]);
-    const notes = [...part.matchAll(/position: (\d+)\s+duration: (\d+)\s+tone: \d+\s+lyric: (.*)/g)].map((m): Note => [at(from + Number(m[1])), at(from + Number(m[1]) + Number(m[2])), m[3]!.trim().replace(/^(['"])(.*)\1$/, "$2")]);
+    const notes = [...part.matchAll(/position: (\d+)\s+duration: (\d+)\s+tone: (\d+)\s+lyric: (.*)/g)].map((m): Note => [at(from + Number(m[1])), at(from + Number(m[1]) + Number(m[2])), m[4]!.trim().replace(/^(['"])(.*)\1$/, "$2"), Number(m[3])]);
     tracks.set(head[1]!, [...(tracks.get(head[1]!) ?? []), ...notes]);
   }
   return [...tracks.values()];
 }
 
-type Vpr = { masterTrack: { tempo: { events: { pos: number; value: number }[] } }; tracks: { parts?: { pos: number; notes?: { pos: number; duration: number; lyric: string }[] }[] }[] };
+type Vpr = { masterTrack: { tempo: { events: { pos: number; value: number }[] } }; tracks: { parts?: { pos: number; notes?: { pos: number; duration: number; number: number; lyric: string }[] }[] }[] };
 function vpr(json: string): Note[][] {
   const song = JSON.parse(json) as Vpr;
   const at = clock(song.masterTrack.tempo.events.map((e) => ({ tick: e.pos, bpm: e.value / 100 })));
-  return song.tracks.map((t) => (t.parts ?? []).flatMap((p) => (p.notes ?? []).map((n): Note => [at(p.pos + n.pos), at(p.pos + n.pos + n.duration), n.lyric])));
+  return song.tracks.map((t) => (t.parts ?? []).flatMap((p) => (p.notes ?? []).map((n): Note => [at(p.pos + n.pos), at(p.pos + n.pos + n.duration), n.lyric, n.number])));
 }
 
 /** The notes of every voice in a tuning file. want: part of the file's name, when a zip holds several. */

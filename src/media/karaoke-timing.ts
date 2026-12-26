@@ -14,19 +14,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { followPublic } from "../web/read.ts";
 import { formatOf, uvRun, vocalOf } from "./measure.ts";
+import type { GuideNote } from "./karaoke-guide.ts";
 import type { Note } from "./karaoke-score.ts";
 import { ffBinary } from "./video.ts";
 
-/** ruby: the reading over this character and the `over - 1` after it. */
-export type Glyph = { ch: string; start: number; end: number; ruby?: { kana: string; over: number } };
+/** via: [time, share] where a character sung on several notes is part way through. ruby: the reading over this character and the `over - 1` after it. */
+export type Glyph = { ch: string; start: number; end: number; via?: [number, number][]; ruby?: { kana: Glyph[]; over: number } };
 /** A phrase of a line: its first character and its reading in Hangul. */
-export type Phrase = [number, string];
+export type Phrase = [number, Glyph[]];
+/** A letter of the Hangul reading: the unit and the share of it where its sound begins, and those where it ends. */
+type Syllable = [string, number, number, number, number];
 /** A sung line: its glyphs with the time each is sung, and its phrases once it is read. */
 export type Line = { start: number; end: number; glyphs: Glyph[]; phrases?: Phrase[] };
-/** units: [from, to, how many morae] of characters read together. times are theirs, by the tuning file (by: "score") or the voice. odd: [characters, our reading, what the tuning file sings]. */
-export type Reading = { units: [number, number, number][]; phrases: Phrase[]; ruby?: [number, number, string][]; times?: ([number, number] | null)[]; score?: number; by?: "score"; odd?: [string, string, string][] };
-/** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. */
-export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: object };
+/** units: [from, to, how many morae] of characters read together. times are theirs [start, end, the start of each mora], by the tuning file (by: "score") or the voice. odd: [characters, our reading, what the tuning file sings]. */
+export type Reading = { units: [number, number, number][]; phrases: [number, Syllable[]][]; ruby?: [number, number, string][]; times?: ([number, number, (number | null)[]?] | null)[]; score?: number; by?: "score"; odd?: [string, string, string][] };
+/** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. melody: the tuning file's notes in the backing's time. */
+export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: object; melody?: GuideNote[] };
 
 const TEXT_PACKAGES = ["fugashi==1.5.2", "unidic-lite==1.0.8"];
 const VOICE_PACKAGES = [...TEXT_PACKAGES, "numpy==2.2.6", "torch==2.11.0", "torchaudio==2.11.0", "soundfile==0.14.0"];
@@ -128,17 +131,45 @@ export async function timeLines(song: { id: string; title: string; artist: strin
   return best;
 }
 
+/** A character, with its reading, sung `by` seconds later. */
+export const later = (g: Glyph, by: number): Glyph => ({
+  ...g, start: g.start + by, end: g.end + by,
+  ...(g.via ? { via: g.via.map(([t, share]): [number, number] => [t + by, share]) } : {}),
+  ...(g.ruby ? { ruby: { ...g.ruby, kana: g.ruby.kana.map((k) => later(k, by)) } } : {}),
+});
+
 /** The lines with the times of a timing put on them. */
 export function applyTiming(lines: readonly Line[], timing: Timing, byWord = false): { lines: Line[]; heard: boolean[]; moved: number } {
   const heardAt = timing.lines.map((r) => (r.times?.some((t) => t !== null) ? r.times : undefined));
   const moved = timing.moved ?? 0;
-  const out = lines.map((plainLine, i): Line => {
+  const out = lines.map((line, i): Line => {
     const { units, phrases, ruby } = timing.lines[i]!;
-    const over = new Map(ruby?.map(([from, to, kana]) => [from, { kana, over: to - from }]));
-    const line = { ...plainLine, glyphs: plainLine.glyphs.map((g, k) => (over.has(k) ? { ...g, ruby: over.get(k)! } : g)) };
-    if (units.length === 0) return { ...line, phrases };
+    if (units.length === 0) return { ...line, phrases: [] };
     const times = heardAt[i];
-    if (times === undefined && byWord) return { start: line.start + moved, end: line.end + moved, phrases, glyphs: line.glyphs.map((g) => ({ ...g, start: g.start + moved, end: g.end + moved })) };
+    /** The line with its readings, whose letters are filled by the clock of the characters under them: points of [time, share] through each unit. */
+    const read = (glyphs: Glyph[], points: [number, number][][]): Line => {
+      const at = (u: number, share: number): number => {
+        const next = Math.max(1, points[u]!.findIndex((p) => p[1] >= share - 1e-9));
+        const [[t0, s0], [t1, s1]] = [points[u]![next - 1]!, points[u]![next]!];
+        return t0 + ((t1 - t0) * (share - s0)) / (s1 - s0);
+      };
+      const letter = ([ch, u, from, v, to]: Syllable): Glyph => {
+        const via = u === v ? points[u]!.filter((p) => p[1] > from + 1e-6 && p[1] < to - 1e-6).map(([t, s]): [number, number] => [t, (s - from) / (to - from)]) : [];
+        return { ch, start: at(u, from), end: at(v, to), ...(via.length > 0 ? { via } : {}) };
+      };
+      const own = [...glyphs];
+      for (const [u, [from, to]] of units.entries()) for (let c = from; c < to; c++) own[c] = letter([own[c]!.ch, u, (c - from) / (to - from), u, (c - from + 1) / (to - from)]);
+      for (const [from, to, kana] of ruby ?? []) {
+        const u = units.findIndex((x) => x[0] === from);
+        const cells = kana.match(/.[ぁぃぅぇぉゃゅょゎ]?/gu) ?? [];
+        own[from] = { ...own[from]!, ruby: { over: to - from, kana: cells.map((ch, k) => letter([ch, u, k / cells.length, u, (k + 1) / cells.length])) } };
+      }
+      return { start: own[0]!.start, end: own.at(-1)!.end, glyphs: own, phrases: phrases.map(([from, said]): Phrase => [from, said.map(letter)]) };
+    };
+    if (times === undefined && byWord) {
+      const glyphs = line.glyphs.map((g) => later(g, moved));
+      return { ...read(glyphs, units.map(([from, to]) => [[glyphs[from]!.start, 0], [glyphs[to - 1]!.end, 1]])), start: line.start + moved, end: line.end + moved };
+    }
     const total = units.reduce((n, u) => n + u[2], 0);
     const rate = Math.min(0.45, (line.end - line.start) / total);
     // Where each unit begins and ends: by the voice (a unit without letters of its own shares its neighbours' time), or by its share of the line.
@@ -153,10 +184,13 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
         // Units not heard share the time up to the next one that was (with the one before them), or go on at the line's pace, by their morae.
         const until = times.findIndex((t, k) => k > u && t !== null);
         const share = units.slice(u, until === -1 ? units.length : until).reduce((n, x) => n + x[2], 0);
-        to = next == null ? from + unit[2] * rate : from + ((next[0] - from) * unit[2]) / share;
+        const notes = timing.lines[i]!.by === "score" && own && next != null && next[0] - own[1] > 0.08 * (share - unit[2]);
+        // A note's end is known: the rest is theirs alone, if there is any.
+        to = notes ? own[1] : next == null ? from + unit[2] * rate : from + ((next[0] - from) * unit[2]) / share;
       }
-      // A rest is not filled: the character ends a little after its voice does.
-      if (own && to - own[1] > 0.35) to = Math.max(own[1] + 0.15, from + 0.12 * unit[2]);
+      // A rest is not filled. A note says when it ends; a heard character ends a little after its letters do.
+      const [rest, tail] = timing.lines[i]!.by === "score" ? [0.05, 0] : [0.35, 0.15];
+      if (own && to - own[1] > rest) to = Math.max(own[1] + tail, Math.min(to, from + 0.12 * unit[2]));
       spans.push([from, Math.max(from, to)]);
       at = Math.max(from, to);
     }
@@ -166,14 +200,13 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
       while (u < units.length && units[u]![1] <= c) u++;
       const unit = units[u];
       if (unit === undefined || c < unit[0]) glyphs[c] = { ...glyphs[c]!, start: last, end: last };
-      else {
-        const [from, to] = spans[u]!;
-        const step = (to - from) / (unit[1] - unit[0]);
-        glyphs[c] = { ...glyphs[c]!, start: from + step * (c - unit[0]), end: from + step * (c - unit[0] + 1) };
-        last = glyphs[c]!.end;
-      }
+      else last = spans[u]![1];
     }
-    return { start: glyphs[0]!.start, end: last, glyphs, phrases };
+    return read(glyphs, spans.map(([from, to], u) => {
+      const points: [number, number][] = [[from, 0]];
+      for (const [m, t] of (times?.[u]?.[2] ?? []).entries()) if (m > 0 && t !== null && t > points.at(-1)![0] && t < to) points.push([t, m / units[u]![2]]);
+      return [...points, [to, 1]];
+    }));
   });
   return { lines: out, heard: heardAt.map((t) => t !== undefined), moved };
 }
