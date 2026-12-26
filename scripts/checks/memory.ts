@@ -1588,6 +1588,11 @@ try {
     let opened = "";
     await readWeb({ url: " a.example/x?q=1 " }, { fetch: async (u) => { opened = u; return json(); } });
     assert.equal(opened, "https://a.example/x?q=1");
+    // Regression caught: a Naver blog post's desktop address gave 0 words, in the browser too.
+    for (const [asked, read] of [["https://blog.naver.com/someone/123", "https://m.blog.naver.com/someone/123"], ["blog.naver.com/PostView.naver?blogId=a&logNo=1", "https://m.blog.naver.com/PostView.naver?blogId=a&logNo=1"], ["https://m.blog.naver.com/someone/123", "https://m.blog.naver.com/someone/123"], ["https://a.example/?u=https://blog.naver.com/a/1", "https://a.example/?u=https://blog.naver.com/a/1"]] as const) {
+      await readWeb({ url: asked }, { fetch: async (u) => { opened = u; return json(); } });
+      assert.equal(opened, read);
+    }
     const { withScheme } = await import("../../src/web/read.ts");
     assert.equal(paperRef(withScheme("arxiv.org/abs/2401.12345")), "https://arxiv.org/abs/2401.12345");
     for (const p of ["math.AG/0601001", "10.1145/3292500.3330701", "arXiv:2401.12345v2", "http://a.example/", "file:///etc/passwd", "그냥 글"]) assert.equal(withScheme(p), p);

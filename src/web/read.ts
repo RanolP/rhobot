@@ -292,6 +292,9 @@ export function withScheme(input: string): string {
   return paperRef(t) === undefined && /^([a-z0-9-]+\.)+[a-z]{2,}([/?#]|$)/i.test(t) ? `https://${t}` : t;
 }
 
+/** The address that carries the text: a Naver blog's desktop page is only a frame around the post, its mobile page is the post. */
+const withText = (url: string): string => url.replace(/^https?:\/\/blog\.naver\.com(?=\/)/i, "https://m.blog.naver.com");
+
 export type WebReadArgs = { url: string; pages?: string; page_image?: number; figure?: number; question?: string; at?: number; offset?: number; max_chars?: number };
 export type WebImage = { data: string; mimeType: string; note?: string };
 
@@ -302,7 +305,7 @@ export async function readWeb(args: WebReadArgs, readers: Readers = {}): Promise
     const rest = text.length - (offset + slice.length);
     return [head, slice, rest > 0 ? `[truncated: ${rest} more chars; call again with offset ${offset + slice.length}]` : ""].filter(Boolean).join("\n\n");
   };
-  let url = withScheme(args.url);
+  let url = withText(withScheme(args.url));
   const paper = paperRef(url);
   const ofPdf = pages !== undefined || page_image !== undefined;
   if (figure !== undefined) {
