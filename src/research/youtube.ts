@@ -28,8 +28,14 @@ const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
 export async function videoRead(fetchFn: typeof fetch | undefined, bytes: Uint8Array, mimeType: string, question: string, signal?: AbortSignal): Promise<string> {
   if (bytes.byteLength > MAX_VIDEO_BYTES) throw new Error(`the video is ${Math.ceil(bytes.byteLength / 1024 / 1024)} MB and the Gemini app takes up to 20 MB: give a smaller rendition of it`);
   const data = `data:${mimeType.split(";")[0]!.trim().toLowerCase()};base64,${Buffer.from(bytes).toString("base64")}`;
-  return ask(fetchFn, { messages: [{ role: "user", content: [{ type: "text", text: question }, { type: "video_url", video_url: { url: data } }] }] }, signal);
+  // The app sometimes answers without having the file, at length and politely; the marker tells that apart from a real answer.
+  const text = `${question}\n\nIf you cannot see or hear the attached video itself, reply with only ${UNSEEN}.`;
+  const answer = await ask(fetchFn, { messages: [{ role: "user", content: [{ type: "text", text }, { type: "video_url", video_url: { url: data } }] }] }, signal);
+  if (answer.includes(UNSEEN)) throw new Error("the app got the question but not the video");
+  return answer;
 }
+
+const UNSEEN = "VIDEO_NOT_AVAILABLE";
 
 async function ask(fetchFn: typeof fetch | undefined, request: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
   if (fetchFn === undefined) throw new Error("the Gemini App backend is logged out: sign in with Google in the control panel (Gemini App login)");

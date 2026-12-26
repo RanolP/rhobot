@@ -1519,6 +1519,10 @@ try {
         assert.match(sent, /뭐가 나와\?.*"type":"video_url","video_url":\{"url":"data:video\/mp4;base64,/);
         const fell = await readWeb(asked, { fetch, video: (_b, m, q) => videoRead(app, new Uint8Array(21 * 1024 * 1024), m, q) });
         assert.ok(typeof fell !== "string" && /^\[NOT WATCHED by the Gemini app \(the video is 21 MB/.test(fell.note ?? ""));
+        // An app that never got the file says so with the marker it was given: that is not an answer.
+        const blind = (async (_u: string, init: RequestInit) => Response.json({ choices: [{ message: { content: /reply with only (\w+)/.exec(String(init.body))?.[1] ?? "영상을 볼 수 없습니다" } }] })) as unknown as typeof globalThis.fetch;
+        const unseen = await readWeb(asked, { fetch, video: (b, m, q) => videoRead(blind, b, m, q) });
+        assert.ok(typeof unseen !== "string" && /^\[NOT WATCHED by the Gemini app \(the app got the question but not the video/.test(unseen.note ?? ""));
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
