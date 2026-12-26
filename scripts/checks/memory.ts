@@ -1615,6 +1615,11 @@ try {
     await assert.rejects(readWeb({ url }, { fetch: async () => refused(403), render: shown("", "", 403) }), /Could not read .*HTTP 403.*browser: HTTP 403/);
     // A missing page and a private address end it; a link with a key in it never goes to the excerpts service.
     await assert.rejects(readWeb({ url }, { fetch: async () => { throw new WebReadError("HTTP 404", { status: 404, final: true }); }, render: no, excerpts: no }), /HTTP 404/);
+    // Regression caught: a protected account's post (the post API says 404 or 401) was written off as unreadable though the user's own login opens it.
+    const post = "https://api.fxtwitter.com/2/conversation/123";
+    await assert.rejects(readWeb({ url: post }, { fetch: async () => { throw new WebReadError("HTTP 404", { status: 404, final: true }); }, render: no }), /HTTP 404.*ego_browser open https:\/\/x\.com\/i\/status\/123 /);
+    await assert.rejects(readWeb({ url: post }, { fetch: async () => refused(401), render: shown("", "", 401) }), /ego_browser open https:\/\/x\.com\/i\/status\/123 /);
+    await assert.rejects(readWeb({ url }, { fetch: async () => refused(401), render: shown("", "", 401) }), (e: Error) => !e.message.includes("ego_browser"));
     await assert.rejects(readWeb({ url: "http://127.0.0.1:7333/" }, { render: no, excerpts: no }), /private network/);
     let handed = 0;
     await assert.rejects(readWeb({ url: `${url}?token=abc` }, { fetch: async () => refused(403), render: shown("", "", 403), excerpts: async () => { handed++; return "x"; } }));

@@ -239,7 +239,10 @@ async function readUrl(url: string, readers: Readers): Promise<Doc | Extract<Fet
   const get = readers.fetch ?? fetchPublic;
   const tried: string[] = [];
   const failed = (reader: string, e: unknown): WebReadError | undefined => {
-    if (e instanceof WebReadError && e.final) throw e;
+    if (e instanceof WebReadError && e.final) {
+      const hint = lockedPostHint(url);
+      throw hint === "" ? e : new WebReadError(`${e.message}: ${hint}say its text was not read.`, { status: e.status, final: true });
+    }
     tried.push(`${reader}: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}`);
     return e instanceof WebReadError ? e : undefined;
   };
@@ -293,7 +296,14 @@ async function readUrl(url: string, readers: Readers): Promise<Doc | Extract<Fet
       return { head: `[EXCERPTS, not the full text: parts of the page are missing where "..." stands. Say so when you use it. url: ${url}]`, text };
     } catch (e) { failed("excerpts", e); }
   }
-  throw new WebReadError(`Could not read ${url} (${tried.join("; ")}). Its text was not read: say so, or look for another source of the same content.`);
+  throw new WebReadError(`Could not read ${url} (${tried.join("; ")}). Its text was not read: ${lockedPostHint(url)}say so, or look for another source of the same content.`);
+}
+
+/** The public post API answers 401 or 404 for a protected account's post as it does for a deleted one; the user's own login may still open it. */
+function lockedPostHint(raw: string): string {
+  const u = URL.parse(raw);
+  const id = u?.host === "api.fxtwitter.com" ? /\/(?:status|conversation)\/(\d+)/.exec(u.pathname)?.[1] : undefined;
+  return id === undefined ? "" : `the account may be protected and followed by the user, so if you have ego_browser open https://x.com/i/status/${id} there before calling the post unreadable; else `;
 }
 
 /** The paper a bare id, a DOI or a paper page's url names; undefined for any other url, one that merely has a DOI in it included. */
