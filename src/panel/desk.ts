@@ -11,7 +11,7 @@ export type Rect = Spot & Size;
 export type Cam = Spot & { k: number };
 
 /** The panel's own screens as windows (app/apps.tsx draws them), by the name a channel declares for its own. The user opens them on any conversation's canvas; no tool use brings them. */
-export const PAGE_IDS = ["bookmarks", "todo", "notes", "scrum", "news", "storybook", "followers"] as const;
+export const PAGE_IDS = ["bookmarks", "todo", "notes", "scrum", "news", "storybook", "followers", "projects"] as const;
 export type Page = (typeof PAGE_IDS)[number];
 export const isPage = (win: string | undefined): win is Page => (PAGE_IDS as readonly (string | undefined)[]).includes(win);
 /** An app rhobot made in the conversation (a surface of show_ui with a window), by its surfaceId. */

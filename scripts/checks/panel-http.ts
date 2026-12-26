@@ -599,6 +599,8 @@ try {
       assert.deepEqual([dec.cells.find((c) => c.date === "2026-12-21")?.found?.x?.count, shiftMonth("2026-12", 1), shiftMonth("2026-01", -1), kstToday(Date.parse("2026-12-24T15:30:00Z"))], [12, "2027-01", "2025-12", "2026-12-25"]);
       assert.deepEqual(await pageOf("followers"), { days: [] });
       assert.equal((await get(panel2, "/followers")).status, 200);
+      assert.deepEqual(await pageOf("projects"), { projects: [] });
+      assert.equal((await get(panel2, "/projects")).status, 200);
     }
     const settings = await pageOf<SettingsPage>("settings");
     assert.deepEqual([settings.mcp[0]?.lastError, settings.jira.login.state], ["boom", "idle"]);

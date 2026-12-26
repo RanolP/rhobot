@@ -2,6 +2,7 @@ import { z, type ZodRawShape } from "zod";
 import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
 import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, type Win, WIN_IDS } from "../panel/desk.ts";
 import { WINDOWS, WORK_APPS } from "../panel/windows.ts";
+import { projectDue } from "../memory/projects.ts";
 import type { AgentTools } from "./agent-thread.ts";
 import { GUEST_TOOLS, improveRequests, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED, workHubTool } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
@@ -736,7 +737,8 @@ function closeThreadTool(tools: AgentTools, deps: ToolDeps): NeutralTool {
       if (holds.length > 0) throw new Error(`thread ${id} is still held open: ${holds.join(", ")}`);
       const result = tools.closeThread?.(id);
       if (result === undefined) throw new Error(`no open thread ${id}`);
-      return { id, result, why };
+      const due = deps.memory && projectDue(deps.memory, id);
+      return { id, result, why, ...(due === undefined ? {} : { todo: due }) };
     },
   );
 }
@@ -920,6 +922,9 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string, cod
       const asks = tools.asks?.() ?? [];
       if (asks.length > 0) throw new Error(`Not exited: the user still has to answer here (${asks.join("; ")}). Their answer or the deploy result comes back to this thread, so end the turn and stay.`);
       const holds = tools.holds?.() ?? [];
+      const due = memory && threadId !== undefined ? projectDue(memory, threadId) : undefined;
+      if (due !== undefined && holds.length === 0 && confirm !== true) throw new Error(`Not exited yet: ${due}. Bring the note up to date if it is not, then call exit with confirm: true.`);
+      if (due !== undefined) holds.push(due);
       if (holds.length > 0 && confirm !== true) throw new Error(`Not exited. Still pointing at this thread: ${holds.join("; ")}. The user or the deploy result will come back here; exiting archives the thread they answer into. End the turn to stay, or call exit with confirm: true if it is over anyway.`);
       tools.exit();
       return "Thread will be archived. Stop now.";

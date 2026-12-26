@@ -21,6 +21,8 @@ import type { WhatsNewIssue } from "./whats-new.ts";
 import type { NewsCard } from "../news/cards.ts";
 import type { ScrumStore } from "../scrum/store.ts";
 import type { FollowerDay } from "./followers.ts";
+import type { Project } from "../memory/projects.ts";
+import type { NoteRef } from "./notes.ts";
 import { deployCard, foldDeploys, type Layer } from "./deploy.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
 import { COOKIE, hasPanelCookie, pagesBuild, servePages } from "./pages.ts";
@@ -184,6 +186,8 @@ export type PanelDeps = {
   whatsNew?: () => WhatsNewIssue[];
   /** The daily follower counts the 팔로워 page draws, oldest first. */
   followers?: () => FollowerDay[];
+  /** The user's projects, which outlive the threads that work on them. */
+  projects?: () => Project[];
   /** The daily scrum board (src/scrum/store.ts) the 스크럼 page draws and edits; absent: no such page. */
   scrum?: Pick<ScrumStore, "build" | "panes" | "command" | "stamp" | "hasToday" | "carryover">;
   /** Collects my open issues and PRs onto today's board (src/scrum/sync.ts); the log lines come back. */
@@ -296,7 +300,7 @@ const countCalls = (tools: ReadonlyMap<string, ToolCall[]>): number => {
 /** How many pages one stream follows: more than there are windows to show them in. */
 const PAGES_MAX = 12;
 /** The pages /api/stream?page= follows (given once for each): the info pages, and an outside agent's conversation. */
-const PAGE_NAME = /^(?:status|bookmarks|settings|journal|news|followers|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
+const PAGE_NAME = /^(?:status|bookmarks|settings|journal|news|followers|projects|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
 export type StatusPage = ReturnType<typeof statusPage>;
 export type SettingsPage = Awaited<ReturnType<typeof connections>>;
 
@@ -334,6 +338,9 @@ export function agentHeader(thread: { open: boolean; agent?: string; auto?: bool
     ...(pending ? [{ t: `지금 세션은 ${started.id} (${started.model}), 다음 턴에 handoff 후 전환` }] : []),
   ];
 }
+
+/** A project as the 프로젝트 page draws it. busy, asks: one of its threads works now, or waits on the user; links: the notes its text names. */
+export type ProjectRow = Project & { busy: boolean; asks: boolean; links: Record<string, NoteRef> };
 
 /** How long a finished dispatch stays in the thread list after it ends. */
 export const DISPATCH_LINGER_MS = 30 * 60_000;
@@ -1232,6 +1239,11 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     Promise.all((options.deps.codeTasks?.() ?? [])
       .filter((t) => t.threadId === id && (t.running || jobReport(log, t.id) !== undefined))
       .map(async (t) => ({ id: t.id, title: t.title, startedAt: t.startedAt, running: t.running, calls: await (options.deps.codeTaskCalls?.(t.id) ?? Promise.resolve([])).catch(() => []) })));
+  const projectRows = (): ProjectRow[] => {
+    const busy = new Set([...options.deps.busy(), ...(options.deps.codeTasks?.() ?? []).filter((t) => t.running).map((t) => t.threadId)]);
+    const asking = new Set(options.deps.requests().map((r) => r.threadId));
+    return (options.deps.projects?.() ?? []).map((p) => ({ ...p, busy: p.threads.some((t) => busy.has(t)), asks: p.threads.some((t) => asking.has(t)), links: options.deps.notes?.page(p.uuid ?? p.path.replace(/\.md$/, ""))?.links ?? {} }));
+  };
   /** What a page is drawn from, as a stamp that moves when the page would look different. */
   const pageStamp = async (name: string): Promise<string> => {
     const stamp = (shown: unknown) => createHash("sha1").update(JSON.stringify(shown) ?? "").digest("base64url");
@@ -1253,6 +1265,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     if (kind === "bookmarks") return stamp(options.deps.bookmarkStamp?.());
     if (kind === "news") return stamp(options.deps.whatsNew?.() ?? []);
     if (kind === "followers") return stamp(options.deps.followers?.() ?? []);
+    if (kind === "projects") return stamp(projectRows());
     if (kind === "status") return stamp(statusPage(options.deps));
     if (kind === "journal") return stamp(options.deps.journal(100));
     // The sources' last poll times move every few seconds with nothing else new: they are read along with a real change.
@@ -1637,6 +1650,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
       }
       if (req.method === "GET" && url.pathname === "/api/page/followers") {
         return void send(res, 200, "application/json", JSON.stringify({ days: options.deps.followers?.() ?? [] }));
+      }
+      if (req.method === "GET" && url.pathname === "/api/page/projects") {
+        return void send(res, 200, "application/json", JSON.stringify({ projects: projectRows() }));
       }
       if (req.method === "GET" && url.pathname === "/api/page/storybook") {
         return void send(res, 200, "application/json", JSON.stringify({ story: storybook(options.deps.tools?.() ?? [], (name, input) => handoffItem(name, [{ name, input }], false) ?? callsItem(name, [{ name, input }])) }));

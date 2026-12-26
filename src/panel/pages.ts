@@ -28,7 +28,7 @@ export async function servePages(req: IncomingMessage, res: ServerResponse, path
   const send = (status: number, type: string, body: string) => void res.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store" }).end(body);
   const redirect = (to: string) => void res.writeHead(302, { Location: to, "Cache-Control": "no-store" }).end();
   // The Solid app: one page for every view; it draws the view from the path and fetches its data from /api.
-  if (/^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks|notes|followers)?$/.test(path)) {
+  if (/^\/(?:threads\/[A-Za-z0-9_-]+|status|settings|journal|storybook|news|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12}|todo|scrum|bookmarks|notes|followers|projects)?$/.test(path)) {
     if (path === "/threads/new") redirect("/");
     else send(200, "text/html", appPage());
     return true;

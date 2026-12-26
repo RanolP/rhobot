@@ -105,6 +105,7 @@ import { JiraReads } from "./jira/cards.ts";
 import { JiraFlow } from "./jira/flow.ts";
 import { JiraEdit } from "./jira/edit.ts";
 import { OkfMemory } from "./memory/okf.ts";
+import { projects } from "./memory/projects.ts";
 import { Transcript } from "./memory/transcript.ts";
 import { codexBackend, routedBackend } from "./threads/codex-backend.ts";
 import { geminiAppAuth } from "./threads/gemini-app-auth.ts";
@@ -1359,6 +1360,7 @@ const activate = async () => {
           bookmarkStamp: () => [bookmarkStamp(`${dataDir}/x-bookmarks.jsonl`), grokBotUsage.summary(30)],
           mail: () => fastmailWatch.inbox(),
           notes: noteTree(memory),
+          projects: () => projects(memory),
           whatsNew: () => {
             const dir = `${dataDir}/memory/rhobot/whats-new`;
             if (!existsSync(dir)) return [];

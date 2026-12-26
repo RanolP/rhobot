@@ -1346,6 +1346,30 @@ try {
     assert.ok(String(await shut.find((t) => t.name === "recall")!.run({ source: "memory", path: "prepared/x.md" })).includes("ok"));
   }
 
+  // w3a. A project outlives its threads: only a tagged project note under projects/ is one, its next step is the first thing
+  // not yet done under 다음, and a thread it links cannot end without being told what it owes the note (one that is done asks nothing).
+  {
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const { projects } = await import("../../src/memory/projects.ts");
+    const { markdown } = await import("../../src/panel/whats-new.ts");
+    const mem = new (await import("../../src/memory/okf.ts")).OkfMemory(join(tmp, "projects-mem"));
+    assert.deepEqual(projects(mem), []);
+    const put = (path: string, type: string, tags: string[], body: string) => mem.write(path, { type, title: path, tags }, body);
+    put("projects/a/index.md", "project", ["status/active"], "## 다음\n\n- [x] old\n- [ ] ship **it** ([issue](https://x.test/1))\n\n## 스레드\n- [first](/threads/t1): built\n- [again](/threads/t1)");
+    put("projects/a/notes.md", "wiki", ["status/active"], "[t](/threads/t3)");
+    put("projects/b.md", "project", ["status/done"], "## 다음\n## 스레드\n- [last](/threads/t2)");
+    put("projects/c.md", "project", ["idea"], "/threads/t3");
+    assert.deepEqual(projects(mem).map((p) => [p.path, p.state, p.next, p.threads]), [["projects/a/index.md", "active", "ship it (issue)", ["t1"]], ["projects/b.md", "done", undefined, ["t2"]]]);
+    assert.ok(markdown("- [first](/threads/t1): built [x](/status)").includes('<a href="/threads/t1">first</a>: built [x](/status)'));
+    let exits = 0;
+    const exit = (threadId: string) => toolCatalog({ tools: { exit: () => { exits++; } } as unknown as AgentTools, deps: { memory: mem }, threadId }).find((t) => t.name === "exit")!;
+    await assert.rejects(async () => exit("t1").run({}), /projects\/a\/index\.md/);
+    assert.equal(exits, 0);
+    await exit("t1").run({ confirm: true });
+    for (const id of ["t2", "t3"]) await exit(id).run({});
+    assert.equal(exits, 3);
+  }
+
   // w3b. Regression caught: asking a long concept for the lines around a hit, or for the lines with some words, returns all of it.
   {
     const mem = new (await import("../../src/memory/okf.ts")).OkfMemory(join(tmp, "part-mem"));
