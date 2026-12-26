@@ -60,12 +60,12 @@ export type CodeTask = {
   sha?: string;
   /** review: its last report, for a verify of it. */
   report?: string;
-  /** Times this run was resumed after a rhobot restart (reset by code_send); capped so a crash loop cannot resume forever. */
+  /** Times in a row this run was resumed after rhobot died (reset by code_send and by a restart in good order); capped so a crash loop cannot resume forever. */
   restarts?: number;
   /** Steering sent while it ran that has not reached the agent yet; kept on disk so a restart does not lose it. */
   queued?: string[];
 };
-/** Resumes of one run after restarts before it is reported interrupted instead. */
+/** Resumes of one run after crashes before it is reported interrupted instead. */
 const MAX_RESTARTS = 3;
 /** sha: the commit the user was asked about; only that commit is pushed (absent on ships staged before it was recorded). */
 /** direct: push the commits onto the base branch as a fast-forward (a repo the user commits to directly), no PR. */
@@ -191,6 +191,12 @@ export class CodeTasks {
       const why = t.sessionId === undefined ? "before its session started" : !existsSync(t.dir) ? "and its worktree is gone" : `${restarts} times in a row`;
       void this.#report(t, false, `rhobot restarted while this task ran (${why}), so it stopped. ${existsSync(t.dir) ? "Its worktree, commits and session remain: code_send continues it." : "Start a new code_task."}`);
     }
+  }
+
+  /** Before a restart rhobot makes itself (a deploy, a stop): the process got here in good order, so it is no part of a crash loop. */
+  stopping(): void {
+    for (const id of this.#live.keys()) delete this.#tasks.get(id)?.restarts;
+    this.#save();
   }
 
   list(threadId?: string): Omit<CodeTask, "dir">[] {
@@ -880,8 +886,17 @@ export const CREDENTIAL_COMMAND = /\bsecurity\s+(?:find-(?:generic|internet)-pas
 const CODE_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
 
 /** Credential stores under home a sandboxed shell must not read: the sandbox reads everywhere by default, and GitHub is reachable, so a key read there could leave through it. */
-const SECRET_DIRS = ["~/.ssh", "~/.gnupg", "~/.config/gh", "~/.config/gcloud", "~/.config/op", "~/.aws", "~/.azure", "~/.kube", "~/.docker", "~/.terraform.d", "~/.claude", "~/.codex", "~/Library/Keychains"];
-const SECRET_FILES = ["~/.netrc", "~/.git-credentials", "~/.config/git/credentials", "~/.npmrc", "~/.yarnrc.yml", "~/.pypirc", "~/.pgpass", "~/.vault-token", "~/.cargo/credentials", "~/.cargo/credentials.toml", "~/.gem/credentials"];
+const SECRET_DIRS = ["~/.ssh", "~/.gnupg", "~/.aws", "~/.azure", "~/.kube", "~/.docker", "~/.terraform.d", "~/Library/Keychains", "~/Library/Cookies", "~/Library/Preferences/.wrangler",
+  // Where apps and CLIs keep logins (browser cookies, chat apps, cloud CLIs): whole, because a list of the apps installed today misses the next one. CODE_TOOLCHAIN_PATHS opens what builds need.
+  "~/Library/Application Support", "~/.config", "~/.local/share",
+  // Coding agents and browser drivers: their logins and past conversations.
+  "~/.claude", "~/.claude-personal", "~/.claude-work", "~/.openclaude", "~/.codex", "~/.gemini", "~/.grok", "~/.cursor", "~/.copilot", "~/.factory", "~/.kimi-code", "~/.commandcode", "~/.hermes", "~/.omp", "~/.pi", "~/.orca", "~/.t3", "~/.rho", "~/.executor", "~/.supermemory-claude", "~/.agent-browser", "~/.ego-browser", "~/.browserstack", "~/.mitmproxy", "~/.bash_sessions"];
+const SECRET_FILES = ["~/.netrc", "~/.git-credentials", "~/.config/git/credentials", "~/.npmrc", "~/.yarnrc.yml", "~/.pypirc", "~/.pgpass", "~/.vault-token", "~/.cargo/credentials", "~/.cargo/credentials.toml", "~/.gem/credentials",
+  "~/.secrets.env", "~/.claude.json", "~/.claude.json.backup", "~/.wakatime.cfg", "~/.gradle/gradle.properties", "~/.m2/settings.xml", "~/.android/adbkey", "~/.emulator_console_auth_token",
+  // Shell startup files export tokens and histories keep typed ones; the task's shell has its own ZDOTDIR and reads neither.
+  "~/.zshenv", "~/.zprofile", "~/.zshrc", "~/.zsh_history", "~/.bash_history", "~/.python_history", "~/.node_repl_history", "~/.psql_history"];
+/** Read again inside the denied directories: git's and mise's settings and the toolchains mise and uv installed. A SECRET_FILES path inside one stays denied (the sandbox puts the narrower deny last). */
+export const CODE_TOOLCHAIN_PATHS = ["~/.config/git", "~/.config/mise", "~/.local/share/mise", "~/.local/share/uv"];
 /** A deny names an exact path, so an editor's backup or autosave copy of a secret file (.netrc~, #.netrc#, .#.netrc#, .netrc.bak) would read through it: list those copies too. */
 function secretFileCopies(path: string): string[] {
   const slash = path.lastIndexOf("/");
@@ -1008,7 +1023,7 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
           allowUnsandboxedCommands: false,
           network: sandboxNetwork(CODE_NETWORK, network),
           // denyRead hides secrets; allowRead wins over denyRead, so the task's own dirs under rhobot's data stay readable.
-          filesystem: { allowWrite: readOnly === true ? [cacheDir] : [dir, gitDir, cacheDir], denyRead: [...CODE_SECRET_PATHS, ...(options.privateDirs ?? [])], allowRead: [dir, gitDir, cacheDir] },
+          filesystem: { allowWrite: readOnly === true ? [cacheDir] : [dir, gitDir, cacheDir], denyRead: [...CODE_SECRET_PATHS, ...(options.privateDirs ?? [])], allowRead: [dir, gitDir, cacheDir, ...CODE_TOOLCHAIN_PATHS] },
           credentials: { envVars: secretEnvNames(options.env).map((name) => ({ name, mode: "deny" as const })) },
         },
         env: {

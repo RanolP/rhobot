@@ -9,7 +9,7 @@ import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
 import { RelayClient } from "../../src/relay/client.ts";
 import { SecretIntake } from "../../src/relay/secrets.ts";
 import { REMOTE_SECRETS, RemoteTasks, type RemoteDone } from "../../src/relay/remote.ts";
-import { CODE_SECRET_PATHS, CodeTasks, codeStatus, codeToolPermission, coderEnv, parseVerifyBlock, pnpmVirtualStore, parseVerdict, withShims, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
+import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, CodeTasks, codeStatus, codeToolPermission, coderEnv, parseVerifyBlock, pnpmVirtualStore, parseVerdict, withShims, type CodeDone, type CodeShipped, type Coder } from "../../src/code/code-tasks.ts";
 import { splitCodeTasksLine } from "../../src/threads/agent-thread.ts";
 import { cfgDir, defaultsDir, settingsFile, until, router, finish } from "./fixture.ts";
 
@@ -313,6 +313,25 @@ try {
       resumed.send(started.id, "go on");
       assert.equal(resumed.get(started.id)?.queued, undefined, "stale steering stays queued");
       for (let i = 0; i < 100 && afterStop.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      // Regression caught: a few deploys while a task runs count as a crash loop and stop it.
+      const deployed = JSON.parse(await readFile(file, "utf8")) as { state: string; restarts?: number }[];
+      deployed[0]!.state = "running";
+      await writeFile(file, JSON.stringify(deployed));
+      let resumes = 0;
+      const told: CodeDone[] = [];
+      const processes: CodeTasks[] = [];
+      for (let i = 1; i <= 5; i++) {
+        const running = new CodeTasks({ dir: join(cdir, "code"), run: runCommand, onDone: (_t, d) => told.push(d), coder: ({ signal }) => new Promise((_resolve, reject) => { resumes++; signal.addEventListener("abort", () => reject(new Error("aborted"))); }) });
+        running.recover();
+        for (let n = 0; n < 100 && resumes < i; n++) await new Promise((r) => setTimeout(r, 20));
+        assert.equal(resumes, i, "a restart in good order does not count toward the cap");
+        running.stopping();
+        processes.push(running);
+      }
+      // Each still holds its run's time limit, which would keep this check alive for hours.
+      for (const running of processes) running.stop(started.id);
+      for (let n = 0; n < 100 && told.length < processes.length; n++) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(told.length, processes.length);
       // Resumed too many times in a row (a crash loop): reported interrupted once instead of resuming again.
       const looped = JSON.parse(await readFile(file, "utf8")) as { state: string; restarts?: number }[];
       looped[0]!.state = "running";
@@ -477,6 +496,12 @@ try {
         assert.equal(path.split(":").filter((d) => d === "/m/sh ims").length, 1, path);
       }
       for (const copy of ["~/.netrc~", "~/#.netrc#", "~/.#.netrc#", "~/.git-credentials.bak", "~/.config/git/credentials", "~/.cargo/credentials.toml"]) assert.ok(CODE_SECRET_PATHS.includes(copy), `code task sandbox hides ${copy}: a backup copy or another store must not read past the deny`);
+      // Regression caught: a probe inside the sandbox could read browser and chat app profiles, CLI logins and shell histories, which a list of known stores had missed.
+      const under = (path: string, dirs: readonly string[]): boolean => dirs.some((d) => path === d || path.startsWith(`${d}/`));
+      for (const store of ["~/Library/Application Support/Firefox/Profiles", "~/Library/Application Support/Slack/Cookies", "~/Library/Preferences/.wrangler/config/default.toml", "~/.config/rclone/rclone.conf", "~/.config/a-cli-installed-later/token", "~/.local/share/amp/secrets.json", "~/.gemini/oauth_creds.json", "~/.claude.json", "~/.secrets.env", "~/.zsh_history"]) {
+        assert.ok(under(store, CODE_SECRET_PATHS) && !under(store, CODE_TOOLCHAIN_PATHS), `code task sandbox hides ${store}`);
+      }
+      for (const open of ["~/.config/git/config", "~/.config/mise/config.toml", "~/.local/share/mise/shims/node", "~/.local/share/uv/python"]) assert.ok(under(open, CODE_TOOLCHAIN_PATHS), `builds still read ${open}`);
       await rm(cdir, { recursive: true, force: true });
     }
 

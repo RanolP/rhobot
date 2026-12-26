@@ -414,6 +414,26 @@ try {
       assert.ok((await bench.benchPrompt(wt, { sha: next.sha, edits: [{ find: "+B", replace: "+cost $$ $& $'" }] })).includes("+cost $$ $& $'"));
       await assert.rejects(bench.benchPrompt(wt, { sha: "HEAD; rm" }), /not a commit sha/);
     }
+    {
+      const { promptBench, promptVersions } = await import("../../src/research/prompt-bench.ts");
+      await assert.rejects(promptVersions(wt, "src/main.ts", ["HEAD"]), /not a prompt file/);
+      await assert.rejects(promptVersions(wt, "config/../src/x.md", ["HEAD"]), /not a prompt file/);
+      await assert.rejects(promptVersions(wt, "config/a.md", ["--output=x"]), /not a commit/);
+      // Each case meets each version `repeat` times under its own prompt, and a failed run is reported rather than dropped.
+      const seen: string[] = [];
+      const runs = await promptBench(async (system, prompt) => {
+        seen.push(`${system.slice(0, 3)}|${prompt}`);
+        if (system.startsWith("NEW") && prompt === "b") throw new Error("boom");
+        return { text: `${system.slice(0, 3)} ${prompt}`, usd: 1 };
+      }, new Map([["o", "OLD"], ["n", "NEW"]]), [{ label: "A", conversation: "a" }, { label: "B", conversation: "b" }], 2);
+      assert.equal(seen.length, 8);
+      assert.deepEqual(runs, [
+        { label: "A", ref: "o", answers: ["OLD a", "OLD a"], usd: 2 },
+        { label: "A", ref: "n", answers: ["NEW a", "NEW a"], usd: 2 },
+        { label: "B", ref: "o", answers: ["OLD b", "OLD b"], usd: 2 },
+        { label: "B", ref: "n", answers: [], usd: 0, errors: ["boom", "boom"] },
+      ]);
+    }
     await selfDiscard(runCommand, wt, next.sha);
   }
 

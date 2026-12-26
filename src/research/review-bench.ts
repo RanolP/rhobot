@@ -27,7 +27,7 @@ export interface BenchDeps {
   fetch?: typeof fetch;
 }
 
-function git(worktree: string, args: string[]): Promise<string> {
+export function git(worktree: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile("git", ["--no-pager", "-C", worktree, ...args], { maxBuffer: 2_000_000, timeout: 15_000 }, (err, stdout, stderr) => (err ? reject(new Error(`git ${args[0]}: ${String(stderr || err.message).slice(0, 300)}`)) : resolve(stdout)));
   });
@@ -45,12 +45,13 @@ export async function benchPrompt(worktree: string, item: BenchItem): Promise<st
   return reviewPrompt(messages.trim(), diff);
 }
 
-async function claudeReview(token: string, model: string, prompt: string, effort: BenchEffort | undefined): Promise<Answer> {
+/** One turn with no tools, on the subscription. */
+export async function claudeOnce(token: string, model: string, prompt: string, effort: BenchEffort | undefined, systemPrompt?: string): Promise<Answer> {
   let text = "";
   let usd: number | undefined;
   let tokens: { input: number; output: number } | undefined;
   let models: string[] = [];
-  for await (const message of query({ prompt, options: { model, tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: sdkEnv(token), ...(effort === undefined ? {} : { effort }) } })) {
+  for await (const message of query({ prompt, options: { model, tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: sdkEnv(token), ...(systemPrompt === undefined ? {} : { systemPrompt }), ...(effort === undefined ? {} : { effort }) } })) {
     if (message.type !== "result") continue;
     const stats = statsOf(message);
     if (stats !== undefined) {
@@ -114,7 +115,7 @@ export async function reviewBench(deps: BenchDeps, args: { reviewer: string; ite
       const base = { label: item.label ?? `${item.sha.slice(0, 7)}${item.edits?.length ? "+seed" : ""}`, sha: item.sha, seeded: (item.edits?.length ?? 0) > 0 };
       try {
         const prompt = await benchPrompt(deps.worktree, item);
-        const out: Answer = vendor === "claude" ? await claudeReview(secret, model, prompt, args.effort) : await openaiReview(secret, model, prompt, args.effort, deps.fetch ?? fetch);
+        const out: Answer = vendor === "claude" ? await claudeOnce(secret, model, prompt, args.effort) : await openaiReview(secret, model, prompt, args.effort, deps.fetch ?? fetch);
         results[i] = { ...base, verdict: parseReview(out.text), ...(out.usd === undefined ? {} : { usd: out.usd }), ...(out.tokens ? { tokens: out.tokens } : {}), ...(out.models ? { models: out.models } : {}), ms: Date.now() - started };
       } catch (error) {
         results[i] = { ...base, error: error instanceof Error ? error.message.slice(0, 300) : String(error), ms: Date.now() - started };

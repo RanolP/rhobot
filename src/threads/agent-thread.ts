@@ -26,7 +26,7 @@ import type { Event as RhobotEvent, InterfaceRef } from "../orchestrator/event.t
 import { OWNER_CHAT } from "../orchestrator/chat.ts";
 import type { DeliveryReceipt } from "../interfaces/interface.ts";
 import type { Rollovers, ThreadRegistry } from "../orchestrator/threads.ts";
-import type { Requests } from "../requests/requests.ts";
+import { askPayload, type Requests } from "../requests/requests.ts";
 import type { JiraReads } from "../jira/cards.ts";
 import type { JiraFlow } from "../jira/flow.ts";
 import type { JiraEdit } from "../jira/edit.ts";
@@ -1204,6 +1204,12 @@ export function threadAsks(threadId: string, requests: Partial<Pick<Requests, "a
 
 /** Events that are the user talking: the turns a background review follows. */
 export const USER_TURN_EVENTS = [...OWNER_CHAT, "stdin", "user.input", "user.decision"] as const;
+/** The user speaking or answering, alone or among the members of a batch (messages sent in a row become one). */
+function isUserTurn(event: { type: string; payload?: unknown }): boolean {
+  if ((USER_TURN_EVENTS as readonly string[]).includes(event.type)) return true;
+  const members = event.type === "batch" ? (event.payload as { events?: { type: string }[] } | undefined)?.events : undefined;
+  return Array.isArray(members) && members.some((m) => (USER_TURN_EVENTS as readonly string[]).includes(m.type));
+}
 
 /**
  * Background review (after Hermes Agent): every `every`-th user turn of a thread, a fork of the session (same context,
@@ -1264,7 +1270,7 @@ export function codeChannelTool(event: Pick<RhobotEvent, "type" | "payload">, op
  * Events routed to a thread reach the backend session of that thread. The agent's final response text is sent nowhere;
  * what the user sees is what the agent raises with send_message, delivered to the thread's origin interface.
  */
-export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; comesToMind?: (text: string) => { id: string; what: string; condition?: string; ageDays: number } | undefined; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string, ran?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search">; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[]; /** Lays a conversation's windows out on the panel's canvas. */ arrangeWindows?: (threadId: string, columns: Column[]) => void; /** Where the per-thread counts below outlive a restart. */ keep?: Keep; /** Moves code tasks to a thread split off for them. */ adoptCodeTasks?: AdoptCodeTasks; /** Opens a Slack code channel for a mention (src/interfaces/slack.ts). */ openCodeChannel?: (request: CodeChannelRequest) => Promise<{ channel: string }> } = {}): ThreadHandler {
+export function createAgentThread(backend: AgentBackend, options: { onUsage?: (report: UsageReport) => void; onRunStats?: (row: { threadId: string; eventType: string; agent?: string; effort?: string; stats: RunStats }) => void; comesToMind?: (text: string) => { id: string; what: string; condition?: string; ageDays: number } | undefined; budgetLine?: (threadId: string, sessionId: string | undefined) => string | undefined;scheduler?: Pick<Scheduler, "add" | "list" | "cancel"> & Partial<Pick<Scheduler, "run" | "pause" | "report" | "adopt">>; threads?: Pick<ThreadRegistry, "list" | "lastActivity"> & Partial<Pick<ThreadRegistry, "rollovers">> & { busy?: () => Set<string>; close?: (id: string) => "archived" | "after-turn" | undefined; markChannel?: (id: string) => boolean; importHistory?: NonNullable<AgentTools["importHistory"]>; panelLoginLink?: () => string | undefined; inbox?: ParkedInbox }; requests?: Pick<Requests, "open"> & Partial<Pick<Requests, "all">>; /** The user's main conversation (the thread their main-chat messages always reach); exit shows it as a hold. */ mainThread?: () => string | readonly string[] | undefined; chatOrigin?: (chat: "telegram" | "discord" | "slack-lounge") => InterfaceRef | undefined; withdrawRequest?: (threadId: string, id: string, why: string) => boolean; selfWithdraw?: (threadId: string, requestId: string, why: string) => Promise<{ withdrawn: boolean }>; selfDeploy?: (threadId: string, message: string, approve: (question: string, held?: boolean) => string, reviewReply?: string, expect?: string, ran?: string) => Promise<{ sha: string; committed: boolean; approvalRequest: string; stackedOn?: string[]; autoApproved?: boolean; llmReview?: boolean; reviewRound?: number }>; idle?: IdleCompaction; continueAfterHandoff?: (threadId: string) => void; agents?: AgentSettings; review?: BackgroundReview; tasks?: BackgroundTasks; transcript?: Pick<import("../memory/transcript.ts").Transcript, "search"> & Partial<Pick<import("../memory/transcript.ts").Transcript, "sentSinceUser">>; /** Skills this thread read recently (newest first), named to a session opened from a handoff. */ skillsRead?: (threadId: string) => string[]; /** Lays a conversation's windows out on the panel's canvas. */ arrangeWindows?: (threadId: string, columns: Column[]) => void; /** Where the per-thread counts below outlive a restart. */ keep?: Keep; /** Moves code tasks to a thread split off for them. */ adoptCodeTasks?: AdoptCodeTasks; /** Opens a Slack code channel for a mention (src/interfaces/slack.ts). */ openCodeChannel?: (request: CodeChannelRequest) => Promise<{ channel: string }> } = {}): ThreadHandler {
   const selfDeploy = options.selfDeploy;
   const selfWithdraw = options.selfWithdraw;
   let taskSeq = 0;
@@ -1481,7 +1487,10 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
           thread.recordSession(live);
         } else if (!sameSnapshot(started, wantedSnap)) {
           const old = agents.prompts.restore(started);
-          if (idleWake) settings = old ?? wanted; // idle work belongs to the old session; the next real event hands it off
+          // Idle work belongs to the old session, and so does a turn a restart suspended (the deploy may have changed the prompt):
+          // it ends under the settings it began with, and the next real event hands the session off.
+          const goesOn = suspendedAt === event.id && old !== undefined && started.id === wantedSnap.id;
+          if (idleWake || goesOn) settings = old ?? wanted;
           else {
             const sessionId = live.sessionId;
             const document = await unbroken(() => forcedHandoff(threadId, sessionId, started, wantedSnap, old));
@@ -1500,9 +1509,12 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       let progressing = false;
       // A user's message this turn answers: until something reaches them (a reaction is only an acknowledgement), a handoff
       // would leave them with 👌 and silence while the next session starts, so the first handoff of such a turn is sent back.
-      const owesReply = !idleWake && (USER_TURN_EVENTS as readonly string[]).includes(event.type);
+      const owesReply = !idleWake && isUserTurn(event);
+      // The user started this turn or spoke into it: what it sends is an answer to them.
+      let userSpoke = owesReply;
       let answered = false;
       let handoffRefused = false;
+      let pileShown = false;
       // The type is part of the prompt: the agent acts on some kinds (usage.threshold) by what they are, not by their payload.
       // A compaction runs the CLI's own /compact in the same session with the same tools and system prompt, so it reads the
       // context from the still-warm cache and the next wake reads only the summary.
@@ -1517,7 +1529,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       // A redelivery that got past finishedTurn was cut mid-turn (crash or kill): tools may already have acted (a message sent,
       // a comment posted) before their results were recorded. Say so, so the agent reconciles instead of repeating effects.
       // One suspended between tool calls lost nothing: the session holds the event and every result, so it just goes on.
-      // (Not when the agent's settings changed meanwhile: that session just handed off, and the new one never saw the event.)
+      // (Not when the thread moved to another agent meanwhile: that session just handed off, and the new one never saw the event.)
       if (!idleWake && ctx.attempt > 1) prompt = suspendedAt === event.id && live?.sessionId !== undefined ? `${marker} ${RESUME_PROMPT}` : `${prompt}\n\n${REDELIVERY_NOTE}`;
       // A faded agenda item the owner's own words bring back. Never where others read the answer or in the work chat: the item may be personal.
       if (!idleWake && ctx.attempt <= 1 && options.comesToMind && OWNER_CHAT.has(event.type) && !isGuestOrigin(thread.origin) && !isWorkOrigin(thread.origin)) {
@@ -1565,13 +1577,14 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         if (!options.scheduler) throw new Error("scheduling is not available");
         return options.scheduler;
       };
-      // The question is a message to the origin interface; payload.request tells it to render an answer affordance.
-      // held: the buttons wait until something else hands the decision to the user (the interface's release).
+      // The question is a message to the origin interface.
+      // held: the user has nothing to do yet, so nothing is sent; whoever releases the request sends it (main.ts askReleased).
       const ask = (kind: "input" | "decision", question: string, choices?: string[], held?: boolean) => {
         if (!options.requests) throw new Error("user requests are not available");
         const request = options.requests.open(threadId, kind, question, choices, held);
+        if (held === true) return { id: request.id };
         answered = true;
-        ctx.emit({ type: "message", threadId, target: thread.origin, payload: { text: question, request: { id: request.id, kind, ...(choices === undefined ? {} : { options: choices }), ...(held === true ? { held: true } : {}) } } });
+        ctx.emit({ type: "message", threadId, target: thread.origin, payload: askPayload(request) });
         return { id: request.id };
       };
 
@@ -1652,6 +1665,15 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             // With a button, payload.text carries the link too (for interfaces without buttons); Telegram sends payload.body with the button.
             markdown: thread.origin.interface === "DiscordDM" || thread.origin.interface === SLACK,
             sendMessage: (text, replyTo, button, initiative, pin, topic) => {
+              // No thread sees what the others sent, so each adds "just one line" and the user gets a pile. A turn the user
+              // did not start is shown the pile once before it adds to it, and judges for itself.
+              if (!userSpoke && !pileShown && thread.origin.interface === TELEGRAM_DM) {
+                const pile = options.transcript?.sentSinceUser?.() ?? [];
+                if (pile.length > 0) {
+                  pileShown = true;
+                  throw Object.assign(new Error(`Not sent yet. Since the user last spoke they already got ${pile.length} message(s) from you, across threads:\n${pile.slice(-8).map((e) => `- ${e.at.slice(11, 16)}Z ${e.text.replace(/\s+/g, " ").slice(0, 160)}`).join("\n")}\nTo them these are one person talking on and on. Send only if they are waiting for this answer, must do or decide something, or would lose something by learning it later; then one sentence, not repeating the above. Progress, a finding you are already fixing, or a check that came out fine: do not send; leave it in a note or fold it into the result still to come. Calling send_message again delivers.`), { name: "PileShown" });
+                }
+              }
               composing = false;
               const withButton = button === undefined ? {} : { text: `${text}\n${button.url}`, body: text, button };
               const openTopic = topic === undefined || topic.trim() === "" ? {} : { openTopic: topic.trim() };
@@ -1749,7 +1771,11 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               : isWorkOrigin(thread.origin) ? { work: true as const } : thread.origin?.interface === TELEGRAM_DM ? { telegram: true as const } : {}),
             ...(event.type === DRIVE_PREPARE && !compacting && !retiring ? { readOnly: "drive.prepare is read-only (the user is asleep): put the result in memory rhobot/prepared/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(event.type === DRIVE_IDLE && (event.payload as { quiet?: unknown } | undefined)?.quiet === true && !compacting && !retiring ? { readOnly: "drive.idle in quiet hours is read-only (the user is asleep): put the result in memory rhobot/prepared/ or rhobot/experiments/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
-            ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => (ctx.takeSteers?.((e) => (USER_TURN_EVENTS as readonly string[]).includes(e.type)) ?? []).map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}${guideFor(e)}`) } : {}),
+            ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => {
+              const said = ctx.takeSteers?.(isUserTurn) ?? [];
+              if (said.length > 0) userSpoke = true;
+              return said.map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}${guideFor(e)}`);
+            } } : {}),
             ...(ctx.activity && !idleWake && !retiring ? { activity: (update: { tool?: string | null; progress?: string }) => ctx.activity?.(update) } : {}),
             ...(ctx.interruptible && !idleWake && !retiring ? { interruptible: (interrupt: (() => void) | undefined) => ctx.interruptible?.(interrupt) } : {}),
             ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string, fresh?: boolean) => delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions, fresh) } : {}),

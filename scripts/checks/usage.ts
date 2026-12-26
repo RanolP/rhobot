@@ -16,8 +16,7 @@ import { limitResumeAt, modelUnsupported, PLAN_WAIT, planLifted, RESUME_LEAD, re
 import { usageResetAt } from "../../src/threads/gemini-app-usage.ts";
 import { continuationDelta, geminiAppBackend, shrinkOld,trim as trimTranscript, type Message } from "../../src/threads/gemini-app-backend.ts";
 import { Scheduler, type Schedule } from "../../src/scheduler/scheduler.ts";
-import { Requests } from "../../src/requests/requests.ts";
-import { STAGE_MARK, withStage } from "../../src/requests/stage.ts";
+import { askPayload, Requests } from "../../src/requests/requests.ts";
 import { parseAnswer } from "../../src/interfaces/console.ts";
 import { createTelegramDm, telegramStickers } from "../../src/interfaces/telegram-dm.ts";
 import { createDiscordDm } from "../../src/interfaces/discord-dm.ts";
@@ -432,13 +431,30 @@ try {
   assert.equal(schedOc3.history(oc.id).at(-1)?.note, "no slack");
   schedOc3.stop();
 
-  // av5. Regression caught: a held deploy approval's AI-review stage line piles up (each step appended) instead of being
-  // replaced, or eats the stack log above it.
-  const staged0 = `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}AI 리뷰 1/3라운드: 리뷰어가 diff를 읽는 중…`;
-  const staged1 = withStage(staged0, `${STAGE_MARK}AI 리뷰 1/3라운드: 지적 2개 → rhobot이 고치거나 반박하는 중…\n• a\n• b`);
-  assert.equal(staged1, `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}AI 리뷰 1/3라운드: 지적 2개 → rhobot이 고치거나 반박하는 중…\n• a\n• b`);
-  assert.equal(withStage(staged1, `${STAGE_MARK}x`), `rhobot self-deploy\n● abc fix\n리뷰 등급: AI\n${STAGE_MARK}x`);
-  assert.equal(withStage("plain", `${STAGE_MARK}x`), `plain\n${STAGE_MARK}x`);
+  // av5. Regression caught: a deploy approval the AI reviewer still holds is posted to the chat, where the user has nothing to
+  // do with it, or one released to the user never arrives, or arrives without its options (no buttons).
+  {
+    const shown: string[] = [];
+    const requests = new Requests(join(tmp, "av5-requests.jsonl"), (m) => logs.push(m));
+    const backend: AgentBackend = { async run({ tools }) { await tools.selfDeploy?.("fix"); return { sessionId: "av5-s", text: "", usage: {} }; } };
+    let id = "";
+    const dir = join(tmp, "durable-av5");
+    const orch = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole((s) => shown.push(s))], threadHandler: createAgentThread(backend, { requests, selfDeploy: async (_threadId, message, approve) => { id = approve(`layer ${message}`, true); return { sha: "abc", committed: true, approvalRequest: id, llmReview: true }; } }), unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m) });
+    orch.start();
+    orch.submit("Console", { type: "stdin", payload: "go" });
+    await orch.idle();
+    assert.equal(requests.get(id)?.held, true);
+    assert.ok(!shown.join("").includes("layer fix"), "a held approval reached the chat");
+    const released = requests.release(id);
+    assert.ok(released);
+    assert.equal(requests.release(id), undefined); // sent once
+    assert.equal(orch.say(released.threadId, askPayload(released, "needs you")), true);
+    await orch.idle();
+    const text = shown.join("");
+    assert.ok(text.includes("layer fix") && text.includes("needs you") && text.includes(`/answer ${id} `) && text.includes("1) deploy"), text);
+    await orch.stop();
+    requests.stop();
+  }
 
   // aw. Regression caught: a request_decision answer does not come back to the requesting thread (or asks the router), or schedule.fired misses its thread.
   const awPrompts: { prompt: string; sessionId?: string }[] = [];

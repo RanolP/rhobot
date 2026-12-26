@@ -13,11 +13,13 @@ import { keepIn } from "../../src/durable/kept.ts";
 import { BACKEND, createAgentThread, REDELIVERY_NOTE, RESUME_PROMPT, toolUseIds, transcriptStamp, turnFinished, type AgentBackend, type AgentTools, type TaskControl } from "../../src/threads/agent-thread.ts";
 import type { ThreadEvent } from "@openai/codex-sdk";
 import { fileURLToPath } from "node:url";
+import { AgentCatalog, PromptStore } from "../../src/agents/agents.ts";
 import { untilCalm } from "../../src/orchestrator/calm.ts";
 import { followCodexTurn } from "../../src/threads/codex-backend.ts";
 import { geminiAppBackend } from "../../src/threads/gemini-app-backend.ts";
 import type { ToolDeps } from "../../src/threads/tools.ts";
 import { eventGuides } from "../../src/threads/event-guides.ts";
+import { Transcript } from "../../src/memory/transcript.ts";
 import { tmp, unspecifiedFile, logs, until, readAll, routed, router, orchestrator, finish } from "./fixture.ts";
 
 let passed = false;
@@ -180,6 +182,60 @@ try {
   assert.ok(redeliveryPrompts[0]!.includes(REDELIVERY_NOTE));
   assert.ok(!redeliveryPrompts[1]!.includes(REDELIVERY_NOTE));
 
+  // s2b. Regression caught: threads the user did not wake pile messages into their chat without seeing each other's; or the
+  // pile holds back an answer to the user, holds a message twice in one turn, or outlives the user's next word.
+  {
+    const transcript = new Transcript(join(tmp, "pile"));
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    const event = (id: string, type: string, minutesAgo: number, payload: unknown): Event => ({ id, type, source: "check", payload, createdAt: at(minutesAgo) });
+    transcript.record("other", "in", event("u1", "telegram.message", 30, { text: "hi" }));
+    transcript.record("other", "out", event("o1", "message", 20, { text: "deployed" }));
+    transcript.receipt("other", "o1", [7]);
+    transcript.record("panel", "out", event("o2", "message", 19, { text: "panel only" }));
+    const sent: unknown[] = [];
+    const refusals: string[] = [];
+    const sender = createAgentThread({
+      async run({ tools }) {
+        for (let i = 0; i < 2; i++) {
+          try { await tools.sendMessage("more"); } catch (error) { refusals.push((error as Error).message); }
+        }
+        return { sessionId: "s14", text: "ok", usage: {} };
+      },
+      async finishedTurn() { return false; },
+    }, { transcript });
+    const turn = (type: string, payload: unknown = "x", thread = sender) => thread.receive(
+      { id: `ev-${type}`, type, source: "check", payload, threadId: "t3", createdAt: "" },
+      { attempt: 1, emit: (input) => sent.push(input), composing() {}, endThread() {}, thread: { origin: { interface: "TelegramDM", address: 1 }, session: () => undefined, recordSession() {}, recordUi() {} } },
+    );
+    await turn("deploy.succeeded");
+    assert.equal(refusals.length, 1);
+    assert.ok(refusals[0]!.includes("deployed") && !refusals[0]!.includes("panel only"));
+    assert.equal(sent.length, 1);
+    await turn("telegram.message");
+    assert.equal(refusals.length, 1);
+    await turn("batch", { events: [{ type: "telegram.message", payload: {} }, { type: "telegram.message", payload: {} }] });
+    assert.equal(refusals.length, 1, "messages sent in a row are the user speaking");
+    // The Gemini backend sends its final text itself: the refusal goes back to the model instead of failing the turn.
+    for (const again of [true, false]) {
+      const before: number = sent.length;
+      const asked: { role: string; content: string | null }[][] = [];
+      const gemini = createAgentThread(geminiAppBackend({
+        sessionsDir: join(tmp, `gemini-pile-${again}`), systemPromptFile: fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), deps: {} as ToolDeps,
+        fetch: async () => (async (_url: unknown, init?: RequestInit) => {
+          asked.push((JSON.parse(String(init?.body)) as { messages: { role: string; content: string | null }[] }).messages);
+          const call = again && asked.length === 2;
+          return new Response(JSON.stringify({ choices: [{ message: call ? { content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "send_message", arguments: JSON.stringify({ text: "needed" }) } }] } : { content: "a line" } }] }));
+        }) as typeof fetch,
+      }), { transcript });
+      await turn("deploy.succeeded", "x", gemini);
+      assert.ok(asked[1]?.at(-1)?.content?.includes("deployed"));
+      assert.equal(sent.length - before, again ? 1 : 0);
+    }
+    transcript.record("other", "in", event("u2", "user.decision", 1, { requestId: "r", choice: "deploy" }));
+    await turn("deploy.succeeded");
+    assert.deepEqual([refusals.length, sent.length], [1, 8]);
+  }
+
   // s3. Regression caught: text written between tool calls counts as the turn's end, so a turn cut mid-work by a restart is
   // taken for answered and never resumed; or an earlier cut attempt hides that the redelivered one finished.
   {
@@ -279,6 +335,53 @@ try {
       assert.equal(after.length, 2);
       assert.ok(after[1]!.prompt.startsWith(`[event ${waiting.id}] x`) && !after[1]!.prompt.includes(REDELIVERY_NOTE));
     }
+    await next.stop();
+  }
+
+  // s5b. Regression caught: a deploy that edits the prompt makes the turn it suspended start over in a new session.
+  {
+    const dir = await mkdtemp(join(tmp, "suspend-prompt-"));
+    const base = join(dir, "base.md");
+    writeFileSync(base, "BASE");
+    const catalog = new AgentCatalog({ dir: join(dir, "agents") });
+    const runs: { prompt: string; sessionId: string | undefined; system: string | undefined }[] = [];
+    let control: TaskControl | undefined;
+    let running!: () => void;
+    const started = new Promise<void>((resolve) => { running = resolve; });
+    const process = (first: boolean) => new Orchestrator({
+      router: new ScriptedRouter(() => "Null"),
+      interfaces: () => [],
+      threadHandler: createAgentThread({
+        async run({ prompt, sessionId, tools, agent, onResumable, suspendable }) {
+          runs.push({ prompt, sessionId, system: agent?.systemPrompt });
+          if (prompt.startsWith("[agent change]")) tools.handoff("DOC");
+          if (!first) return { sessionId: sessionId ?? "p2", text: "ok", usage: {} };
+          onResumable?.("p1");
+          const asked = new Promise<void>((resolve) => suspendable?.(resolve));
+          running();
+          await asked;
+          suspendable?.(undefined);
+          return { sessionId: "p1", text: "", usage: undefined, suspended: "clean" };
+        },
+      }, { keep: keepIn(dir), agents: { resolve: (id) => catalog.resolve(id, base), prompts: new PromptStore(join(dir, "prompts")) }, tasks: { max: 1, done() {}, control: (c) => { control = c; } } }),
+      unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, agents: catalog, log: (m) => logs.push(m),
+    });
+    const old = process(true);
+    old.start();
+    const t = old.threads.open({ interface: "Console" }, { agent: "opus" });
+    const event = old.submit("check", { type: "x", threadId: t.id, payload: "work" });
+    await started;
+    const drained = old.drain();
+    void control?.suspendAll();
+    await drained;
+    writeFileSync(base, "BASE v2");
+    const next = process(false);
+    next.start();
+    await next.idle();
+    assert.deepEqual(runs.slice(1), [{ prompt: `[event ${event.id}] ${RESUME_PROMPT}`, sessionId: "p1", system: "BASE" }], "the suspended turn goes on under its own prompt");
+    next.submit("check", { type: "x", threadId: t.id, payload: "after" });
+    await next.idle();
+    assert.deepEqual(runs.slice(2).map((r) => [r.prompt.startsWith("[agent change]"), r.sessionId, r.system]), [[true, "p1", "BASE"], [false, undefined, "BASE v2"]]);
     await next.stop();
   }
 

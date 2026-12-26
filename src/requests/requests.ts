@@ -3,8 +3,13 @@ import { JsonlFile } from "../durable/journal.ts";
 import type { EventInput } from "../orchestrator/event.ts";
 
 /** A question an agent asked the user and has not seen answered. */
-/** held: someone else answers it first (the AI deploy review); the user is not waited on until release(). */
+/** held: someone else answers it first (the AI deploy review); the user neither sees it nor is waited on until release(). */
 export type UserRequest = { id: string; threadId: string; kind: "input" | "decision"; question: string; options?: string[]; held?: true };
+
+/** The message payload that puts a request to the user; payload.request tells the interface to render an answer affordance. note: why it comes to them, under the question. */
+export function askPayload({ id, kind, question, options }: UserRequest, note?: string): { text: string; request: { id: string; kind: UserRequest["kind"]; options?: string[] } } {
+  return { text: note === undefined ? question : `${question}\n\n${note}`, request: { id, kind, ...(options === undefined ? {} : { options }) } };
+}
 
 type Record = { kind: "opened"; request: UserRequest } | { kind: "answered"; id: string } | { kind: "closed"; id: string } | { kind: "released"; id: string };
 
@@ -47,12 +52,12 @@ export class Requests {
     return this.all().filter((request) => request.held !== true);
   }
 
-  /** A held request now goes to the user. False when it is not open or not held. */
-  release(id: string): boolean {
-    if (this.#open.get(id)?.held !== true) return false;
+  /** A held request now goes to the user: returned for the caller to send (askPayload), as nothing was shown while it was held. Undefined when it is not open or not held. */
+  release(id: string): UserRequest | undefined {
+    if (this.#open.get(id)?.held !== true) return undefined;
     this.#file.append({ kind: "released", id } satisfies Record);
     this.#unhold(id);
-    return true;
+    return this.#open.get(id);
   }
 
   #unhold(id: string): void {

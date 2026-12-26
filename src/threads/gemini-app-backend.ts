@@ -305,6 +305,24 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
             : { conversationId: reply.continuationHandle.conversationId, bytes: reply.continuationHandle.bytes.toString("base64"), upto: messages.length, key };
           if (calls.length === 0) {
             text = reply?.content ?? "";
+            // A reply that did not go out through a send tool (and was not left by a run that called exit or handoff) is sent to
+            // the user as text. A run where sending is unavailable (a forced handoff, idle housekeeping) keeps the text only as
+            // its result: the caller reads it, so the turn must not fail. Any other failed delivery still fails the turn.
+            if (!answered && text.trim() !== "") {
+              try {
+                given.startMessage();
+                await given.sendMessage(escapeHtml(text.trim()));
+              } catch (error) {
+                const name = error instanceof Error ? error.name : "";
+                if (name === "PileShown") {
+                  // The model judges again, as it would on a refused send_message; from here only the tool sends.
+                  answered = true;
+                  messages.push({ role: "user", content: `${(error as Error).message}\nYour reply text was that message. To send it, call send_message; otherwise end the turn.` });
+                  continue;
+                }
+                if (name !== "SendUnavailable") throw error;
+              }
+            }
             finished = true;
             break;
           }
@@ -342,17 +360,6 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
         saveCont(id, cont === undefined || cont.upto - dropped <= 0 ? undefined : { ...cont, upto: cont.upto - dropped });
       }
       if (suspended && !finished) return { sessionId: id, text: "", usage, backend: GEMINI_APP_BACKEND, suspended: "clean" };
-      // A reply that did not go out through a send tool (and was not left by a run that called exit or handoff) is sent to the user as text. A run where sending is unavailable
-      // (a forced handoff, idle housekeeping) keeps the text only as its result: the caller reads it, so the turn must not fail.
-      if (!answered && text.trim() !== "") {
-        try {
-          given.startMessage();
-          await given.sendMessage(escapeHtml(text.trim()));
-        } catch (error) {
-          // Only a run that may not send (SendUnavailable) keeps the text as its result; a failed delivery still fails the turn.
-          if (!(error instanceof Error && error.name === "SendUnavailable")) throw error;
-        }
-      }
       return {
         sessionId: id, text, usage, backend: GEMINI_APP_BACKEND,
         ...(usage?.prompt_tokens === undefined ? {} : { usedTokens: usage.prompt_tokens, contextWindow: CONTEXT_WINDOW }),

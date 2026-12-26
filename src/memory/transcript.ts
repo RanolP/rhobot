@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { JsonlFile } from "../durable/journal.ts";
 import type { Event } from "../orchestrator/event.ts";
@@ -34,6 +34,7 @@ function idsOf(event: Pick<Event, "payload">): Pick<TranscriptEntry, "messageIds
 /** Housekeeping events that are not conversation (idle compaction and handoff wakes). */
 export const TRANSCRIPT_SKIP = new Set(["thread.idle"]);
 
+const SENT_WINDOW_MS = 12 * 3_600_000;
 const MAX_TEXT = 4000;
 /** What someone wrote (a message, a background task's result) is kept far longer than a payload dumped as JSON. */
 const MAX_BODY = 40_000;
@@ -173,6 +174,22 @@ export class Transcript {
   question(threadId: string, requestId: string): string | undefined {
     if (!this.#valid(threadId) || !this.has(threadId)) return undefined;
     return this.#read(threadId).findLast((e) => e.direction === "out" && e.requestId === requestId)?.text;
+  }
+
+  /**
+   * What every thread sent to the user's Telegram chat (only its deliveries leave message ids) since they last wrote or
+   * answered there, oldest first; questions put to them are not counted. Looks back SENT_WINDOW_MS at most.
+   */
+  sentSinceUser(now = Date.now()): TranscriptEntry[] {
+    const from = now - SENT_WINDOW_MS;
+    const since = new Date(from).toISOString();
+    const recent = this.#threads()
+      .filter((id) => statSync(join(this.#dir, `${id}.jsonl`)).mtimeMs >= from)
+      .flatMap((id) => this.#read(id).filter((e) => e.at >= since));
+    const spoke = recent.reduce((at, e) => (e.direction === "in" && (e.type === "telegram.message" || USER_ANSWER_TYPES.has(e.type)) && e.at > at ? e.at : at), "");
+    return recent
+      .filter((e) => e.direction === "out" && e.type === "message" && e.requestId === undefined && e.messageIds !== undefined && e.at > spoke)
+      .sort((a, b) => a.at.localeCompare(b.at));
   }
 
   #threads(): string[] {
