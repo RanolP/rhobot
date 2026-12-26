@@ -22,11 +22,11 @@ import { ffBinary } from "./video.ts";
 export type Glyph = { ch: string; start: number; end: number; voice?: number;via?: [number, number][]; ruby?: { kana: Glyph[]; over: number } };
 /** A phrase of a line: its first character and its reading in Hangul. */
 export type Phrase = [number, Glyph[]];
-/** A letter of the Hangul reading: the unit and the share of it where its sound begins, and those where it ends. */
+/** A letter of the Hangul reading, or っ, ん, ー as they are: the unit and the share of it where its sound begins, and those where it ends. */
 type Syllable = [string, number, number, number, number];
 /** A sung line: its glyphs with the time each is sung, and its phrases once it is read. */
 export type Line = { start: number; end: number; glyphs: Glyph[]; phrases?: Phrase[] };
-/** units: [from, to, how many morae] of characters read together. times are theirs [start, end, the start of each mora], by the tuning file (by: "score") or the voice. odd: [characters, our reading, what the tuning file sings]. voices: the voice that sings each unit, null for several. */
+/** units: [from, to, how many morae] of characters read together. times are theirs [start, end, the start of each mora, null where no note begins with it], by the tuning file (by: "score") or the voice. odd: [characters, our reading, what the tuning file sings]. voices: the voice that sings each unit, null for several. */
 export type Reading = { voices?: (number | null)[];units: [number, number, number][]; phrases: [number, Syllable[]][]; ruby?: [number, number, string][]; times?: ([number, number, (number | null)[]?] | null)[]; score?: number; by?: "score"; odd?: [string, string, string][] };
 /** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. melody: the tuning file's notes in the backing's time. */
 export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: object; melody?: GuideNote[] };
@@ -138,6 +138,38 @@ export const later = (g: Glyph, by: number): Glyph => ({
   ...(g.ruby ? { ruby: { ...g.ruby, kana: g.ruby.kana.map((k) => later(k, by)) } } : {}),
 });
 
+const HANGUL = 0xac00;
+const isOpen = (ch: string) => /^[가-힣]$/.test(ch) && (ch.charCodeAt(0) - HANGUL) % 28 === 0;
+/** The number of a syllable's vowel, without the glide before it (ㅑ is held as ㅏ). */
+const vowelOf = (ch: string) => {
+  const v = Math.floor(((ch.charCodeAt(0) - HANGUL) % 588) / 28);
+  return ({ 2: 0, 3: 1, 6: 4, 7: 5, 9: 0, 12: 8, 14: 4, 15: 5, 16: 20, 17: 13 } as Record<number, number>)[v] ?? v;
+};
+
+/**
+ * A phrase's morae as Korean syllables. ん closes the syllable before it when both share a beat (산), and is a syllable of its own when the melody gives it
+ * a note about as long as the others (자은고쿠나); ー likewise is the vowel again (테에제) or a dash. っ has no sound and always closes. noted: a note begins with it.
+ * usual: how long a syllable of the line lasts.
+ */
+export function syllablesOf(morae: readonly (Glyph & { noted: boolean })[], usual: number): Glyph[] {
+  const out: Glyph[] = [];
+  for (const [i, { noted, ...g }] of morae.entries()) {
+    const last = out.at(-1);
+    const lasts = g.end - g.start;
+    const own = noted && last !== undefined && lasts >= 0.12 && lasts >= 0.7 * usual && last.end - last.start >= 0.5 * usual;
+    // Before a vowel, y or w it is said as ㅇ: 싱와.
+    const soft = /^[가-힣]$/.test(morae[i + 1]?.ch ?? "") && Math.floor((morae[i + 1]!.ch.charCodeAt(0) - HANGUL) / 588) === 11;
+    if (g.ch === "ー") out.push({ ...g, ch: own && isOpen(last.ch) ? String.fromCharCode(HANGUL + 11 * 588 + vowelOf(last.ch) * 28) : "-" });
+    else if (g.ch !== "ん" && g.ch !== "っ") out.push(g);
+    else if (last !== undefined && isOpen(last.ch) && !(g.ch === "ん" && own)) {
+      const close = g.ch === "っ" ? 19 : soft ? 21 : 4;
+      const half = (via: Glyph["via"], from: number) => (via ?? []).map(([t, share]): [number, number] => [t, from + share / 2]);
+      out[out.length - 1] = { ...last, ch: String.fromCharCode(last.ch.charCodeAt(0) + close), end: g.end, via: [...half(last.via, 0), [last.end, 0.5], ...(g.start > last.end ? [[g.start, 0.5] as [number, number]] : []), ...half(g.via, 0.5)] };
+    } else if (g.ch === "ん") out.push({ ...g, ch: own && !soft ? "은" : "응" });
+  }
+  return out;
+}
+
 /** The lines with the times of a timing put on them. */
 export function applyTiming(lines: readonly Line[], timing: Timing, byWord = false): { lines: Line[]; heard: boolean[]; moved: number } {
   const heardAt = timing.lines.map((r) => (r.times?.some((t) => t !== null) ? r.times : undefined));
@@ -165,7 +197,10 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
         const cells = kana.match(/.[ぁぃぅぇぉゃゅょゎ]?/gu) ?? [];
         own[from] = { ...own[from]!, ruby: { over: to - from, kana: cells.map((ch, k) => letter([ch, u, k / cells.length, u, (k + 1) / cells.length])) } };
       }
-      return { start: own[0]!.start, end: own.at(-1)!.end, glyphs: own, phrases: phrases.map(([from, said]): Phrase => [from, said.map(letter)]) };
+      const noted = ([, u, from]: Syllable) => timing.lines[i]!.by === "score" && times?.[u]?.[2]?.[Math.round(from * units[u]![2])] != null;
+      const read = phrases.map(([from, said]) => [from, said.map((s) => ({ ...letter(s), noted: noted(s) }))] as const);
+      const lengths = read.flatMap(([, said]) => said.filter((g) => !/[っんー]/.test(g.ch)).map((g) => g.end - g.start)).sort((a, b) => a - b);
+      return { start: own[0]!.start, end: own.at(-1)!.end, glyphs: own, phrases: read.map(([from, said]): Phrase => [from, syllablesOf(said, lengths[lengths.length >> 1] ?? 0)]) };
     };
     if (times === undefined && byWord) {
       const glyphs = line.glyphs.map((g) => later(g, moved));

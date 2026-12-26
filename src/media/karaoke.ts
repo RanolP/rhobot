@@ -168,7 +168,9 @@ const widthOf = (glyphs: Glyph[]) => glyphs.reduce((n, g) => n + em(g.ch), 0);
 /** The rows' font size and what of the 1470 px between the margins one holds before it is cut. */
 const [ROW_PX, ROW_WIDTH] = [126, 1470];
 const ROW_EM = 13;
-export type Row = { glyphs: Glyph[]; hangul: Glyph[] };
+/** A phrase as it is sung and as it is read in Hangul. */
+export type Word = { glyphs: Glyph[]; hangul: Glyph[] };
+export type Row = Word[];
 
 const blank = (g: Glyph | undefined) => g !== undefined && /[\s\u3000]/.test(g.ch);
 const gap = (at: number): Glyph => ({ ch: " ", start: at, end: at });
@@ -178,8 +180,8 @@ const gap = (at: number): Glyph => ({ ch: " ", start: at, end: at });
  * for longer than a row is cut elsewhere: at the longest breath that leaves rows of a fair length, rather at a written space or line than inside a word.
  */
 export function rowsOf(lines: readonly Line[]): Row[] {
-  /** rest: seconds unsung before it. seam: how bad a cut there is when it is sung on without a rest. */
-  type Chunk = Row & { rest: number; seam: number };
+  /** rest: seconds unsung before it. seam: how bad a cut there is when it is sung on without a rest. clings: it is read as one word with the phrase before it. */
+  type Chunk = Word & { rest: number; seam: number; clings: boolean };
   const chunks: Chunk[] = [];
   for (const [n, line] of lines.entries()) {
     const phrases: Phrase[] = line.phrases?.length ? line.phrases : [[0, []]];
@@ -190,7 +192,7 @@ export function rowsOf(lines: readonly Line[]): Row[] {
       // A line that begins with a particle or a verb's ending after a line of a word or two goes on with that word.
       const clings = i === 0 && n > 0 && widthOf(lines[n - 1]!.glyphs) < 3.5 && rest < 1 && /[てでにはをがの]/.test(glyphs[0]!.ch);
       if (before && i === 0 && !clings) before.glyphs.push(gap(before.glyphs.at(-1)!.end));
-      chunks.push({ glyphs, hangul: clings || !before ? hangul : [gap(glyphs[0]!.start), ...hangul], rest, seam: clings ? 2.4 : i === 0 ? 0.15 : /[\s\u3000？！?!、。]/.test(before?.glyphs.at(-1)?.ch ?? "") ? 0.8 : 2 });
+      chunks.push({ glyphs, hangul, clings, rest, seam: clings ? 2.4 : i === 0 ? 0.15 : /[\s\u3000？！?!、。]/.test(before?.glyphs.at(-1)?.ch ?? "") ? 0.8 : 2 });
     }
   }
   // best[i]: the cheapest way to set the first i phrases, and where its last row begins.
@@ -212,13 +214,40 @@ export function rowsOf(lines: readonly Line[]): Row[] {
   const rows: Row[] = [];
   for (let to = chunks.length; to > 0; to = best[to]!.from) {
     const own = chunks.slice(best[to]!.from, to);
-    rows.unshift({ glyphs: own.flatMap((c) => c.glyphs), hangul: own.flatMap((c) => c.hangul) });
-  }
-  for (const side of rows.flatMap((r) => [r.glyphs, r.hangul])) {
-    while (blank(side[0])) side.shift();
-    while (blank(side.at(-1))) side.pop();
+    const row: Row = [];
+    for (const { glyphs, hangul, clings } of own) {
+      const last = row.at(-1);
+      if (clings && last) row[row.length - 1] = { glyphs: [...last.glyphs, ...glyphs], hangul: [...last.hangul, ...hangul] };
+      else row.push({ glyphs: [...glyphs], hangul });
+    }
+    while (blank(row[0]!.glyphs[0])) row[0]!.glyphs.shift();
+    while (blank(row.at(-1)!.glyphs.at(-1))) row.at(-1)!.glyphs.pop();
+    rows.unshift(row);
   }
   return rows;
+}
+
+const readWidth = (hangul: Glyph[]) => hangul.reduce((n, g) => n + (/[가-힣]/.test(g.ch) ? 0.92 : 0.55), 0);
+/** How the Hangul of a row lies under it: its font size, and how far each word stands off the middle of its own Japanese where neighbours need the room. */
+export function readingOf(row: Row, size: number): { px: number; off: number[] } {
+  let x = 0;
+  const middles = row.map((w) => {
+    const own = [...w.glyphs];
+    while (blank(own.at(-1))) own.pop();
+    const middle = x + (widthOf(own) * size) / 2;
+    x += widthOf(w.glyphs) * size;
+    return middle;
+  });
+  const widths = row.map((w) => readWidth(w.hangul));
+  const px = Math.min(60, Math.floor((x + 100) / (widths.reduce((n, w) => n + w, 0) + 0.35 * (row.length - 1) || 1)));
+  const at = [...middles];
+  for (let round = 0; round < 200; round++) {
+    for (let k = 1; k < at.length; k++) {
+      const over = at[k - 1]! + ((widths[k - 1]! + widths[k]!) / 2 + 0.35) * px - at[k]!;
+      if (over > 0) [at[k - 1], at[k]] = [at[k - 1]! - over / 2, at[k]! + over / 2];
+    }
+  }
+  return { px, off: at.map((v, k) => Math.round(v - middles[k]!)) };
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -231,9 +260,9 @@ const n2 = (n: number) => Number(n.toFixed(3));
 /** One song's clip as a HyperFrames composition: a title card, a count of four, then two rows at a time, each character filled while it is sung. */
 export function clipHtml(a: { concept: string; song: Pick<Song, "title" | "artist" | "korean" | "parts">; index: number; total: number; start: number; seconds: number; lines: Line[] }): string {
   const [ground, light, light2, card, card2] = LOOKS[a.index % LOOKS.length]!;
-  const rows = rowsOf(a.lines).map((r) => ({ hangul: r.hangul.map((g) => later(g, -a.start)), glyphs: r.glyphs.map((g) => later(g, -a.start)) }));
-  const starts = rows.map((r) => r.glyphs[0]!.start);
-  const ends = rows.map((r) => r.glyphs.at(-1)!.end);
+  const rows = rowsOf(a.lines).map((r) => r.map((w): Word => ({ hangul: w.hangul.map((g) => later(g, -a.start)), glyphs: w.glyphs.map((g) => later(g, -a.start)) })));
+  const starts = rows.map((r) => r[0]!.glyphs[0]!.start);
+  const ends = rows.map((r) => r.at(-1)!.glyphs.at(-1)!.end);
   const first = starts[0] ?? 0;
   const cardEnd = Math.max(0.5, Math.min(CARD, first - 2.2));
   const counts = first - 2 > cardEnd;
@@ -242,8 +271,8 @@ export function clipHtml(a: { concept: string; song: Pick<Song, "title" | "artis
   const body = rows.map((r, i) => {
     const show = i < 2 ? cardEnd : Math.min(ends[i - 2]! + 0.15, starts[i]! - 0.1);
     const hide = rows[i + 2] === undefined ? a.seconds : Math.min(ends[i]! + 0.15, starts[i + 2]! - 0.1);
-    const size = Math.min(ROW_PX, Math.floor(ROW_WIDTH / widthOf(r.glyphs)));
-    const small = Math.min(60, Math.floor(ROW_WIDTH / Math.max(1, r.hangul.reduce((n, g) => n + (/[가-힣]/.test(g.ch) ? 0.92 : 0.55), 0))));
+    const size = Math.min(ROW_PX, Math.floor(ROW_WIDTH / widthOf(r.flatMap((w) => w.glyphs))));
+    const { px, off } = readingOf(r, size);
     const letter = (g: Glyph, over = ""): string => {
       if (blank(g)) return `<b class="gap"></b>`;
       // Two voices at once may need the row's place before it is sung out: it still leaves the screen filled.
@@ -253,15 +282,19 @@ export function clipHtml(a: { concept: string; song: Pick<Song, "title" | "artis
       const part = g.voice === undefined ? undefined : a.song.parts?.[g.voice];
       return `<b${part ? ` style="--part:${part.color}"` : ""} data-ch="${esc(g.ch)}">${over}${esc(g.ch)}<i>${esc(g.ch)}</i></b>`;
     };
-    const chars = r.glyphs.map((g) => {
+    const sung = (g: Glyph) => {
       if (!g.ruby) return letter(g);
       // A reading wider than its kanji may lean a little over the neighbours; a longer one is drawn smaller.
       const { kana, over } = g.ruby;
       const small = Math.min(0.36, (over + 0.4) / kana.reduce((n, k) => n + k.ch.length, 0));
       return letter(g, `<em style="font-size:${n2(small)}em;width:${n2((over + 1) / small)}em;left:${n2(-0.5 / small)}em">${kana.map((k) => letter(k)).join("")}</em>`);
-    }).join("");
-    const read = r.hangul.map((g) => letter(g)).join("");
-    return `<div id="row${i}" class="clip row ${i % 2 === 0 ? "up" : "down"}" data-start="${n2(show)}" data-duration="${n2(Math.max(0.1, hide - show))}" data-track-index="${3 + (i % 2)}"><div class="sung" style="font-size:${size}px">${chars}</div><div class="read" style="font-size:${small}px">${read}</div></div>`;
+    };
+    let html = "";
+    for (const [k, w] of r.entries()) {
+      const end = w.glyphs.findLastIndex((g) => !blank(g)) + 1;
+      html += `<span class="word">${w.glyphs.slice(0, end).map(sung).join("")}<span class="read" style="font-size:${px}px;margin-left:${off[k]}px">${w.hangul.map((g) => letter(g)).join("")}</span></span>${w.glyphs.slice(end).map(sung).join("")}`;
+    }
+    return `<div id="row${i}" class="clip row ${i % 2 === 0 ? "up" : "down"}" data-start="${n2(show)}" data-duration="${n2(Math.max(0.1, hide - show))}" data-track-index="${3 + (i % 2)}"><div class="sung" style="font-size:${size}px">${html}</div></div>`;
   }).join("\n");
   const name = a.song.korean ?? a.song.title;
   const titleSize = Math.min(120, Math.floor(1400 / widthOf([...a.song.title].map((ch) => ({ ch, start: 0, end: 0 })))));
@@ -286,7 +319,8 @@ html, body { margin: 0; background: ${ground}; }
 .up { top: 270px; text-align: left; }
 .down { top: 624px; text-align: right; }
 .sung { height: 166px; line-height: 166px; }
-.read { font-family: KR, JP; line-height: 1.3; }
+.word { position: relative; display: inline-block; }
+.read { position: absolute; top: 166px; left: 50%; transform: translateX(-50%); font-family: KR, JP; line-height: 1.3; }
 #now span { margin-left: 28px; }
 .row b { position: relative; display: inline-block; font-weight: 700; color: color-mix(in srgb, var(--part, #fff) 25%, #fff); }
 .row b::before { content: attr(data-ch); position: absolute; left: 0; top: 0; z-index: -1; color: #0C0814; -webkit-text-stroke: 10px #0C0814; }

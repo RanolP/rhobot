@@ -1,7 +1,7 @@
 // Checks: how karaoke lyrics are read (kana, Hangul, phrases) and how heard times are put on them. Run alone: node scripts/checks/karaoke-probe.ts.
 import assert from "node:assert/strict";
 import { readScore, type Note } from "../../src/media/karaoke-score.ts";
-import { applyTiming, readLines, releasesOf } from "../../src/media/karaoke-timing.ts";
+import { applyTiming, readLines, releasesOf, type Line } from "../../src/media/karaoke-timing.ts";
 import { parseLrc } from "../../src/media/karaoke.ts";
 import { finish } from "./fixture.ts";
 
@@ -9,8 +9,10 @@ let passed = false;
 try {
   // Readings: は as a particle, kanji by the dictionary or by the note, a helping verb with its verb, and Korean spelling of っ and ん.
   const readOf = async (texts: string[], readings = {}) => (await readLines(texts.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), readings)).lines;
-  const [r1, r2, r3, r4, r5] = await readOf(["僕は行ってしまった", "君が欲しいの don't stop", "煩い本", "とり憑かれて仕舞いたい", "千切れてく"], { 煩い: "うるさい" });
-  assert.deepEqual([r1, r2, r3, r4, r5].map((r) => r!.phrases.map((p) => p[1].map((s) => s[0]).join("")).join(" ")), ["보쿠와 잇테 시맛타", "키미가 호시이노 don't stop", "우루사이 혼", "토리츠카레테 시마이타이", "치기레테쿠"]);
+  const hangulOf = (line: Line) => line.phrases!.map((p) => p[1].map((g) => g.ch).join("")).join(" ");
+  const texts = ["僕は行ってしまった", "君が欲しいの don't stop", "煩い本", "とり憑かれて仕舞いたい", "千切れてく"];
+  const [r1, r2, r3, r4, r5] = await readOf(texts, { 煩い: "うるさい" });
+  assert.deepEqual(applyTiming(texts.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), { lines: [r1!, r2!, r3!, r4!, r5!] }).lines.map(hangulOf), ["보쿠와 잇테 시맛타", "키미가 호시이노 don't stop", "우루사이 혼", "토리츠카레테 시마이타이", "치기레테쿠"]);
   // Kanji carry their reading, kana do not.
   assert.deepEqual(r4!.ruby, [[2, 3, "つ"], [6, 8, "しま"]]);
   // 僕 is two morae: its share of a line is twice that of は.
@@ -56,6 +58,16 @@ try {
   assert.deepEqual([rolled[0]!.voices, rolled[2]!.voices], [[0, 0, 0], [1, 1, 1, 1, 1]]);
   assert.deepEqual((await readLines(roll, {}, [first, [...first, ...second]])).lines[0]!.voices, [null, null, null]);
   assert.deepEqual(rolled[3]!.times!.map((t) => t && Math.round(t[0] * 10) / 10), [6.3, 6.6, 7.3, 7.6]);
+
+  // ん and ー are written as they are sung: a syllable of their own on a full note, else closing the one before, also when the tuner cut a note in two for them.
+  const pace = parseLrc("[00:01.00] 残酷な天使のテーゼ\n[00:04.00] 残酷な天使のテーゼ\n[00:07.00] 残酷な天使のテーゼ\n[00:10.00] 少年よ神話になれ");
+  const run = (at: number, notes: [string, number][]) => { let t = at; return notes.map(([l, n]): Note => [t, (t += n), l, 60]); };
+  const full = (n: number): [string, number][] => ["ざ", "ん", "こ", "く", "な", "て", "ん", "し", "の", "て", "-", "ぜ"].map((l) => [l, l === "ん" || l === "-" ? n : 0.2]);
+  const chorus = [
+    ...run(11, full(0.2)), ...run(14, full(0.08)), ...run(17, [["ざん", 0.4], ["こ", 0.2], ["く", 0.2], ["な", 0.2], ["てん", 0.4], ["し", 0.2], ["の", 0.2], ["て", 0.4], ["ぜ", 0.2]]),
+    ...run(20, [["しょ", 0.2], ["う", 0.2], ["ね", 0.2], ["ん", 0.2], ["よ", 0.2], ["し", 0.1], ["ん", 0.1], ["わ", 0.2], ["に", 0.2], ["な", 0.2], ["れ", 0.2]]),
+  ];
+  assert.deepEqual(applyTiming(pace, await readLines(pace, {}, [chorus])).lines.map(hangulOf), ["자은코쿠나 테은시노 테에제", "잔코쿠나 텐시노 테-제", "잔코쿠나 텐시노 테-제", "쇼우네응요 싱와니 나레"]);
 
   passed = true;
 } finally {

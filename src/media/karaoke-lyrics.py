@@ -4,7 +4,7 @@ args.json: {lines: [{text, start, end}], readings: {surface: kana}} with the tim
 excerpt), excerpt.wav (the excerpt itself) and backing.wav in the dir, the excerpt is found in the backing and every line it holds is aligned.
 scores in args, the voices of a tuning file as [[start, end, lyric, pitch]], give the times of the lines that fit them; the voice then only says where that file lies.
 result.json: {lines: [{units: [[from, to, morae]], phrases: [[from, syllables in Hangul (spell)]], ruby: [[from, to, kana] over kanji],
-times?: [[start, end, [start or null per mora]?] per unit], voices?: [which of scores sings it, or null, per unit], score?}], melody?: [[start, end, pitch]], offset?, peak?, moved?}.
+times?: [[start, end, [start or null per mora; by a tuning file only where a note begins]?] per unit], voices?: [which of scores sings it, or null, per unit], score?}], melody?: [[start, end, pitch]], offset?, peak?, moved?}.
 A unit is a stretch of characters that share a reading; its times are seconds of the backing.
 """
 import json
@@ -57,16 +57,10 @@ def morae(kana):
 
 
 def spell(out, unit, kana):
-    """Adds a unit's reading to a phrase the way Korean karaoke screens spell it: kana by kana, with っ and ん closing the syllable before them.
-    A syllable is [letter, unit and share of it where its sound begins, unit and share where it ends]."""
+    """Adds a unit's reading to a phrase, mora by mora: [letter, unit and share of it where its sound begins, unit and share where it ends].
+    っ, ん and ー stay as they are: how they are written hangs on their notes (syllablesOf in karaoke-timing.ts)."""
     said = morae(kana)
-    for i, m in enumerate(said):
-        begin, end = [unit, i / len(said)], [unit, (i + 1) / len(said)]
-        close = {"っ": 19, "ん": 4}.get(m)
-        if close is not None and out and "가" <= out[-1][0] <= "힣" and (ord(out[-1][0]) - 0xAC00) % 28 == 0:
-            out[-1] = [chr(ord(out[-1][0]) + close), *out[-1][1:3], *end]
-        elif m != "っ":
-            out.append([{"ん": "응", "ー": "-"}.get(m) or KANA[m].split()[1], *begin, *end])
+    out += [[m if m in "っんー" else KANA[m].split()[1], unit, i / len(said), unit, (i + 1) / len(said)] for i, m in enumerate(said)]
 
 
 def split(surface, kana):
@@ -135,7 +129,6 @@ def read_line(tagger, text, readings):
             pieces = split(surface, kana) if pos != "助詞" or surface not in ("は", "へ") else [(surface, kana)]
             x = found
             for s, k in pieces:
-                # っ and ん may close a syllable of the word before them (食べ + って).
                 spell(phrases[-1][1], len(units), k)
                 units.append((x, x + len(s), k))
                 x += len(s)
@@ -387,7 +380,7 @@ def sing(lines, read, tracks):
     for notes in tracks:
         flat = [(n, i, len(s), x) for n in notes for s in [note_sounds(n[2])] for i, x in enumerate(s)]
         sounds = held(x for *_, x in flat)
-        sung.append([(n[0] + (n[1] - n[0]) * i / c, n[0] + (n[1] - n[0]) * (i + 1) / c, s, x == "=") for (n, i, c, x), s in zip(flat, sounds)])
+        sung.append([(n[0] + (n[1] - n[0]) * i / c, n[0] + (n[1] - n[0]) * (i + 1) / c, s, x == "=", i == 0) for (n, i, c, x), s in zip(flat, sounds)])
     if len(sung) > 1:
         # Voices that take turns within a line are one more voice, together.
         both = []
@@ -441,7 +434,7 @@ def sing(lines, read, tracks):
         for (k, j), end in zip(pairs, ends(pairs, notes)):
             u = said[i][k][0]
             begins = times[u][2] if times[u] else [None] * sum(x[0] == u for x in said[i])
-            begins[k - next(n for n, x in enumerate(said[i]) if x[0] == u)] = notes[j][0]
+            begins[k - next(n for n, x in enumerate(said[i]) if x[0] == u)] = notes[j][0] if notes[j][4] else None
             times[u] = [times[u][0] if times[u] else notes[j][0], end, begins]
         odd = []
         for u in range(len(read[i][0])):

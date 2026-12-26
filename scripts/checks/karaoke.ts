@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, rowsOf, shuffled } from "../../src/media/karaoke.ts";
+import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
 import { readLines, type Glyph, type Line } from "../../src/media/karaoke-timing.ts";
 import { imageMeasure }from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
@@ -43,15 +43,21 @@ try {
   const long = parseLrc(`[00:01.00] ${"あ".repeat(12)} ${"い".repeat(9)}うう`)[0]!;
   const said = (hangul: string): Glyph[] => [...hangul].map((ch) => ({ ch, start: 0, end: 0 }));
   const text = (glyphs: Glyph[]) => glyphs.map((g) => g.ch).join("");
-  assert.deepEqual(rowsOf([{ ...long, phrases: [[0, said("가")], [13, said("나")], [22, said("다")]] }]).map((r) => [r.glyphs.length, text(r.hangul)]), [[12, "가"], [11, "나 다"]]);
+  const shown = (lines: Line[]) => rowsOf(lines).map((r) => ({ sung: r.map((w) => text(w.glyphs)).join(""), read: r.map((w) => text(w.hangul)).join(" ") }));
+  assert.deepEqual(shown([{ ...long, phrases: [[0, said("가")], [13, said("나")], [22, said("다")]] }]).map((r) => [r.sung.length, r.read]), [[12, "가"], [11, "나 다"]]);
   // Sung on without a rest, a row ends at a written space rather than, more evenly, inside a word.
   const spaced = parseLrc(`[00:01.00] ${"あ".repeat(12)}いる ${"う".repeat(8)}`)[0]!;
-  assert.deepEqual(rowsOf([{ ...spaced, phrases: [[0, said("가")], [12, said("나")], [15, said("다")]] }]).map((r) => text(r.hangul)), ["가 나", "다"]);
+  assert.deepEqual(shown([{ ...spaced, phrases: [[0, said("가")], [12, said("나")], [15, said("다")]] }]).map((r) => r.read), ["가 나", "다"]);
+  // Each word's Hangul lies under the middle of its Japanese; where one is wider than its word, it and its neighbour make room for each other.
+  const pair = (hangul: string) => readingOf([{ glyphs: said("ああ"), hangul: said(hangul) }, { glyphs: said("い"), hangul: said("나") }], 126);
+  assert.deepEqual(pair("가가"), { px: 60, off: [0, 0] });
+  const { px: small, off } = pair("가가가가가가");
+  assert.ok(off[0]! < 0 && off[1]! > 0 && 189 + off[1]! - off[0]! >= (0.92 * 3.5 + 0.35) * small - 2, `the words stand ${off.join(" ")} off at ${small}px`);
   // Rests cut the rows, not the lines the lyrics are written in: lines sung on make one row, and a line with a rest in it makes two.
   const word = (ch: string, start: number, hangul: string, end = start + 0.5): Line => ({ start, end, glyphs: [...ch].map((c) => ({ ch: c, start, end })), phrases: [[0, said(hangul)]] });
-  assert.deepEqual(rowsOf([word("次期", 1, "지키"), word("には", 1.6, "니와"), word("嘘", 2.2, "우소"), word("次", 5, "츠기")]).map((r) => [text(r.glyphs), text(r.hangul)]), [["次期には 嘘", "지키니와 우소"], ["次", "츠기"]]);
+  assert.deepEqual(shown([word("次期", 1, "지키"), word("には", 1.6, "니와"), word("嘘", 2.2, "우소"), word("次", 5, "츠기")]).map((r) => [r.sung, r.read]),[["次期には 嘘", "지키니와 우소"], ["次", "츠기"]]);
   const [head, tail] = [word("ああああ ", 1, "가", 2), word("いいいい", 2.5, "나", 3.5)];
-  assert.deepEqual(rowsOf([{ start: 1, end: 3.5, glyphs: [...head.glyphs, ...tail.glyphs], phrases: [[0, said("가")], [5, said("나")]] }]).map((r) => text(r.hangul)), ["가", "나"]);
+  assert.deepEqual(shown([{ start: 1, end: 3.5, glyphs: [...head.glyphs, ...tail.glyphs], phrases: [[0, said("가")], [5, said("나")]] }]).map((r) => r.read), ["가", "나"]);
   assert.equal(chooseTrack(["f/+4/x_offvocal_[Master].wav", "f/x_offvocal_[NoMaster].wav", "f/x_offvocal_[Master].wav"], ""), "f/x_offvocal_[Master].wav");
   assert.equal(chooseTrack(["a.wav", "b.wav"], ""), undefined);
   assert.deepEqual(shuffled([1, 2, 3, 4, 5], 7), shuffled([1, 2, 3, 4, 5], 7));
@@ -73,7 +79,7 @@ try {
     assert.ok(left > 0.08 && right < 0.02 && before < 0.02, `fill at ${from}: left ${left}, right ${right}, before ${before}`);
     // The Hangul under it is filled along: 아이 by now, 우에 not yet.
     const read = { y: 440, width: 100, height: 70 };
-    const [said, unsaid] = [await share(from + 4.95, "#FFA8FF", 258, read), await share(from + 4.95, "#FFA8FF", 372, read)];
+    const [said, unsaid] = [await share(from + 4.95, "#FFA8FF", 397, read), await share(from + 4.95, "#FFA8FF", 511, read)];
     assert.ok(said > 0.08 && unsaid < 0.02, `Hangul at ${from}: left ${said}, right ${unsaid}`);
   }
   // A kanji sung on several notes, some long and some short, is filled a little further every tenth of a second, never back; what a singer of two sings alone has that singer's colour.
