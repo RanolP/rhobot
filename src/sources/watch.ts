@@ -140,8 +140,25 @@ export function nextSeen(seen: readonly string[], items: readonly FeedItem[]): s
 
 export type FeedItem ={ id: string; title: string; link: string; published?: string };
 
-/** RSS 2.0 (rss.channel.item) and Atom (feed.entry); throws when the document is neither. */
+/**
+ * A Naver Cafe board's article list (cafe2/ArticleListV2dot1.json), the only feed a cafe has: its counters (reads,
+ * comments) move on every poll, so it is read as items by article id, not as a page. An answer without the list
+ * (an error, a closed board) throws, so the watch reports itself failed instead of falling silent.
+ */
+function parseCafeList(json: string): FeedItem[] {
+  const result = (JSON.parse(json) as { message?: { result?: { cafeId?: number; articleList?: { articleId: number; subject: string; writeDateTimestamp: number }[] } } }).message?.result;
+  if (result?.cafeId === undefined || !Array.isArray(result.articleList)) throw new Error("not a Naver Cafe article list");
+  return result.articleList.map((a) => ({
+    id: String(a.articleId),
+    title: a.subject,
+    link: `https://cafe.naver.com/ca-fe/cafes/${result.cafeId}/articles/${a.articleId}`,
+    published: new Date(a.writeDateTimestamp).toISOString(),
+  }));
+}
+
+/** RSS 2.0 (rss.channel.item), Atom (feed.entry) and a Naver Cafe article list; throws when the document is none of them. */
 export function parseFeed(xml: string): FeedItem[] {
+  if (xml.trimStart().startsWith("{")) return parseCafeList(xml);
   const doc = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@_" }).parse(xml) as { rss?: { channel?: { item?: unknown } }; feed?: { entry?: unknown } };
   const rows = doc.rss ? list(doc.rss.channel?.item) : doc.feed ? list(doc.feed.entry) : undefined;
   if (!rows) throw new Error("not an RSS or Atom document");

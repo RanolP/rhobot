@@ -173,6 +173,11 @@ try {
   }
   assert.deepEqual(parseFeed('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>i1</id><title type="text">A</title><link rel="alternate" href="https://a/1"/><updated>u</updated></entry></feed>'), [{ id: "i1", title: "A", link: "https://a/1", published: "u" }]);
   assert.throws(() => parseFeed("<html></html>"), /not an RSS/);
+  // A Naver Cafe board: read counts move on every poll, the article id does not; an error answer is a failure, not an empty feed.
+  const cafe = (readCount: number) => JSON.stringify({ message: { status: "200", result: { cafeId: 7, articleList: [{ articleId: 12, subject: "주간 일정", writeDateTimestamp: 0, readCount }] } } });
+  assert.deepEqual(parseFeed(cafe(1)), [{ id: "12", title: "주간 일정", link: "https://cafe.naver.com/ca-fe/cafes/7/articles/12", published: "1970-01-01T00:00:00.000Z" }]);
+  assert.deepEqual(parseFeed(cafe(2)), parseFeed(cafe(1)));
+  assert.throws(() => parseFeed('{"message":{"status":"500","result":{}}}'), /not a Naver Cafe/);
   {
     // A feed longer than the seen cap must not evict its own items and re-emit them on the next poll.
     const big = Array.from({ length: 1200 }, (_, i) => ({ id: `g${i}`, title: "", link: "" }));
