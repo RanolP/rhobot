@@ -18,7 +18,7 @@ import { SURFACE_SCRIPT } from "../../src/panel/surface-client.ts";
 import type { WorkLog } from "../../src/panel/work.ts";
 import { foldSurfaces, showSurfaces, validateA2ui } from "../../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../../src/threads/message-lint.ts";
-import { QUIET_END, refusalLine, stopDecision } from "../../src/threads/agent-thread.ts";
+import { QUIET_END, refusalLine, sdkEnv, stopDecision } from "../../src/threads/agent-thread.ts";
 import { ThreadRegistry } from "../../src/orchestrator/threads.ts";
 import { Supervisor } from "../../src/supervisor/supervisor.ts";
 import { Watch } from "../../src/sources/watch.ts";
@@ -123,6 +123,8 @@ try {
     assert.equal(stopDecision({ lastText: `${QUIET_END} 배포는 실패했어.`, reached: false, active: false })?.decision, "block");
     assert.ok(stopDecision({ lastText: "hi", reached: false, active: false })?.reason.includes(QUIET_END));
     assert.ok((await readFile(new URL("../../config/agent-thread.md", import.meta.url), "utf8")).includes(QUIET_END));
+    // Claude Code's own "the user hasn't heard from you" nudge stays off: it cannot see send_message, so it asks for chatter
+    assert.equal(sdkEnv("t").CLAUDE_CODE_SILENT_TURN_REMINDER, "0");
     // A refused request leaves a log line, whether another model answered in its place or the turn ended
     assert.match(refusalLine("t1", { type: "system", subtype: "model_refusal_fallback", original_model: "a", fallback_model: "b", api_refusal_category: "bio" }) ?? "", /thread t1\): a → b, category bio/);
     assert.match(refusalLine("t1", { type: "system", subtype: "model_refusal_no_fallback", original_model: "a", api_refusal_category: null }) ?? "", /a, no fallback, category unknown/);

@@ -479,7 +479,12 @@ export function runEnv(env: Record<string, string | undefined>, model: string | 
   return nexusEnv(env, key);
 }
 
-export const sdkEnv = (oauthToken: string) => ({ DISABLE_TELEMETRY: "1", CLAUDE_CODE_ATTRIBUTION_HEADER: "0", ...process.env, CLAUDE_CODE_OAUTH_TOKEN: oauthToken });
+/**
+ * CLAUDE_CODE_SILENT_TURN_REMINDER=0: after a few responses without a text block Claude Code tells the model "The user hasn't
+ * heard from you in a while … keep them updated". Here text never reaches the user and send_message, an MCP tool, does not
+ * count as speaking, so every longer turn got it, against the prompt's rule to report results and not progress.
+ */
+export const sdkEnv = (oauthToken: string) => ({ DISABLE_TELEMETRY: "1", CLAUDE_CODE_ATTRIBUTION_HEADER: "0", CLAUDE_CODE_SILENT_TURN_REMINDER: "0", ...process.env, CLAUDE_CODE_OAUTH_TOKEN: oauthToken });
 
 /**
  * Opt-in raw request capture for cache debugging: thread runs dump every Messages API request/response
