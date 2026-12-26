@@ -1242,6 +1242,12 @@ export function threadAsks(threadId: string, requests: Partial<Pick<Requests, "a
 
 /** Events that are the user talking: the turns a background review follows. */
 export const USER_TURN_EVENTS = [...OWNER_CHAT, "stdin", "user.input", "user.decision"] as const;
+/** The user speaking or answering, alone or among the members of a batch (messages sent in a row become one). */
+function isUserTurn(event: { type: string; payload?: unknown }): boolean {
+  if ((USER_TURN_EVENTS as readonly string[]).includes(event.type)) return true;
+  const members = event.type === "batch" ? (event.payload as { events?: { type: string }[] } | undefined)?.events : undefined;
+  return Array.isArray(members) && members.some((m) => (USER_TURN_EVENTS as readonly string[]).includes(m.type));
+}
 
 /**
  * Background review (after Hermes Agent): every `every`-th user turn of a thread, a fork of the session (same context,
@@ -1541,7 +1547,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       let progressing = false;
       // A user's message this turn answers: until something reaches them (a reaction is only an acknowledgement), a handoff
       // would leave them with 👌 and silence while the next session starts, so the first handoff of such a turn is sent back.
-      const owesReply = !idleWake && (USER_TURN_EVENTS as readonly string[]).includes(event.type);
+      const owesReply = !idleWake && isUserTurn(event);
+      // The user started this turn or spoke into it: what it sends is an answer to them.
+      let userSpoke = owesReply;
       let answered = false;
       let handoffRefused = false;
       let pileShown = false;
@@ -1696,7 +1704,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             sendMessage: (text, replyTo, button, initiative, pin, topic) => {
               // No thread sees what the others sent, so each adds "just one line" and the user gets a pile. A turn the user
               // did not start is shown the pile once before it adds to it, and judges for itself.
-              if (!owesReply && !pileShown && thread.origin.interface === TELEGRAM_DM) {
+              if (!userSpoke && !pileShown && thread.origin.interface === TELEGRAM_DM) {
                 const pile = options.transcript?.sentSinceUser?.() ?? [];
                 if (pile.length > 0) {
                   pileShown = true;
@@ -1800,7 +1808,11 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
               : isWorkOrigin(thread.origin) ? { work: true as const } : thread.origin?.interface === TELEGRAM_DM ? { telegram: true as const } : {}),
             ...(event.type === DRIVE_PREPARE && !compacting && !retiring ? { readOnly: "drive.prepare is read-only (the user is asleep): put the result in memory rhobot/prepared/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
             ...(event.type === DRIVE_IDLE && (event.payload as { quiet?: unknown } | undefined)?.quiet === true && !compacting && !retiring ? { readOnly: "drive.idle in quiet hours is read-only (the user is asleep): put the result in memory rhobot/prepared/ or rhobot/experiments/ and an agenda item instead; the morning drive.tick brings it out" } : {}),
-            ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => (ctx.takeSteers?.((e) => (USER_TURN_EVENTS as readonly string[]).includes(e.type)) ?? []).map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}${guideFor(e)}`) } : {}),
+            ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => {
+              const said = ctx.takeSteers?.(isUserTurn) ?? [];
+              if (said.length > 0) userSpoke = true;
+              return said.map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}${guideFor(e)}`);
+            } } : {}),
             ...(ctx.activity && !idleWake && !retiring ? { activity: (update: { tool?: string | null; progress?: string }) => ctx.activity?.(update) } : {}),
             ...(ctx.interruptible && !idleWake && !retiring ? { interruptible: (interrupt: (() => void) | undefined) => ctx.interruptible?.(interrupt) } : {}),
             ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string, fresh?: boolean) => delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions, fresh) } : {}),

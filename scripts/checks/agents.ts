@@ -203,8 +203,8 @@ try {
       },
       async finishedTurn() { return false; },
     }, { transcript });
-    const turn = (type: string) => sender.receive(
-      { id: `ev-${type}`, type, source: "check", payload: "x", threadId: "t3", createdAt: "" },
+    const turn = (type: string, payload: unknown = "x", thread = sender) => thread.receive(
+      { id: `ev-${type}`, type, source: "check", payload, threadId: "t3", createdAt: "" },
       { attempt: 1, emit: (input) => sent.push(input), composing() {}, endThread() {}, thread: { origin: { interface: "TelegramDM", address: 1 }, session: () => undefined, recordSession() {}, recordUi() {} } },
     );
     await turn("deploy.succeeded");
@@ -213,9 +213,27 @@ try {
     assert.equal(sent.length, 1);
     await turn("telegram.message");
     assert.equal(refusals.length, 1);
+    await turn("batch", { events: [{ type: "telegram.message", payload: {} }, { type: "telegram.message", payload: {} }] });
+    assert.equal(refusals.length, 1, "messages sent in a row are the user speaking");
+    // The Gemini backend sends its final text itself: the refusal goes back to the model instead of failing the turn.
+    for (const again of [true, false]) {
+      const before: number = sent.length;
+      const asked: { role: string; content: string | null }[][] = [];
+      const gemini = createAgentThread(geminiAppBackend({
+        sessionsDir: join(tmp, `gemini-pile-${again}`), systemPromptFile: fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), deps: {} as ToolDeps,
+        fetch: async () => (async (_url: unknown, init?: RequestInit) => {
+          asked.push((JSON.parse(String(init?.body)) as { messages: { role: string; content: string | null }[] }).messages);
+          const call = again && asked.length === 2;
+          return new Response(JSON.stringify({ choices: [{ message: call ? { content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "send_message", arguments: JSON.stringify({ text: "needed" }) } }] } : { content: "a line" } }] }));
+        }) as typeof fetch,
+      }), { transcript });
+      await turn("deploy.succeeded", "x", gemini);
+      assert.ok(asked[1]?.at(-1)?.content?.includes("deployed"));
+      assert.equal(sent.length - before, again ? 1 : 0);
+    }
     transcript.record("other", "in", event("u2", "user.decision", 1, { requestId: "r", choice: "deploy" }));
     await turn("deploy.succeeded");
-    assert.deepEqual([refusals.length, sent.length], [1, 5]);
+    assert.deepEqual([refusals.length, sent.length], [1, 8]);
   }
 
   // s3. Regression caught: text written between tool calls counts as the turn's end, so a turn cut mid-work by a restart is
