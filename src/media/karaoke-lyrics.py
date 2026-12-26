@@ -316,7 +316,22 @@ def held(sounds):
             last = s[-1]
 
 
-def likeness(a, b):
+def spelled(s):
+    """The letters of a Latin word or of a romanized sound, those one language hears for the other's written alike."""
+    s = re.sub("[^a-z]", "", s.lower())
+    for a, b in (("th", "s"), ("ph", "h"), ("sh", "s"), ("ch", "t"), ("ts", "t"), ("ck", "k"), ("x", "ks"), ("c", "k"), ("q", "k"), ("l", "r"), ("v", "b"), ("f", "h")):
+        s = s.replace(a, b)
+    return s[:1] + s[1:].replace("y", "i")
+
+
+def same_letter(a, b, *_):
+    return -9 if a != b else 1 if a in "aiueo" else 2
+
+
+def likeness(a, b, soft=False, hold=False):
+    # A long mark goes on with its vowel: a note with a consonant of its own is the next word's.
+    if soft and a != "q" and not hold and b not in "aiueo":
+        return -1.5
     if a == b:
         return 2
     if a[:-1] and a[:-1] == b[:-1]:
@@ -326,7 +341,7 @@ def likeness(a, b):
     return 0.8 if a in "aiueo" and b in "aiueo" else 0.2
 
 
-def lay(a, b, free):
+def lay(a, b, free, like=likeness):
     """Pairs of the sounds a [(sound, may go unsung)] with the notes b [(sound, is a held vowel)], both in order. free: notes before and after cost nothing."""
     rows, back = [0.0] * (len(b) + 1), []
     if not free:
@@ -336,7 +351,7 @@ def lay(a, b, free):
         lost = 0.1 if soft else 0.5
         new, came = [rows[0] - lost], [1]
         for j, (y, hold) in enumerate(b):
-            best, how = rows[j] + likeness(x, y), 0
+            best, how = rows[j] + like(x, y, soft, hold), 0
             if rows[j + 1] - lost > best:
                 best, how = rows[j + 1] - lost, 1
             skip = new[j] - (0 if hold else 0.4)
@@ -387,17 +402,48 @@ def sing(lines, read, tracks):
         sung.append(both)
     flat = [(i, k) for i, s in enumerate(said) for k in range(len(s))]
 
-    def fit(i, pairs, notes):
-        """Of one line's pairs [(sound, note)]: how many of its firm sounds are right, and its units' times."""
-        firm = [k for k, x in enumerate(said[i]) if not x[2]]
-        right = sum(1 for k, j in pairs if not said[i][k][2] and said[i][k][1] == notes[j][2])
-        times = [None] * len(read[i][0])
-        for n, (k, j) in enumerate(pairs):
+    def ends(pairs, notes):
+        """When the note of each pair ends, with the vowels that go on with it."""
+        for n, (_, j) in enumerate(pairs):
             end, after = notes[j][1], pairs[n + 1][1] if n + 1 < len(pairs) else len(notes)
             for held_on in notes[j + 1 : after]:
                 if held_on[0] - end > 0.05 or not held_on[3] and held_on[2] != notes[j][2][-1]:
                     break
                 end = held_on[1]
+            yield end
+
+    def together(i, pairs, notes):
+        """The pairs without a few at either end that lie past a rest and are no sure match: those notes sing another line."""
+        exact = lambda g: sum(1 for k, j in g if not said[i][k][2] and said[i][k][1] == notes[j][2])  # noqa: E731
+        groups, last = [], None
+        for pair, end in zip(pairs, ends(pairs, notes)):
+            if last is None or notes[pair[1]][0] - last > 0.6:
+                groups.append([])
+            groups[-1].append(pair)
+            last = end
+        while len(groups) > 1:
+            loose = []
+            for edge, beside in ((0, 1), (-1, -2)):
+                g = groups[edge]
+                lo, hi = sorted((g[-1 if edge == 0 else 0][1], groups[beside][0 if edge == 0 else -1][1]))
+                right, firm = exact(g), sum(1 for k, _ in g if not said[i][k][2])
+                between = any(not n[3] for n in notes[lo + 1 : hi])
+                if not (right >= 2 and right >= 0.6 * firm or right >= 1 and right == firm and not between):
+                    loose.append((right, edge))
+            if not loose:
+                break
+            groups.pop(min(loose)[1])
+        return [p for g in groups for p in g]
+
+    def fit(i, pairs, notes):
+        """Of one line's pairs [(sound, note)]: how many of its firm sounds are right, its units' times, those read otherwise, and the units sung just as read."""
+        pairs = together(i, pairs, notes)
+        firm = [k for k, x in enumerate(said[i]) if not x[2]]
+        hits = {k for k, j in pairs if not said[i][k][2] and said[i][k][1] == notes[j][2]}
+        right = len(hits)
+        sure = {said[i][k][0] for k in hits} - {said[i][k][0] for k in firm if k not in hits}
+        times = [None] * len(read[i][0])
+        for (k, j), end in zip(pairs, ends(pairs, notes)):
             u = said[i][k][0]
             times[u] = [times[u][0] if times[u] else notes[j][0], end]
         odd = []
@@ -412,7 +458,59 @@ def sing(lines, read, tracks):
             got = [n[2] for n in notes[max(0, hi - len(own) - 2) if first else lo + 1 : hi] if not n[3] and n[2] != "q"]
             if [said[i][k][1] for k in own] != (got[-len(own) :] if first else got):
                 odd.append([*read[i][0][u], " ".join(got)])
-        return right / max(1, len(firm)), times, odd
+        return right / max(1, len(firm)), times, odd, sure
+
+    def foreign(i, times, lag):
+        """Puts the line's Latin words, letter by letter, on the notes left for them."""
+        units = read[i][0]
+        latin = [re.search("[A-Za-z]", k) is not None for _, _, k in units]
+        u = 0
+        while u < len(units):
+            if not latin[u]:
+                u += 1
+                continue
+            v = next((x for x in range(u, len(units)) if not latin[x]), len(units))
+            lo = max((t[1] for t in times[:u] if t), default=lines[i]["start"] + lag - 1.5) - 0.05
+            hi = min((t[0] for t in times[v:] if t), default=lines[i]["end"] + lag + 1.5)
+            asked = [(c, w) for w in range(u, v) for c in spelled(units[w][2])]
+            hard = sum(c not in "aiueo" for c, _ in asked)
+            best = None
+            for notes in sung:
+                near = [n for n in notes if lo <= n[0] < hi and not n[3] and n[2] != "q"]
+                letters = [(c, j) for j, n in enumerate(near) for c in spelled(n[2])]
+                pairs = lay([(c, c in "aiueo") for c, _ in asked], [(c, False) for c, _ in letters], True, same_letter)
+                got = sum(asked[a][0] not in "aiueo" for a, _ in pairs)
+                if len(pairs) < 2 or got < 0.6 * hard or {asked[a][1] for a, _ in pairs} != set(range(u, v)) or best and got <= best[0]:
+                    continue
+                spans = {}
+                for a, b in pairs:
+                    w, j = asked[a][1], letters[b][1]
+                    spans[w] = [min(j, spans[w][0]) if w in spans else j, j]
+                # A word that begins with a vowel may be sung from a note before the letter that was found (I: a-i).
+                for w, (a, _) in spans.items():
+                    if a > 0 and spelled(units[w][2])[0] in "aiueo" and near[a][0] - near[a - 1][1] < 0.05 and all(a - 1 > s[1] for x, s in spans.items() if x < w):
+                        spans[w][0] = a - 1
+                best = (got, {w: [near[a][0], near[b][1]] for w, (a, b) in spans.items()})
+            for w, t in (best[1] if best else {}).items():
+                times[w] = t
+            u = v
+
+    def fill(i, times):
+        """What has no note of its own (the ール of a ロール sung on one note) shares the note before it, unless singing goes on to the next."""
+        size = [weight(k) for _, _, k in read[i][0]]
+        for u, t in enumerate(list(times)):
+            v = next((x for x in range(u + 1, len(times)) if times[x]), len(times))
+            if t is None or v < len(times) and times[v][0] - t[1] < 0.35:
+                continue
+            # Latin words the file leaves out are not part of that note.
+            v = next((x for x in range(u + 1, v) if re.search("[A-Za-z]", read[i][0][x][2])), v)
+            if v == u + 1:
+                continue
+            at, total = t[0], sum(size[u:v])
+            step = max((t[1] - t[0]) / total, 0.1)
+            for x in range(u, v):
+                times[x] = [at, at + step * size[x]]
+                at = times[x][1]
 
     whole = []
     for notes in sung:
@@ -427,6 +525,10 @@ def sing(lines, read, tracks):
     out = {}
     for i, l in enumerate(lines):
         if not said[i]:
+            times = [None] * len(read[i][0])
+            foreign(i, times, lag)
+            if any(times):
+                out[i] = (times, 1.0, [])
             continue
         found = []
         for notes, by in zip(sung, whole):
@@ -441,12 +543,14 @@ def sing(lines, read, tracks):
         times = found[0][1]
         # A line two voices share: what the best one leaves out is taken from the other, where it falls in between.
         odd = [[lines[i]["text"][a:b], k, got] for a, b, k, got in found[0][2]]
-        for _, other, _ in found[1:]:
+        for _, other, _, sure in found[1:]:
             for u, t in enumerate(other):
                 before = max((x[0] for x in times[:u] if x), default=0)
                 after = min((x[0] for x in times[u + 1 :] if x), default=1e9)
-                if times[u] is None and t and before < t[0] < after:
+                if times[u] is None and t and u in sure and before < t[0] < after:
                     times[u] = t
+        foreign(i, times, lag)
+        fill(i, times)
         out[i] = (times, round(found[0][0], 2), odd)
     return out, lag
 

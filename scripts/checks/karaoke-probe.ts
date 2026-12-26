@@ -38,6 +38,14 @@ try {
   const laid = (await readLines(words, {}, [tuned])).lines;
   assert.deepEqual([laid[0]!.times!.map((t) => Math.round(t![0] * 10) / 10), laid[2]!.times!.map((t) => Math.round(t![0] * 10) / 10)], [[1, 1.5, 2], [7, 7.9, 8.2]]);
   assert.deepEqual(laid[1]!.odd!.map((o) => [o[0], o[2].endsWith("to wa")]), [["永遠", true]]);
+  // A word cut short on one note stays there: its long mark does not take a note seconds later. Latin words go on the notes that spell them.
+  const roll = parseLrc("[00:01.00] 僕の空\n[00:03.00] ロックンロール\n[00:04.00] かき鳴らす\n[00:06.00] don't stop, don't stop!\n[00:08.00] 夜の雨");
+  const one = (notes: [string, number][]) => notes.map(([l, at], i): Note => [at, Math.min(at + 0.3, notes[i + 1]?.[1] ?? 99), l]);
+  const first = one([["bo", 11], ["ku", 11.2], ["no", 11.5], ["so", 12], ["ra", 12.3], ["ro", 13], ["ku", 13.2], ["n", 13.3], ["ro", 13.4], ["do", 16.3], ["n", 16.5], ["su", 16.6], ["ta", 16.7], ["pu", 16.9], ["do", 17.3], ["n", 17.5], ["su", 17.6], ["ta", 17.7], ["pu", 17.9], ["yo", 18], ["ru", 18.3], ["no", 18.6], ["a", 19], ["me", 19.3]]);
+  const second = one([["ka", 13.7], ["ki", 13.9], ["na", 14.1], ["ra", 14.3], ["su", 14.5]]);
+  const rolled = (await readLines(roll, {}, [first, second])).lines;
+  assert.ok(rolled[1]!.times!.slice(-3).every((t) => t !== null && t[1] < 4), `the roll ends at ${JSON.stringify(rolled[1]!.times)}`);
+  assert.deepEqual(rolled[3]!.times!.map((t) => t && Math.round(t[0] * 10) / 10), [6.3, 6.6, 7.3, 7.6]);
 
   passed = true;
 } finally {

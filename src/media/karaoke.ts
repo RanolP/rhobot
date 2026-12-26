@@ -208,7 +208,9 @@ export function clipHtml(a: { concept: string; song: Pick<Song, "title" | "artis
     const small = Math.min(60, Math.floor(ROW_WIDTH / Math.max(1, [...r.hangul].reduce((n, ch) => n + (/[가-힣]/.test(ch) ? 0.92 : 0.55), 0))));
     const chars = r.glyphs.map((g) => {
       if (/[\s\u3000]/.test(g.ch)) return `<b class="gap"></b>`;
-      fills.push([n2(g.start), n2(Math.max(0.04, g.end - g.start))]);
+      // Two voices at once may need the row's place before it is sung out: it still leaves the screen filled.
+      const [from, to] = [Math.min(g.start, hide - 0.15), Math.min(g.end, hide - 0.1)];
+      fills.push([n2(from), n2(Math.max(0.04, to - from))]);
       // A reading wider than its kanji may lean a little over the neighbours; a longer one is drawn smaller.
       const ruby = g.ruby && { ...g.ruby, size: Math.min(0.36, (g.ruby.over + 0.4) / g.ruby.kana.length) };
       return `<b>${ruby ? `<em style="font-size:${n2(ruby.size)}em;width:${n2((ruby.over + 1) / ruby.size)}em;left:${n2(-0.5 / ruby.size)}em">${esc(ruby.kana)}</em>` : ""}${esc(g.ch)}<i>${esc(g.ch)}</i></b>`;
