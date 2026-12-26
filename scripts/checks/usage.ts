@@ -83,7 +83,7 @@ try {
       async run({ prompt, sessionId, tools }) {
         hcPrompts.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }) });
         const id = sessionId ?? `hc-s${++hcCreated}`;
-        if (prompt.includes("usage.threshold")) tools.handoff("HC-DOC: next step G9");
+        if (prompt.includes("usage.threshold")) tools.handoff("HC-DOC: next step G9", prompt.includes("other-agent") ? "heavier" : undefined, prompt.includes("only-waits") ? "the deploy result" : undefined);
         return { sessionId: id, text: "", usage: {} };
       },
     };
@@ -101,6 +101,20 @@ try {
     assert.equal(hcPrompts.length, 3, "the handoff did not start the new session at once");
     assert.equal(hcLast?.sessionId, undefined);
     assert.ok(hcLast?.prompt.includes("HC-DOC: next step G9") && hcLast.prompt.includes(CONTINUE_PROMPT), "the continue turn lacks the document or the continue prompt");
+    // Regression caught: a handoff whose next steps all wait on an outside event still started a session that only read the
+    // document and ended. It sleeps, and the awaited event starts the new session from the document.
+    const threshold = (note: string) => hcOrch.submit("UsageObserver", { type: "usage.threshold", threadId: hcThread.id, payload: { threadId: hcThread.id, note } });
+    threshold("only-waits");
+    await hcOrch.idle();
+    assert.equal(hcPrompts.length, 4, "a handoff that only waits started a session");
+    hcOrch.submit("Deploy", { type: "deploy.succeeded", threadId: hcThread.id, payload: { sha: "abc" } });
+    await hcOrch.idle();
+    assert.equal(hcPrompts.length, 5);
+    assert.equal(hcPrompts[4]?.sessionId, undefined);
+    assert.ok(hcPrompts[4]?.prompt.includes("HC-DOC: next step G9") && hcPrompts[4].prompt.includes("deploy.succeeded"), "the awaited event did not start from the document");
+    threshold("only-waits other-agent");
+    await hcOrch.idle();
+    assert.equal(hcPrompts.length, 7, "a handoff to another agent must start it at once");
     await hcOrch.stop();
   }
   // aq. Regression caught: 65% (below observer.usageThreshold 0.7) raises an event.

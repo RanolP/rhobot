@@ -191,17 +191,19 @@ try {
   // instead of the sleeping one, a wake arriving first does not cancel it, a compaction re-arms itself (a loop), or a small context compacts.
   {
     const icPrompts: { prompt: string; sessionId?: string }[] = [];
+    const icCosts: [boolean, number][] = [];
     let icUsed = 50_000;
     const icBackend: AgentBackend = {
       async run({ prompt, sessionId }) {
         icPrompts.push({ prompt, ...(sessionId === undefined ? {} : { sessionId }) });
         // 40k after compacting is still above minTokens: only the no-re-arm rule stops a compaction loop.
-        return { sessionId: "ic-s", text: "", usage: {}, usedTokens: prompt.startsWith("/compact") ? 40_000 : icUsed };
+        const compact = prompt.startsWith("/compact");
+        return { sessionId: "ic-s", text: "", usage: {}, usedTokens: compact ? 40_000 : icUsed, stats: { costUsd: compact ? 1 : prompt.startsWith(IDLE_JUDGE_PROMPT) ? 2 : 0, durationMs: 0, numTurns: 1, models: {} } };
       },
     };
     const icDir = join(tmp, "idle-ic");
     const icIdle: IdleCompaction = { afterMs: 30, minTokens: 30_000, wake: (threadId, mode) => { if (icOrch.threads.has(threadId)) icOrch.submit("IdleCompactor", { type: IDLE_EVENT, threadId, payload: { mode } }); } };
-    const icOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(icBackend, { idle: icIdle }), unspecifiedFile: join(icDir, "u.jsonl"), dataDir: icDir, log: (m) => logs.push(m) });
+    const icOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(icBackend, { idle: icIdle, onRunStats: (row) => icCosts.push([row.eventType === IDLE_EVENT, row.stats.costUsd]) }), unspecifiedFile: join(icDir, "u.jsonl"), dataDir: icDir, log: (m) => logs.push(m) });
     icOrch.start();
     const settle = async () => { await new Promise((r) => setTimeout(r, 80)); await icOrch.idle(); };
     icOrch.submit("Console", { type: "stdin", payload: "big" });
@@ -212,6 +214,8 @@ try {
     // The wake first judges (same session) whether the thread is over; it goes on, so it compacts.
     const icKind = (p: { prompt: string }) => (p.prompt.startsWith("/compact") ? "compact" : p.prompt.startsWith(IDLE_JUDGE_PROMPT) ? "judge" : "turn");
     assert.deepEqual(icPrompts.map((p) => [icKind(p), p.sessionId]), [["turn", undefined], ["judge", "ic-s"], ["compact", "ic-s"]]);
+    // Both of the wake's model runs are in the usage ledger, the judging one too.
+    assert.deepEqual(icCosts, [[false, 0], [true, 2], [true, 1]]);
     await settle(); // the compaction armed nothing
     assert.equal(icPrompts.length, 3);
     // A turn whose wake comes before the timer: the timer is cleared, and the following turn arms it anew.
