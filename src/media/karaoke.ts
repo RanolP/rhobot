@@ -160,23 +160,51 @@ const [ROW_PX, ROW_WIDTH] = [126, 1470];
 const ROW_EM = 13;
 export type Row = { glyphs: Glyph[]; hangul: string };
 
-/** Cuts a line into rows that fit the screen, between phrases and about even; a phrase too long for a row is left whole and drawn smaller. */
+const blank = (g: Glyph | undefined) => g !== undefined && /[\s\u3000]/.test(g.ch);
+
+/** Lyrics written a word or two a line (次期 / には / 嘘に) are put together again, where they are sung on without a rest and would fit one row. */
+export function joinShort(lines: readonly Line[]): Line[] {
+  const out: Line[] = [];
+  let last: Line | undefined;
+  for (const l of lines) {
+    const into = out.at(-1);
+    const rest = into ? l.start - into.end : Infinity;
+    if (into?.phrases?.length && l.phrases?.length && widthOf(last!.glyphs) < 3.5 && widthOf(last!.glyphs) + widthOf(l.glyphs) <= ROW_EM && widthOf(into.glyphs) + widthOf(l.glyphs) <= 2 * ROW_EM && rest > -0.05 && rest < 1) {
+      // What begins with a particle or a verb's ending belongs to the word before it.
+      const clings = /[てでにはをがの]/.test(l.glyphs[0]!.ch);
+      const glyphs = [...into.glyphs, ...(clings ? [] : [{ ch: " ", start: into.end, end: into.end }]), ...l.glyphs];
+      const by = glyphs.length - l.glyphs.length;
+      const phrases: Phrase[] = [...into.phrases, ...l.phrases.map(([from, hangul]): Phrase => [from + by, hangul])];
+      if (clings) phrases.splice(into.phrases.length - 1, 2, [into.phrases.at(-1)![0], into.phrases.at(-1)![1] + l.phrases[0]![1]]);
+      out[out.length - 1] = { start: into.start, end: l.end, glyphs, phrases };
+    } else out.push(l);
+    last = l;
+  }
+  return out;
+}
+
+/** Cuts a line into rows that fit the screen: at the spaces the lyrics are written with before other phrases, and about even. A row a little too long is drawn smaller, as is a phrase longer than a row. */
 export function rowsOf(line: Line): Row[] {
   const phrases: Phrase[] = line.phrases?.length ? line.phrases : [[0, ""]];
   const chunks = phrases.map(([from, hangul], i) => ({ hangul, glyphs: line.glyphs.slice(i === 0 ? 0 : from, phrases[i + 1]?.[0]) }));
   const target = widthOf(line.glyphs) / Math.ceil(widthOf(line.glyphs) / ROW_EM);
-  const rows: Row[] = [];
-  for (const c of chunks) {
-    const row = rows.at(-1);
-    const together = row ? widthOf(row.glyphs) + widthOf(c.glyphs) : Infinity;
-    // One short word at the end does not get a row of its own.
-    const orphan = c === chunks.at(-1) && widthOf(c.glyphs) < 4;
-    if (row && together <= ROW_EM + 0.35 && (orphan || together - widthOf(c.glyphs) / 2 <= target)) {
-      row.glyphs.push(...c.glyphs);
-      row.hangul += ` ${c.hangul}`;
-    } else rows.push({ glyphs: [...c.glyphs], hangul: c.hangul });
+  // best[i]: the cheapest way to set the first i phrases, and where its last row begins.
+  const best: { cost: number; from: number }[] = [{ cost: 0, from: 0 }];
+  for (let to = 1; to <= chunks.length; to++) {
+    best[to] = { cost: Infinity, from: to - 1 };
+    for (let from = 0; from < to; from++) {
+      const wide = widthOf(chunks.slice(from, to).flatMap((c) => c.glyphs)) - (blank(chunks[to - 1]!.glyphs.at(-1)) ? 0.35 : 0);
+      if (wide > ROW_EM + 1.4 && to - from > 1) continue;
+      const written = from === 0 || blank(chunks[from - 1]!.glyphs.at(-1));
+      const cost = best[from]!.cost + 1 + 4 * ((wide - target) / ROW_EM) ** 2 + (wide > ROW_EM ? 0.15 : 0) + (written ? 0 : 0.6);
+      if (cost < best[to]!.cost) best[to] = { cost, from };
+    }
   }
-  const blank = (g: Glyph | undefined) => g !== undefined && /[\s\u3000]/.test(g.ch);
+  const rows: Row[] = [];
+  for (let to = chunks.length; to > 0; to = best[to]!.from) {
+    const own = chunks.slice(best[to]!.from, to);
+    rows.unshift({ glyphs: own.flatMap((c) => c.glyphs), hangul: own.map((c) => c.hangul).join(" ") });
+  }
   for (const r of rows) {
     while (blank(r.glyphs[0])) r.glyphs.shift();
     while (blank(r.glyphs.at(-1))) r.glyphs.pop();
@@ -194,7 +222,7 @@ const n2 = (n: number) => Number(n.toFixed(3));
 /** One song's clip as a HyperFrames composition: a title card, a count of four, then two rows at a time, each character filled while it is sung. */
 export function clipHtml(a: { concept: string; song: Pick<Song, "title" | "artist" | "korean">; index: number; total: number; start: number; seconds: number; lines: Line[] }): string {
   const [ground, light, light2, card, card2] = LOOKS[a.index % LOOKS.length]!;
-  const rows = a.lines.flatMap(rowsOf).map((r) => ({ hangul: r.hangul, glyphs: r.glyphs.map((g) => ({ ...g, start: g.start - a.start, end: g.end - a.start })) }));
+  const rows = joinShort(a.lines).flatMap(rowsOf).map((r) => ({ hangul: r.hangul, glyphs: r.glyphs.map((g) => ({ ...g, start: g.start - a.start, end: g.end - a.start })) }));
   const starts = rows.map((r) => r.glyphs[0]!.start);
   const ends = rows.map((r) => r.glyphs.at(-1)!.end);
   const first = starts[0] ?? 0;

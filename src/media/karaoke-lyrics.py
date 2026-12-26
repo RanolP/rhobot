@@ -121,7 +121,7 @@ def read_line(tagger, text, readings):
             spaced = found > at
             at = found + len(surface)
             if not any(is_sung(c) for c in surface):
-                glue = False
+                glue = katakana = False
                 continue
             was, katakana = katakana, all("ァ" <= c <= "ヶ" or c == "ー" for c in surface)
             # A helping verb goes with a bare stem or noun before it (走り出す, 勉強する); after て it is a word of its own (憑かれて 仕舞いたい), unless it lost its first sound (千切れてく).

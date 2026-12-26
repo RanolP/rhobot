@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, rowsOf, shuffled } from "../../src/media/karaoke.ts";
+import { chooseTrack, chorusOf, joinShort, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, rowsOf, shuffled } from "../../src/media/karaoke.ts";
 import { readLines } from "../../src/media/karaoke-timing.ts";
 import { imageMeasure }from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
@@ -42,6 +42,12 @@ try {
   assert.deepEqual(chorusOf({ from: 4, to: 8 }, parseLrc(lrc), 2)!.lines.map((l) => l.start), [6]);
   const long = parseLrc(`[00:01.00] ${"あ".repeat(12)} ${"い".repeat(9)}うう`)[0]!;
   assert.deepEqual(rowsOf({ ...long, phrases: [[0, "가"], [13, "나"], [22, "다"]] }).map((r) => [r.glyphs.length, r.hangul]), [[12, "가"], [11, "나 다"]]);
+  // A row ends at a written space rather than, more evenly, inside a word; lines of a word each make one row, but not over a rest.
+  const spaced = parseLrc(`[00:01.00] ${"あ".repeat(12)}いる ${"う".repeat(8)}`)[0]!;
+  assert.deepEqual(rowsOf({ ...spaced, phrases: [[0, "가"], [12, "나"], [15, "다"]] }).map((r) => r.hangul), ["가 나", "다"]);
+  const word = (text: string, start: number, hangul: string) => ({ start, end: start + 0.5, glyphs: [...text].map((ch) => ({ ch, start, end: start + 0.5 })), phrases: [[0, hangul]] as [number, string][] });
+  const short = joinShort([word("次期", 1, "지키"), word("には", 1.6, "니와"), word("嘘", 2.2, "우소"), word("次", 5, "츠기")]);
+  assert.deepEqual(short.map((l) => [l.glyphs.map((g) => g.ch).join(""), l.phrases]), [["次期には 嘘", [[0, "지키니와"], [5, "우소"]]], ["次", [[0, "츠기"]]]]);
   assert.equal(chooseTrack(["f/+4/x_offvocal_[Master].wav", "f/x_offvocal_[NoMaster].wav", "f/x_offvocal_[Master].wav"], ""), "f/x_offvocal_[Master].wav");
   assert.equal(chooseTrack(["a.wav", "b.wav"], ""), undefined);
   assert.deepEqual(shuffled([1, 2, 3, 4, 5], 7), shuffled([1, 2, 3, 4, 5], 7));
