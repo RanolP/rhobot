@@ -347,13 +347,23 @@ const workShareTool = (memory: OkfMemory | undefined): NeutralTool => def(
   },
 );
 
-/** Size of a tool result as the agent will read it (chars), so the ledger shows which tools fill the context; undefined when it cannot be measured. */
-const resultChars = (value: unknown): number | undefined => {
-  if (typeof value === "string") return value.length;
+/**
+ * Size of a tool result as the agent will read it, so the ledger shows which tools fill the context: text in chars, images
+ * by count (their base64 is not read as text). Empty when it cannot be measured.
+ */
+export const resultSize = (value: unknown): { chars?: number; images?: number } => {
+  if (typeof value === "string") return { chars: value.length };
+  if (value instanceof ToolImage) return { images: 1 };
+  if (value instanceof ToolParts) {
+    const texts = value.parts.flatMap((p) => (p.type === "text" ? [p.text.length] : []));
+    const images = value.parts.length - texts.length;
+    return { ...(texts.length === 0 ? {} : { chars: texts.reduce((a, b) => a + b, 0) }), ...(images === 0 ? {} : { images }) };
+  }
   try {
-    return JSON.stringify(value)?.length;
+    const chars = JSON.stringify(value)?.length;
+    return chars === undefined ? {} : { chars };
   } catch {
-    return undefined;
+    return {};
   }
 };
 
@@ -363,7 +373,7 @@ const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"
   run: async (args) => {
     const started = Date.now();
     const input = inputPreview(t.name, args);
-    const note = (ok: boolean, extra: { error?: string; sandbox?: unknown; chars?: number }) => {
+    const note = (ok: boolean, extra: { error?: string; sandbox?: unknown; chars?: number; images?: number }) => {
       try {
         record({ ...(threadId === undefined ? {} : { threadId }), tool: t.name, ms: Date.now() - started, ok, ...(input === undefined ? {} : { input }), ...extra });
       } catch {
@@ -372,8 +382,7 @@ const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"
     };
     try {
       const value = await t.run(args);
-      const chars = resultChars(value);
-      const size = chars === undefined ? {} : { chars };
+      const size = resultSize(value);
       if (t.name === "code_run" && typeof value === "object" && value !== null) {
         const v = value as Record<string, unknown>;
         const failed = typeof v["error"] === "string";

@@ -1,7 +1,7 @@
 import { JsonlFile } from "../durable/journal.ts";
 
-/** One tool call of an agent run: which tool, how long, whether it threw (and the head of the error), the result's size in chars, code_run's sandbox usage, and the head of its input (inputPreview). */
-export type ToolCallRow = { at: string; threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown; chars?: number; input?: string };
+/** One tool call of an agent run: which tool, how long, whether it threw (and the head of the error), the result's size (chars of text, number of images), code_run's sandbox usage, and the head of its input (inputPreview). */
+export type ToolCallRow = { at: string; threadId?: string; tool: string; ms: number; ok: boolean; error?: string; sandbox?: unknown; chars?: number; images?: number; input?: string };
 
 /** Tools whose input is never kept, even as a preview. */
 const UNRECORDED_INPUT: ReadonlySet<string> = new Set(["secret_request", "mcp_login"]);
@@ -69,8 +69,9 @@ export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
       const errors = list.filter((r) => !r.ok);
       const chars = list.flatMap((r) => (typeof r.chars === "number" ? [r.chars] : [])).sort((a, b) => a - b);
       const size: { totalChars?: number; p95Chars?: number; maxChars?: number } = chars.length === 0 ? {} : { totalChars: chars.reduce((a, b) => a + b, 0), p95Chars: pct(chars, 0.95), maxChars: chars[chars.length - 1]! };
+      const images = list.reduce((a, r) => a + (r.images ?? 0), 0);
       const retriesAfterError = retries.get(tool) ?? 0;
-      return { tool, calls: list.length, errors: errors.length, ...(retriesAfterError === 0 ? {} : { retriesAfterError }), p50Ms: pct(ms, 0.5), p95Ms: pct(ms, 0.95), maxMs: ms[ms.length - 1] ?? 0, ...size, ...(errors.length === 0 ? {} : { lastErrors: errors.slice(-3).map((r) => ({ at: r.at, threadId: r.threadId, error: r.error })) }) };
+      return { tool, calls: list.length, errors: errors.length, ...(retriesAfterError === 0 ? {} : { retriesAfterError }), p50Ms: pct(ms, 0.5), p95Ms: pct(ms, 0.95), maxMs: ms[ms.length - 1] ?? 0, ...size, ...(images === 0 ? {} : { images }), ...(errors.length === 0 ? {} : { lastErrors: errors.slice(-3).map((r) => ({ at: r.at, threadId: r.threadId, error: r.error })) }) };
     })
     .sort((a, b) => b.calls - a.calls);
   // Which tools put the most text into context (the field-mask / output-capping question).

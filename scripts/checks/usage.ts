@@ -20,7 +20,7 @@ import { askPayload, Requests } from "../../src/requests/requests.ts";
 import { parseAnswer } from "../../src/interfaces/console.ts";
 import { createTelegramDm, telegramStickers } from "../../src/interfaces/telegram-dm.ts";
 import { createDiscordDm } from "../../src/interfaces/discord-dm.ts";
-import { ToolImage, toolCatalog, toolResult, type ToolDeps } from "../../src/threads/tools.ts";
+import { resultSize, ToolImage, ToolParts, toolCatalog, toolResult, type ToolDeps } from "../../src/threads/tools.ts";
 import { CONTINUE_EVENT, CONTINUE_PROMPT, createAgentThread, type AgentBackend, type AgentTools } from "../../src/threads/agent-thread.ts";
 import { parseReviewBlock } from "../../src/code/code-tasks.ts";
 import { tmp, unspecifiedFile, logs, cfgDir, defaultsDir, settingsFile, until, router, finish } from "./fixture.ts";
@@ -258,6 +258,13 @@ try {
     );
     assert.equal(s.tools.find((t) => t.tool === "x")?.retriesAfterError, 1);
     assert.equal(s.tools.find((t) => t.tool === "y")?.retriesAfterError, undefined);
+    // An image counts as one image, never as the chars of its base64: a screenshot is not text in the context.
+    const picture = "A".repeat(900_000);
+    assert.deepEqual(resultSize(new ToolImage(picture, "image/png")), { images: 1 });
+    assert.deepEqual(resultSize(new ToolParts([{ type: "text", text: "four" }, { type: "image", data: picture, mimeType: "image/png" }])), { chars: 4, images: 1 });
+    assert.deepEqual([resultSize("abc"), resultSize({ a: 1 }), resultSize(undefined)], [{ chars: 3 }, { chars: 7 }, {}]);
+    const sized = summarizeToolCalls([{ at: at(1), tool: "shot", ms: 1, ok: true, images: 1 }, { at: at(2), tool: "shot", ms: 1, ok: true, images: 1, chars: 4 }], t0);
+    assert.deepEqual([sized.tools[0]?.images, sized.tools[0]?.totalChars], [2, 4]);
     // The [cost] line: a slow call says so with the tool's running total, a quick one of a usually slow tool is praised, the rest stay silent.
     const { feltCost, usualTimes } = await import("../../src/observers/tool-calls.ts");
     const slow = usualTimes([1, 2, 3, 4, 5].map((i) => ({ at: at(i), tool: "build", ms: 60_000, ok: true })), t0).get("build");
