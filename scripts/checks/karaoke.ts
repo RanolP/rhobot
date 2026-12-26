@@ -33,6 +33,10 @@ try {
   // A longer release of the song has other times: only lyrics of the backing's length are taken, word times first.
   const items = [{ duration: 200, syncedLyrics: lrc }, { duration: 181, syncedLyrics: lrc }, { duration: 182, hasWordSync: true, lyricsfile: yaml }];
   assert.deepEqual([pickLyrics(items, 180)?.words, pickLyrics(items, 199)?.words, pickLyrics(items, 90)], [true, false, undefined]);
+  // A remix of the very length has other words: the song's own name goes first, also when the backing is a few seconds longer.
+  const remix = [{ trackName: "ひとつ (Other Remix)", duration: 180, syncedLyrics: "[00:01.00] ちがう" }, { trackName: "ひとつ (feat. x)", duration: 176, syncedLyrics: lrc }];
+  assert.equal(pickLyrics(remix, 180, "ひとつ")?.seconds, 176);
+  assert.equal(pickLyrics([{ duration: 180, hasWordSync: true, lyricsfile: yaml, syncedLyrics: "[00:01.00] ちがう" }], 180)?.words, false);
   const cut = chorusOf({ from: 4.8, to: 8 }, parseLrc(lrc), 0)!;
   assert.deepEqual([cut.start, cut.lines.map((l) => l.start)], [0, [4, 6]]);
   assert.deepEqual(chorusOf({ from: 4, to: 8 }, parseLrc(lrc), 2)!.lines.map((l) => l.start), [6]);

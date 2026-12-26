@@ -4,11 +4,12 @@
  * (HyperFrames) is joined into a video with a description for YouTube. Lyrics are fetched for each run; they stay only in the finished picture.
  * The screen is laid out as Korean karaoke machines (TJ) show Japanese songs: two large rows, each with its reading in Hangul under it.
  *
- * A note line: `- 58-85 [title](https://youtu.be/<id>) artist | 한글 <Korean title> | 반주 <url>#<part of the file name> | 밀기 0.3 |
+ * A note line: `- 58-85 [title](https://youtu.be/<id>) artist | 한글 <Korean title> | 반주 <url>#<part of the file name> | 조교 <url>#<part of the file name> <another url> | 밀기 0.3 |
  * 읽기 煩い=うるさい, 本気=まじ | 표기 <credit>`. Seconds are of the linked video. 밀기 is how much later the backing runs than the lyrics'
- * times; when the singing was heard it is found by itself. 읽기 mends readings the dictionary gets wrong. A song without 반주 is used only when a
+ * times; when the singing was heard it is found by itself. 조교 names tuning files (karaoke-score.ts), whose notes then time the lyrics. 읽기 mends readings the dictionary gets wrong. A song without 반주 is used only when a
  * file named after its video id or title lies in the backing folder.
  */
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,13 +18,14 @@ import { defaultPaths } from "../config/paths.ts";
 import { readZip } from "../mcp/drive-unzip.ts";
 import { followPublic } from "../web/read.ts";
 import { durationOf } from "./frames.ts";
-import { applyTiming, ffmpeg, inputOf, made, timeLines, type Glyph, type Line, type Phrase, type Timing } from "./karaoke-timing.ts";
+import { readScore, type Note } from "./karaoke-score.ts";
+import { applyTiming, bareTitle, ffmpeg, inputOf, made, timeLines, type Glyph, type Line, type Phrase, type Timing } from "./karaoke-timing.ts";
 import { formatOf } from "./measure.ts";
 import { videoRender } from "./video.ts";
 
-export type Song = { id: string; title: string; korean?: string; artist: string; from: number; to: number; backing?: string; shift: number; readings?: Record<string, string>; credit?: string };
+export type Song = { id: string; title: string; korean?: string; artist: string; from: number; to: number; backing?: string; scores?: string[]; shift: number; readings?: Record<string, string>; credit?: string };
 export type Concept = { name: string; songs: Song[] };
-type LyricsItem = { duration?: number; hasWordSync?: boolean; syncedLyrics?: string | null; lyricsfile?: string | null };
+type LyricsItem = { trackName?: string; duration?: number; hasWordSync?: boolean; syncedLyrics?: string | null; lyricsfile?: string | null };
 
 const FPS = 30;
 /** Seconds of backing heard before the first word: the title card, then the first rows with a count of four. */
@@ -42,11 +44,11 @@ export function parseSongs(note: string): Concept[] {
     const field = (name: string) => rest.find((r) => r.startsWith(`${name} `))?.slice(name.length + 1).trim();
     const [backing, credit, shift] = [field("반주"), field("표기"), Number(field("밀기") ?? 0)];
     if (!Number.isFinite(shift)) throw new Error(`${m[3]}: 밀기 must be seconds`);
-    const [korean, read] = [field("한글"), field("읽기")];
+    const [korean, read, scores] = [field("한글"), field("읽기"), field("조교")?.split(/\s+/)];
     const pairs = read?.split(",").map((p) => p.split("=").map((s) => s.trim()));
     if (pairs?.some((p) => p.length !== 2 || !/^[ぁ-ゖァ-ヶー]+$/.test(p[1]!))) throw new Error(`${m[3]}: 읽기 must be like 本気=まじ, 煩い=うるさい`);
     const readings = pairs && (Object.fromEntries(pairs) as Record<string, string>);
-    concepts.at(-1)!.songs.push({ id: m[4]!, title: m[3]!, artist: artist!, from: Number(m[1]), to: Number(m[2]), shift, ...(korean ? { korean } : {}), ...(backing ? { backing } : {}), ...(readings ? { readings } : {}), ...(credit ? { credit } : {}) });
+    concepts.at(-1)!.songs.push({ id: m[4]!, title: m[3]!, artist: artist!, from: Number(m[1]), to: Number(m[2]), shift, ...(korean ? { korean } : {}), ...(backing ? { backing } : {}), ...(scores ? { scores } : {}), ...(readings ? { readings } : {}), ...(credit ? { credit } : {}) });
   }
   return concepts.filter((c) => c.songs.length > 0);
 }
@@ -113,13 +115,22 @@ export function parseLyricsfile(yaml: string): Line[] {
   return raws.filter((r) => r.words.length > 0 && r.words.every((w) => Number.isFinite(w.start))).map((r) => lineOf(r.words, Number.isFinite(r.end) ? r.end : r.words.at(-1)!.start + 2));
 }
 
-/** The lyrics that fit a track of this length: word times before line times, then the closest length. */
-export function pickLyrics(items: LyricsItem[], seconds: number): { lines: Line[]; words: boolean; seconds: number } | undefined {
+/** The lyrics that fit a track of this length: the song by its own name before what may be a remix with other words, word times before line times, then the closest length. */
+export function pickLyrics(items: LyricsItem[], seconds: number, title?: string): { lines: Line[]; words: boolean; seconds: number } | undefined {
   const off = (i: LyricsItem) => Math.abs((i.duration ?? 0) - seconds);
-  const near = items.filter((i) => off(i) <= 3).sort((a, b) => Number(b.hasWordSync ?? false) - Number(a.hasWordSync ?? false) || off(a) - off(b));
+  const named = (i: LyricsItem) => Number(title !== undefined && i.trackName !== undefined && bareTitle(i.trackName) === bareTitle(title));
+  const japanese = (i: LyricsItem) => Number(/[ぁ-ゖァ-ヶ]/.test(i.syncedLyrics ?? i.lyricsfile ?? ""));
+  // A backing may have a longer lead or tail than the song: under its own name a few more seconds pass, and the singing tells the shift.
+  const close = (i: LyricsItem) => Number(off(i) <= 3);
+  const near = items.filter((i) => off(i) <= (named(i) ? 10 : 3)).sort((a, b) => japanese(b) - japanese(a) || named(b) - named(a) || close(b) - close(a) || Number(b.hasWordSync ?? false) - Number(a.hasWordSync ?? false) || off(a) - off(b));
   for (const i of near) {
-    const byWord = i.hasWordSync && i.lyricsfile ? parseLyricsfile(i.lyricsfile) : [];
-    const lines = byWord.length > 0 ? byWord : parseLrc(i.syncedLyrics ?? "");
+    const text = (l: Line) => l.glyphs.map((g) => g.ch).join("").replace(/[\s\u3000]/g, "");
+    const written = parseLrc(i.syncedLyrics ?? "");
+    const words = i.hasWordSync && i.lyricsfile ? parseLyricsfile(i.lyricsfile) : [];
+    // An entry's word times may be of another version than its lines: then the lines are the song.
+    const said = words.map(text).join("");
+    const byWord = written.filter((l) => said.includes(text(l))).length >= 0.6 * written.length ? words : [];
+    const lines = byWord.length > 0 ? byWord : written;
     if (lines.length > 0) return { lines, words: byWord.length > 0, seconds: i.duration! };
   }
   return undefined;
@@ -183,7 +194,7 @@ const n2 = (n: number) => Number(n.toFixed(3));
 /** One song's clip as a HyperFrames composition: a title card, a count of four, then two rows at a time, each character filled while it is sung. */
 export function clipHtml(a: { concept: string; song: Pick<Song, "title" | "artist" | "korean">; index: number; total: number; start: number; seconds: number; lines: Line[] }): string {
   const [ground, light, light2, card, card2] = LOOKS[a.index % LOOKS.length]!;
-  const rows = a.lines.flatMap(rowsOf).map((r) => ({ hangul: r.hangul, glyphs: r.glyphs.map((g) => ({ ch: g.ch, start: g.start - a.start, end: g.end - a.start })) }));
+  const rows = a.lines.flatMap(rowsOf).map((r) => ({ hangul: r.hangul, glyphs: r.glyphs.map((g) => ({ ...g, start: g.start - a.start, end: g.end - a.start })) }));
   const starts = rows.map((r) => r.glyphs[0]!.start);
   const ends = rows.map((r) => r.glyphs.at(-1)!.end);
   const first = starts[0] ?? 0;
@@ -198,7 +209,9 @@ export function clipHtml(a: { concept: string; song: Pick<Song, "title" | "artis
     const chars = r.glyphs.map((g) => {
       if (/[\s\u3000]/.test(g.ch)) return `<b class="gap"></b>`;
       fills.push([n2(g.start), n2(Math.max(0.04, g.end - g.start))]);
-      return `<b>${esc(g.ch)}<i>${esc(g.ch)}</i></b>`;
+      // A reading wider than its kanji may lean a little over the neighbours; a longer one is drawn smaller.
+      const ruby = g.ruby && { ...g.ruby, size: Math.min(0.36, (g.ruby.over + 0.4) / g.ruby.kana.length) };
+      return `<b>${ruby ? `<em style="font-size:${n2(ruby.size)}em;width:${n2((ruby.over + 1) / ruby.size)}em;left:${n2(-0.5 / ruby.size)}em">${esc(ruby.kana)}</em>` : ""}${esc(g.ch)}<i>${esc(g.ch)}</i></b>`;
     }).join("");
     return `<div id="row${i}" class="clip row ${i % 2 === 0 ? "up" : "down"}" data-start="${n2(show)}" data-duration="${n2(Math.max(0.1, hide - show))}" data-track-index="${3 + (i % 2)}"><div class="sung" style="font-size:${size}px">${chars}</div><div class="read" style="font-size:${small}px">${esc(r.hangul)}</div></div>`;
   }).join("\n");
@@ -229,6 +242,7 @@ html, body { margin: 0; background: ${ground}; }
 .sung, .read { -webkit-text-stroke: 10px #0C0814; paint-order: stroke fill; }
 .sung b { position: relative; display: inline-block; font-weight: 700; }
 .sung .gap { width: 0.35em; }
+.sung em { position: absolute; top: -34px; line-height: 1.2; text-align: center; font-style: normal; -webkit-text-stroke-width: 8px; }
 .sung i { position: absolute; left: 0; top: 0; font-style: normal; color: ${SUNG}; clip-path: inset(-10% 100% -10% 0%); }
 #count { position: absolute; left: 0; top: 0; width: 240px; height: 1080px; }
 #count u { position: absolute; top: 0; width: 60px; height: 1080px; background: #4B3A80; opacity: 0.45; }
@@ -292,6 +306,23 @@ async function backingFile(song: Song, dir: string): Promise<string> {
   return file;
 }
 
+/** The voices of a song's tuning files, kept once downloaded. */
+async function scoresOf(song: Song, dir: string): Promise<Note[][]> {
+  await mkdir(dir, { recursive: true });
+  const voices: Note[][] = [];
+  for (const named of song.scores ?? []) {
+    const [address, part = ""] = named.split("#") as [string, string?];
+    const file = join(dir, `${song.id}-${createHash("sha256").update(address).digest("hex").slice(0, 10)}`);
+    const kept = existsSync(file) ? await readFile(file) : undefined;
+    const { res } = kept ? {} : await followPublic(address, { signal: AbortSignal.timeout(60_000), headers: { "user-agent": "Mozilla/5.0 rhobot" } });
+    if (res && !res.ok) throw new Error(`tuning file: HTTP ${res.status}`);
+    const bytes = kept ?? Buffer.from(await res!.arrayBuffer());
+    voices.push(...readScore(bytes, decodeURIComponent(part)));
+    if (kept === undefined) await writeFile(file, bytes);
+  }
+  return voices;
+}
+
 async function lyricsFor(song: Song): Promise<LyricsItem[]> {
   const q = `${song.title.replace(/【.*?】/g, "")} ${song.artist}`;
   for (let attempt = 0; ; attempt++) {
@@ -342,28 +373,32 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
   const seed = o.seed ?? Math.floor(Math.random() * 1e6);
   const backing = given.backing ?? ((s: Song) => backingFile(s, join(karaokeDir(), "backing")));
   const lyrics = given.lyrics ?? lyricsFor;
-  const timing = given.timing ?? ((s: Song, file: string, seconds: number, lines: Line[]) => timeLines(s, file, seconds, lines, s.readings ?? {}, join(karaokeDir(), "timing"), log));
+  const timing = given.timing ?? (async (s: Song, file: string, seconds: number, lines: Line[]) => timeLines(s, file, seconds, lines, s.readings ?? {}, await scoresOf(s, join(karaokeDir(), "score")), join(karaokeDir(), "timing"), log));
   const missing = (o.only ?? []).filter((t) => !concept.songs.some((s) => s.title === t));
   if (missing.length > 0) throw new Error(`not in "${concept.name}": ${missing.join(", ")}`);
   const order = shuffled(concept.songs.filter((s) => o.only === undefined || o.only.includes(s.title)), seed);
   const skipped: { title: string; why: string }[] = [];
-  const cuts: { song: Song; file: string; timing: string; moved: number; start: number; seconds: number; lines: Line[] }[] = [];
+  const cuts: { song: Song; file: string; timing: string; odd: string[]; moved: number; start: number; seconds: number; lines: Line[] }[] = [];
   for (const song of order) {
     if (cuts.length === (o.count ?? Infinity)) break;
     try {
       const file = await backing(song);
       const length = durationOf(await ffmpeg(await inputOf(file)));
       if (length === undefined) throw new Error("the backing's length could not be read");
-      const found = pickLyrics(await lyrics(song), length);
+      const found = pickLyrics(await lyrics(song), length, song.title);
       if (found === undefined) throw new Error(`no timed lyrics for a track of ${Math.round(length)}s`);
-      const timed = applyTiming(found.lines, await timing(song, file, length, found.lines), found.words);
+      const times = await timing(song, file, length, found.lines);
+      const timed = applyTiming(found.lines, times, found.words);
       const lines = shifted(timed.lines, song.shift);
       const cut = chorusOf(song, lines, timed.moved + song.shift);
       if (cut === undefined) throw new Error("the lyrics have no line in the chorus");
       if (cut.start + cut.seconds > length + 1) throw new Error("the chorus runs past the backing's end");
       const heard = cut.lines.filter((l) => timed.heard[lines.indexOf(l)]).length;
-      cuts.push({ song, file, timing: `${heard}/${cut.lines.length} lines by the voice, the rest by ${found.words ? "word" : "line"} times`, moved: n2(timed.moved), ...cut });
-      log(`준비 ${song.title}: ${cut.lines.length}줄 중 ${heard}줄을 목소리에 맞춤`);
+      const reads = cut.lines.map((l) => times.lines[lines.indexOf(l)]!);
+      const noted = reads.filter((r) => r.by === "score").length;
+      const odd = reads.flatMap((r) => r.odd ?? []).filter(([ch]) => /\p{Script=Han}/u.test(ch)).map(([ch, ours, sung]) => `${ch}: ${ours}, sung ${sung}`);
+      cuts.push({ song, file, odd, timing: `of ${cut.lines.length} lines ${noted} by the tuning file, ${heard - noted} by the voice, the rest by ${found.words ? "word" : "line"} times`, moved: n2(timed.moved), ...cut });
+      log(`준비 ${song.title}: ${cut.lines.length}줄 중 ${noted}줄을 조교 파일에, ${heard - noted}줄을 목소리에 맞춤`);
     } catch (e) {
       skipped.push({ title: song.title, why: (e as Error).message });
       log(`건너뜀 ${song.title}: ${(e as Error).message}`);
@@ -397,7 +432,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
     await writeFile(join(out, "description.txt"), descriptionOf(concept.name, songs));
     const seconds = durationOf(await ffmpeg(["-i", video]));
     if (seconds === undefined || Math.abs(seconds - at) > 0.5) throw new Error(`the joined video is ${seconds}s long, not ${n2(at)}s`);
-    return { video, description: join(out, "description.txt"), seconds: n2(at), fps: FPS, seed, songs: cuts.map((c, i) => ({ title: c.song.title, at: n2(songs[i]!.at), timing: c.timing, moved: c.moved })), skipped };
+    return { video, description: join(out, "description.txt"), seconds: n2(at), fps: FPS, seed, songs: cuts.map((c, i) => ({ title: c.song.title, at: n2(songs[i]!.at), timing: c.timing, moved: c.moved, ...(c.odd.length === 0 ? {} : { odd: c.odd }) })), skipped };
   } finally {
     await rm(work, { recursive: true, force: true });
   }

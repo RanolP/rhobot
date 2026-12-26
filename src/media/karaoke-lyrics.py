@@ -2,8 +2,9 @@
 
 args.json: {lines: [{text, start, end}], readings: {surface: kana}} with the times of the backing track. With vocals.wav (the voice of a short
 excerpt), excerpt.wav (the excerpt itself) and backing.wav in the dir, the excerpt is found in the backing and every line it holds is aligned.
-result.json: {lines: [{units: [[from, to, morae]], phrases: [[from, hangul]], times?: [[start, end] per unit], score?}], offset?, peak?, moved?}. A unit is a stretch of
-characters that share a reading; its times are seconds of the backing.
+scores in args, the voices of a tuning file as [[start, end, lyric]], give the times of the lines that fit them; the voice then only says where that file lies.
+result.json: {lines: [{units: [[from, to, morae]], phrases: [[from, hangul]], ruby: [[from, to, kana] over kanji],
+times?: [[start, end] per unit], score?}], offset?, peak?, moved?}. A unit is a stretch of characters that share a reading; its times are seconds of the backing.
 """
 import json
 import re
@@ -101,7 +102,7 @@ def read_line(tagger, text, readings):
     glue = katakana = False
     before = ("", "")
     for i, part in enumerate(parts):
-        words = [(part, readings.get(part), "名詞", "")] if i % 2 == 1 else []
+        words = [(part, readings.get(part), "名詞", "", "")] if i % 2 == 1 else []
         if i % 2 == 0 and part:
             for w in tagger(part):
                 pos, sub = feature(w, "pos1") or "", feature(w, "pos2") or ""
@@ -114,8 +115,8 @@ def read_line(tagger, text, readings):
                         kana = w.surface[:-1] + "わ"
                 elif w.surface == "私":
                     kana = "わたし"
-                words.append((w.surface, kana, pos, sub))
-        for surface, kana, pos, sub in words:
+                words.append((w.surface, kana, pos, sub, feature(w, "lemma") or ""))
+        for surface, kana, pos, sub, lemma in words:
             found = text.find(surface, at)
             spaced = found > at
             at = found + len(surface)
@@ -123,9 +124,9 @@ def read_line(tagger, text, readings):
                 glue = False
                 continue
             was, katakana = katakana, all("ァ" <= c <= "ヶ" or c == "ー" for c in surface)
-            # A helping verb goes with the verb before it: 分けて + くれる, but きみが 欲しい.
-            helps = sub == "非自立可能" and pos in ("動詞", "形容詞") and (before[0].endswith(("て", "で")) and before[1] in ("助詞", "助動詞") or before[1] == "動詞" or surface in ("する", "し"))
-            joined = phrases and not spaced and (glue or katakana and was or pos in ("助詞", "助動詞", "接尾辞") or helps or surface == "い" and before[0] == "か")
+            # A helping verb goes with a bare stem or noun before it (走り出す, 勉強する); after て it is a word of its own (憑かれて 仕舞いたい), unless it lost its first sound (千切れてく).
+            helps = sub == "非自立可能" and pos in ("動詞", "形容詞") and (before[1] == "動詞" or lemma == "為る" and before[1] in ("名詞", "形状詞") or lemma == "行く" and before[0] in ("て", "で") and surface[0] not in "いゆ行")
+            joined = phrases and not spaced and (glue or katakana and was or pos in ("助詞", "助動詞", "接尾辞") and surface not in ("程", "ほど") or helps or surface == "い" and before[0] == "か")
             if not joined:
                 phrases.append([found, ""])
             glue, before = pos == "接頭辞" or sub == "数詞", (surface, pos)
@@ -180,17 +181,19 @@ def find(excerpt, backing, rate):
     return (at - len(a)) / rate, float(lags[at] / (np.std(lags) + 1e-12))
 
 
-def align(lines, read, offset, voice, mix):
-    """Times of every unit of the lines that lie in the stretch, whose voice is heard alone and, for what the separation lost, with the band."""
+def listen(voice, mix):
+    """What letters are heard when: in the voice alone and, for what the separation lost, with the band. With the letters' numbers and the length."""
     import torch
     import torchaudio
 
     bundle = torchaudio.pipelines.MMS_FA
     model = bundle.get_model(with_star=True).eval()
-    letters = bundle.get_dict(star="*")
-    length = len(voice) / bundle.sample_rate
     with torch.inference_mode():
-        heard = [model(x[None] / (x.abs().max() + 1e-6))[0] for x in (voice, mix)]
+        return [model(x[None] / (x.abs().max() + 1e-6))[0] for x in (voice, mix)], bundle.get_dict(star="*"), len(voice) / bundle.sample_rate
+
+
+def align(lines, read, offset, heard, letters, length):
+    """Times of every unit of the lines that lie in the stretch."""
     # All lines in one go first: the written times may belong to a release that starts seconds earlier or later than the backing.
     first = place(lines, read, offset, heard[0], letters, length)
     shift = agreed(lines, {i: x for i, x in first.items() if x[1] >= 0.15})
@@ -268,20 +271,264 @@ def place(lines, read, offset, emission, letters, length, margin=1.0):
     return out
 
 
+ROMAN = {v.split()[0] for v in KANA.values()}
+SAME = {"si": "shi", "ti": "chi", "tu": "tsu", "hu": "fu", "zi": "ji", "di": "ji", "du": "zu", "wo": "o", "nn": "n", "vu": "bu", "va": "ba", "vi": "bi", "ve": "be", "vo": "bo"}
+
+
+def canon(s):
+    """One spelling for a sound, however the lyrics or the tuner romanized it."""
+    s = re.sub("^l", "r", s)
+    s = re.sub("^(sy|shy)(?=[auoe])", "sh", s)
+    s = re.sub("^(ty|cy|chy)(?=[auoe])", "ch", s)
+    s = re.sub("^(zy|jy)(?=[auoe])", "j", s)
+    return SAME.get(s, s)
+
+
+def sound(mora):
+    return {"っ": "q", "ん": "n", "ー": "="}.get(mora) or canon(KANA[mora].split()[0])
+
+
+def note_sounds(lyric):
+    """The morae a note sings. "=" goes on with the vowel before it; breaths, rests and lone consonants are nothing."""
+    s = (lyric.split() or [""])[-1]
+    if re.match(r"[-+ー~〜]", s):
+        return ["="]
+    kana = "".join(re.findall("[ぁ-ゖゔー]+", hira(s)))
+    if kana:
+        return [sound(m) for m in morae(kana)]
+    s = re.sub(r"(_.*|[A-G]#?\d)$", "", s).lower()
+    out = []
+    while s:
+        n = next((n for n in (4, 3, 2, 1) if canon(s[:n]) in ROMAN or s[:n] == "n"), None)
+        if n is None:
+            return []
+        out.append(canon(s[:n]))
+        s = s[n:]
+    return out
+
+
+def held(sounds):
+    """Turns each "=" into the vowel it holds."""
+    last = "a"
+    for s in sounds:
+        yield last if s == "=" else s
+        if s[-1] in "aiueo":
+            last = s[-1]
+
+
+def likeness(a, b):
+    if a == b:
+        return 2
+    if a[:-1] and a[:-1] == b[:-1]:
+        return -0.3
+    if "q" in (a, b) or a[-1] != b[-1] and {a, b} not in ({"o", "u"}, {"e", "i"}):
+        return -1.5
+    return 0.8 if a in "aiueo" and b in "aiueo" else 0.2
+
+
+def lay(a, b, free):
+    """Pairs of the sounds a [(sound, may go unsung)] with the notes b [(sound, is a held vowel)], both in order. free: notes before and after cost nothing."""
+    rows, back = [0.0] * (len(b) + 1), []
+    if not free:
+        for j, y in enumerate(b):
+            rows[j + 1] = rows[j] - (0 if y[1] else 0.4)
+    for x, soft in a:
+        lost = 0.1 if soft else 0.5
+        new, came = [rows[0] - lost], [1]
+        for j, (y, hold) in enumerate(b):
+            best, how = rows[j] + likeness(x, y), 0
+            if rows[j + 1] - lost > best:
+                best, how = rows[j + 1] - lost, 1
+            skip = new[j] - (0 if hold else 0.4)
+            if skip > best:
+                best, how = skip, 2
+            new.append(best)
+            came.append(how)
+        rows = new
+        back.append(came)
+    i, j = len(a), max(range(len(b) + 1), key=lambda k: rows[k]) if free else len(b)
+    pairs = []
+    while i > 0:
+        how = back[i - 1][j]
+        if how == 0:
+            i, j = i - 1, j - 1
+            pairs.append((i, j))
+        elif how == 1:
+            i -= 1
+        else:
+            j -= 1
+    return pairs[::-1]
+
+
+def crowd(values, width):
+    """The middle of the most values that lie within width of each other, and how many they are."""
+    values = sorted(values)
+    best = max(([v for v in values[i:] if v - x <= width] for i, x in enumerate(values)), key=len, default=[])
+    return (best[len(best) // 2], len(best)) if best else (0.0, 0)
+
+
+def sing(lines, read, tracks):
+    """Each line's units on the notes of a tuning file: ({line: [[start, end] or None per unit]} in the file's time, how much later that runs than the lyrics)."""
+    said = []
+    for units in read:
+        parts = [(u, m) for u, (_, _, k) in enumerate(units[0]) for m in (morae(k) if not re.search("[A-Za-z]", k) else [])]
+        said.append([(u, s, m in "っー") for (u, m), s in zip(parts, held(sound(m) for _, m in parts))])
+    sung = []
+    for notes in tracks:
+        flat = [(n, i, len(s), x) for n in notes for s in [note_sounds(n[2])] for i, x in enumerate(s)]
+        sounds = held(x for *_, x in flat)
+        sung.append([(n[0] + (n[1] - n[0]) * i / c, n[0] + (n[1] - n[0]) * (i + 1) / c, s, x == "=") for (n, i, c, x), s in zip(flat, sounds)])
+    if len(sung) > 1:
+        # Voices that take turns within a line are one more voice, together.
+        both = []
+        for n in sorted((n for notes in sung for n in notes), key=lambda n: n[0]):
+            if not any(abs(m[0] - n[0]) < 0.03 and m[2] == n[2] for m in both[-4:]):
+                both.append(n)
+        sung.append(both)
+    flat = [(i, k) for i, s in enumerate(said) for k in range(len(s))]
+
+    def fit(i, pairs, notes):
+        """Of one line's pairs [(sound, note)]: how many of its firm sounds are right, and its units' times."""
+        firm = [k for k, x in enumerate(said[i]) if not x[2]]
+        right = sum(1 for k, j in pairs if not said[i][k][2] and said[i][k][1] == notes[j][2])
+        times = [None] * len(read[i][0])
+        for n, (k, j) in enumerate(pairs):
+            end, after = notes[j][1], pairs[n + 1][1] if n + 1 < len(pairs) else len(notes)
+            for held_on in notes[j + 1 : after]:
+                if held_on[0] - end > 0.05 or not held_on[3] and held_on[2] != notes[j][2][-1]:
+                    break
+                end = held_on[1]
+            u = said[i][k][0]
+            times[u] = [times[u][0] if times[u] else notes[j][0], end]
+        odd = []
+        for u in range(len(read[i][0])):
+            own = [k for k, x in enumerate(said[i]) if x[0] == u and not x[2]]
+            lo = max((j for k, j in pairs if own and k < own[0]), default=None)
+            hi = min((j for k, j in pairs if own and k > own[-1]), default=None)
+            if not own or hi is None:
+                continue
+            # Before a line's first word nothing tells where its notes begin: a few are shown.
+            first = lo is None
+            got = [n[2] for n in notes[max(0, hi - len(own) - 2) if first else lo + 1 : hi] if not n[3] and n[2] != "q"]
+            if [said[i][k][1] for k in own] != (got[-len(own) :] if first else got):
+                odd.append([*read[i][0][u], " ".join(got)])
+        return right / max(1, len(firm)), times, odd
+
+    whole = []
+    for notes in sung:
+        by = {}
+        for a, j in lay([(said[i][k][1], said[i][k][2]) for i, k in flat], [(n[2], n[3]) for n in notes], False):
+            by.setdefault(flat[a][0], []).append((flat[a][1], j))
+        whole.append(by)
+    lags = [notes[pairs[0][1]][0] - lines[i]["start"] for notes, by in zip(sung, whole) for i, pairs in by.items() if pairs[0][0] == 0 and fit(i, pairs, notes)[0] > 0.7]
+    lag, count = crowd(lags, 0.6)
+    if count < 3:
+        return {}, None
+    out = {}
+    for i, l in enumerate(lines):
+        if not said[i]:
+            continue
+        found = []
+        for notes, by in zip(sung, whole):
+            near = [j for j, n in enumerate(notes) if l["start"] - 1.5 < n[0] - lag < l["end"] + 1.5]
+            tries = [by[i]] if i in by and abs(notes[by[i][0][1]][0] - lag - l["start"]) < 1.5 else []
+            if near:
+                tries.append([(k, j + near[0]) for k, j in lay([x[1:] for x in said[i]], [(notes[j][2], notes[j][3]) for j in near], True)])
+            found += [fit(i, pairs, notes) for pairs in tries if pairs]
+        found.sort(key=lambda x: -x[0])
+        if not found or found[0][0] < 0.6:
+            continue
+        times = found[0][1]
+        # A line two voices share: what the best one leaves out is taken from the other, where it falls in between.
+        odd = [[lines[i]["text"][a:b], k, got] for a, b, k, got in found[0][2]]
+        for _, other, _ in found[1:]:
+            for u, t in enumerate(other):
+                before = max((x[0] for x in times[:u] if x), default=0)
+                after = min((x[0] for x in times[u + 1 :] if x), default=1e9)
+                if times[u] is None and t and before < t[0] < after:
+                    times[u] = t
+        out[i] = (times, round(found[0][0], 2), odd)
+    return out, lag
+
+
+def attacks(x, rate):
+    """When sounds set in: (times, how much louder each band has become), every 5 ms."""
+    import numpy as np
+
+    size, hop = 1024 * rate // 22050, rate // 200
+    at = np.arange(0, len(x) - size, hop)
+    window = np.hanning(size)
+    s = np.log1p(200 * np.abs(np.stack([np.fft.rfft(x[i : i + size] * window) for i in at])))
+    rise = np.maximum(0, s[2:] - s[:-2]).mean(1)
+    return (at[1:-1] + size / 2) / rate, (rise - rise.mean()) / (rise.std() + 1e-9)
+
+
+def settle(starts, by, reach, sounds):
+    """The shift near `by` at which the most sounds set in where notes start, and how far that stands above a usual shift."""
+    import numpy as np
+
+    t, rise = sounds
+    starts = np.array(sorted({round(s, 3) for s in starts}))
+    starts = starts[(starts + by > t[0] + reach) & (starts + by < t[-1] - reach)]
+    if len(starts) < 12:
+        return by, 0.0, len(starts)
+    tries = by + np.arange(-reach, reach + 0.001, 0.005)
+    got = np.array([np.interp(starts + g, t, rise).mean() for g in tries])
+    return float(tries[got.argmax()]), round(float(got.max() - np.median(got)), 2), len(starts)
+
+
+def tune(lines, read, tracks, voiced, offset, heard):
+    """Units' times by a tuning file, in the backing's time. The file and the backing differ by one shift: the voice says it, the band makes it exact."""
+    sung, lag = sing(lines, read, tracks)
+    if lag is None:
+        return {}, {"why": "the lyrics do not fit the tuning file"}
+    if offset is None:
+        placed = {i: ([t and [t[0] - lag, t[1] - lag] for t in times], r, odd) for i, (times, r, odd) in sung.items()}
+        return placed, {"lines": len(placed), "by": "written times"}
+    def judge(placed):
+        pairs = [v[0] - s[0] for i, (times, _) in placed.items() if i in sung for v, s in zip(times, sung[i][0]) if v and s]
+        near, count = crowd(pairs, 0.12)
+        return near, count, len(pairs), count >= 10 and count >= 0.4 * len(pairs)
+
+    near, count, of, sure = judge(voiced)
+    if not sure:
+        # The written lines led nowhere, but the notes say when each line is sung: asked there, the voice may still answer.
+        emissions, letters, length = heard
+        spans = {i: [t for t in x[0] if t] for i, x in sung.items()}
+        there = [{"start": spans[i][0][0] - lag, "end": spans[i][-1][1] - lag} if i in spans else {"start": -1e6, "end": -1e6} for i in range(len(lines))]
+        near, count, of, sure = max((judge(place(there, read, offset, e, letters, length, 2.5)) for e in emissions), key=lambda x: x[1])
+    starts = [n[0] for notes in tracks for n in notes if note_sounds(n[2]) not in ([], ["="])]
+    voice = attacks(load("vocals.wav", 22050).numpy(), 22050)
+    band = attacks(load("backing.wav", 22050).numpy(), 22050)
+    by, clear, n = settle(starts, near if sure else -lag, 0.12, (voice[0] + offset, voice[1]))
+    exact, firm, _ = settle(starts, by, 0.05, band)
+    quarters = [starts[k * len(starts) // 4 : (k + 1) * len(starts) // 4] for k in range(4)] if len(tracks) == 1 else []
+    said = {"lines": len(sung), "pairs": [of, count, round(near, 3)], "written": round(-lag, 3), "voice": [round(by, 3), clear, n], "band": [round(exact, 3), firm], "quarters": [round(settle(q, exact, 0.1, band)[0] - exact, 3) for q in quarters]}
+    return {i: ([t and [round(t[0] + exact, 3), round(t[1] + exact, 3)] for t in times], r, odd) for i, (times, r, odd) in sung.items()}, said
+
+
 def main():
     args = json.loads((JOB / "args.json").read_text())
     tagger = fugashi.Tagger()
     lines = args["lines"]
     read = [read_line(tagger, l["text"], args["readings"]) for l in lines]
-    result = {"lines": [{"units": [[a, b, weight(k)] for a, b, k in units], "phrases": p} for units, p in read]}
+    kanji = lambda s: re.search(r"[\u3400-\u9fff々〆]", s)  # noqa: E731
+    result = {"lines": [{"units": [[a, b, weight(k)] for a, b, k in units], "phrases": p, "ruby": [[a, b, hira(k)] for a, b, k in units if kanji(l["text"][a:b]) and is_kana(k[0])]} for l, (units, p) in zip(lines, read)]}
+    placed, offset, heard = {}, None, None
     if (JOB / "vocals.wav").exists():
         rate = 11025
         offset, peak = find(load("excerpt.wav", rate), load("backing.wav", rate), rate)
         result.update(offset=round(offset, 3), peak=round(peak, 1))
-        placed, moved = align(lines, read, offset, load("vocals.wav", 16000), load("excerpt.wav", 16000))
-        result["moved"] = round(moved, 3)
-        for i, (times, score) in placed.items():
-            result["lines"][i].update(times=times, score=score)
+        heard = listen(load("vocals.wav", 16000), load("excerpt.wav", 16000))
+        placed, _ = align(lines, read, offset, *heard)
+    if args.get("scores"):
+        tuned, result["tuned"] = tune(lines, read, args["scores"], placed, offset, heard)
+        for i, (times, score, odd) in tuned.items():
+            placed[i] = (times, score)
+            result["lines"][i].update(by="score", odd=odd)
+    result["moved"] = round(agreed(lines, placed), 3)
+    for i, (times, score) in placed.items():
+        result["lines"][i].update(times=times, score=score)
     (JOB / "result.json").write_text(json.dumps(result, ensure_ascii=False))
 
 

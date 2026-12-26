@@ -1,0 +1,92 @@
+/**
+ * The notes of a tuning file (조교 파일): what a voice synthesizer was given to sing a song, each note with its time and its kana or romaji.
+ * Reads UTAU's UST, OpenUtau's USTX and VOCALOID's VPR, alone or in a zip. karaoke-lyrics.py lays the lyrics on them.
+ */
+import { readZip } from "../mcp/drive-unzip.ts";
+
+/** Start and end in seconds of the file's own time, and the lyric as written. */
+export type Note = [number, number, string];
+/** Ticks in a quarter note, in all three formats. */
+const QUARTER = 480;
+
+/** Ticks to seconds over the tempo changes. */
+function clock(tempos: { tick: number; bpm: number }[]): (tick: number) => number {
+  const marks = [...tempos].filter((t) => t.bpm > 0).sort((a, b) => a.tick - b.tick);
+  if (marks.length === 0) throw new Error("the tuning file has no tempo");
+  return (tick) => {
+    let at = 0;
+    for (const [i, m] of marks.entries()) {
+      const from = i === 0 ? 0 : m.tick;
+      if (i > 0 && from >= tick) break;
+      at += ((Math.min(tick, marks[i + 1]?.tick ?? Infinity) - from) * 60) / (m.bpm * QUARTER);
+    }
+    return at;
+  };
+}
+
+const decode = (bytes: Uint8Array): string => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("shift_jis").decode(bytes);
+  }
+};
+
+function ust(text: string): Note[][] {
+  const tempos: { tick: number; bpm: number }[] = [];
+  const raw: [number, number, string][] = [];
+  let tick = 0;
+  for (const block of text.split(/^(?=\[#)/m)) {
+    const field = (name: string) => new RegExp(`^${name}=(.*?)\\s*$`, "m").exec(block)?.[1];
+    const bpm = Number(field("Tempo")?.replace(",", "."));
+    if (bpm > 0) tempos.push({ tick, bpm });
+    if (!/^\[#\d+\]/.test(block)) continue;
+    const length = Number(field("Length") ?? 0);
+    raw.push([tick, tick + length, field("Lyric") ?? ""]);
+    tick += length;
+  }
+  const at = clock(tempos);
+  return [raw.map(([a, b, lyric]) => [at(a), at(b), lyric])];
+}
+
+/** The part of USTX's YAML that is needed, in the fixed order OpenUtau writes it. */
+function ustx(text: string): Note[][] {
+  const listed = /^tempos:\s*\n((?:[ -].*\n)+)/m.exec(text)?.[1] ?? "";
+  const tempos = [...listed.matchAll(/position: (\d+)\s+bpm: ([\d.]+)/g)].map((m) => ({ tick: Number(m[1]), bpm: Number(m[2]) }));
+  const at = clock(tempos.length > 0 ? tempos : [{ tick: 0, bpm: Number(/^bpm: ([\d.]+)/m.exec(text)?.[1]) }]);
+  const tracks = new Map<string, Note[]>();
+  const parts = text.split(/^\s*(?:- )?notes:/m);
+  for (const [i, part] of parts.entries()) {
+    const head = [...(parts[i - 1] ?? "").matchAll(/track_no: (\d+)\s+position: (\d+)/g)].at(-1);
+    if (head === undefined) continue;
+    const from = Number(head[2]);
+    const notes = [...part.matchAll(/position: (\d+)\s+duration: (\d+)\s+tone: \d+\s+lyric: (.*)/g)].map((m): Note => [at(from + Number(m[1])), at(from + Number(m[1]) + Number(m[2])), m[3]!.trim().replace(/^(['"])(.*)\1$/, "$2")]);
+    tracks.set(head[1]!, [...(tracks.get(head[1]!) ?? []), ...notes]);
+  }
+  return [...tracks.values()];
+}
+
+type Vpr = { masterTrack: { tempo: { events: { pos: number; value: number }[] } }; tracks: { parts?: { pos: number; notes?: { pos: number; duration: number; lyric: string }[] }[] }[] };
+function vpr(json: string): Note[][] {
+  const song = JSON.parse(json) as Vpr;
+  const at = clock(song.masterTrack.tempo.events.map((e) => ({ tick: e.pos, bpm: e.value / 100 })));
+  return song.tracks.map((t) => (t.parts ?? []).flatMap((p) => (p.notes ?? []).map((n): Note => [at(p.pos + n.pos), at(p.pos + n.pos + n.duration), n.lyric])));
+}
+
+/** The notes of every voice in a tuning file. want: part of the file's name, when a zip holds several. */
+export function readScore(bytes: Buffer, want = ""): Note[][] {
+  if (bytes.subarray(0, 2).toString("latin1") === "PK") {
+    const entries = readZip(bytes);
+    const sequence = entries.find((e) => e.path === "Project/sequence.json");
+    if (sequence !== undefined) return readScore(Buffer.from(sequence.data));
+    const scores = entries.filter((e) => /\.(ustx?|vpr)$/i.test(e.path) && e.path.includes(want));
+    if (scores.length !== 1) throw new Error(`which tuning file? Name one after # in 조교: ${entries.map((e) => e.path).slice(0, 30).join(", ")}`);
+    return readScore(Buffer.from(scores[0]!.data));
+  }
+  const text = decode(bytes);
+  const tracks = text.includes("[#SETTING]") ? ust(text) : /^voice_parts:/m.test(text) ? ustx(text) : text.startsWith("{") && text.includes("masterTrack") ? vpr(text) : undefined;
+  if (tracks === undefined) throw new Error("the tuning file is not UST, USTX or VPR (a page or a login?)");
+  const sung = tracks.map((t) => t.filter((n) => n[1] > n[0] && !/^[Rr]?$/.test(n[2])).sort((a, b) => a[0] - b[0])).filter((t) => t.length > 0);
+  if (sung.length === 0) throw new Error("the tuning file has no notes");
+  return sung;
+}

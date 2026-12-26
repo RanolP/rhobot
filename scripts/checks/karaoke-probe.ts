@@ -1,5 +1,6 @@
 // Checks: how karaoke lyrics are read (kana, Hangul, phrases) and how heard times are put on them. Run alone: node scripts/checks/karaoke-probe.ts.
 import assert from "node:assert/strict";
+import { readScore, type Note } from "../../src/media/karaoke-score.ts";
 import { applyTiming, readLines, releasesOf } from "../../src/media/karaoke-timing.ts";
 import { parseLrc } from "../../src/media/karaoke.ts";
 import { finish } from "./fixture.ts";
@@ -8,8 +9,10 @@ let passed = false;
 try {
   // Readings: は as a particle, kanji by the dictionary or by the note, a helping verb with its verb, and Korean spelling of っ and ん.
   const readOf = async (texts: string[], readings = {}) => (await readLines(texts.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), readings)).lines;
-  const [r1, r2, r3] = await readOf(["僕は行って しまった", "君が欲しいの don't stop", "煩い本"], { 煩い: "うるさい" });
-  assert.deepEqual([r1, r2, r3].map((r) => r!.phrases.map((p) => p[1]).join(" ")), ["보쿠와 잇테 시맛타", "키미가 호시이노 don't stop", "우루사이 혼"]);
+  const [r1, r2, r3, r4, r5] = await readOf(["僕は行ってしまった", "君が欲しいの don't stop", "煩い本", "とり憑かれて仕舞いたい", "千切れてく"], { 煩い: "うるさい" });
+  assert.deepEqual([r1, r2, r3, r4, r5].map((r) => r!.phrases.map((p) => p[1]).join(" ")), ["보쿠와 잇테 시맛타", "키미가 호시이노 don't stop", "우루사이 혼", "토리츠카레테 시마이타이", "치기레테쿠"]);
+  // Kanji carry their reading, kana do not.
+  assert.deepEqual(r4!.ruby, [[2, 3, "つ"], [6, 8, "しま"]]);
   // 僕 is two morae: its share of a line is twice that of は.
   assert.deepEqual(r1!.units.slice(0, 2), [[0, 1, 2], [1, 2, 1]]);
 
@@ -21,6 +24,20 @@ try {
   assert.ok(Math.abs(heard.lines[2]!.start - 7.6) < 1e-6);
   const release = { trackId: 1, trackName: "ひとつ (feat. x)", artistName: "作者 & x", trackTimeMillis: 180_000, previewUrl: "u" };
   assert.deepEqual(releasesOf([{ ...release, trackId: 2, trackName: "ひとつ (Remix)" }, { ...release, trackId: 3, artistName: "他" }, release], { title: "ひとつ", artist: "作者" }, 182).map((t) => t.trackId), [1]);
+
+  // A tuning file: its tempo changes, its last-token lyrics, romaji or kana, held vowels.
+  const note = (length: number, lyric: string, more = "") => `[#0001]\r\nLength=${length}\r\nLyric=${lyric}\r\nNoteNum=60\r\n${more}`;
+  const [sung] = readScore(Buffer.from(`[#SETTING]\r\nTempo=120\r\n${note(960, "R")}${note(480, "a i")}${note(480, "ka", "Tempo=60\r\n")}[#TRACKEND]`));
+  assert.deepEqual(sung, [[1, 1.5, "a i"], [1.5, 2.5, "ka"]]);
+  const [open] = readScore(Buffer.from("bpm: 100\ntempos:\n- position: 0\n  bpm: 120\nvoice_parts:\n- duration: 960\n  name: a\n  track_no: 0\n  position: 480\n  notes:\n  - position: 0\n    duration: 480\n    tone: 60\n    lyric: あ\n    pitch:\n      data: []\n  - position: 480\n    duration: 480\n    tone: 60\n    lyric: +~\n"));
+  assert.deepEqual(open, [[0.5, 1, "あ"], [1, 1.5, "+~"]]);
+  assert.throws(() => readScore(Buffer.from("<html>")), /not UST/);
+  // Lyrics laid on the notes: each line's words take their notes' times, whatever the written times are within a line, and what is sung otherwise than read is told.
+  const words = parseLrc("[00:01.00] 僕の空\n[00:04.00] 永遠に空を見るの\n[00:07.00] 君の声\n[00:10.00] 夜の雨");
+  const tuned = [["bo", 11], ["ku", 11.2], ["no", 11.5], ["so", 12], ["ra", 12.3], ["to", 14], ["wa", 14.4], ["ni", 14.9], ["so", 15], ["ra", 15.2], ["o", 15.4], ["mi", 15.6], ["ru", 15.8], ["no", 16], ["ki", 17], ["mi", 17.1], ["-", 17.3], ["no", 17.9], ["ko", 18.2], ["e", 18.5], ["yo", 20], ["ru", 20.3], ["no", 20.6], ["a", 21], ["me", 21.3]].map(([l, at], i, all): Note => [at as number, Math.min((at as number) + 0.4, (all[i + 1]?.[1] as number) ?? 99), l as string]);
+  const laid = (await readLines(words, {}, [tuned])).lines;
+  assert.deepEqual([laid[0]!.times!.map((t) => Math.round(t![0] * 10) / 10), laid[2]!.times!.map((t) => Math.round(t![0] * 10) / 10)], [[1, 1.5, 2], [7, 7.9, 8.2]]);
+  assert.deepEqual(laid[1]!.odd!.map((o) => [o[0], o[2].endsWith("to wa")]), [["永遠", true]]);
 
   passed = true;
 } finally {

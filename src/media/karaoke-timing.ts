@@ -4,6 +4,7 @@
  * Written lyrics give at best the start of a line, a few tenths of a second off. So the singing itself is asked: the half-minute preview
  * Apple publishes of the song is found in the backing track by its sound, its voice is taken out, and the reading of each line is aligned to
  * that voice. Lines outside the preview keep their written times, moved by what the aligned ones were off. Results are kept by song.
+ * Where the song has a tuning file (karaoke-score.ts), its notes time the lines, and the voice only tells where they lie in the backing.
  */
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -13,17 +14,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { followPublic } from "../web/read.ts";
 import { formatOf, uvRun, vocalOf } from "./measure.ts";
+import type { Note } from "./karaoke-score.ts";
 import { ffBinary } from "./video.ts";
 
-export type Glyph = { ch: string; start: number; end: number };
+/** ruby: the reading over this character and the `over - 1` after it. */
+export type Glyph = { ch: string; start: number; end: number; ruby?: { kana: string; over: number } };
 /** A phrase of a line: its first character and its reading in Hangul. */
 export type Phrase = [number, string];
 /** A sung line: its glyphs with the time each is sung, and its phrases once it is read. */
 export type Line = { start: number; end: number; glyphs: Glyph[]; phrases?: Phrase[] };
-/** units: [from, to, how many morae] of characters read together. times are theirs, where the voice was heard. */
-export type Reading = { units: [number, number, number][]; phrases: Phrase[]; times?: ([number, number] | null)[]; score?: number };
+/** units: [from, to, how many morae] of characters read together. times are theirs, by the tuning file (by: "score") or the voice. odd: [characters, our reading, what the tuning file sings]. */
+export type Reading = { units: [number, number, number][]; phrases: Phrase[]; ruby?: [number, number, string][]; times?: ([number, number] | null)[]; score?: number; by?: "score"; odd?: [string, string, string][] };
 /** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. */
-export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number };
+export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: object };
 
 const TEXT_PACKAGES = ["fugashi==1.5.2", "unidic-lite==1.0.8"];
 const VOICE_PACKAGES = [...TEXT_PACKAGES, "numpy==2.2.6", "torch==2.11.0", "torchaudio==2.11.0", "soundfile==0.14.0"];
@@ -57,8 +60,8 @@ async function inJob<T>(work: (dir: string) => Promise<T>): Promise<T> {
   }
 }
 
-async function lyricsPy(dir: string, lines: readonly Line[], readings: Record<string, string>, packages: readonly string[]): Promise<Timing> {
-  const args = { lines: lines.map((l) => ({ text: l.glyphs.map((g) => g.ch).join(""), start: l.start, end: l.end })), readings };
+async function lyricsPy(dir: string, lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][], packages: readonly string[]): Promise<Timing> {
+  const args = { lines: lines.map((l) => ({ text: l.glyphs.map((g) => g.ch).join(""), start: l.start, end: l.end })), readings, scores };
   await writeFile(join(dir, "args.json"), JSON.stringify(args));
   const ran = await uvRun(dir, "karaoke-lyrics.py", packages, 170_000);
   const got = await readFile(join(dir, "result.json"), "utf8").catch(() => undefined);
@@ -66,18 +69,19 @@ async function lyricsPy(dir: string, lines: readonly Line[], readings: Record<st
   return JSON.parse(got) as Timing;
 }
 
-/** Only how the lines are read, without their sound. */
-export const readLines = (lines: readonly Line[], readings: Record<string, string>): Promise<Timing> => inJob((dir) => lyricsPy(dir, lines, readings, TEXT_PACKAGES));
+/** How the lines are read, without their sound; with a tuning file also their times, laid where the written ones are. */
+export const readLines = (lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][] = []): Promise<Timing> => inJob((dir) => lyricsPy(dir, lines, readings, scores, TEXT_PACKAGES));
 
 type Track = { trackId: number; trackName: string; artistName: string; trackTimeMillis: number; previewUrl?: string };
 const plain = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[\s!?！？.・♪☆★'’"]/g, "");
+/** A track's name without who sings it: a remix or another version keeps its mark and so its difference. */
+export const bareTitle = (name: string): string => plain(name.replace(/【.*?】/g, "").replace(/\s*[（(]?(feat|with)\b.*$/i, ""));
 
 /** The releases that may be this recording: its title, by its author, about as long as the backing; the closest length first. */
 export function releasesOf(tracks: readonly Track[], song: { title: string; artist: string }, seconds: number): Track[] {
   const off = (t: Track) => Math.abs(t.trackTimeMillis / 1000 - seconds);
-  const title = plain(song.title.replace(/【.*?】/g, ""));
   return tracks
-    .filter((t) => t.previewUrl !== undefined && plain(t.artistName).includes(plain(song.artist)) && plain(t.trackName.replace(/\s*[（(](feat|with).*$/i, "")) === title && off(t) < 12)
+    .filter((t) => t.previewUrl !== undefined && plain(t.artistName).includes(plain(song.artist)) && bareTitle(t.trackName) === bareTitle(song.title) && off(t) < 12)
     .sort((a, b) => off(a) - off(b));
 }
 
@@ -88,10 +92,10 @@ async function previewsOf(song: { title: string; artist: string }, seconds: numb
 }
 
 /** Times of the lines (given in the backing's time) by the song's published preview; kept in store. */
-export async function timeLines(song: { id: string; title: string; artist: string }, backing: string, seconds: number, lines: readonly Line[], readings: Record<string, string>, store: string, log: (s: string) => void = () => {}): Promise<Timing> {
+export async function timeLines(song: { id: string; title: string; artist: string }, backing: string, seconds: number, lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][], store: string, log: (s: string) => void = () => {}): Promise<Timing> {
   await mkdir(store, { recursive: true });
   const script = await readFile(new URL("karaoke-lyrics.py", import.meta.url), "utf8");
-  const key = createHash("sha256").update(JSON.stringify([script, backing, lines, readings])).digest("hex").slice(0, 16);
+  const key = createHash("sha256").update(JSON.stringify([script, backing, lines, readings, scores])).digest("hex").slice(0, 16);
   const kept = join(store, `${song.id}-${key}.json`);
   if (existsSync(kept)) return JSON.parse(await readFile(kept, "utf8")) as Timing;
   let best: Timing | undefined;
@@ -111,13 +115,13 @@ export async function timeLines(song: { id: string; title: string; artist: strin
         await copyFile((await vocalOf(dir))["path"] as string, vocals);
       }
       await copyFile(vocals, join(dir, "vocals.wav"));
-      return lyricsPy(dir, lines, readings, VOICE_PACKAGES);
+      return lyricsPy(dir, lines, readings, scores, VOICE_PACKAGES);
     });
     if ((got.peak ?? 0) > (best?.peak ?? 0)) best = got;
     if ((got.peak ?? 0) >= SURE_PEAK) break;
   }
   if (best === undefined || (best.peak ?? 0) < SURE_PEAK) {
-    const read = await readLines(lines, readings);
+    const read = await readLines(lines, readings, scores);
     best = { ...read, ...(best?.peak === undefined ? {} : { peak: best.peak }) };
   }
   await writeFile(kept, JSON.stringify(best));
@@ -128,8 +132,10 @@ export async function timeLines(song: { id: string; title: string; artist: strin
 export function applyTiming(lines: readonly Line[], timing: Timing, byWord = false): { lines: Line[]; heard: boolean[]; moved: number } {
   const heardAt = timing.lines.map((r) => (r.times?.some((t) => t !== null) ? r.times : undefined));
   const moved = timing.moved ?? 0;
-  const out = lines.map((line, i): Line => {
-    const { units, phrases } = timing.lines[i]!;
+  const out = lines.map((plainLine, i): Line => {
+    const { units, phrases, ruby } = timing.lines[i]!;
+    const over = new Map(ruby?.map(([from, to, kana]) => [from, { kana, over: to - from }]));
+    const line = { ...plainLine, glyphs: plainLine.glyphs.map((g, k) => (over.has(k) ? { ...g, ruby: over.get(k)! } : g)) };
     if (units.length === 0) return { ...line, phrases };
     const times = heardAt[i];
     if (times === undefined && byWord) return { start: line.start + moved, end: line.end + moved, phrases, glyphs: line.glyphs.map((g) => ({ ...g, start: g.start + moved, end: g.end + moved })) };
@@ -143,14 +149,14 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
       const next = times?.slice(u + 1).find((t) => t != null);
       const from = own?.[0] ?? at;
       let to = times === undefined ? from + unit[2] * rate : next == null ? Math.max(own?.[1] ?? from, from + 0.12 * unit[2]) : next[0];
-      // A rest is not filled: the character ends a little after its voice does.
-      if (own && to - own[1] > 0.35) to = Math.max(own[1] + 0.15, from + 0.12 * unit[2]);
-      if (times !== undefined && !own) {
-        // Units not heard share the time up to the next one that was, or go on at the line's pace, by their morae.
+      if (times !== undefined && (!own || (next != null && times[u + 1] === null))) {
+        // Units not heard share the time up to the next one that was (with the one before them), or go on at the line's pace, by their morae.
         const until = times.findIndex((t, k) => k > u && t !== null);
         const share = units.slice(u, until === -1 ? units.length : until).reduce((n, x) => n + x[2], 0);
         to = next == null ? from + unit[2] * rate : from + ((next[0] - from) * unit[2]) / share;
       }
+      // A rest is not filled: the character ends a little after its voice does.
+      if (own && to - own[1] > 0.35) to = Math.max(own[1] + 0.15, from + 0.12 * unit[2]);
       spans.push([from, Math.max(from, to)]);
       at = Math.max(from, to);
     }
