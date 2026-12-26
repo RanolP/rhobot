@@ -1815,6 +1815,10 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         // The judgement said the thread goes on: compact the same session, still warm in the cache.
         if (compacting && !exit && run.suspended === undefined) {
           const judged = run;
+          // The judging is a model run of its own: the /compact run's stats below do not hold it.
+          if (judged.stats !== undefined) options.onRunStats?.({ threadId, eventType: event.type, ...(agentId === undefined ? {} : { agent: agentId }), stats: judged.stats });
+          // More than one turn means it called tools first (saved to memory); one means the summary is all that is kept.
+          console.error(`idle: thread ${threadId} compacting after ${judged.stats?.numTurns ?? "?"} turns, told to keep ${compactPrompt(judged.text).length - "/compact".length} chars`);
           run = await unbroken(() => backend.run({ threadId, prompt: compactPrompt(judged.text), sessionId: judged.sessionId, ...(settings === undefined ? {} : { agent: settings }), tools }));
         }
       } catch (error) {
