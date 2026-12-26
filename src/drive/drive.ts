@@ -640,7 +640,9 @@ export class Drive {
     const categories = [...new Set([...this.#initiatives.values()].map((i) => i.category))].sort();
     const recent = [...this.#initiatives.values()].sort((a, b) => b.at - a.at).slice(0, 10);
     const open = this.agendaOpen().sort((a, b) => agendaPriority(b) - agendaPriority(a));
-    const implementable = open.filter((i) => i.implementable === true);
+    // Buildable now: one with a condition or due time, or last judged to wait, only comes up when that is judged met (the agenda rows
+    // below, the triage). Listed here, the same few waiting items were read again on every idle wake and hid the rest.
+    const implementable = open.filter((i) => i.implementable === true && i.condition === undefined && i.due === undefined && i.lastVerdict?.verdict !== "wait");
     // The list rides on every tick, so it is capped: whole, it grew with the agenda until reading it left the turn no room to
     // look at the user's day. Prepared work and items due within a day always show; the user's items come before rhobot's own.
     const must = (i: AgendaItem) => i.evidence?.some((e) => e.includes("prepared/")) === true || (i.due !== undefined && i.due - now < 86_400_000);
@@ -655,7 +657,7 @@ export class Drive {
       dial: this.#dial,
       // Highest priority first (urgent and important, then cheap); the tick builds the top implementable one.
       implementable: implementable.slice(0, DIGEST_IMPLEMENTABLE_MAX).map((i) => ({ id: i.id, what: clip(i.what), priority: agendaPriority(i) })),
-      agenda: shown.map((i) => ({ id: i.id, threadId: i.threadId, drive: i.drive, what: clip(i.what), why: clip(i.why), ageHours: Math.round((now - i.createdAt) / 3_600_000), priority: agendaPriority(i), ...(i.implementable === true ? { implementable: true } : {}), ...(i.deferrals === undefined ? {} : { deferrals: i.deferrals }), ...(i.condition === undefined ? {} : { condition: clip(i.condition) }), ...(i.notifyIf === undefined ? {} : { notifyIf: clip(i.notifyIf) }), ...(i.occurrence === undefined ? {} : { occurrence: i.occurrence }), ...(must(i) && i.evidence !== undefined ? { evidence: i.evidence.filter((e) => e.includes("prepared/")) } : {}), ...(i.lastVerdict === undefined ? {} : { lastVerdict: `${i.lastVerdict.verdict} @${kst(i.lastVerdict.at)}` }), ...(i.due === undefined ? {} : { due: kst(i.due) }), ...(i.expires === undefined ? {} : { expires: kst(i.expires) }) })),
+      agenda: shown.map((i) => ({ id: i.id, threadId: i.threadId, drive: i.drive, what: clip(i.what), why: clip(i.why), ageHours: Math.round((now - i.createdAt) / 3_600_000), priority: agendaPriority(i), ...(implementable.includes(i) ? { implementable: true } : {}), ...(i.deferrals === undefined ? {} : { deferrals: i.deferrals }), ...(i.condition === undefined ? {} : { condition: clip(i.condition) }), ...(i.notifyIf === undefined ? {} : { notifyIf: clip(i.notifyIf) }), ...(i.occurrence === undefined ? {} : { occurrence: i.occurrence }), ...(must(i) && i.evidence !== undefined ? { evidence: i.evidence.filter((e) => e.includes("prepared/")) } : {}), ...(i.lastVerdict === undefined ? {} : { lastVerdict: `${i.lastVerdict.verdict} @${kst(i.lastVerdict.at)}` }), ...(i.due === undefined ? {} : { due: kst(i.due) }), ...(i.expires === undefined ? {} : { expires: kst(i.expires) }) })),
       // Nothing is dropped silently: what was left out, and how to reach it.
       ...(left === 0 ? {} : { agendaLeftOut: `${left} more open items (${open.length} in all, ${implementable.length} implementable). Texts here are clipped: agenda_list with id gives one in full, with all_threads and query finds the rest by topic` }),
       trust: Object.fromEntries(categories.map((c) => [c, this.trust(c)])),

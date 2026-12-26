@@ -78,6 +78,9 @@ try {
     assert.deepEqual(dg.implementable.map((i) => i.id), [high.id]);
     assert.ok(dg.agenda.findIndex((i) => i.id === high.id) < dg.agenda.findIndex((i) => i.id === low.id), "digest sorts by priority");
     p2.agendaAssess(low.id, "wait", undefined, undefined, { implementable: true, urgency: 1 });
+    // Regression caught: items that wait on something outside fill the list of what to build now, on every idle wake.
+    p2.agendaAdd("t4", { drive: "competence", what: "월요일 수치 뒤에 고칠 것", why: "y", urgency: 1, impact: 1, condition: "월요일 수치가 나온 뒤", implementable: true });
+    assert.deepEqual(p2.status().implementable.map((i) => i.id), [high.id], "waiting items are not listed as buildable now");
     p2.stop();
     const p3 = pm();
     const relow = p3.agendaOpen("t4").find((i) => i.id === low.id);
