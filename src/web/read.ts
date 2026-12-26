@@ -203,6 +203,8 @@ async function articleDoc(body: string, finalUrl: string, markdown: boolean, sou
 /** The readers past a plain fetch. Which of them a thread has is its host's choice (tools.ts); fetch and render are here to be replaced in checks. */
 export type Readers = {
   youtube?: (url: string, question?: string) => Promise<string>;
+  /** The same app on a video file's bytes. */
+  video?: (bytes: Uint8Array, mimeType: string, question: string) => Promise<string>;
   /** A search service's excerpts of the page; it learns the url. */
   excerpts?: (url: string) => Promise<string>;
   fetch?: (url: string, ua: string) => Promise<Fetched>;
@@ -339,7 +341,18 @@ export async function readWeb(args: WebReadArgs, readers: Readers = {}): Promise
     return cut(got);
   }
   if (got.kind === "image") return { data: got.data, mimeType: got.mimeType };
-  if (got.kind === "video") return (await import("../media/frames.ts")).videoFrames(got.bytes, got.mimeType, args.at);
+  if (got.kind === "video") {
+    let unanswered = "";
+    if (question !== undefined && readers.video !== undefined) {
+      try {
+        return cut({ head: `[video watched by the Gemini app, picture and sound. url: ${url}]`, text: await readers.video(got.bytes, got.mimeType, question) });
+      } catch (e) {
+        unanswered = `[NOT WATCHED by the Gemini app (${(e instanceof Error ? e.message : String(e)).split("\n")[0]}): the question was not answered, only moments of the video follow.]\n`;
+      }
+    }
+    const shown = await (await import("../media/frames.ts")).videoFrames(got.bytes, got.mimeType, args.at);
+    return { ...shown, note: unanswered + shown.note };
+  }
   const { pdfPageImage, pdfText } = await import("../papers/pdf.ts");
   return page_image === undefined ? pdfText(got.bytes, pages, maxChars) : pdfPageImage(got.bytes, page_image);
 }
