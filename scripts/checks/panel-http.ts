@@ -1184,6 +1184,28 @@ try {
         await pi.close();
         assert.equal("x [이미지: /etc/a.png]".replace(IMAGE_MARK, ""), "x ");
       }
+      // A sent video plays in the panel: the player gets the stretch it asks for, and only a video of the thread's own log is served.
+      {
+        const film = join(tmp, "film.mp4");
+        (await import("node:fs")).writeFileSync(film, "0123456789");
+        const sent = (id: string, payload: unknown) => ({ direction: "out" as const, event: { id, type: "file", source: "AgentThread", createdAt: new Date(0).toISOString(), payload } as unknown as Event });
+        const log = [sent("v1", { path: film, fileName: "떼창.mp4" }), sent("v2", { content: "x", fileName: "a.mp4" })];
+        const [shown, typed] = of("msg", log, new Map(), [], { id: "th", title: (t) => t });
+        assert.deepEqual([shown?.download?.video, typed?.download?.video], ["/api/threads/th/video?ev=v1", undefined]);
+        const pv = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p2), conversation: (id: string) => (id === "th" ? { open: true, log, ui: [] } : undefined) }, log: (m) => logs.push(m) });
+        const ask = async (range?: string, ev = "v1") => {
+          const r = await fetch(`http://127.0.0.1:${pv.port}/api/threads/th/video?ev=${ev}`, { headers: { Cookie: "rhobot_panel=tok", ...(range === undefined ? {} : { Range: range }) } });
+          return [r.status, r.headers.get("content-range"), await r.text()];
+        };
+        assert.deepEqual(await ask(), [200, null, "0123456789"]);
+        assert.deepEqual(await ask("bytes=0-"), [206, "bytes 0-9/10", "0123456789"]);
+        assert.deepEqual(await ask("bytes=3-5"), [206, "bytes 3-5/10", "345"]);
+        assert.deepEqual(await ask("bytes=-2"), [206, "bytes 8-9/10", "89"]);
+        assert.deepEqual(await ask("bytes=10-"), [416, "bytes */10", ""]);
+        assert.equal((await ask(undefined, "v2"))[0], 404);
+        assert.equal((await get(pv, "/api/threads/th/video?ev=v1", false)).status, 401);
+        await pv.close();
+      }
       // Any attached file is saved under its own name; a zip is also unpacked (no escaping the folder); a typed mark is stripped.
       {
         const { readFileSync: rf } = await import("node:fs");

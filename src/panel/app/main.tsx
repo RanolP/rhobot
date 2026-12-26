@@ -4,12 +4,14 @@ import { isPage, type Page } from "../desk.ts";
 import { getJson, navigate, replaceView, route, VIEW, viewOf } from "./api.ts";
 import { PAGES } from "./apps.tsx";
 import { InfoView } from "./info.tsx";
+import { installPlayer } from "./player.ts";
 import { channelOf, listed, mainView, Sidebar, widgetOf } from "./sidebar.tsx";
 import { ThreadView } from "./thread.tsx";
 import { openApp, showWork, WorkPane, workOpen } from "./work.tsx";
 import { installZoom } from "./zoom.ts";
 
 installZoom();
+installPlayer();
 
 const threadIn = (view: string) => /^\/threads\/([A-Za-z0-9_-]+)$/.exec(view)?.[1];
 const screenAt = (view: string): Page | undefined => PAGES.find((p) => p.path === view)?.widget;

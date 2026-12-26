@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { createWriteStream, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, createWriteStream, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -868,6 +868,27 @@ export function eventFile(direction: "in" | "out", event: Event): { name: string
   }
 }
 
+/** What a browser plays. A .mov is served as the mp4 it nearly is: under its own type Firefox does not try. */
+const VIDEO_MIME: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/mp4", webm: "video/webm" };
+const videoMime = (path: string | undefined): string | undefined => VIDEO_MIME[(path?.split(".").pop() ?? "").toLowerCase()];
+
+/** Streams a file, or the one stretch of it asked for: a player starts at once and jumps ahead without the rest. */
+async function sendStretch(req: IncomingMessage, res: ServerResponse, path: string, mime: string): Promise<void> {
+  const { size } = statSync(path);
+  const base = { "Content-Type": mime, "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes", "Cache-Control": "private, no-cache" };
+  const [, a = "", b = ""] = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "") ?? [];
+  const asked = a !== "" || b !== "";
+  const start = a !== "" ? Number(a) : b !== "" ? Math.max(0, size - Number(b)) : 0;
+  const end = a !== "" && b !== "" ? Math.min(Number(b), size - 1) : size - 1;
+  if (asked && start > end) return void res.writeHead(416, { ...base, "Content-Range": `bytes */${size}` }).end();
+  res.writeHead(asked ? 206 : 200, { ...base, "Content-Length": end - start + 1, ...(asked ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}) });
+  if (size === 0) return void res.end();
+  await pipeline(createReadStream(path, { start, end }), res).catch((e: NodeJS.ErrnoException) => {
+    // A player drops the connection whenever it jumps or has buffered enough.
+    if (e.code !== "ERR_STREAM_PREMATURE_CLOSE" && e.code !== "ECONNRESET" && e.code !== "EPIPE") throw e;
+  });
+}
+
 const linkTitles = new Map<string, Promise<LinkPreview | undefined>>();
 const PRIVATE_HOST = /^(localhost|.*\.localhost|.*\.local|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[)/i;
 const unescapeHtml = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
@@ -1070,7 +1091,8 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
       // Attachments ride in the text as [이미지: path] and [파일: path (n bytes)] lines; the bubble shows them below the words.
       const files = dir === "in" && text !== undefined ? [...text.matchAll(FILE_MARK)].map((m) => /\[파일: (.+?) \(\d+ bytes\)/.exec(m[0])?.[1]?.split("/").pop() ?? "파일") : [];
       const sent = count > 0 ? undefined : eventFile(dir, e);
-      const download = sent === undefined ? undefined : { name: sent.name, href: `/api/threads/${encodeURIComponent(view?.id ?? "")}/file?ev=${encodeURIComponent(e.id)}` };
+      const at = (route: string) => `/api/threads/${encodeURIComponent(view?.id ?? "")}/${route}?ev=${encodeURIComponent(e.id)}`;
+      const download = sent === undefined ? undefined : { name: sent.name, href: at("file"), ...(videoMime(sent.path) === undefined ? {} : { video: at("video") }) };
       let words = download !== undefined ? (typeof payload["caption"] === "string" ? payload["caption"] : "") : text ?? (count > 0 && typeof payload["caption"] === "string" ? payload["caption"] : undefined);
       if (dir === "in" && words !== undefined) words = (count > 0 ? words.replace(IMAGE_MARK, "") : words).replace(FILE_MARK, "");
       // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
@@ -1446,6 +1468,14 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         const body = file.path === undefined ? Buffer.from(file.content ?? "") : readFileSync(file.path);
         const name = encodeURIComponent(file.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
         return void res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename*=UTF-8''${name}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" }).end(body);
+      }
+      const videoPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/video$/.exec(url.pathname);
+      if (req.method === "GET" && videoPath) {
+        const entry = options.deps.conversation(videoPath[1] as string)?.log.find((x) => x.event.id === url.searchParams.get("ev"));
+        const path = entry && eventFile(entry.direction, entry.event)?.path;
+        const mime = videoMime(path);
+        if (path === undefined || mime === undefined) return void send(res, 404, "text/plain", "no video");
+        return await sendStretch(req, res, path, mime);
       }
       const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
       if (req.method === "GET" && viewPath) {
