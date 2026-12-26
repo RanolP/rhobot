@@ -78,7 +78,7 @@ async function ffmpeg(dir: string, format: string, before: string[], after: stri
 const lastLine = (s: string) => s.trim().split("\n").at(-1) ?? "";
 
 /** Runs a script on a job dir. uv answers from its cache; only when that lacks something does it go to the network. */
-async function uvRun(dir: string, script: string, packages: readonly string[], limitMs: number): Promise<Ran> {
+export async function uvRun(dir: string, script: string, packages: readonly string[], limitMs: number): Promise<Ran> {
   const bare = cliBin("uv");
   const uv = miseExec("uv") ?? (bare === undefined ? undefined : { cmd: bare, args: [] });
   if (uv === undefined) throw new Error("Neither mise nor uv was found, so the measuring scripts cannot run.");
@@ -158,7 +158,7 @@ export const imageMeasure = (a: ImageMeasureArgs): Promise<Measured> =>
 
 let separating: Promise<unknown> = Promise.resolve();
 /** Leaves only the singing of the job's mix.wav in a.wav, one job at a time: each holds some 8 GB. The stereo vocal is kept for the caller. */
-async function vocalOf(dir: string): Promise<Record<string, unknown>> {
+export async function vocalOf(dir: string): Promise<Record<string, unknown>> {
   const turn = separating.then(() => uvRun(dir, "measure-vocals.py", VOCAL_PACKAGES, 900_000));
   separating = turn.catch(() => undefined);
   const ran = await turn;

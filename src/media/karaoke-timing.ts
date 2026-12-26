@@ -1,0 +1,173 @@
+/**
+ * When each character of a song is sung, and how a Korean singer reads it, all on this machine (karaoke-lyrics.py).
+ *
+ * Written lyrics give at best the start of a line, a few tenths of a second off. So the singing itself is asked: the half-minute preview
+ * Apple publishes of the song is found in the backing track by its sound, its voice is taken out, and the reading of each line is aligned to
+ * that voice. Lines outside the preview keep their written times, moved by what the aligned ones were off. Results are kept by song.
+ */
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { followPublic } from "../web/read.ts";
+import { formatOf, uvRun, vocalOf } from "./measure.ts";
+import { ffBinary } from "./video.ts";
+
+export type Glyph = { ch: string; start: number; end: number };
+/** A phrase of a line: its first character and its reading in Hangul. */
+export type Phrase = [number, string];
+/** A sung line: its glyphs with the time each is sung, and its phrases once it is read. */
+export type Line = { start: number; end: number; glyphs: Glyph[]; phrases?: Phrase[] };
+/** units: [from, to, how many morae] of characters read together. times are theirs, where the voice was heard. */
+export type Reading = { units: [number, number, number][]; phrases: Phrase[]; times?: ([number, number] | null)[]; score?: number };
+/** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. */
+export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number };
+
+const TEXT_PACKAGES = ["fugashi==1.5.2", "unidic-lite==1.0.8"];
+const VOICE_PACKAGES = [...TEXT_PACKAGES, "numpy==2.2.6", "torch==2.11.0", "torchaudio==2.11.0", "soundfile==0.14.0"];
+/** The found place of the preview stands out of all others by this many deviations when it is the same recording's band. */
+const SURE_PEAK = 20;
+
+export const ffmpeg = async (args: string[]): Promise<string> => {
+  const bin = ffBinary("ffmpeg");
+  if (bin === undefined) throw new Error("FFmpeg is not installed");
+  return new Promise((resolve) => execFile(bin, ["-hide_banner", "-nostdin", ...args], { timeout: 600_000, maxBuffer: 20_000_000 }, (_e, _out, err) => resolve(String(err))));
+};
+/** The track as FFmpeg input: its demuxer is named and it may open no other file. */
+export const inputOf = async (file: string): Promise<string[]> => {
+  const head = Buffer.alloc(16);
+  const h = await open(file);
+  await h.read(head, 0, 16, 0).finally(() => h.close());
+  const format = formatOf(head);
+  if (format === undefined || format === "image") throw new Error(`not a sound file this opens: ${file}`);
+  return ["-protocol_whitelist", "file", "-f", format, "-i", file];
+};
+export const made = (file: string, err: string) => {
+  if (!existsSync(file)) throw new Error(`FFmpeg: ${err.trim().split("\n").slice(-3).join(" ")}`);
+};
+
+async function inJob<T>(work: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), "karaoke-timing-"));
+  try {
+    return await work(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function lyricsPy(dir: string, lines: readonly Line[], readings: Record<string, string>, packages: readonly string[]): Promise<Timing> {
+  const args = { lines: lines.map((l) => ({ text: l.glyphs.map((g) => g.ch).join(""), start: l.start, end: l.end })), readings };
+  await writeFile(join(dir, "args.json"), JSON.stringify(args));
+  const ran = await uvRun(dir, "karaoke-lyrics.py", packages, 170_000);
+  const got = await readFile(join(dir, "result.json"), "utf8").catch(() => undefined);
+  if (got === undefined) throw new Error(`reading the lyrics broke: ${ran.err.trim().slice(-600)}`);
+  return JSON.parse(got) as Timing;
+}
+
+/** Only how the lines are read, without their sound. */
+export const readLines = (lines: readonly Line[], readings: Record<string, string>): Promise<Timing> => inJob((dir) => lyricsPy(dir, lines, readings, TEXT_PACKAGES));
+
+type Track = { trackId: number; trackName: string; artistName: string; trackTimeMillis: number; previewUrl?: string };
+const plain = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[\s!?！？.・♪☆★'’"]/g, "");
+
+/** The releases that may be this recording: its title, by its author, about as long as the backing; the closest length first. */
+export function releasesOf(tracks: readonly Track[], song: { title: string; artist: string }, seconds: number): Track[] {
+  const off = (t: Track) => Math.abs(t.trackTimeMillis / 1000 - seconds);
+  const title = plain(song.title.replace(/【.*?】/g, ""));
+  return tracks
+    .filter((t) => t.previewUrl !== undefined && plain(t.artistName).includes(plain(song.artist)) && plain(t.trackName.replace(/\s*[（(](feat|with).*$/i, "")) === title && off(t) < 12)
+    .sort((a, b) => off(a) - off(b));
+}
+
+async function previewsOf(song: { title: string; artist: string }, seconds: number): Promise<Track[]> {
+  const res = await fetch(`https://itunes.apple.com/search?country=jp&entity=song&limit=25&term=${encodeURIComponent(`${song.title} ${song.artist}`)}`, { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`iTunes: HTTP ${res.status}`);
+  return releasesOf(((await res.json()) as { results: Track[] }).results, song, seconds);
+}
+
+/** Times of the lines (given in the backing's time) by the song's published preview; kept in store. */
+export async function timeLines(song: { id: string; title: string; artist: string }, backing: string, seconds: number, lines: readonly Line[], readings: Record<string, string>, store: string, log: (s: string) => void = () => {}): Promise<Timing> {
+  await mkdir(store, { recursive: true });
+  const script = await readFile(new URL("karaoke-lyrics.py", import.meta.url), "utf8");
+  const key = createHash("sha256").update(JSON.stringify([script, backing, lines, readings])).digest("hex").slice(0, 16);
+  const kept = join(store, `${song.id}-${key}.json`);
+  if (existsSync(kept)) return JSON.parse(await readFile(kept, "utf8")) as Timing;
+  let best: Timing | undefined;
+  for (const track of (await previewsOf(song, seconds)).slice(0, 3)) {
+    const got = await inJob(async (dir) => {
+      const { res } = await followPublic(track.previewUrl!, { signal: AbortSignal.timeout(60_000) });
+      if (!res.ok) throw new Error(`preview: HTTP ${res.status}`);
+      const file = join(dir, "preview");
+      await writeFile(file, Buffer.from(await res.arrayBuffer()));
+      const [mix, vocals] = [join(dir, "mix.wav"), join(store, `${track.trackId}.wav`)];
+      made(mix, await ffmpeg([...(await inputOf(file)), "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", mix]));
+      await copyFile(mix, join(dir, "excerpt.wav"));
+      const band = join(dir, "backing.wav");
+      made(band, await ffmpeg([...(await inputOf(backing)), "-vn", "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", band]));
+      if (!existsSync(vocals)) {
+        log(`목소리 분리 ${song.title}`);
+        await copyFile((await vocalOf(dir))["path"] as string, vocals);
+      }
+      await copyFile(vocals, join(dir, "vocals.wav"));
+      return lyricsPy(dir, lines, readings, VOICE_PACKAGES);
+    });
+    if ((got.peak ?? 0) > (best?.peak ?? 0)) best = got;
+    if ((got.peak ?? 0) >= SURE_PEAK) break;
+  }
+  if (best === undefined || (best.peak ?? 0) < SURE_PEAK) {
+    const read = await readLines(lines, readings);
+    best = { ...read, ...(best?.peak === undefined ? {} : { peak: best.peak }) };
+  }
+  await writeFile(kept, JSON.stringify(best));
+  return best;
+}
+
+/** The lines with the times of a timing put on them. */
+export function applyTiming(lines: readonly Line[], timing: Timing, byWord = false): { lines: Line[]; heard: boolean[]; moved: number } {
+  const heardAt = timing.lines.map((r) => (r.times?.some((t) => t !== null) ? r.times : undefined));
+  const moved = timing.moved ?? 0;
+  const out = lines.map((line, i): Line => {
+    const { units, phrases } = timing.lines[i]!;
+    if (units.length === 0) return { ...line, phrases };
+    const times = heardAt[i];
+    if (times === undefined && byWord) return { start: line.start + moved, end: line.end + moved, phrases, glyphs: line.glyphs.map((g) => ({ ...g, start: g.start + moved, end: g.end + moved })) };
+    const total = units.reduce((n, u) => n + u[2], 0);
+    const rate = Math.min(0.45, (line.end - line.start) / total);
+    // Where each unit begins and ends: by the voice (a unit without letters of its own shares its neighbours' time), or by its share of the line.
+    const spans: [number, number][] = [];
+    let at = line.start + moved;
+    for (const [u, unit] of units.entries()) {
+      const own = times?.[u];
+      const next = times?.slice(u + 1).find((t) => t != null);
+      const from = own?.[0] ?? at;
+      let to = times === undefined ? from + unit[2] * rate : next == null ? Math.max(own?.[1] ?? from, from + 0.12 * unit[2]) : next[0];
+      // A rest is not filled: the character ends a little after its voice does.
+      if (own && to - own[1] > 0.35) to = Math.max(own[1] + 0.15, from + 0.12 * unit[2]);
+      if (times !== undefined && !own) {
+        // Units not heard share the time up to the next one that was, or go on at the line's pace, by their morae.
+        const until = times.findIndex((t, k) => k > u && t !== null);
+        const share = units.slice(u, until === -1 ? units.length : until).reduce((n, x) => n + x[2], 0);
+        to = next == null ? from + unit[2] * rate : from + ((next[0] - from) * unit[2]) / share;
+      }
+      spans.push([from, Math.max(from, to)]);
+      at = Math.max(from, to);
+    }
+    const glyphs = line.glyphs.map((g) => ({ ...g, start: spans[0]![0], end: spans[0]![0] }));
+    let last = spans[0]![0];
+    for (let c = 0, u = 0; c < glyphs.length; c++) {
+      while (u < units.length && units[u]![1] <= c) u++;
+      const unit = units[u];
+      if (unit === undefined || c < unit[0]) glyphs[c] = { ...glyphs[c]!, start: last, end: last };
+      else {
+        const [from, to] = spans[u]!;
+        const step = (to - from) / (unit[1] - unit[0]);
+        glyphs[c] = { ...glyphs[c]!, start: from + step * (c - unit[0]), end: from + step * (c - unit[0] + 1) };
+        last = glyphs[c]!.end;
+      }
+    }
+    return { start: glyphs[0]!.start, end: last, glyphs, phrases };
+  });
+  return { lines: out, heard: heardAt.map((t) => t !== undefined), moved };
+}
