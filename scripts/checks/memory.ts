@@ -1510,6 +1510,15 @@ try {
           assert.match(got.note ?? "", at === undefined ? /^\[video, 3s: 9 moments/ : /the moment at 2s/);
         }
         await assert.rejects(readWeb({ url: "https://a.example/v.mp4", at: 9 }, { fetch }), /3s long/);
+        // A question goes to the Gemini app with the file attached; when the app fails, the moments come and say it was not answered.
+        const { videoRead } = await import("../../src/research/youtube.ts");
+        let sent = "";
+        const app = (async (_u: string, init: RequestInit) => { sent = String(init.body); return Response.json({ choices: [{ message: { content: "막대 그래프" } }] }); }) as unknown as typeof globalThis.fetch;
+        const asked = { url: "https://a.example/v.mp4", question: "뭐가 나와?" };
+        assert.match(String(await readWeb(asked, { fetch, video: (b, m, q) => videoRead(app, b, `${m}; x=1`, q) })), /watched by the Gemini app[\s\S]*막대 그래프/);
+        assert.match(sent, /뭐가 나와\?.*"type":"video_url","video_url":\{"url":"data:video\/mp4;base64,/);
+        const fell = await readWeb(asked, { fetch, video: (_b, m, q) => videoRead(app, new Uint8Array(21 * 1024 * 1024), m, q) });
+        assert.ok(typeof fell !== "string" && /^\[NOT WATCHED by the Gemini app \(the video is 21 MB/.test(fell.note ?? ""));
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
