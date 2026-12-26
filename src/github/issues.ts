@@ -3,26 +3,29 @@ import { runGh, type GhRunner } from "../sources/github.ts";
 
 export type IssueDraft = { key: string; title: string; body: string };
 type Batch = { threadId: string; repo: string; issues: IssueDraft[] };
-export type IssuesFiled = { repo: string; ok: boolean; created: { key: string; title: string; url: string }[]; error?: string; notCreated?: string[] };
+export type IssuesFiled = { repo: string; ok: boolean; created: { key: string; title: string; url: string; rewritten?: true }[]; error?: string; notCreated?: string[] };
 
 export const ISSUES_FILED_EVENT = "github.issues_filed";
 /** The question's options; the first approves. */
 export const ISSUE_CHOICES = ["등록", "안 함"] as const;
 
-/** Issues of a draft note: each starts at a heading `# KEY. title` (outside code fences) and runs to the next one; text before the first is the note's own. */
+/** Whether a draft rewrites an issue that exists: its key is the number, `#68`. */
+export const isRewrite = (draft: Pick<IssueDraft, "key">): boolean => draft.key.startsWith("#");
+
+/** Issues of a draft note: each starts at a heading `# KEY. title`, or `# #68. title` for one that exists (outside code fences), and runs to the next one; text before the first is the note's own. */
 export function parseIssues(text: string): IssueDraft[] {
   const issues: { key: string; title: string; lines: string[] }[] = [];
   let fence = false;
   for (const line of text.split("\n")) {
     if (/^\s*```/.test(line)) fence = !fence;
-    const head = fence ? null : /^# ([A-Z][A-Z0-9]*)\. (.+)$/.exec(line);
+    const head = fence ? null : /^# ([A-Z][A-Z0-9]*|#[1-9]\d*)\. (.+)$/.exec(line);
     if (head !== null) issues.push({ key: head[1]!, title: head[2]!.trim(), lines: [] });
     else issues.at(-1)?.lines.push(line);
   }
   const keys = issues.map((i) => i.key);
   const twice = keys.find((k, i) => keys.indexOf(k) !== i);
   if (twice !== undefined) throw new Error(`two issues have the key ${twice}`);
-  if (issues.length === 0) throw new Error("no issue in the note: each needs a heading `# KEY. title` (KEY: capital letters)");
+  if (issues.length === 0) throw new Error("no issue in the note: each needs a heading `# KEY. title` (KEY: capital letters, or #68 to rewrite that issue)");
   return issues.map(({ key, title, lines }) => ({ key, title, body: lines.join("\n").trim() }));
 }
 
@@ -60,17 +63,18 @@ export class GithubIssues {
     return r.stdout;
   }
 
-  /** Creates them in order, then rewrites the bodies that name one another: a number exists only once its issue does. */
+  /** Creates or rewrites them in order, then rewrites the bodies that name one another: a number exists only once its issue does. */
   async #file({ repo, issues }: Batch): Promise<IssuesFiled> {
     const numbers = new Map<string, string>();
     const created: IssuesFiled["created"] = [];
     try {
       for (const { key, title, body } of issues) {
-        const out = await this.#run(["issue", "create", "--repo", repo, "--title", title, "--body", body]);
+        const rewrite = isRewrite({ key });
+        const out = await this.#run(["issue", ...(rewrite ? ["edit", key.slice(1)] : ["create"]), "--repo", repo, "--title", title, "--body", body]);
         const url = /https:\/\/\S+\/issues\/(\d+)/.exec(out);
-        if (url === null) throw new Error(`gh issue create gave no issue address: ${out.slice(0, 200)}`);
+        if (url === null) throw new Error(`gh issue ${rewrite ? "edit" : "create"} gave no issue address: ${out.slice(0, 200)}`);
         numbers.set(key, url[1]!);
-        created.push({ key, title, url: url[0] });
+        created.push({ key, title, url: url[0], ...(rewrite ? { rewritten: true as const } : {}) });
       }
       for (const { key, body } of issues) {
         const linked = linkIssues(body, numbers);
