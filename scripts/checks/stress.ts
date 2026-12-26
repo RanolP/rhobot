@@ -66,6 +66,11 @@ try {
     for (let h = 0; h < 24 * 10; h++) steps.push(line(new Date(Date.parse("2026-12-01T00:00:00Z") + h * 3_600_000).toISOString(), "mcp server x: cannot list tools: no x credentials: log in from the control panel"));
     assert.deepEqual(replay(steps).map((w) => w.at.slice(0, 5)), ["12-01", "12-02", "12-04", "12-08"]);
   }
+  // Regression caught: threads that went to sleep until a deploy's result counted as failures, for naming deploy.failed.
+  {
+    const asleep = ["10:30", "11:18", "11:24", "11:40", "12:05"].map((t, i) => line(`2026-12-26T${t}:00Z`, `thread ${"abcde"[i]}0000000: handed off, asleep until self_deploy 72dcad5d (deploy.reviewed, deploy.succeeded, deploy.failed)`));
+    assert.deepEqual(replay(asleep), []);
+  }
 
   // Three weeks of deploys the gate stopped. Regression caught: one flaky wait hit a different check and thread each time, so three
   // threads each noted it and each waited for "once more"; it was fixed on 12-21.

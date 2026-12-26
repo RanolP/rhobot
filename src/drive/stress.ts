@@ -49,8 +49,11 @@ export type StressWake = {
 };
 
 const FAILURE = /\b(?:failed|failing|failure|error|cannot|could not|timed out|timeout|refused|rejected|unhandled|giving up|not (?:loaded|reloaded|started|removed))\b/i;
-/** Not defects: a used-up plan limit resumes by itself, and a watched page or a backup that stops working raises its own event. */
-const EXPECTED = /^(?:watch |backup|stress:)|\bhit your [\w ]*limit\b|\busage limit\b/;
+/**
+ * Not defects: a used-up plan limit resumes by itself, a watched page or a backup that stops working raises its own event, and
+ * a thread that went to sleep says in its own words what it waits for (often "deploy.failed").
+ */
+const EXPECTED = /^(?:watch |backup|stress:|thread \S+ handed off, asleep until )|\bhit your [\w ]*limit\b|\busage limit\b/;
 const LOST = /^(?:event \S+ \([\w.]+\) failed|turn of \S+ )/;
 /** Stages that say nothing about rhobot being broken: the change itself did not compile, or it raced another deploy. */
 const OWN_STAGES: ReadonlySet<string> = new Set(["typecheck", "stale-base", "tree", "interrupted"]);
