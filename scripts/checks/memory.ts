@@ -1028,6 +1028,10 @@ try {
         assert.deepEqual(readText(sent[0]!.path!), bytes);
         await assert.rejects(async () => sendFile.run({ content_base64: "AAAA", file_name: "../a.mid" }), /file_name/);
         await assert.rejects(async () => sendFile.run({ content_base64: "not base64!", file_name: "a.mid" }), /base64/);
+        // A credential inside the encoded bytes is refused as it is in plain content, and nothing goes out.
+        const hidden = Buffer.from(`\x00\xff key 123456789:${"AA"}${"b".repeat(33)}\n`, "latin1").toString("base64");
+        await assert.rejects(async () => sendFile.run({ content_base64: hidden, file_name: "a.mid" }), /credential gate/);
+        assert.equal(sent.length, 1);
       }
       {
         const { chartSvg, ticks } = await import("../../src/media/chart.ts");        assert.deepEqual(ticks(54, 65), [52.5, 55, 57.5, 60, 62.5, 65]);

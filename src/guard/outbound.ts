@@ -67,6 +67,8 @@ export function outboundOffenders(tool: string, args: unknown): string[] {
     JSON.stringify(args, (key, value: unknown) => {
       strings.push(key);
       if (typeof value === "string") strings.push(value);
+      // send_file writes these bytes out decoded, so the patterns must see them decoded too.
+      if (key === "content_base64" && typeof value === "string") strings.push(Buffer.from(value, "base64").toString("latin1"));
       return value;
     });
   } catch {
