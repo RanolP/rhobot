@@ -222,6 +222,12 @@ try {
     assert.ok(formatText("http://127.0.0.1:7333/notes#a-1", "user").startsWith('<a href="/notes#a-1"'));
     for (const other of ["http://127.0.0.1:3000/notes", "https://e.com/notes"]) assert.ok(formatText(`<a href="${other}">x</a>`, "telegram").startsWith(`<a href="${other}" target="_blank"`), other);
     assert.ok(!formatText('<a href="//evil.example/x">x</a>', "telegram").includes("<a "));
+    // Regression caught: a code block that names its language showed its own tag as text and had no colours.
+    const code = formatText('<pre><code class="language-lumo">// a &lt; b\nproof fits(n: usize) requires n &lt; 2 = {}</code></pre>', "telegram");
+    assert.equal(code, '<pre><code class="language-lumo"><span class="hl-c">// a &lt; b</span>\n<span class="hl-k">proof</span> <span class="hl-f">fits</span>(n: <span class="hl-t">usize</span>) <span class="hl-k">requires</span> n &lt; <span class="hl-n">2</span> = {}</code></pre>');
+    assert.ok(formatText('```ts\nconst a = "<b>";\n```', "markdown").includes('<span class="hl-k">const</span> a = <span class="hl-s">&quot;&lt;b&gt;&quot;</span>;'));
+    assert.equal(formatText("<pre>const a</pre>", "telegram"), "<pre>const a</pre>");
+    assert.ok(!formatText('<b class="language-x">x</b><a class="language-x">y</a>', "telegram").includes("<a"));
     const { linkTitle } = await import("../../src/panel/panel.ts");
     for (const u of ["https://localhost/a/status/1", "http://127.0.0.1:4317/api/state", "http://localhost/", "file:///etc/passwd", "nope"]) assert.equal(await linkTitle(u), undefined, u);
     // A kept (translated) preview is served from disk after a restart, without fetching or translating again.

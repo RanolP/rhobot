@@ -1,3 +1,4 @@
+import { codeBlock } from "./highlight.ts";
 import { chipMentions } from "./mentions.ts";
 import { markdown } from "./whats-new.ts";
 
@@ -26,16 +27,18 @@ const TG_TAGS = ["b", "strong", "i", "em", "u", "s", "code", "pre", "blockquote"
  */
 export function telegramHtml(escaped: string): string {
   const open: string[] = [];
-  let out = escaped.replace(/&lt;(\/?)([a-z-]+)((?:\s+href=&quot;(?:https?:\/\/|\/(?!\/))[^&\s]*(?:&amp;[^&\s]*)*&quot;)?)&gt;/g, (whole, close: string, tag: string, attr: string) => {
-    if (tag === "a" ? close === "" && attr === "" : !TG_TAGS.includes(tag) || attr !== "") return whole;
-    if (close === "") { open.push(tag); return tag === "a" ? `<a${attr.replace(/&quot;/g, '"')} target="_blank" rel="noreferrer">` : tag === "tg-spoiler" ? '<span class="spoiler">' : `<${tag}>`; }
+  let out = escaped.replace(/&lt;(\/?)([a-z-]+)((?:\s+href=&quot;(?:https?:\/\/|\/(?!\/))[^&\s]*(?:&amp;[^&\s]*)*&quot;|\s+class=&quot;language-[\w+-]+&quot;)?)&gt;/g, (whole, close: string, tag: string, attr: string) => {
+    const lang = attr.includes("class=");
+    if (tag === "a" ? lang || (close === "" && attr === "") : !TG_TAGS.includes(tag) || (attr !== "" && !(tag === "code" && lang && close === ""))) return whole;
+    if (close === "") { open.push(tag); return lang ? `<code${attr.replace(/&quot;/g, '"')}>` : tag === "a" ? `<a${attr.replace(/&quot;/g, '"')} target="_blank" rel="noreferrer">` : tag === "tg-spoiler" ? '<span class="spoiler">' : `<${tag}>`; }
     const at = open.lastIndexOf(tag);
     if (at === -1) return "";
     const closing = open.splice(at).reverse().map((t) => (t === "tg-spoiler" ? "</span>" : `</${t}>`));
     return closing.join("");
   });
   out += open.reverse().map((t) => (t === "tg-spoiler" ? "</span>" : `</${t}>`)).join("");
-  return autolink(out.replace(/&amp;(lt|gt|amp|quot|#39);/g, "&$1;"));
+  out = out.replace(/&amp;(lt|gt|amp|quot|#39);/g, "&$1;");
+  return autolink(out.replace(/<pre>\s*<code class="language-([\w+-]+)">([^<]*)<\/code>\s*<\/pre>/g, (_, lang: string, body: string) => codeBlock(body, lang)));
 }
 
 /**

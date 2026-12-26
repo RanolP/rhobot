@@ -1,3 +1,5 @@
+import { codeBlock } from "./highlight.ts";
+
 /** One weekly "What's New" issue as stored in the shared memory (rhobot/whats-new/<YYYY-Www>.md): its path and raw file text. */
 export type WhatsNewIssue = { path: string; text: string };
 
@@ -60,7 +62,7 @@ export function markdown(src: string): string {
       closeList();
       const body: string[] = [];
       for (i++; i < lines.length && !/^```/.test(lines[i] as string); i++) body.push(lines[i] as string);
-      out.push(/^```\s*flow\s*$/.test(line) ? flow(body) : `<pre>${esc(body.join("\n"))}</pre>`);
+      out.push(/^```\s*flow\s*$/.test(line) ? flow(body) : codeBlock(esc(body.join("\n")), /^```\s*([\w+-]+)/.exec(line)?.[1] ?? ""));
       continue;
     }
     // A table: a row of cells over a |---|---| line, down to the first line that is no row.

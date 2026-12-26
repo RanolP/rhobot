@@ -114,6 +114,7 @@ body{font:14.5px/1.55 ui-sans-serif,system-ui,-apple-system,"Apple SD Gothic Neo
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--sunken);padding:.05rem .3rem;border-radius:.3rem}
 pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--sunken);padding:.5rem .65rem;border-radius:var(--radius-sm)}
+pre code[class]{background:none;padding:0}.hl-c{color:var(--muted);font-style:italic}.hl-k{color:light-dark(#a01f80,#ff9bdc)}.hl-t{color:light-dark(#0b6b75,#7fd8e0)}.hl-f{color:light-dark(#2450b8,#9dbcff)}.hl-s{color:light-dark(#2f6b1f,#a5dc8f)}.hl-n{color:light-dark(#9a4b00,#ffc07a)}
 .meta,.ui-caption,.ui-label,nav summary{color:var(--muted)}
 nav{background:var(--side);border-right:2px solid var(--ink);padding:.75rem .6rem}
 nav li a,nav a.current{color:var(--text);font-size:13.5px;padding:.35rem .55rem}nav li a:hover{background:var(--hover);text-decoration:none}
