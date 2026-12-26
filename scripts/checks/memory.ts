@@ -127,6 +127,15 @@ try {
     assert.equal((yes.filed[1] as { ok: boolean }).ok, true);
     const half = (await run(true, 2)).filed[1] as { ok: boolean; created: { key: string }[]; notCreated: string[] };
     assert.deepEqual([half.ok, half.created.map((c) => c.key), half.notCreated], [false, ["A"], ["B"]]);
+    // A heading with a number rewrites that issue and never makes a new one.
+    const { parseIssues } = await import("../../src/github/issues.ts");
+    const calls: string[][] = [];
+    const issues = new GithubIssues({ gh: async (a) => (calls.push(a), { code: 0, stdout: "https://github.com/o/r/issues/68\n", stderr: "" }) });
+    issues.stage("q2", { threadId: "t1", repo: "o/r", issues: parseIssues("# #68. new title\n\nsee #70\n") });
+    let filed: { ok: boolean; created: { rewritten?: true }[] } | undefined;
+    await issues.resolve("q2", true, (_threadId, f) => { filed = f; });
+    assert.deepEqual(calls, [["issue", "edit", "68", "--repo", "o/r", "--title", "new title", "--body", "see #70"]]);
+    assert.deepEqual([filed?.ok, filed?.created[0]?.rewritten], [true, true]);
   }
 
   // mc. Search coverage: a search only some of whose words matched counts as saved by ranking, a repeated word is one

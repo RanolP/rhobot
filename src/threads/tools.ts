@@ -15,7 +15,7 @@ import type { JiraEdit } from "../jira/edit.ts";
 import { OPS } from "../jira/html-edit.ts";
 import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts";
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
-import { ISSUE_CHOICES, parseIssues, type GithubIssues } from "../github/issues.ts";
+import { ISSUE_CHOICES, isRewrite, parseIssues, type GithubIssues } from "../github/issues.ts";
 import { CONFIRM_CHOICES, type ElicitGate } from "../mcp/elicit.ts";
 import { MEMORY_BASES, SKILL_MAX, skillTooBig, type MemoryConcept, type OkfMemory } from "../memory/okf.ts";
 import { expandFolders, importNotes, relinkImported } from "../memory/import.ts";
@@ -1782,7 +1782,7 @@ function githubTools(tools: AgentTools, github: NonNullable<ToolDeps["github"]>)
 export function githubIssuesTool(tools: Pick<AgentTools, "requestDecision">, issues: Pick<GithubIssues, "stage">, memory: Pick<OkfMemory, "read">, threadId: string): NeutralTool {
   return def(
     "github_issues",
-    "File GitHub issues drafted in a memory note: asks the user first (a decision with the repo and every title); on approval rhobot files them, exactly as the note read when you called this, and a github.issues_filed event (ok, created: [{key, title, url}], error?, notCreated?) arrives. note: its path or uuid. In the note each issue starts with a heading `# KEY. title` (KEY: capital letters, e.g. A) and its body runs to the next such heading, so bodies use ## and below; #KEY in a body becomes that issue's number; text before the first heading is not filed. Follow the repository's language and issue style, and give the user the note's link so they read the bodies before answering. This question is the approval: do not ask another one first.",
+    "File GitHub issues drafted in a memory note, or rewrite ones that exist: asks the user first (a decision with the repo and every title); on approval rhobot files them, exactly as the note read when you called this, and a github.issues_filed event (ok, created: [{key, title, url, rewritten?}], error?, notCreated?) arrives. note: its path or uuid. In the note each issue starts with a heading `# KEY. title` (KEY: capital letters, e.g. A, for a new issue; `# #68. title` replaces the title and body of issue 68) and its body runs to the next such heading, so bodies use ## and below; #KEY in a body becomes that issue's number; text before the first heading is not filed. Follow the repository's language and issue style, and give the user the note's link so they read the bodies before answering. This question is the approval: do not ask another one first.",
     { repo: STR, note: STR },
     ({ repo, note }) => {
       const drafts = parseIssues(memory.read(note));
@@ -1791,7 +1791,10 @@ export function githubIssuesTool(tools: Pick<AgentTools, "requestDecision">, iss
       const text = JSON.stringify(drafts).toLowerCase();
       const work = currentPrivateTerms().filter((t) => text.includes(t.toLowerCase()));
       const warning = work.length === 0 ? "" : `\n⚠️ 업무 단어가 들어 있어: ${work.join(", ")}`;
-      const { id } = tools.requestDecision(`${repoOf(repo)}에 이슈 ${drafts.length}개를 등록할까?\n${drafts.map((d) => `${d.key}. ${d.title}`).join("\n")}${warning}`, [...ISSUE_CHOICES]);
+      const rewrites = drafts.filter(isRewrite).length;
+      const fresh = drafts.length - rewrites;
+      const what = [fresh > 0 ? `이슈 ${fresh}개를 새로 등록` : "", rewrites > 0 ? `있는 이슈 ${rewrites}개의 제목과 본문을 초안으로 교체` : ""].filter((t) => t !== "").join("하고 ");
+      const { id } = tools.requestDecision(`${repoOf(repo)}에 ${what}할까?\n${drafts.map((d) => `${d.key}. ${d.title}`).join("\n")}${warning}`, [...ISSUE_CHOICES]);
       issues.stage(id, { threadId, repo: repoOf(repo), issues: drafts });
       return { requestId: id };
     },
