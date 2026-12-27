@@ -1,5 +1,6 @@
 // Checks: what the tools of the catalog do with their arguments. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentTools } from "../../src/threads/agent-thread.ts";
 import { toolCatalog } from "../../src/threads/tools.ts";
@@ -189,6 +190,22 @@ try {
   {
     const names = toolCatalog({ tools: {} as AgentTools, deps: { drive: {} as never }, threadId: "t9" }).map((t) => t.name);
     for (const n of ["agenda_add", "agenda_assess", "agenda_list", "agenda_close", "initiative_gate", "initiative_log", "initiative_feedback", "drive_status"]) assert.ok(names.includes(n), n);
+  }
+  // image_edit shows its result. Regression caught: only a temp path comes back (agents cannot Read there, so a cut that misses
+  // the face is sent unseen).
+  if (process.platform === "darwin") {
+    const { toolResult } = await import("../../src/threads/tool-result.ts");
+    const source = join(tmp, "dot.gif");
+    writeFileSync(source, Buffer.from("R0lGODdhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=", "base64"));
+    const edit = toolCatalog({ tools: {} as AgentTools, deps: {} }).find((t) => t.name === "image_edit")!;
+    const { content, isError } = await toolResult(() => edit.run({ source }));
+    assert.equal(isError, undefined, JSON.stringify(content));
+    const [text, image] = content;
+    assert.ok(text?.type === "text" && image?.type === "image" && image.mimeType === "image/png");
+    // The source is no PNG: sips tells its size.
+    const { path, ...sizes } = JSON.parse(text.text) as { path: string };
+    assert.deepEqual(sizes, { source: { width: 1, height: 1 }, result: { width: 1, height: 1 } });
+    assert.equal(image.data, readFileSync(path).toString("base64"));
   }
   // react's message id: its JSON schema is a plain string so the tool client never parses a Discord snowflake into an
   // unsafe integer; Telegram ids still arrive as numbers.

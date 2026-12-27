@@ -5,8 +5,6 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { parseMcpServers, parseSources } from "../../src/config/settings.ts";
 import { IDLE_MS, McpHub } from "../../src/mcp/hub.ts";
-import type { AgentTools } from "../../src/threads/agent-thread.ts";
-import { toolCatalog } from "../../src/threads/tools.ts";
 import { finish, logs, until } from "../check-light.ts";
 
 let passed = false;
@@ -15,17 +13,16 @@ try {
   let hubNow = 1_000_000;
   const hubSecrets: { [name: string]: string } = { "fx-token": "s3cret" };
   const hub = new McpHub({ secret: async (name) => hubSecrets[name], now: () => hubNow, log: (m) => logs.push(m) });
-  await hub.configure({ fx: { command: process.execPath, args: [fileURLToPath(new URL("../fixtures/pid-mcp.ts", import.meta.url))], env: { TOKEN: { secret: "fx-token" } } } });
+  await hub.configure({ fx: { command: "/bin/bash", args: [fileURLToPath(new URL("../fixtures/pid-mcp.sh", import.meta.url))], env: { TOKEN: { secret: "fx-token" } } } });
   // What sessions do with the hub (the guard, the work-only chat, the command line) is checked with the mcp tool in mcp-cli.ts.
-  const threadTool = (threadId: string) => toolCatalog({ tools: {} as AgentTools, deps: { hub }, threadId }).find((t) => t.name === "mcp")!;
-  const threadA = threadTool("a"), threadB = threadTool("b");
-  const pidOf = async (thread: typeof threadA) => Number(await thread.run({ line: "fx pid" }));
-  assert.deepEqual((await hub.listTools()).map((t) => t.name).sort(), ["fx__echo", "fx__pid"]);
-  assert.deepEqual(hub.running(), ["fx"]); // listing started it once
-  const [pidA, pidB] = await Promise.all([pidOf(threadA), pidOf(threadB)]);
-  assert.equal(pidA, pidB);
-  assert.notEqual(pidA, process.pid);
-  assert.equal(await threadB.run({ line: "fx echo --text hi" }), "hi");
+  const answer = async (tool: string, args = {}) => ((await hub.callTool(`fx__${tool}`, args)) as { content: { text: string }[] }).content[0]!.text;
+  const pidOf = async () => Number(await answer("pid"));
+  const [listed, pidA, pidB] = await Promise.all([hub.listTools(), pidOf(), pidOf()]);
+  assert.deepEqual(listed.map((t) => t.name).sort(), ["fx__echo", "fx__pid"]);
+  assert.deepEqual(hub.running(), ["fx"]);
+  assert.equal(pidA, pidB, "calls that come while it starts share it");
+  assert.ok(pidA > 1 && pidA !== process.pid);
+  assert.equal(await answer("echo", { text: "hi" }), "hi");
   await assert.rejects(hub.callTool("nope__x", {}), /unknown tool/);
   hubNow += IDLE_MS - 1;
   await hub.sweep();
@@ -36,7 +33,7 @@ try {
   await until(() => { try { process.kill(pidA, 0); return false; } catch { return true; } }, "idle server process to exit");
   assert.equal((await hub.listTools()).length, 2);
   assert.deepEqual(hub.running(), []); // the cached tool list does not wake it
-  const pidAfter = await pidOf(threadB);
+  const pidAfter = await pidOf();
   assert.notEqual(pidAfter, pidA);
   assert.deepEqual(hub.running(), ["fx"]);
   // Hot reload: a changed entry stops its process, a removed one drops its tools.

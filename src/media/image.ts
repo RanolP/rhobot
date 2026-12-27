@@ -14,11 +14,16 @@ export interface ImageEditArgs {
 const sips = (args: string[]): Promise<string> =>
   new Promise((resolve, reject) => execFile("sips", args, { timeout: 30_000 }, (e, out, err) => (e ? reject(new Error(`sips failed: ${err || e.message}`)) : resolve(out))));
 
-export async function imageSize(path: string): Promise<{ width: number; height: number }> {
+async function imageSize(path: string): Promise<{ width: number; height: number }> {
+  // A PNG says it in its first chunk; asking sips takes as long as an edit does.
+  const bytes = await readFile(path);
+  if (bytes.subarray(0, 8).equals(PNG) && bytes.toString("latin1", 12, 16) === "IHDR" && bytes.length >= 24) return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
   const out = await sips(["-g", "pixelWidth", "-g", "pixelHeight", path]);
   const num = (k: string) => Number(new RegExp(`${k}:\\s*(\\d+)`).exec(out)?.[1]);
   return { width: num("pixelWidth"), height: num("pixelHeight") };
 }
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 /** Pure check of a crop box against the source size; returns an error message or undefined. */
 export function cropProblem(size: { width: number; height: number }, c: { x: number; y: number; width: number; height: number }): string | undefined {
