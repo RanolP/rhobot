@@ -560,7 +560,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       // The shared tool set (tools.ts): the groups the agent names, with this host's deps; self-deploy needs the worktree.
       const catalog = toolCatalog({
         tools,
-        ownSearch: nexus,
+        ...(nexus ? { ownSearch: options.webSearch !== false && allow("web"), pageChars: 24_000 } : {}),
         groups: agent?.tools,
         threadId,
         deps: {
