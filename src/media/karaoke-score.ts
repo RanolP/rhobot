@@ -168,7 +168,7 @@ export function readScore(bytes: Buffer, want = ""): Note[][] {
     return readScore(Buffer.from(scores[0]!.data));
   }
   const midi = bytes.subarray(0, 4).toString("latin1") === "MThd";
-  const text = midi ? "" : decode(bytes).replace(/\0+$/, "");
+  const text = midi ? "" : decode(bytes).replace(/\0+$/, "").replaceAll("\r\n", "\n");
   const tracks = midi ? vsq(bytes) : /<vsq[34]\b/.test(text) ? vsqx(text) : text.startsWith("{") && text.includes('"blickOffset"') ? svp(text) : text.includes("[#SETTING]") ? ust(text) : /^voice_parts:/m.test(text) ? ustx(text) : text.startsWith("{") && text.includes("masterTrack") ? vpr(text) : undefined;
   if (tracks === undefined) throw new Error("the tuning file is not UST, USTX, VSQ, VSQX, VPR or SVP (a page or a login?)");
   const sung = tracks.map((t) => t.filter((n) => n[1] > n[0] && !/^[Rr]?$/.test(n[2])).sort((a, b) => a[0] - b[0])).filter((t) => t.length > 0);

@@ -88,6 +88,10 @@ try {
   assert.deepEqual(called.lines[3]!.times!.slice(-2).map((t) => t && Math.round(t[0] * 10) / 10), [16, 17]);
   assert.throws(() => scoreOf(voices, "목소리3"), /2 voices/);
 
+  // OpenUtau on Windows ends its lines with CRLF: the tempo is the one listed, not the 120 every file begins with.
+  const openUtau = "bpm: 120\nresolution: 480\ntempos:\n- position: 0\n  bpm: 240\ntracks:\n- singer: x\nvoice_parts:\n- duration: 960\n  track_no: 0\n  position: 480\n  notes:\n  - position: 0\n    duration: 480\n    tone: 60\n    lyric: か\n";
+  for (const text of [openUtau, openUtau.replaceAll("\n", "\r\n")]) assert.deepEqual(readScore(Buffer.from(text)), [[[0.25, 0.5, "か", 60]]]);
+
   // VOCALOID's older files: 120 and, from the second quarter on, 60 bpm; a part that begins a quarter in; text cut inside a character.
   const want = [[[0.5, 1.5, "か", 60], [1.5, 2.5, "さ", 62]]];
   const note4 = (t: number, n: number, y: string) => `<note><t>${t}</t><dur>480</dur><n>${n}</n><v>64</v><y><![CDATA[${y}]]></y><p>k a</p></note>`;
