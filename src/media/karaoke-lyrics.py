@@ -10,6 +10,7 @@ A unit is a stretch of characters that share a reading; its times are seconds of
 import json
 import re
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 JOB = Path(sys.argv[1])
@@ -44,6 +45,7 @@ def hira(s):
 
 is_kana = lambda c: "ぁ" <= hira(c) <= "ゖ" or c == "ー"  # noqa: E731
 is_sung = lambda c: c.isalnum() or c in "ー々〆"  # noqa: E731
+kanji = lambda s: re.findall(r"[\u3400-\u9fff々〆]", s)  # noqa: E731
 
 
 def morae(kana):
@@ -276,6 +278,11 @@ def sound(mora):
     return {"っ": "q", "ん": "n", "ー": "="}.get(mora) or canon(KANA[mora].split()[0])
 
 
+KANA_OF = {"q": "っ", "n": "ん"}
+for _kana in KANA:
+    KANA_OF.setdefault(sound(_kana), _kana)
+
+
 def note_sounds(lyric):
     """The morae a note sings. "=" goes on with the vowel before it; breaths, rests and lone consonants are nothing."""
     s = (lyric.split() or [""])[-1]
@@ -370,8 +377,34 @@ def crowd(values, width):
     return (best[len(best) // 2], len(best)) if best else (0.0, 0)
 
 
-def sing(lines, read, tracks):
-    """Each line's units on the notes of a tuning file: ({line: [[start, end] or None per unit]} in the file's time, how much later that runs than the lyrics)."""
+def within(part, whole):
+    rest = iter(whole)
+    return all(s in rest for s in part)
+
+
+def core(sounds):
+    """The sounds that tell readings apart: without っ, ん and the second half of a long vowel, which tuners write or leave out as they like."""
+    out = []
+    for s in sounds:
+        if s not in ("q", "n") and not (out and (out[-1][-1] == s or out[-1][-1] + s in ("ou", "ei"))):
+            out.append(s)
+    return out
+
+
+def alike(a, b):
+    """How many sounds two readings share in order; one with the same vowel is half."""
+    row = [0.0] * (len(b) + 1)
+    for x in a:
+        new = [0.0]
+        for j, y in enumerate(b):
+            new.append(max(row[j] + (1 if x == y else 0.5 if x[-1] == y[-1] else 0), row[j + 1], new[j]))
+        row = new
+    return row[-1]
+
+
+def sing(lines, read, tracks, other=None, known=None):
+    """Each line's units on the notes of a tuning file: ({line: [[start, end] or None per unit]} in the file's time, how much later that runs than the lyrics).
+    With known, the dictionary's readings of a stretch of a line, other takes the kanji the notes sing otherwise than read: {line: {(first unit, last): kana}}."""
     said = []
     for units in read:
         parts = [(u, m) for u, (_, _, k) in enumerate(units[0]) for m in (morae(k) if not re.search("[A-Za-z]", k) else [])]
@@ -448,7 +481,63 @@ def sing(lines, read, tracks):
             got = [n[2] for n in notes[max(0, hi - len(own) - 2) if first else lo + 1 : hi] if not n[3] and n[2] != "q"]
             if [said[i][k][1] for k in own] != (got[-len(own) :] if first else got):
                 odd.append([*read[i][0][u], " ".join(got)])
-        return right / max(1, len(firm)), times, odd, sure
+        units, text = read[i][0], lines[i]["text"]
+        others = {}
+        for u in range(len(units) if known else 0):
+            # Kanji read one by one may be one word to the singer (何時, いつ).
+            for v in (u, u + 1):
+                if v < len(units) and (v == u or units[u][1] == units[v][0]) and all(kanji(text[a:b]) for a, b, _ in units[u : v + 1]) and not any(u <= y for _, y in others):
+                    kana = sung_as(i, u, v, dict(pairs), sure >= {u, v}, notes)
+                    if kana:
+                        others[(u, v)] = kana
+        return right / max(1, len(firm)), times, odd, sure, others
+
+    def sung_as(i, u, v, at, sure, notes):
+        """The kana the notes sing for the kanji of units u to v, when that is another reading: all notes between the sounds beside them, if those are where they should be."""
+        units = read[i][0]
+        a, b = units[u][0], units[v][1]
+        own = [k for k, x in enumerate(said[i]) if u <= x[0] <= v]
+        sizes = {x[0] for x in said[i]}
+        # Beside a Latin word nothing tells whose the notes are.
+        if not own or any(0 <= w < len(units) and w not in sizes for w in (u - 1, v + 1)):
+            return None
+        before = max((k for k in range(own[0]) if not said[i][k][2]), default=None)
+        after = min((k for k in range(own[-1] + 1, len(said[i])) if not said[i][k][2]), default=None)
+        beside = [k for k in (before, after) if k is not None]
+        # A tuner may write the particles as they are spelled.
+        if not beside or not all(k in at and (said[i][k][1] == notes[at[k]][2] or {said[i][k][1], notes[at[k]][2]} in ({"ha", "wa"}, {"he", "e"})) for k in beside):
+            return None
+        lo = at[before] + 1 if before is not None else at[after]
+        hi = at[after] if after is not None else lo
+        edge = len(beside) == 1
+        if edge:
+            # The first or last word of a line goes to the nearest rest or to the next line's notes.
+            taken = {j for notes_, by in zip(sung, whole) if notes_ is notes for x, pairs in by.items() if x != i for k, j in pairs if said[x][k][1] == notes[j][2]}
+            # A single note of another line's is more likely a chance likeness.
+            while before is None and lo > 0 and not {lo - 1, lo - 2} <= taken and notes[lo][0] - notes[lo - 1][1] < 0.2:
+                lo -= 1
+            while after is None and hi < len(notes) and not {hi, hi + 1} <= taken and notes[hi][0] - notes[hi - 1][1] < 0.2:
+                hi += 1
+        mine = [said[i][k][1] for k in own]
+        raw = [n[2] for n in notes[lo:hi] if not n[3]]
+        got = [s for p, s in zip(["", *raw], raw) if not (s in "aiueo" and p[-1:] == s)]
+
+        # Tuners leave out sounds: fewer of the same are the same reading.
+        if within(got, mine) or before is not None and got[0] == said[i][before][1][-1] and within(got[1:], mine) or edge and sure:
+            return None
+        ours, theirs = core(mine), core(got)
+        if not theirs or ours == theirs:
+            return None
+        kanas = {k: core(held(sound(m) for m in morae(k))) for k in known(lines[i]["text"], a, b)}
+        for k, c in sorted(kanas.items(), key=lambda x: x[1] != theirs):
+            if c == theirs or edge and c != ours and len(c) > 1 and (theirs[-len(c) :] if before is None else theirs[: len(c)]) == c:
+                return k
+        # They also bend sounds for the voice's sake (bu as mu): what is still like our reading is no other one, unless the dictionary knows it.
+        if within(ours, theirs) or alike(ours, theirs) >= 0.5 * max(len(ours), len(theirs)):
+            return None
+        if edge and len(theirs) > len(ours) + 1 or len(got) > 5 * len(kanji(lines[i]["text"][a:b])) or not all(s in KANA_OF for s in got):
+            return None
+        return "".join(KANA_OF[s] for s in got)
 
     def foreign(i, times, lag):
         """Puts the line's Latin words, letter by letter, on the notes left for them."""
@@ -554,8 +643,10 @@ def sing(lines, read, tracks):
         times = found[0][1]
         # A line two voices share: what the best one leaves out is taken from the other, where it falls in between.
         odd = [[lines[i]["text"][a:b], k, got] for a, b, k, got in found[0][2]]
-        for _, other, _, sure in found[1:]:
-            for u, t in enumerate(other):
+        if other is not None and found[0][4]:
+            other[i] = found[0][4]
+        for _, second, _, sure, _ in found[1:]:
+            for u, t in enumerate(second):
                 before = max((x[0] for x in times[:u] if x), default=0)
                 after = min((x[0] for x in times[u + 1 :] if x), default=1e9)
                 if times[u] is None and t and u in sure and before < t[0] < after:
@@ -566,29 +657,59 @@ def sing(lines, read, tracks):
     return out, lag
 
 
-# Words songs often sing otherwise than the dictionary reads them. One is taken only for a line whose notes sing it (resung).
-SUNG = {
-    "良い": ["いい"], "生命": ["いのち"], "永遠": ["とわ"], "身体": ["からだ"], "理由": ["わけ"], "本気": ["まじ"], "運命": ["さだめ"], "宇宙": ["そら"],
-    "瞬間": ["とき"], "時間": ["とき"], "季節": ["とき"], "未来": ["あす", "さき"], "明日": ["あした", "あす"], "他人": ["ひと"], "女": ["ひと"], "故郷": ["ふるさと"],
-    "地球": ["ほし"], "惑星": ["ほし"], "太陽": ["ひ"], "私": ["あたし", "わたくし"], "何": ["なに", "なん"], "行く": ["ゆく", "いく"], "寂しい": ["さみしい"],
-    "煩い": ["うるさい"], "日本": ["にっぽん", "にほん"], "家": ["うち", "いえ"], "側": ["そば"], "後": ["あと"], "他": ["ほか"], "歪": ["ひずみ", "いびつ"],
-}
+def respell(line, kanas):
+    """A read line with other readings for some of its units: {(first unit, last): kana}. Those read together become one."""
+    units, phrases = line
+    owner, new = {}, []
+    for u, (a, b, k) in enumerate(units):
+        span = next((s for s in kanas if s[0] <= u <= s[1]), None)
+        if span is None or u == span[0]:
+            new.append((a, units[span[1]][1] if span else b, kanas[span] if span else k))
+        owner[u] = (len(new) - 1, span)
+    out, done = [], set()
+    for first, letters in phrases:
+        now = []
+        for u in dict.fromkeys(x[1] for x in letters):
+            at, span = owner[u]
+            if span is None:
+                now += [[c, at, s, at, e] for c, w, s, _, e in letters if w == u]
+            elif span not in done:
+                done.add(span)
+                spell(now, at, kanas[span])
+        if now:
+            out.append([first, now])
+    return new, out
 
 
-def resung(tagger, lines, read, readings, tracks):
-    """The lines read again with the words of SUNG that fit the notes better. What the caller's readings say stands."""
-    asked = [(w, k) for w, kanas in SUNG.items() if not any(w in r or r in w for r in readings) and any(w in l["text"] for l in lines) for k in kanas]
-    if not asked:
-        return read
-    read, own = list(read), [dict(readings) for _ in lines]
-    now = sing(lines, read, tracks)[0]
-    for word, kana in asked:
-        tried = [read_line(tagger, l["text"], {**o, word: kana}) if word in l["text"] else r for l, o, r in zip(lines, own, read)]
+def knower(tagger):
+    """All readings the dictionary has for the kanji from a to b of a text, alone or as the stem of a word."""
+    @lru_cache(None)
+    def readings(word):
+        nodes = [n[0] for n in tagger.nbestToNodeList(word, 30) if len(n) == 1]
+        return {hira(k) for n in nodes for k in (feature(n, "kana"), feature(n, "pron")) if k}
+
+    def known(text, a, b):
+        out = []
+        for end in range(b, min(len(text), b + 2) + 1):
+            if end > b and not is_kana(text[end - 1]):
+                break
+            out += sorted(p[0][1] for k in readings(text[a:end]) for p in [split(text[a:end], k)] if p[0][0] == text[a:b])
+        return [k for k in dict.fromkeys(out) if morae(k) and "ー" not in k]
+
+    return known
+
+
+def resung(tagger, lines, read, tracks):
+    """The lines read again as the notes sing them. The notes come before the dictionary and the caller's readings: those only say which notes are whose."""
+    known = knower(tagger)
+    for _ in range(2):
+        other = {}
+        now = sing(lines, read, tracks, other, known)[0]
+        if not other:
+            break
+        tried = [respell(r, other.get(i, {})) for i, r in enumerate(read)]
         got = sing(lines, tried, tracks)[0]
-        for i, l in enumerate(lines):
-            if word in l["text"] and i in got and got[i][1] > (now[i][1] if i in now else 0):
-                read[i], now[i] = tried[i], got[i]
-                own[i][word] = kana
+        read = [t if i in other and i in got and got[i][1] >= now[i][1] else r for i, (t, r) in enumerate(zip(tried, read))]
     return read
 
 
@@ -694,8 +815,7 @@ def main():
     lines = args["lines"]
     read = [read_line(tagger, l["text"], args["readings"]) for l in lines]
     if args.get("scores"):
-        read = resung(tagger, lines, read, args["readings"], args["scores"])
-    kanji =lambda s: re.search(r"[\u3400-\u9fff々〆]", s)  # noqa: E731
+        read = resung(tagger, lines, read, args["scores"])
     result = {"lines": [{"units": [[a, b, weight(k)] for a, b, k in units], "phrases": p, "ruby": [[a, b, hira(k)] for a, b, k in units if kanji(l["text"][a:b]) and is_kana(k[0])]} for l, (units, p) in zip(lines, read)]}
     placed, offset, heard = {}, None, None
     if (JOB / "vocals.wav").exists():

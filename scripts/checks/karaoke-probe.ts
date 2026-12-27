@@ -60,11 +60,11 @@ try {
   // The melody to play is the main voice's, in the lyrics' time; a second voice comes in only where that one rests, and a breath never.
   assert.deepEqual([melody!.length, melody![0]!.map((x) => Math.round(x * 10) / 10), melody!.filter((n) => n[2] === 72).map((n) => Math.round(n[0]))], [26, [1, 1.2, 60], [3]]);
   assert.deepEqual([laid[0]!.times!.map((t) => Math.round(t![0] * 10) / 10), laid[2]!.times!.map((t) => Math.round(t![0] * 10) / 10)], [[1, 1.5, 2], [7, 7.9, 8.2]]);
-  assert.deepEqual(laid[1]!.odd!.map((o) => [o[0], o[2].endsWith("to wa")]), [["永遠", true]]);
-  // Unless the note says how a word is read, one often sung otherwise is read as the notes sing it, and only where they do: 良い is いい on "i i", よい on "yo i".
-  const good = parseLrc("[00:01.00] 天気は良いのに\n[00:04.00] 永遠に空を見るの\n[00:07.00] 良い夜の雨\n[00:10.00] 君の声\n[00:13.00] 僕の空");
-  const goodNotes = ["te n ki wa i i no ni", "to wa ni so ra o mi ru no", "yo i yo ru no a me", "ki mi no ko e", "bo ku no so ra"].flatMap((l, i) => l.split(" ").map((s, k): Note => [11 + 3 * i + 0.2 * k, 11.2 + 3 * i + 0.2 * k, s, 60]));
-  assert.deepEqual(applyTiming(good, await readLines(good, {}, [goodNotes])).lines.map(hangulOf), ["테은키와 이이노니", "토와니 소라오 미루노", "요이 요루노 아메", "키미노 코에", "보쿠노 소라"]);
+  assert.deepEqual([laid[1]!.odd, laid[1]!.ruby![0]], [[], [0, 2, "とわ"]]);
+  // The notes come first, before the dictionary and the readings given: any kanji is read as they sing it, also one no list knows (刃金 as つるぎ), two read apart may be one word to them (何時), and a sound they only leave out, hold or bend (bu as mu) stays as read.
+  const good = parseLrc("[00:01.00] 天気は良いのに\n[00:04.00] 永遠に空を見るの\n[00:07.00] 良い夜の雨\n[00:10.00] 君の刃金を見る\n[00:13.00] 僕の見る宇宙\n[00:16.00] 遠い東京の空\n[00:19.00] 何時か無頼の夢");
+  const goodNotes = ["te n ki wa i i no ni", "to wa ni so ra o mi ru no", "yo i yo ru no a me", "ki mi no tsu ru gi o mi ru", "bo ku no mi ru ho shi", "to o i to kyo no so ra", "i tsu ka mu ra i no yu me"].flatMap((l, i) => l.split(" ").map((s, k): Note => [11 + 3 * i + 0.2 * k, 11.2 + 3 * i + 0.2 * k, s, 60]));
+  assert.deepEqual(applyTiming(good, await readLines(good, { 永遠: "えいえん" }, [goodNotes])).lines.map(hangulOf), ["테은키와 이이노니", "토와니 소라오 미루노", "요이 요루노 아메", "키미노 츠루기오 미루", "보쿠노 미루 호시", "토오이 토우쿄우노 소라", "이츠카 부라이노 유메"]);
   // A word cut short on one note stays there: its long mark does not take a note seconds later. Latin words go on the notes that spell them.
   const roll = parseLrc("[00:01.00] 僕の空\n[00:03.00] ロックンロール\n[00:04.00] かき鳴らす\n[00:06.00] don't stop, don't stop!\n[00:08.00] 夜の雨");
   const one = (notes: [string, number][]) => notes.map(([l, at], i): Note => [at, Math.min(at + 0.3, notes[i + 1]?.[1] ?? 99), l, 60]);

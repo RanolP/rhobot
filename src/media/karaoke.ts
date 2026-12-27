@@ -8,7 +8,7 @@
  * A note line: `- 58-85 [title](https://youtu.be/<id>) artist | 한글 <Korean title> | 반주 <url>#<part of the file name> | 조교 <url>#<part of the file name> <another url> | 밀기 0.3 |
  * 읽기 煩い=うるさい, 本気=まじ | 파트 <name>#<rrggbb> <name>#<rrggbb> | 표기 <credit>`. 파트, for a song of several singers, names who sings each voice
  * of the tuning files, in their order, and the colour of what they sing alone. Seconds are of the linked video. 밀기 is how much later the backing runs than the lyrics'
- * times; when the singing was heard it is found by itself. 조교 names tuning files (karaoke-score.ts), whose notes then time the lyrics. 읽기 mends readings the dictionary gets wrong. A song without 반주 is used only when a
+ * times; when the singing was heard it is found by itself. 조교 names tuning files (karaoke-score.ts), whose notes then time the lyrics and say how their kanji are read. 읽기 mends readings the dictionary gets wrong where no tuning file sings them. A song without 반주 is used only when a
  * file named after its video id or title lies in the backing folder.
  */
 import { createHash } from "node:crypto";
