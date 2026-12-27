@@ -44,7 +44,8 @@ export function midiText(bytes: Uint8Array): string {
         continue;
       }
       if (status === 0xf0 || status === 0xf7) {
-        p += varint();
+        const n = varint(); // Not `p += varint()`: that reads p before varint moves it.
+        p += n;
         continue;
       }
       const op = status >> 4;

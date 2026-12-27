@@ -1295,7 +1295,8 @@ try {
         const out = /풀린 폴더 (\S+) \(2개\)\]$/.exec(line ?? "")?.[1];
         assert.ok(out?.endsWith("/old") && rf(join(out, "boards/2026-11-02.jsonl"), "utf8") === "{}" && rf(join(out, "evil.txt"), "utf8") === "x", line);
         // Regression caught: a .mid read as text hides control bytes, so lengths over 127 ticks (here 144 = 0x81 0x10) were guessed.
-        const track = [0, 0xff, 3, 1, 0x41, 0, 0x90, 65, 100, 0x81, 0x10, 0x80, 65, 64, 24, 0x90, 67, 90, 48, 67, 0, 0, 0xff, 0x2f, 0];
+        // And a SysEx (the GM reset many files open with) skipped short, which shifted every later note.
+        const track = [0, 0xff, 3, 1, 0x41, 0, 0xf0, 5, 0x7e, 0x7f, 9, 1, 0xf7, 0, 0x90, 65, 100, 0x81, 0x10, 0x80, 65, 64, 24, 0x90, 67, 90, 48, 67, 0, 0, 0xff, 0x2f, 0];
         const mid = Buffer.from([...Buffer.from("MThd"), 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, ...Buffer.from("MTrk"), 0, 0, 0, track.length, ...track]);
         const midLine = await saveBlob(join(tmp, "uploads"), "my song.mid", Readable.from([mid]));
         const list = /, 음 목록 (\/.+\.mid\.txt)\]$/.exec(midLine)?.[1];
