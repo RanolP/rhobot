@@ -167,6 +167,15 @@ try {
     const second = orch.threadLog(id);
     assert.ok(second?.log.some((l) => l.event.payload === "next"), "a new entry shows");
     assert.equal(second?.log[0]?.event, first.log[0]?.event, "a body it held is not read again");
+    // The list of ended threads is kept between looks: it must still follow a thread ending and one reopening.
+    assert.deepEqual(orch.endedThreads(5).map((t) => t.id), []);
+    orch.closeThread(id);
+    await orch.idle();
+    assert.deepEqual(orch.endedThreads(5).map((t) => t.id), [id], "an ended thread is listed at once");
+    const before = logs.length;
+    assert.ok(orch.reviveThread(id));
+    logs.splice(before); // says that it reopened
+    assert.deepEqual(orch.endedThreads(5).map((t) => t.id), [], "a reopened one is not");
     await orch.stop();
   }
 

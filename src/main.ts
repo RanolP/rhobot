@@ -74,9 +74,6 @@ import { fileLinkPreviewStore, startPanel, titleOf, TOPIC_LINGER_MS, topicOf } f
 import { ReadMarks } from "./panel/read-marks.ts";
 import { claudeCards, NewsCards } from "./news/cards.ts";
 
-/** Sidebar titles of threads, read once from each thread's journal (a thread's first message does not change). */
-const threadTitles = new Map<string, string>();
-const threadTopics = new Map<string, string | undefined>();
 import { repoMentions, threadMentions } from "./panel/mentions.ts";
 import { JiraLogin } from "./jira/login.ts";
 import { McpLogin } from "./mcp/login.ts";
@@ -489,6 +486,12 @@ const activate = async () => {
   const reviewRounds = keep<ReviewRound[]>("review-rounds");
   /** How each conversation's windows were last laid out on the panel's canvas (arrange_windows). */
   const layouts = keep<Layout>("panel-layouts", 200);
+  // Sidebar titles and topics of threads, read once from each thread's journal (a thread's first message does not change) and
+  // kept over restarts: reading every thread's again held up the first page after each deploy. null: a thread without a topic.
+  const keptTitles = keep<string>("thread-titles", 1_000);
+  const keptTopics = keep<string | null>("thread-topics", 1_000);
+  const threadTitles = new Map(keptTitles.entries());
+  const threadTopics = new Map(keptTopics.entries());
   const reviewLog = new DeployReviewLog(`${dataDir}/deploy-reviews.jsonl`);
   const reviewing = new Set<string>(); // approvals this process has started a review of
   const heldApprovals = new HeldApprovals({ kept: keep("held-approvals"), settleMs: DEPLOY_SETTLE_MS, release: releaseDeployApprovals });
@@ -1403,16 +1406,20 @@ const activate = async () => {
             if (threadTitles.has(id)) return threadTitles.get(id);
             const log = orchestrator.threadLog(id)?.log;
             const title = log === undefined ? undefined : titleOf(log);
-            if (title !== undefined) threadTitles.set(id, title);
+            if (title !== undefined) {
+              threadTitles.set(id, title);
+              keptTitles.set(id, title);
+            }
             return title;
           },
           // A thread's topic is fixed when it is split off, so it is read from the log once and cached like its title.
           threadTopic: (id) => {
-            if (threadTopics.has(id)) return threadTopics.get(id);
+            if (threadTopics.has(id)) return threadTopics.get(id) ?? undefined;
             const log = orchestrator.threadLog(id)?.log;
-            if (log === undefined) return undefined;
+            if (log === undefined || log.length === 0) return undefined;
             const topic = topicOf(log);
-            threadTopics.set(id, topic);
+            threadTopics.set(id, topic ?? null);
+            keptTopics.set(id, topic ?? null);
             return topic;
           },
           uiAction: (threadId, action) => {

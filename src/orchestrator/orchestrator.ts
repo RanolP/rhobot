@@ -746,14 +746,22 @@ export class Orchestrator {
   /** An ended thread's row as read from its log; its file moves only when it is reopened and ends again. */
   readonly #endedRows = new Map<string, { id: string; origin: InterfaceRef; agent?: string; parent?: string; causeType?: string; channel?: true; endedAt: string }>();
 
+  #endedFiles: { dirMs: number; files: { id: string; endedAt: string }[] } | undefined;
+
   /** Archived threads, most recently ended first, for the panel: the last n, and every one that ended within withinMs (a busy day ends more than n). */
   endedThreads(n: number, withinMs = 0): { id: string; origin: InterfaceRef; agent?: string; parent?: string; causeType?: string; channel?: true; endedAt: string }[] {
     const dir = join(this.#dataDir, "archive", "threads");
-    if (!existsSync(dir)) return [];
-    return readdirSync(dir)
-      .filter((name) => name.endsWith(".jsonl"))
-      .map((name) => ({ id: name.slice(0, -".jsonl".length), endedAt: statSync(join(dir, name)).mtime.toISOString() }))
-      .sort((a, b) => b.endedAt.localeCompare(a.endedAt))
+    const stat = statSync(dir, { throwIfNoEntry: false });
+    if (stat === undefined) return [];
+    // The panel asks several times a second. An archived file is never written, only moved in or out, which moves the directory's own time.
+    if (this.#endedFiles?.dirMs !== stat.mtimeMs) {
+      const files = readdirSync(dir)
+        .filter((name) => name.endsWith(".jsonl"))
+        .map((name) => ({ id: name.slice(0, -".jsonl".length), endedAt: statSync(join(dir, name)).mtime.toISOString() }))
+        .sort((a, b) => b.endedAt.localeCompare(a.endedAt));
+      this.#endedFiles = { dirMs: stat.mtimeMs, files };
+    }
+    return this.#endedFiles.files
       .filter((t, i) => i < n || Date.now() - Date.parse(t.endedAt) < withinMs)
       .map((t) => {
         const had = this.#endedRows.get(t.id);
