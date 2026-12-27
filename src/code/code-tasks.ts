@@ -8,6 +8,7 @@ import { WHOLE_DIFF, type Runner } from "../supervisor/releases.ts";
 import { insideDir } from "../supervisor/self.ts";
 import { miseShimsDir, packageBinPath } from "../config/paths.ts";
 import { sandboxNetwork } from "./network.ts";
+import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "./private-packages.ts";
 import { NOTE_SHELL, RUN_ENV, SHELLS_ENV, stopLeftovers } from "./leftovers.ts";
 
 /**
@@ -594,7 +595,7 @@ export class CodeTasks {
         await this.#o.run("git", ["-C", clone, "worktree", "remove", "--force", task.dir], clone);
         if (task.kind === undefined) await this.#o.run("git", ["-C", clone, "branch", "-D", task.branch], clone);
       }
-      if (task.of === undefined) await rm(pnpmTaskDir(join(this.#o.dir, "cache"), task.dir), { recursive: true, force: true });
+      if (task.of === undefined) await rm(pnpmTaskDir(await this.#cacheDir(task), task.dir), { recursive: true, force: true });
       this.#tasks.delete(id);
       removed.push(id);
     }
@@ -618,22 +619,28 @@ export class CodeTasks {
     const live = { abort, steer: [] as string[] };
     this.#live.set(task.id, live);
     const timer = setTimeout(() => abort.abort("stopped at the time limit; code_send continues it"), this.#o.timeoutMs ?? TASK_TIMEOUT_MS);
-    const cacheDir = join(this.#o.dir, "cache");
-    const shellsFile = join(cacheDir, "shells", task.id);
-    mkdirSync(dirname(shellsFile), { recursive: true });
     const network = this.#o.network?.(task.repo) ?? [];
-    // First what a run cut off by a restart left: its end never came.
-    void this.#stopLeftovers(task, shellsFile)
-      .then(() => this.#gitDir(task.dir))
-      .then((gitDir) =>
-        this.#o.coder({
+    const place = this.#cacheDir(task).then((cacheDir) => {
+      const shellsFile = join(cacheDir, "shells", task.id);
+      mkdirSync(dirname(shellsFile), { recursive: true });
+      return { cacheDir, shellsFile };
+    });
+    void place
+      .then(async ({ cacheDir, shellsFile }) => {
+        // First what a run cut off by a restart left: its end never came.
+        await this.#stopLeftovers(task, shellsFile);
+        const gitDir = await this.#gitDir(task.dir);
+        const packages = await this.#privatePackages(task, cacheDir);
+        abort.signal.throwIfAborted();
+        const told = packages === "" ? prompt : `${prompt}\n\n${packages}`;
+        return this.#o.coder({
           id: task.id,
           shellsFile,
           dir: task.dir,
           gitDir,
           cacheDir,
           // A resumed session still holds the first prompt's "stopped N hours after it starts"; the timer above is new for this run.
-          prompt: task.sessionId === undefined ? prompt : `${prompt}\n\n${freshClock(this.#o.timeoutMs ?? TASK_TIMEOUT_MS)}`,
+          prompt: task.sessionId === undefined ? told : `${told}\n\n${freshClock(this.#o.timeoutMs ?? TASK_TIMEOUT_MS)}`,
           ...(task.kind !== undefined ? { readOnly: true } : {}),
           ...(network.length > 0 ? { network } : {}),
           ...(task.sessionId === undefined ? {} : { resume: task.sessionId }),
@@ -654,15 +661,15 @@ export class CodeTasks {
               this.#save();
             }
           },
-        }),
-      )
+        });
+      })
       .then(
         (r) => ({ ok: r.ok && !abort.signal.aborted, text: abort.signal.aborted ? `${String(abort.signal.reason)}. ${r.text}` : r.text, ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }) }),
         (error: unknown) => ({ ok: false, text: abort.signal.aborted ? String(abort.signal.reason) : error instanceof Error ? error.message : String(error) }),
       )
       .then(async (r: { ok: boolean; text: string; costUsd?: number }) => {
         clearTimeout(timer);
-        await this.#stopLeftovers(task, shellsFile);
+        await place.then(({ shellsFile }) => this.#stopLeftovers(task, shellsFile), () => undefined);
         if (r.costUsd !== undefined) task.costUsd = (task.costUsd ?? 0) + r.costUsd;
         // Still live here: a code_send during the signing waits as steering and is picked up just below.
         r = { ...r, text: r.text + (await this.#signRun(task)) };
@@ -694,6 +701,35 @@ export class CodeTasks {
         this.#save();
         await this.#report(task, r.ok, r.text, check);
       });
+  }
+
+  /** A file as the task's base branch has it, "" when it has none. */
+  async #baseFile(task: CodeTask, path: string): Promise<string> {
+    const r = await this.#o.run("git", ["show", `origin/${task.base}:${path}`], join(this.#o.dir, "repos", task.repo.replace("/", "__")), 50_000_000);
+    return r.code === 0 ? r.output : "";
+  }
+
+  /** The cache a task's sandbox reads and writes. Every task can read the shared one, so a repo with private packages gets its owner's own. */
+  async #cacheDir(task: CodeTask): Promise<string> {
+    const own = usesPrivatePackages(task.repo, await this.#baseFile(task, ".npmrc"));
+    return own ? join(this.#o.dir, "private-cache", (task.repo.split("/")[0] ?? "").toLowerCase()) : join(this.#o.dir, "cache");
+  }
+
+  /** Package lists already in a store, so the rounds of one task do not download them again. */
+  readonly #fetched = new Set<string>();
+
+  /** Puts the repo's private packages in the task's pnpm store and returns what to tell the agent; a failure is told, not fatal. */
+  async #privatePackages(task: CodeTask, cacheDir: string): Promise<string> {
+    if (task.kind !== undefined || cacheDir === join(this.#o.dir, "cache")) return "";
+    const [packageJson, lockfile] = await Promise.all([this.#baseFile(task, "package.json"), this.#baseFile(task, "pnpm-lock.yaml")]);
+    const key = `${task.id} ${pinnedPackages(task.repo, lockfile).join(" ")}`;
+    if (this.#fetched.has(key)) return "";
+    const storeDir = join(cacheDir, "pnpm-store");
+    mkdirSync(storeDir, { recursive: true });
+    const fetched = await fetchPrivatePackages({ run: this.#o.run, repo: task.repo, packageJson, lockfile, storeDir, scratch: join(this.#o.dir, "private-fetch") });
+    if (fetched.error === undefined) this.#fetched.add(key);
+    console.log(`code-task: ${task.id} private packages: ${fetched.packages.length} ${fetched.error === undefined ? "in the store" : `not fetched: ${fetched.error}`}`);
+    return privatePackagesNote(fetched);
   }
 
   /** A failure is logged, not fatal: the task's work and report stand without it. */
