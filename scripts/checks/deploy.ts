@@ -393,6 +393,24 @@ try {
     await new Promise<void>((resolve) => { upstream.closeAllConnections(); upstream.close(() => resolve()); });
   }
 
+  // bv2s. Regression caught: a stream open when a deploy replaced the child stayed open on the browser's side with nothing
+  // behind it, so the panel neither reconnected nor got that connection back (a browser has six).
+  {
+    const streaming = createServer((_req, res) => void res.writeHead(200, { "content-type": "text/event-stream" }).write("data: a\n\n"));
+    await new Promise<void>((resolve) => streaming.listen(0, "127.0.0.1", resolve));
+    const proxy = await startProxy({ port: 0 });
+    proxy.setTarget((streaming.address() as { port: number }).port);
+    const reader = ((await fetch(`http://127.0.0.1:${proxy.port}/api/stream`)).body as ReadableStream<Uint8Array>).getReader();
+    await reader.read();
+    streaming.closeAllConnections();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const end = await Promise.race([reader.read().then(() => "ended", () => "cut"), new Promise<string>((resolve) => { timer = setTimeout(() => resolve("open"), 3_000); })]);
+    clearTimeout(timer);
+    assert.equal(end, "cut");
+    await proxy.close();
+    await new Promise<void>((resolve) => streaming.close(() => resolve()));
+  }
+
   // bv2u. Regression caught: a user's chat message the router cannot place is parked in Unspecified (and goes unanswered) instead of opening a new thread; other events still park.
   {
     const dir = await mkdtemp(join(tmp, "chat-unparked-"));
