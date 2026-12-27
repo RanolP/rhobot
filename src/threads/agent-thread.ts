@@ -30,7 +30,7 @@ import { askPayload, type Requests } from "../requests/requests.ts";
 import type { OkfMemory } from "../memory/okf.ts";
 import { handoffLine } from "../memory/transcript.ts";
 import { selfToolPermission } from "../supervisor/self.ts";
-import { accountSecret, isNexusModel, NEXUS_SECRET, NEXUS_TASK_PROMPT, NEXUS_TOOLS, nexusEnv, nexusModelId, sameSnapshot, type AgentSnapshot, type PromptStore, type ResolvedAgent, type ToolGroup } from "../agents/agents.ts";
+import { accountSecret, isNexusModel, NEXUS_SECRET, NEXUS_TASK_PROMPT, NEXUS_TOOLS, nexusEnv, nexusModelId, sameSnapshot, trialNote, type AgentSnapshot, type AgentTrial, type PromptStore, type ResolvedAgent, type ToolGroup } from "../agents/agents.ts";
 import { DRIVE_IDLE, DRIVE_PREPARE } from "../drive/drive.ts";
 
 export const BACKEND = "claude-agent-sdk";
@@ -411,7 +411,7 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   "exit", "handoff", "schedule",
   "memory_write", "memory_block_replace", "recall",
   "agenda_add", "agenda_assess", "agenda_close", "agenda_list",
-  "web_read", "skill_read", "self_check", "self_deploy", "git",
+  "web_read", "web_search", "skill_read", "self_check", "self_deploy", "git",
   // One definition stands for every connected MCP server's tools, so its text must be in sight for them to be found.
   "mcp",
 ]);
@@ -553,19 +553,21 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const worktree = self?.worktreeFor(threadId);
       const deploy = tools.selfDeploy;
       const check = self?.check;
-      const web = options.webSearch !== false && allow("web");
-      // The shared tool set (tools.ts): the groups the agent names, with this host's deps; self-deploy needs the worktree.
       // A Nexus run's every tool result leaves for a third party: a task there reads public pages and nothing else.
       const nexus = agent !== undefined && isNexusModel(agent.model);
+      // Fireworks refuses the built-in WebSearch ("400 Invalid request"): a Nexus run searches through rhobot's web_search.
+      const web = options.webSearch !== false && allow("web") && !nexus;
+      // The shared tool set (tools.ts): the groups the agent names, with this host's deps; self-deploy needs the worktree.
       const catalog = toolCatalog({
         tools,
+        ...(nexus ? { ownSearch: options.webSearch !== false && allow("web"), pageChars: 24_000 } : {}),
         groups: agent?.tools,
         threadId,
         deps: {
           ...options.deps,
           ...(self && worktree && deploy ? { deploy: { worktree, run: deploy, ensure: () => self.ensure(threadId), ...(tools.selfWithdraw ? { withdraw: tools.selfWithdraw } : {}),...(check ? { check: () => check(threadId) } : {}) } } : {}),
         },
-      }).filter((t) => !nexus || (textIsReport === true ? t.name === "web_read" : NEXUS_TOOLS.has(t.name)));
+      }).filter((t) => !nexus || (textIsReport === true ? t.name === "web_read" || t.name === "web_search" : NEXUS_TOOLS.has(t.name)));
       // Core tools in process (always in the prompt); the rest on this run's HTTP route, which the SDK defers behind ToolSearch.
       const core = routes === undefined ? catalog : catalog.filter((t) => CORE_TOOLS.has(t.name));
       const rest = routes === undefined ? [] : catalog.filter((t) => !CORE_TOOLS.has(t.name));
@@ -1226,7 +1228,7 @@ export const ASIDE_DECLINE = "FORWARD";
 export const ASIDE_PROMPT = `[btw] This is a side fork of the conversation above, made while your turn above is still running; that turn goes on undisturbed and never sees this fork. The user sent the side question below meanwhile. Answer it from what you know above, reading more (memory, recall, files, git, the web) only when needed; change nothing (no writes, deploys, messages, schedules). Your final response text is sent to the user as it is: Korean 반말, the answer first, at most 3 lines, Telegram HTML (<b>, <code>) and no markdown, no mention of forks or sessions. If the message is not a question but asks you to do or change something (an instruction, a correction, new work), answer with exactly ${ASIDE_DECLINE} and nothing else: it then goes to the running turn.`;
 
 /** How a thread's agent id becomes session settings (read now, so edits reach the next session), and where session prompts are kept. */
-export type AgentSettings = { resolve(id: string): ResolvedAgent; prompts: PromptStore };
+export type AgentSettings = { resolve(id: string): ResolvedAgent; trials?(): { id: string; trial: AgentTrial }[]; prompts: PromptStore };
 
 /** open_code_channel for a turn someone's mention opened: not in a code channel already, nor on talk nobody addressed to the bot. */
 export function codeChannelTool(event: Pick<RhobotEvent, "type" | "payload">, open: (request: CodeChannelRequest) => Promise<{ channel: string }>): Pick<AgentTools, "openCodeChannel"> {
@@ -1517,7 +1519,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       const guideFor = (e: { type: string; payload?: unknown }) => (isGuestOrigin(thread.origin) ? "" : eventGuides(e, guided));
       // The SDK tells the model the date but not the time, which what the user says often turns on (a meeting that is over by now).
       const clockFor = (e: { type: string }) => (OWNER_CHAT.has(e.type) || e.type === "batch" ? `\n[현재 시각 ${chatClock(Date.now())}]` : "");
-      if (!idleWake) prompt += clockFor(event) + guideFor(event);
+      // An agent on trial gets its work from the threads that hold it. Guests and the work chat never hand theirs to a new party.
+      const trials = isGuestOrigin(thread.origin) || isWorkOrigin(thread.origin) || settings?.account !== undefined || options.tasks === undefined ? [] : (options.agents?.trials?.() ?? []).filter((t) => t.id !== agentId);
+      if (!idleWake) prompt += clockFor(event) + guideFor(event) + trialNote(event, trials);
       // The idle judge decides from what it remembers, and a self_deploy approved minutes ago is easy to forget: hand it the
       // facts of what still points at this thread, so the judgement stays the agent's but is not made blind.
       if (idleWake) prompt = `${prompt}\n${idleHoldsLine(threadId, options.scheduler, options.requests)}`;
