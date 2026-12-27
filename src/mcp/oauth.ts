@@ -1,5 +1,4 @@
 import { createHash, randomBytes } from "node:crypto";
-import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { SecretStore } from "../config/secrets.ts";
 
@@ -103,6 +102,8 @@ export function pasteCallback(redirectUrl: string): { ok: boolean; error?: strin
 
 export function localCallback(port = CALLBACK_PORT): OAuthCallbackFactory {
   return async (state) => {
+    // Loaded at a login only: it is a fifth of what loading every tool costs.
+    const { createServer } = await import("node:http");
     let resolveArrived: (result: { code?: string; error?: string }) => void = () => undefined;
     const arrived = new Promise<{ code?: string; error?: string }>((resolve) => (resolveArrived = resolve));
     const finish = (result: { code?: string; error?: string }) => { pendingLocal.delete(state); resolveArrived(result); };

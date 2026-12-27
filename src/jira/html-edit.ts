@@ -4,6 +4,7 @@ import { Element, Text, isTag, type AnyNode, type ChildNode, type Document } fro
 import { append, appendChild, getOuterHTML, prepend, removeElement, textContent } from "domutils";
 import { parseDocument } from "htmlparser2";
 import { JiraError } from "./auth.ts";
+import type { Op } from "./ops.ts";
 
 // The selector surface and the edit primitives of a card's description HTML. The tree IS what a CSS selector matches: the
 // HTML Jira returns (getJiraIssue, responseContentFormat html, the lossless round-trip format), parsed once. A pointer is
@@ -82,9 +83,6 @@ export function sortKey(a: string, b: string): number {
   for (let i = 0; i < Math.min(pa.length, pb.length); i++) if (pa[i] !== pb[i]) return (pa[i] as number) - (pb[i] as number);
   return pa.length - pb.length;
 }
-
-export type Op = "replace" | "before" | "after" | "append" | "delete" | "text";
-export const OPS: readonly Op[] = ["replace", "before", "after", "append", "delete", "text"];
 
 /** The nodes of an HTML fragment, detached and ready to insert; a fragment with no node is refused. */
 export function fragment(html: unknown, what: string): ChildNode[] {

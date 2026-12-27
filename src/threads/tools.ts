@@ -12,7 +12,7 @@ import type { JiraReads } from "../jira/cards.ts";
 import type { ScrumStore } from "../scrum/store.ts";
 import type { JiraFlow } from "../jira/flow.ts";
 import type { JiraEdit } from "../jira/edit.ts";
-import { OPS } from "../jira/html-edit.ts";
+import { OPS } from "../jira/ops.ts";
 import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts";
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
 import { ISSUE_CHOICES, isRewrite, parseIssues, type GithubIssues } from "../github/issues.ts";
