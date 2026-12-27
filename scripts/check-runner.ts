@@ -105,7 +105,8 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> 
     rmSync(traces, { recursive: true, force: true });
   }
   const failed = outcomes.filter((o) => o.code !== 0);
-  const times = outcomes.sort((a, b) => b.ms - a.ms).map((o) => `${o.name.replace(/\.ts$/, "")} ${(o.ms / 1000).toFixed(1)}s`).join(", ");
+  // The slowest only: self_check shows the end of the output, and a line on every file pushed what failed out of it.
+  const times = outcomes.sort((a, b) => b.ms - a.ms).slice(0, 20).map((o) => `${o.name.replace(/\.ts$/, "")} ${(o.ms / 1000).toFixed(1)}s`).join(", ");
   const same = names.length - ran.length;
   return {
     code: failed.length > 0 ? 1 : 0,

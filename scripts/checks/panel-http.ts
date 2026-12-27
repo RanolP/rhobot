@@ -54,9 +54,14 @@ try {
         return id;
       },
     });
+    /** Read to its end (but a stream, which has none): an answer looked at for its status alone keeps its socket open after the server closed. */
+    const whole = async (asked: Promise<Response>) => {
+      const got = await asked;
+      return got.headers.get("content-type")?.startsWith("text/event-stream") ? got : new Response(await got.arrayBuffer(), { status: got.status, headers: got.headers });
+    };
     const post = (panel: { port: number }, path: string, body: unknown, cookie = true) =>
-      fetch(`http://127.0.0.1:${panel.port}${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: "rhobot_panel=tok" } : {}) }, body: JSON.stringify(body) });
-    const get = (panel: { port: number }, path: string, cookie = true) => fetch(`http://127.0.0.1:${panel.port}${path}`, { redirect: "manual", headers: cookie ? { Cookie: "rhobot_panel=tok" } : {} });
+      whole(fetch(`http://127.0.0.1:${panel.port}${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: "rhobot_panel=tok" } : {}) }, body: JSON.stringify(body) }));
+    const get = (panel: { port: number }, path: string, cookie = true) => whole(fetch(`http://127.0.0.1:${panel.port}${path}`, { redirect: "manual", headers: cookie ? { Cookie: "rhobot_panel=tok" } : {} }));
 
     const p1 = mkP();
     p1.start();

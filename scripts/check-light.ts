@@ -23,7 +23,7 @@ export async function until(condition: () => boolean, what: string): Promise<voi
 export const readAll = async (dir: string) => (await Promise.all((await readdir(dir)).map((f) => readFile(join(dir, f), "utf8")))).join("");
 
 /** How long a check may live on after its finish: a timer or child nobody closed is waited for by every self_check. */
-const LINGER_MS = 1_000;
+const LINGER_MS = 200;
 
 /** Ends a check file: a passing one must have logged nothing unexpected; stop and the temp folder's removal run either way. */
 export async function finish(passed: boolean, stop?: () => Promise<void>): Promise<void> {
