@@ -1,6 +1,6 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
-import { sdkEnv } from "../threads/agent-thread.ts";
+import { sdkEnv } from "../threads/sdk-env.ts";
 import type { AutoVerdict, ElicitCall, ElicitClassifier } from "./elicit.ts";
 
 /**

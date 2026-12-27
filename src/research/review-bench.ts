@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf } from "../observers/usage-ledger.ts";
 import { parseReview, reviewPrompt, type ReviewVerdict } from "../supervisor/tier.ts";
-import { sdkEnv } from "../threads/agent-thread.ts";
+import { sdkEnv } from "../threads/sdk-env.ts";
 
 /** Keychain name of the OpenAI key on the org that holds the promotional credit; kept apart from the transcription key. */
 export const OPENAI_CREDIT_SECRET = "openai-credit-api-key";

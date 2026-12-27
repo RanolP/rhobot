@@ -1,5 +1,5 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { sdkEnv } from "../threads/agent-thread.ts";
+import { sdkEnv } from "../threads/sdk-env.ts";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
 
 /**

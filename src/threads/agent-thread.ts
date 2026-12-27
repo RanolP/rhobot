@@ -15,6 +15,10 @@ import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { Column } from "../panel/desk.ts";
 import { TELEGRAM_PERSONA } from "./persona.ts";
 import { eventGuides } from "./event-guides.ts";
+import { CORE_TOOLS } from "./core-tools.ts";
+import { sdkEnv } from "./sdk-env.ts";
+import { contentBlocks, toolCallsOf, type ToolCallRecord } from "./tool-calls.ts";
+import { refusalLine, stopDecision } from "./turn-end.ts";
 
 /** The Telegram DM interface's name (src/interfaces/telegram-dm.ts). */
 const TELEGRAM_DM = "TelegramDM";
@@ -275,29 +279,6 @@ const toolPath = (input: unknown): string | undefined => {
 /** Tools whose call counts as reaching the user (or ending/transferring the thread) in a turn. */
 export const USER_FACING_TOOLS = ["send_message", "react", "send_sticker", "send_file", "send_chart", "send_blocks", "show_ui", "request_input", "request_decision", "handoff", "exit"] as const;
 
-/** The final text of a turn with nothing to tell the user. An empty end is no way to say so: the SDK answers it with a "no visible
- * output" nag, and turnFinished cannot tell it from a cut turn. This line is what the model writes there by itself. */
-export const QUIET_END = "No response requested.";
-
-/** The Stop hook's verdict: a turn that ends in text the user cannot see, without a user-facing tool call, is sent back once per turn;
- * QUIET_END says the silence is meant. stop_hook_active alone does not bound it: after an SDK nag (see QUIET_END) a stop comes with
- * stop_hook_active false again, so blocked (this turn was already sent back) does. */
-export function stopDecision(input: { lastText: string | undefined; reached: boolean; active: boolean; blocked?: boolean }): { decision: "block"; reason: string } | undefined {
-  const text = (input.lastText ?? "").trim();
-  if (input.active || input.blocked === true || input.reached || text === "" || text === QUIET_END) return undefined;
-  return { decision: "block", reason: `최종 응답 텍스트는 사용자에게 보이지 않는다. 전할 말이 있으면 start_message를 호출한 뒤 send_message(또는 show_ui)로 보내고, 전할 말이 없으면 다른 말 없이 "${QUIET_END}" 한 줄로 끝내라.` };
-}
-
-/** The log line for a request the model's safeguards refused: retried on another model (which then answers in its place), or the turn
- * ended there. Either way the turn otherwise looks ordinary, so the log is the only trace. Worded for Stress to count: "refused" is a
- * failure, a line that starts with "turn of" lost its work. undefined for any other message. */
-export function refusalLine(threadId: string, message: { type: string; subtype?: string; original_model?: string; fallback_model?: string; api_refusal_category?: string | null }): string | undefined {
-  if (message.type !== "system") return undefined;
-  const why = `category ${message.api_refusal_category ?? "unknown"}`;
-  if (message.subtype === "model_refusal_fallback") return `model refused (thread ${threadId}): ${message.original_model} → ${message.fallback_model}, ${why}`;
-  if (message.subtype === "model_refusal_no_fallback") return `turn of ${threadId} refused by ${message.original_model}, no fallback, ${why}`;
-  return undefined;
-}
 
 /** The text a steering hook hands the model: the user's messages that came in during the turn; undefined when there are none. */
 export function steerText(messages: string[]): string | undefined {
@@ -401,34 +382,9 @@ export function splitPrompt(base: string, full: string): string | string[] {
   return rest === "" ? full : [head, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, rest];
 }
 
-/**
- * The tools every turn sees in full: talking to the user, ending the turn, memory, agenda and the self-edit loop.
- * The rest (browser, Jira, code tasks, routing, Telegram extras, ...) stay deferred: their names are listed and
- * ToolSearch (SEARCH_TOOL) loads a schema when a turn needs it, so the prompt carries a fraction of the ~110 definitions.
- * Chosen by 14-day call counts (self_review_data tools); move a tool here when turns keep searching for it.
- */
-export const CORE_TOOLS: ReadonlySet<string> = new Set([
-  "start_message", "send_message", "react", "progress", "request_input", "request_decision",
-  "exit", "handoff", "schedule",
-  "memory_write", "memory_block_replace", "recall",
-  "agenda_add", "agenda_assess", "agenda_close", "agenda_list",
-  "web_read", "web_search", "skill_read", "self_check", "self_deploy", "git",
-  // One definition stands for every connected MCP server's tools, so its text must be in sight for them to be found.
-  "mcp",
-]);
 /** The built-in that loads a deferred tool's schema: offered and allowed explicitly, since `tools` narrows the built-ins and dontAsk denies the rest. */
 const SEARCH_TOOL = "ToolSearch";
 
-/** The one allowed environment use: the SDK reads the token only from its child process environment. */
-/**
- * DISABLE_TELEMETRY also turns off Claude Code's unrequested "Claude-drafted feedback" reports, which would otherwise spend
- * the subscription quota rhobot runs on (GeekNews 38510); an explicit value in rhobot's own environment still wins.
- */
-/**
- * CLAUDE_CODE_ATTRIBUTION_HEADER=0: Claude Code puts a per-session billing-header block first in the system prompt, ahead of
- * the static (global-scope) block, so no two sessions share a cache prefix (capture 2026-12-07: the static blocks hashed
- * alike across sessions, only that block differed). Static first, dynamic later: drop it.
- */
 /**
  * The token a run uses: the default one, or its agent's account's. A missing account token throws rather than falling back,
  * so work meant for one account never runs on another.
@@ -448,12 +404,6 @@ export function runEnv(env: Record<string, string | undefined>, model: string | 
   return nexusEnv(env, key);
 }
 
-/**
- * CLAUDE_CODE_SILENT_TURN_REMINDER=0: after a few responses without a text block Claude Code tells the model "The user hasn't
- * heard from you in a while … keep them updated". Here text never reaches the user and send_message, an MCP tool, does not
- * count as speaking, so every longer turn got it, against the prompt's rule to report results and not progress.
- */
-export const sdkEnv = (oauthToken: string) => ({ DISABLE_TELEMETRY: "1", CLAUDE_CODE_ATTRIBUTION_HEADER: "0", CLAUDE_CODE_SILENT_TURN_REMINDER: "0", ...process.env, CLAUDE_CODE_OAUTH_TOKEN: oauthToken });
 
 /**
  * Opt-in raw request capture for cache debugging: thread runs dump every Messages API request/response
@@ -936,49 +886,6 @@ export async function sessionToolCalls(sessionId: string, cwd: string, whole = f
   }
   return calls;
 }
-/**
- * Reads the calls of a thread's sessions merged by event (a later session wins an event both hold), reading again only the
- * sessions whose stamp moved. A long-lived thread has more sessions than toolCallCache holds, so going through that cache
- * alone parsed every one of them again at each step of a running turn (seconds each time). A session without a stamp is
- * always read again. Keeps the 16 threads read last.
- * since (ms): leaves out the sessions last written before it, which hold no turn from then on: after a restart, showing the
- * end of a long thread took seconds for the sessions of weeks ago.
- */
-export function mergedSessionCalls(): (threadId: string, sessions: readonly { id: string; stamp: string | undefined; read: () => Promise<Map<string, ToolCallRecord[]> | undefined> }[], since?: number) => Promise<Map<string, ToolCallRecord[]>> {
-  type Kept = { key: string | undefined; merged: Map<string, ToolCallRecord[]>; parts: Map<string, { stamp: string; calls: Map<string, ToolCallRecord[]> }> };
-  const kept = new Map<string, Kept>();
-  // One read per thread at a time: the stream and the page ask together, and the second finds what the first just parsed.
-  const reading = new Map<string, Promise<unknown>>();
-  return async (threadId, all, since) => {
-    const sessions = since === undefined ? all : all.filter((s) => !(Number(/^stat:([\d.]+):/.exec(s.stamp ?? "")?.[1]) < since));
-    const run = (reading.get(threadId) ?? Promise.resolve()).then(() => read(threadId, sessions));
-    reading.set(threadId, run);
-    try {
-      return await run;
-    } finally {
-      if (reading.get(threadId) === run) reading.delete(threadId);
-    }
-  };
-  async function read(threadId: string, sessions: readonly { id: string; stamp: string | undefined; read: () => Promise<Map<string, ToolCallRecord[]> | undefined> }[]) {
-    const old = kept.get(threadId);
-    const key = sessions.every((s) => s.stamp !== undefined) ? sessions.map((s) => `${s.id}=${s.stamp}`).join("|") : undefined;
-    if (key !== undefined && old?.key === key) return old.merged;
-    const merged = new Map<string, ToolCallRecord[]>();
-    // Those left out this time stay for a read that goes further back.
-    const parts: Kept["parts"] = new Map(old?.parts);
-    for (const s of sessions) {
-      const had = old?.parts.get(s.id);
-      const calls = had !== undefined && had.stamp === s.stamp ? had.calls : await s.read().catch(() => undefined);
-      if (calls === undefined) continue;
-      if (s.stamp !== undefined) parts.set(s.id, { stamp: s.stamp, calls });
-      for (const [eventId, list] of calls) if (list.length > 0 || !merged.has(eventId)) merged.set(eventId, list);
-    }
-    kept.delete(threadId);
-    kept.set(threadId, { key, merged, parts });
-    if (kept.size > 16) kept.delete(kept.keys().next().value as string);
-    return merged;
-  }
-}
 const toolCallCache = new Map<string, { stamp: string; calls: Map<string, ToolCallRecord[]> }>();
 
 /** mtime:size of <config>/projects/<cwd with non-alphanumerics as "-">/<session>.jsonl; undefined when it is not there. */
@@ -992,55 +899,6 @@ export function transcriptStamp(sessionId: string, cwd: string, config = process
   }
 }
 
-/** The calls of a transcript's messages (see sessionToolCalls). */
-export function toolCallsOf(messages: readonly { type: string; message: unknown }[], whole = false): Map<string, ToolCallRecord[]> {
-  const byEvent = new Map<string, ToolCallRecord[]>();
-  const byUseId = new Map<string, ToolCallRecord>();
-  let current: ToolCallRecord[] | undefined;
-  if (whole) byEvent.set("", (current = []));
-  for (const m of messages) {
-    const blocks = contentBlocks(m.message) as { type?: unknown; text?: unknown; name?: unknown; input?: unknown; id?: unknown; tool_use_id?: unknown; content?: unknown; is_error?: unknown }[];
-    if (m.type === "user") {
-      // The SDK may put context (a system-reminder) in its own text block ahead of the prompt, so look through every text block.
-      // A dispatch (delegate_task) fork's own turn starts with "[background task <id>: title]"; its calls key under that id.
-      const marker = /\[(?:event ([^\]]+)\]|background task ([^\]:\s]+):)/;
-      const id = blocks
-        .map((b) => (b.type === "text" && typeof b.text === "string" ? marker.exec(b.text)?.slice(1).find((x) => x !== undefined) : undefined))
-        .findLast((x) => x !== undefined); // the prompt comes after any context block, so a marker quoted in that context loses
-      // An event comes back when its turn was suspended or cut: its calls go on in the same list.
-      if (id !== undefined && !whole) byEvent.set(id, (current = byEvent.get(id) ?? []));
-      for (const b of blocks) {
-        const call = b.type === "tool_result" && typeof b.tool_use_id === "string" ? byUseId.get(b.tool_use_id) : undefined;
-        if (call !== undefined) call.result = resultOf(b.content, b.is_error === true);
-      }
-    } else if (m.type === "assistant" && current) {
-      for (const b of blocks) {
-        if (b.type !== "tool_use" || typeof b.name !== "string") continue;
-        const call: ToolCallRecord = { name: b.name, input: b.input };
-        current.push(call);
-        if (typeof b.id === "string") byUseId.set(b.id, call);
-      }
-    }
-  }
-  return byEvent;
-}
-
-/** A tool call as the panel shows it: what was called with what, and what came back (the text cut short, the first image). */
-export interface ToolCallRecord { name: string; input: unknown; result?: { text?: string; image?: string; error?: true } }
-
-function resultOf(content: unknown, error: boolean): NonNullable<ToolCallRecord["result"]> {
-  const parts = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? (content as { type?: unknown; text?: unknown; source?: { data?: unknown; media_type?: unknown } }[]) : [];
-  const text = parts.filter((p) => p.type === "text" && typeof p.text === "string").map((p) => p.text as string).join("\n").trim();
-  const img = parts.find((p) => p.type === "image" && typeof p.source?.data === "string");
-  const image = img === undefined ? undefined : `data:${typeof img.source?.media_type === "string" ? img.source.media_type : "image/png"};base64,${img.source!.data as string}`;
-  return { ...(text === "" ? {} : { text: text.length > 2000 ? `${text.slice(0, 2000)}…` : text }), ...(image === undefined ? {} : { image }), ...(error ? { error: true as const } : {}) };
-}
-
-function contentBlocks(message: unknown): { type?: unknown; text?: unknown }[] {
-  const content = typeof message === "object" && message !== null && "content" in message ? message.content : undefined;
-  if (typeof content === "string") return [{ type: "text", text: content }];
-  return Array.isArray(content) ? content.filter((b): b is object => typeof b === "object" && b !== null) : [];
-}
 
 function render(payload: unknown): string {
   if (typeof payload === "string") return payload;

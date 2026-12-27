@@ -1,6 +1,6 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
-import { sdkEnv } from "../threads/agent-thread.ts";
+import { sdkEnv } from "../threads/sdk-env.ts";
 
 /** One proposed edit to text every later prompt carries (a skill or a memory block). */
 export type RuleEdit = { tool: string; target: string; current: string; proposed: string; evidence?: string };

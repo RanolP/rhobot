@@ -20,7 +20,8 @@ try {
   };
   walk(join(srcRoot, "src"));
   // The message is written for the agent that trips it: it says how to fix, not just what differs.
-  assert.deepEqual(hits.sort(), ["src/config/paths.ts", "src/threads/agent-thread.ts"], `process.env read outside src/config/paths.ts in ${hits.filter((h) => h !== "src/config/paths.ts" && h !== "src/threads/agent-thread.ts").join(", ") || "(none; an allowed file stopped reading it, update this list)"}. Fix: add a small reader next to backupEnv()/supervisorCoreEnv() in src/config/paths.ts (or a field on resolvePaths()), and pass its value in through the caller's deps instead of reading process.env.`);
+  const mayRead = ["src/config/paths.ts", "src/threads/agent-thread.ts", "src/threads/sdk-env.ts"];
+  assert.deepEqual(hits.sort(), mayRead, `process.env read outside src/config/paths.ts in ${hits.filter((h) => !mayRead.includes(h)).join(", ") || "(none; an allowed file stopped reading it, update this list)"}. Fix: add a small reader next to backupEnv()/supervisorCoreEnv() in src/config/paths.ts (or a field on resolvePaths()), and pass its value in through the caller's deps instead of reading process.env.`);
 
   // Regression caught: a tool gated on a ToolDeps field (deps.X ? ...) never reached Claude sessions because agent-thread.ts did not forward that field.
   {

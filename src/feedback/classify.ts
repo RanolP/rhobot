@@ -3,7 +3,7 @@ import { JsonlFile } from "../durable/journal.ts";
 import type { Initiative, Outcome } from "../drive/drive.ts";
 import type { RecallQuery, TranscriptEntry } from "../memory/transcript.ts";
 import type { ChoiceAnswer, Criteria } from "../router/router.ts";
-import { sdkEnv } from "../threads/agent-thread.ts";
+import { sdkEnv } from "../threads/sdk-env.ts";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
 
 /**

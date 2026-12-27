@@ -1,5 +1,5 @@
 import { query, startup, type Options, type Query, type WarmQuery } from "@anthropic-ai/claude-agent-sdk";
-import { sdkEnv } from "../threads/agent-thread.ts";
+import { sdkEnv } from "../threads/sdk-env.ts";
 import type { ChoiceAnswer, ChoiceRequest, Router } from "./router.ts";
 
 export type ClaudeRouterOptions = {

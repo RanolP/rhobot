@@ -19,7 +19,8 @@ import { SURFACE_SCRIPT } from "../../src/panel/surface-client.ts";
 import type { WorkLog } from "../../src/panel/work.ts";
 import { foldSurfaces, showSurfaces, validateA2ui } from "../../src/threads/a2ui.ts";
 import { createMessageLintGate, lintMessage } from "../../src/threads/message-lint.ts";
-import { QUIET_END, refusalLine, sdkEnv, stopDecision } from "../../src/threads/agent-thread.ts";
+import { sdkEnv } from "../../src/threads/sdk-env.ts";
+import { QUIET_END, refusalLine, stopDecision } from "../../src/threads/turn-end.ts";
 import { ThreadRegistry } from "../../src/orchestrator/threads.ts";
 import { Supervisor } from "../../src/supervisor/supervisor.ts";
 import { Watch } from "../../src/sources/watch.ts";
@@ -697,7 +698,7 @@ try {
       }
       // Regression caught: a thread that handed out a coding task showed nothing while it ran, as if it had stopped.
       {
-        const { toolCallsOf } = await import("../../src/threads/agent-thread.ts");
+        const { toolCallsOf } = await import("../../src/threads/tool-calls.ts");
         const use = (n: number) => ({ type: "assistant", message: { content: [{ type: "tool_use", id: `u${n}`, name: "Bash", input: { command: `step ${n}` } }] } });
         // A task's session has no event marker of its own (its brief may quote one): every call counts.
         const messages = [{ type: "user", message: { content: "do [event zz] this" } }, ...[1, 2, 3, 4, 5, 6, 7].map(use), { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "u1", content: [{ type: "image", source: { data: "AAAA", media_type: "image/png" } }], is_error: true }] } }];
@@ -814,7 +815,7 @@ try {
         // The toolbox: one tool is one file whichever way it is called, and every line of the mcp tool is a search, a manual or a run.
         {
           const { placeOf, readLine, readToolSearch, toolDirs, toolRows, toolUse } = await import("../../src/panel/tool-fs.ts");
-          const { CORE_TOOLS } = await import("../../src/threads/agent-thread.ts");
+          const { CORE_TOOLS } = await import("../../src/threads/core-tools.ts");
           for (const name of ["mcp__rhobot-hub__las__check_in", "mcp__las__check_in", "las__check_in"]) assert.equal(placeOf(name), "las/check_in");
           assert.deepEqual(["mcp__rhobot-jira__jira_search", "agenda_add", "report_schedule", "schedule", "self_deploy", "progress", "code_run", "code_task", "slack_read"].map(placeOf), ["jira/search", "agenda/add", "schedule/schedule", "schedule/schedule", "deploy/self_deploy", "chat/progress", "self/code_run", "code/task", "slack/read"]);
           // Nothing of rhobot's own is left lying outside a folder, but the command line itself.
@@ -1148,7 +1149,7 @@ try {
       }
       // Regression caught: a thread with more sessions than the per-session cache read all of them again at every step.
       {
-        const { mergedSessionCalls } = await import("../../src/threads/agent-thread.ts");
+        const { mergedSessionCalls } = await import("../../src/threads/tool-calls.ts");
         const merge = mergedSessionCalls();
         const reads: string[] = [];
         const session = (id: string, stamp: string | undefined, ev: string) => ({ id, stamp, read: async () => { reads.push(id); return new Map([[ev, [{ name: id, input: {} }]]]); } });
@@ -1162,7 +1163,7 @@ try {
       }
       // Regression caught: showing the end of a long thread after a restart read every session it ever ran on.
       {
-        const { mergedSessionCalls } = await import("../../src/threads/agent-thread.ts");
+        const { mergedSessionCalls } = await import("../../src/threads/tool-calls.ts");
         const merge = mergedSessionCalls();
         const reads: string[] = [];
         const session = (id: string, stamp: string | undefined) => ({ id, stamp, read: async () => { reads.push(id); return new Map([[id, [{ name: id, input: {} }]]]); } });

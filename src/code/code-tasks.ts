@@ -1055,7 +1055,7 @@ export function codeToolPermission(dir: string, name: string, input: Record<stri
 }
 
 /** The real coder over the Claude Agent SDK: file tools and sandboxed Bash in the worktree, the repo's own settings not loaded. */
-/** env: the SDK child's environment with the token (agent-thread.ts sdkEnv). privateDirs: rhobot's own config and data (memory, tokens), unreadable to sandboxed commands except the task's own dirs. */
+/** env: the SDK child's environment with the token (threads/sdk-env.ts). privateDirs: rhobot's own config and data (memory, tokens), unreadable to sandboxed commands except the task's own dirs. */
 export function claudeCoder(options: { env: Record<string, string | undefined>; model?: string; privateDirs?: string[] }): Coder {
   return async ({ id, shellsFile, dir, gitDir, cacheDir, prompt, readOnly, network, resume, signal, steer, onActivity, onSession }) => {
     const abort = new AbortController();
