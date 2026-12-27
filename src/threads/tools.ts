@@ -605,7 +605,7 @@ function baseCatalog({ tools, deps, groups, threadId, ownSearch }: ToolRun, own:
     })] : []),
     ...(tools.inbox ? inboxTools(tools.inbox) : []),
     webReadTool(tools, deps, allow("hub") || ownSearch === true),
-    ...(ownSearch === true && deps.hub?.serverNames().includes("parallel-search") ? [webSearchTool(deps.hub)] : []),
+    ...(ownSearch === true && tools.work !== true && tools.guest !== true && deps.hub?.serverNames().includes("parallel-search") ? [webSearchTool(deps.hub)] : []),
     def("image_edit", "Crop, resize or convert an image (macOS sips) and save it to a new local file: source is an http(s) url or a local path; crop {x, y, width, height} in source pixels (top-left origin); resize {width, height} applied after the crop; format png (default) or jpeg. Returns {path, source size, result size} and the result as a picture (scaled down when large). Call it once without crop to see the image and its size, look at the picture of the cut before sending (is what matters inside the frame?), then send_file the path. Use it when the user wants an image cut to a shape or size (profile picture, icon, thumbnail) instead of telling them to crop it themselves.", { source: STR, crop: z.object({ x: z.number().int(), y: z.number().int(), width: z.number().int(), height: z.number().int() }).optional(), resize: z.object({ width: z.number().int(), height: z.number().int() }).optional(), format: z.enum(["png", "jpeg"]).optional() }, async (a) => {
       const { preview, ...sizes } = await (await import("../media/image.ts")).imageEdit(a);
       return new ToolParts([{ type: "text", text: JSON.stringify(sizes) }, { type: "image", ...preview }]);

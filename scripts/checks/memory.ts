@@ -1894,6 +1894,8 @@ try {
     assert.deepEqual(asked, [["parallel-search__web_search_preview", { objective: "o", search_queries: ["q"] }]]);
     assert.equal(named(true).some((t) => t.name === "mcp"), false, "the rest of the hub stays closed");
     assert.equal(named(false).some((t) => t.name === "web_search"), false);
+    const work = toolCatalog({ tools: { work: true } as AgentTools, deps: { hub } as never, groups: ["web"], ownSearch: true });
+    assert.equal(work.some((t) => t.name === "web_search"), false, "the work chat's queries stay off the personal search server");
   }
 
   // Regression caught: web_read and the watcher decoded every page as UTF-8, so EUC-KR and Shift_JIS pages came back as replacement characters.
