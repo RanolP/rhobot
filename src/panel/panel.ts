@@ -1164,8 +1164,9 @@ export function dispatchLog(d: Dispatch, calls: ToolCall[]): Log {
  * Starts the panel on 127.0.0.1. Every request needs the cookie that the one-time URL (?token=) sets, except that URL itself.
  * webBuild: the build of the web process that serves the pages (web.ts); undefined while this process serves its own.
  */
-export async function startPanel(options: { port: number; deps: PanelDeps; webBuild?: () => string | undefined; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks; keep?: Keep; /** Told of each answer once it is sent, and how long it took. */ answered?: (path: string, ms: number) => void }): Promise<Panel> {
+export async function startPanel(options: { port: number; deps: PanelDeps; webBuild?: () => string | undefined; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks; keep?: Keep; /** How often a live stream looks for a change; a page that reads files or an outside service: every fourth time. */ beatMs?: number; /** Told of each answer once it is sent, and how long it took. */ answered?: (path: string, ms: number) => void }): Promise<Panel> {
   const keep = options.keep ?? keepNothing;
+  const beatMs = options.beatMs ?? 1000;
   /** The user's slips on every canvas and the shelf. file: where the picture one was given is kept; the browser is told only its address. gone: when it was thrown away; put again until SLIP_UNDO later, it is back whole. */
   const slips = keep<Slip & { file?: string; gone?: number }>("canvas-slips", 5_000);
   const token = options.token ?? randomBytes(24).toString("base64url");
@@ -1451,7 +1452,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         };
         void pagesBuild().then((id) => (ownBuild = id), (error: unknown) => log(`panel: build id failed: ${error instanceof Error ? error.message : String(error)}`));
         void tick();
-        const timer = setInterval(() => void tick(), 1000);
+        const timer = setInterval(() => void tick(), beatMs);
         // Each page's stamp on a timer of its own: Settings may wait seconds on Jira, which must not hold the sidebar or another page back.
         const pageTimers = pages.map((name) => {
           let stamping = false;
@@ -1470,7 +1471,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
           };
           void tickPage();
           // Status and Journal are in memory; the others read the keychain, files or an outside CLI's cache.
-          return setInterval(() => void tickPage(), name === "status" || name === "journal" ? 1000 : 4000);
+          return setInterval(() => void tickPage(), name === "status" || name === "journal" ? beatMs : 4 * beatMs);
         });
         req.on("close", () => {
           clearInterval(timer);
