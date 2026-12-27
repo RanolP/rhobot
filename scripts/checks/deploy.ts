@@ -9,7 +9,7 @@ import { existsSync, readdirSync as listDir } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { Supervisor, type Child, type ChildMessage } from "../../src/supervisor/supervisor.ts";
 import { startProxy } from "../../src/supervisor/proxy.ts";
-import { unitsChanged } from "../../src/supervisor/units.ts";
+import { unitFiles, unitsChanged } from "../../src/supervisor/units.ts";
 import { AgentCatalog } from "../../src/agents/agents.ts";
 import { livePrompt, usePrompts } from "../../src/config/prompts.ts";
 import { eventGuides } from "../../src/threads/event-guides.ts";
@@ -312,7 +312,9 @@ try {
   // panel's every tweak restarts everything.
   {
     const root = fileURLToPath(new URL("../..", import.meta.url));
-    const units = (...changed: string[]) => unitsChanged(root, root, changed);
+    // The sources are bundled once for all these questions: they are the same for each.
+    const files = unitFiles(root, root);
+    const units = (...changed: string[]) => unitsChanged(root, root, changed, () => files);
     for (const files of [["src/panel/app/main.tsx"], ["src/panel/app/api.ts", "scripts/checks/panel.ts", "docs/x.md"], ["src/panel/web.ts", "src/panel/pages.ts", "src/panel/bundle.ts"], ["src/panel/page.ts"], ["src/panel/confirm-client.ts", "src/panel/surface-client.ts"], ["scripts/checks/deploy.ts"], ["config/agent-thread.md", "config/prompt-budget.json"], ["config/models/gemini.md", "src/panel/page.ts"]]) assert.equal(await units(...files), "web", files.join());
     for (const files of [["src/main.ts"], ["src/panel/panel.ts"], ["src/panel/app/main.tsx", "src/threads/tools.ts"], ["config/agent-thread.md", "src/threads/tools.ts"], ["config/new.json"],["package.json"], ["pnpm-lock.yaml"], ["src/supervisor/supervisor.ts"], ["scripts/check.ts"], ["src/config/secrets.ts"], []]) assert.equal(await units(...files), "all", files.join());
     const old = await mkdtemp(join(tmp, "units-old-"));

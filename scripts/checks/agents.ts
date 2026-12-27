@@ -326,7 +326,7 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 50));
     const drained = old.drain().then(() => true);
     void control?.suspendAll();
-    assert.ok(await Promise.race([drained, new Promise<false>((resolve) => setTimeout(() => resolve(false), 5_000))]), "a suspended turn does not hold the drain");
+    assert.ok(await Promise.race([drained, new Promise<false>((resolve) => setTimeout(() => resolve(false), 5_000).unref())]), "a suspended turn does not hold the drain");
     assert.equal(prompts.length, 1, "nothing starts while draining");
     const next = process(false);
     next.start();

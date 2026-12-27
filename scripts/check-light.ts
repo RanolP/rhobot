@@ -19,6 +19,9 @@ export async function until(condition: () => boolean, what: string): Promise<voi
 
 export const readAll = async (dir: string) => (await Promise.all((await readdir(dir)).map((f) => readFile(join(dir, f), "utf8")))).join("");
 
+/** How long a check may live on after its finish: a timer or child nobody closed is waited for by every self_check. */
+const LINGER_MS = 1_000;
+
 /** Ends a check file: a passing one must have logged nothing unexpected; stop and the temp folder's removal run either way. */
 export async function finish(passed: boolean, stop?: () => Promise<void>): Promise<void> {
   try {
@@ -29,5 +32,10 @@ export async function finish(passed: boolean, stop?: () => Promise<void>): Promi
   } finally {
     await stop?.();
     await rm(tmp, { recursive: true, force: true });
+    // Regression caught: a 5 s limit left running after its race was won held a check that was over (agents, 2026-12).
+    setTimeout(() => {
+      console.error(`still open ${LINGER_MS / 1000}s after finish, close it or unref it: ${process.getActiveResourcesInfo().join(", ")}`);
+      process.exit(1);
+    }, LINGER_MS).unref();
   }
 }

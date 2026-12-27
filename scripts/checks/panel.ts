@@ -497,7 +497,7 @@ try {
         await o.openBrowser("https://auth.example/authorize?x=1");
         await new Promise<void>((resolve, reject) => {
           releaseLogin = resolve;
-          setTimeout(() => reject(new Error("no authorization code arrived in time")), o.timeoutMs);
+          setTimeout(() => reject(new Error("no authorization code arrived in time")), o.timeoutMs).unref();
         });
         return { client_id: "c", endpoints: { register: "r", authorize: "a", token: "t" } };
       },
