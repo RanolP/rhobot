@@ -1,7 +1,7 @@
 <!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}#root{position:relative;width:2400px;height:1800px;overflow:hidden;background:#e6f1fa}canvas{position:absolute;left:0;top:0}#err{position:absolute;left:20px;top:10px;font:22px monospace;color:#a00}</style>
 <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script></head><body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="6" data-width="2400" data-height="1800">
-<canvas id="cv" class="clip" data-start="0" data-duration="6" data-track-index="0" width="2400" height="1800"></canvas><div id="err"></div></div>
+<div id="root" data-composition-id="main" data-start="0" data-duration="7" data-width="2400" data-height="1800">
+<canvas id="cv" class="clip" data-start="0" data-duration="7" data-track-index="0" width="2400" height="1800"></canvas><div id="err"></div></div>
 <script>addEventListener('error',e=>{document.getElementById('err').textContent+=e.message+' '+(e.filename||'').split('/').pop()+':'+e.lineno+':'+e.colno+'\n'})</script>
 <script src="mold.js"></script><script src="body.js"></script><script src="ink.js"></script><script src="eyeba.js"></script><script src="wear.js"></script><script src="hand.js"></script><script src="courier.js"></script>
 <script>
@@ -21,8 +21,10 @@ function handMs(pose){const keep=st.ms;st.ms=[];const K=.155,B=Hand.build(pose),
 const V=M.V,CM=st.ms;let HM=null;const VW=[[0,.03],[-90,.03],[180,.03],[90,.03],[20,1.15]];
 function sheet(names,zoom){HM=HM||{};const keep=st.ms;names.forEach((n,r)=>{HM[n]=HM[n]||handMs(Hand.POSES[n]);st.ms=HM[n];VW.forEach(([y,p],c)=>{const w=2400/VW.length,h=1800/names.length;st.draw({yaw:y*D,pitch:p,vp:[c*w,1800-(r+1)*h,w,h],target:[0,2.05,0],dist:zoom,lw:1.8})})});st.ms=keep}
 pages.push(()=>sheet(['flat','relax','fist','strap','letter'],11.2),()=>{const a=(y,vp,o)=>shot(y,vp,{lw:2.4,...o});a(0,[0,0,1200,1800],{target:[0,2.9,.1],dist:8});a(-50,[1200,900,1200,900],{target:[-.1,2.75,.2],dist:4.4});a(0,[1200,0,1200,900],{target:[.62,3.02,.3],dist:3.2})});
+// 표정 넷: 정면과 살짝 튼 얼굴
+pages.push(()=>{C.faces.forEach((e,i)=>{C.face(e);shot([10,-22,-14,16][i],[(i%2)*1200,i<2?900:0,1200,900],{target:V.add(hd,[0,-.06,0]),dist:2.6,lw:2.6})});C.face('기본')});
 const lab=document.createElement('div');lab.style.cssText='position:absolute;inset:0;font:600 30px sans-serif;color:#4a5570;display:none';document.getElementById('root').appendChild(lab);['손바닥','엄지 쪽','손등','새끼 쪽','손끝이 앞으로'].forEach((t,i)=>lab.insertAdjacentHTML('beforeend',`<div style="position:absolute;left:${i*480+20}px;top:14px">${t}</div>`));['편 손','힘 뺀 손','주먹','끈 쥔 손','편지 든 손'].forEach((t,i)=>lab.insertAdjacentHTML('beforeend',`<div style="position:absolute;left:20px;top:${i*360+320}px">${t}</div>`));
 if(window.Hand){const e=Object.entries(Hand.POSES).map(([k,p])=>k+': '+['Index','Middle','Ring','Little'].map(f=>p[f].map(Math.round).join('/')).join(' ')+' 엄지 '+p.thumb.map(Math.round).join('/')+' 넘음 ['+Hand.check(p)+']');window.LOG=(window.LOG||[]).concat(e)}
-function draw(t){const i=Math.min(5,Math.floor(t+1e-3));document.getElementById('err').textContent=i===5&&window.SHOWLOG?(window.LOG||[]).join('\n'):'';lab.style.display=i===4?'block':'none';st.ms=CM;pages[i]()}
-draw(0);window.__timelines={};const o={v:0},tl=gsap.timeline({paused:true});tl.to(o,{v:6,duration:6,ease:'none',onUpdate:()=>draw(o.v)});window.__timelines.main=tl;
+function draw(t){const i=Math.min(6,Math.floor(t+1e-3));document.getElementById('err').textContent=i===5&&window.SHOWLOG?(window.LOG||[]).join('\n'):'';lab.style.display=i===4?'block':'none';st.ms=CM;pages[i]()}
+draw(0);window.__timelines={};const o={v:0},tl=gsap.timeline({paused:true});tl.to(o,{v:7,duration:7,ease:'none',onUpdate:()=>draw(o.v)});window.__timelines.main=tl;
 </script></body></html>

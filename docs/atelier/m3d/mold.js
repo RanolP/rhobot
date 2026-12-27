@@ -33,12 +33,12 @@ const persp=(f,a,n,z)=>{const t=1/Math.tan(f/2);return new Float32Array([t/a,0,0
 const ortho=(w,h,n,z)=>new Float32Array([1/w,0,0,0,0,1/h,0,0,0,0,-2/(z-n),0,0,0,-(z+n)/(z-n),1]);
 const look=(e,c,u=[0,1,0])=>{const z=V.norm(V.sub(e,c)),x=V.norm(V.cross(u,z)),y=V.cross(z,x);return new Float32Array([x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-V.dot(x,e),-V.dot(y,e),-V.dot(z,e),1])};
 const VS=`#version 300 es
-layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec2 t;layout(location=3)in vec3 c;uniform mat4 VP,LP;uniform float ow;uniform vec2 res;out vec3 P,N,C;out vec2 T;out vec4 S;
-void main(){P=p;N=n;C=c;T=t;S=LP*vec4(p,1.);gl_Position=VP*vec4(p,1.);if(ow>0.){vec2 d=(VP*vec4(n,0.)).xy;float l=length(d);d=normalize(d*res+1e-6)*min(1.,l/1.2);gl_Position.xy+=d*ow*2./res*gl_Position.w;}}`;
+layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec2 t;layout(location=3)in vec3 c;uniform mat4 VP,LP;uniform float ow,over;uniform vec3 eye;uniform vec2 res;out vec3 P,N,C;out vec2 T;out vec4 S;
+void main(){P=p;N=n;C=c;T=t;S=LP*vec4(p,1.);gl_Position=VP*vec4(p,1.);if(over>0.){vec4 f=VP*vec4(p+normalize(eye-p)*.11,1.);gl_Position.z=f.z/f.w*gl_Position.w;}if(ow>0.){vec2 d=(VP*vec4(n,0.)).xy;float l=length(d);d=normalize(d*res+1e-6)*min(1.,l/1.2);gl_Position.xy+=d*ow*2./res*gl_Position.w;}}`;
 const FS=`#version 300 es
-precision highp float;in vec3 P,N,C;in vec2 T;in vec4 S;out vec4 o;uniform vec3 L,eye,sh,line,rimc,hc,stc,glow;uniform float ow,th,recv,hair,useMap,emit,soft;uniform vec4 st;uniform sampler2D map;uniform highp sampler2D sm;
+precision highp float;in vec3 P,N,C;in vec2 T;in vec4 S;out vec4 o;uniform vec3 L,eye,sh,line,rimc,hc,stc,glow;uniform float ow,over,th,recv,hair,useMap,emit,soft;uniform vec4 st;uniform sampler2D map;uniform highp sampler2D sm;
 float shadow(){vec3 q=S.xyz*.5+.5;float s=0.;for(int i=0;i<4;i++){vec2 d=vec2(float(i%2),float(i/2))-.5;s+=texture(sm,q.xy+d/4096.).r<q.z-.004?0.:1.;}return s/4.;}
-void main(){vec3 b=useMap>.5?texture(map,T).rgb*(hair>.5?C:vec3(1.)):C;if(ow>0.){o=vec4(mix(line,b*line*1.6,.35),1.);return;}
+void main(){if(over>0.){vec4 t=texture(map,T);o=vec4(t.rgb/max(t.a,.01),t.a*over);return;}vec3 b=useMap>.5?texture(map,T).rgb*(hair>.5?C:vec3(1.)):C;if(ow>0.){o=vec4(mix(line,b*line*1.6,.35),1.);return;}
 if(st.y>st.x&&((T.y>st.x&&T.y<st.y)||(T.y>st.z&&T.y<st.w)))b=stc;
 vec3 n=normalize(N),v=normalize(eye-P);float d=dot(n,L)*.5+.5;float k=smoothstep(th-soft,th+soft,d);if(recv>.5&&d>th-.1)k*=smoothstep(.3,.7,shadow());
 vec3 c=mix(b*sh,b,k);
@@ -57,7 +57,9 @@ class Stage{constructor(cv){const g=this.g=cv.getContext('webgl2',{antialias:tru
   g.enable(g.DEPTH_TEST);g.uniformMatrix4fv(u('LP'),false,LP);f('ow',0);g.bindFramebuffer(g.FRAMEBUFFER,this.fb);g.viewport(0,0,4096,4096);g.disable(g.SCISSOR_TEST);g.clear(g.DEPTH_BUFFER_BIT);g.uniformMatrix4fv(u('VP'),false,LP);g.uniform1i(u('map'),0);g.uniform1i(u('sm'),1);g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,this.white);g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,this.white);g.disable(g.CULL_FACE);for(const m of this.ms)if(m.mat.cast){g.bindVertexArray(m.va);g.drawElements(g.TRIANGLES,m.n,g.UNSIGNED_INT,0)}
   g.bindFramebuffer(g.FRAMEBUFFER,null);g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,this.st);g.activeTexture(g.TEXTURE0);g.viewport(x,y,w,h);g.enable(g.SCISSOR_TEST);g.scissor(x,y,w,h);if(clear){g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT)}
   g.uniformMatrix4fv(u('VP'),false,VP);f('res',w,h);f('L',...L);f('eye',...eye);f('glow',...glow);f('hc',...hc);g.enable(g.CULL_FACE);
-  for(const m of this.ms){const a=m.mat;if(a.ghost)continue;/* 그늘만 떨구는 대역 */g.bindVertexArray(m.va);g.bindTexture(g.TEXTURE_2D,a.map||this.white);f('useMap',a.map?1:0);f('sh',...a.sh);f('line',...a.line);f('th',a.th);f('soft',a.soft);f('recv',a.recv);f('hair',a.hair);f('emit',a.emit);f('st',...a.st);f('stc',...a.stc);f('rimc',a.rim,a.rim,a.rim*.9);
-   g.cullFace(g.BACK);if(a.two)g.disable(g.CULL_FACE);else g.enable(g.CULL_FACE);f('ow',0);g.drawElements(a.lines?g.LINES:g.TRIANGLES,m.n,g.UNSIGNED_INT,0);if(a.ow>0){g.enable(g.CULL_FACE);g.cullFace(g.FRONT);f('ow',a.ow*lw);g.drawElements(g.TRIANGLES,m.n,g.UNSIGNED_INT,0)}}}}
+  for(const m of this.ms){const a=m.mat;if(a.ghost||a.over)continue;/* ghost: 그늘만 떨구는 대역 */g.bindVertexArray(m.va);g.bindTexture(g.TEXTURE_2D,a.map||this.white);f('useMap',a.map?1:0);f('sh',...a.sh);f('line',...a.line);f('th',a.th);f('soft',a.soft);f('recv',a.recv);f('hair',a.hair);f('emit',a.emit);f('st',...a.st);f('stc',...a.stc);f('rimc',a.rim,a.rim,a.rim*.9);
+   g.cullFace(g.BACK);if(a.two)g.disable(g.CULL_FACE);else g.enable(g.CULL_FACE);f('ow',0);g.drawElements(a.lines?g.LINES:g.TRIANGLES,m.n,g.UNSIGNED_INT,0);if(a.ow>0){g.enable(g.CULL_FACE);g.cullFace(g.FRONT);f('ow',a.ow*lw);g.drawElements(g.TRIANGLES,m.n,g.UNSIGNED_INT,0)}}
+  // over: 바로 앞을 덮은 것(앞머리) 위로 반투명하게 비치는 그림(눈썹)
+  g.enable(g.BLEND);g.blendFuncSeparate(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA,g.ONE,g.ONE);g.enable(g.CULL_FACE);g.cullFace(g.BACK);f('ow',0);for(const m of this.ms)if(m.mat.over){f('over',m.mat.over);g.bindVertexArray(m.va);g.bindTexture(g.TEXTURE_2D,m.mat.map);g.drawElements(g.TRIANGLES,m.n,g.UNSIGNED_INT,0)}f('over',0);g.disable(g.BLEND)}}
 window.M={V,cr,table,loft,tube,lathe,ball,Stage,hex,clamp,lerp,sm};
 })();
