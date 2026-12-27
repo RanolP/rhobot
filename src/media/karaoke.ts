@@ -429,7 +429,8 @@ async function download(address: string, what: string, ms: number): Promise<Buff
       if (file === undefined) throw new Error(`${what}: the MediaFire page names no file`);
       return await get(file);
     } catch (e) {
-      if (attempt === 3) throw e;
+      // Asked again, a missing or too large file is the same.
+      if (attempt === 3 || /HTTP 4(?!29|08)|over 1 GB|names no file/.test((e as Error).message)) throw e;
       await new Promise((r) => setTimeout(r, (/HTTP 429/.test((e as Error).message) ? 30_000 : 2000) * attempt));
     }
   }

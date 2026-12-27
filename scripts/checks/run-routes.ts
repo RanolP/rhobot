@@ -16,6 +16,12 @@ try {
   const got = await client.callTool({ name: "slow", arguments: {} }, undefined, { timeout: 400, resetTimeoutOnProgress: true, onprogress: () => { told++; } });
   assert.match(JSON.stringify(got.content), /done/);
   assert.ok(told >= 3, `told ${told} times`);
+  // One that never ends stops saying so, and is given up.
+  const hung = routes.open([{ name: "hung", description: "", shape: {}, run: () => new Promise(() => {}) }]);
+  const other = new Client({ name: "check", version: "1.0.0" });
+  await other.connect(new StreamableHTTPClientTransport(new URL(hung.config.url)) as Parameters<Client["connect"]>[0]);
+  await assert.rejects(other.callTool({ name: "hung", arguments: {} }, undefined, { timeout: 400, resetTimeoutOnProgress: true, onprogress: () => {} }), /timed out/i);
+  await other.close();
   passed = true;
 } finally {
   await client.close();

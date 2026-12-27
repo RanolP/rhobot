@@ -18,6 +18,8 @@ export type RunRoutes = {
   close(): Promise<void>;
 };
 
+const ALIVE_TIMES = 25;
+
 /** aliveMs: how often a call still running tells its client so. */
 export async function serveRunRoutes(name: string, aliveMs = 60_000): Promise<RunRoutes> {
   const routes = new Map<string, readonly NeutralTool[]>();
@@ -37,9 +39,13 @@ export async function serveRunRoutes(name: string, aliveMs = 60_000): Promise<Ru
       const tool = tools.find((t) => t.name === request.params.name);
       if (tool === undefined) return { isError: true, content: [{ type: "text" as const, text: `unknown tool ${request.params.name}` }] };
       // The client gives up on a call that is silent for five minutes: one that takes longer says that it is still at work.
+      // It says so for half an hour at most, so that a call that hangs is still given up.
       const progressToken = request.params._meta?.progressToken;
       let progress = 0;
-      const alive = progressToken === undefined ? undefined : setInterval(() => void extra.sendNotification({ method: "notifications/progress", params: { progressToken, progress: ++progress } }).catch(() => {}), aliveMs);
+      const alive = progressToken === undefined ? undefined : setInterval(() => {
+        if (++progress >= ALIVE_TIMES) clearInterval(alive);
+        void extra.sendNotification({ method: "notifications/progress", params: { progressToken, progress } }).catch(() => {});
+      }, aliveMs);
       return toolResult(() => tool.run(request.params.arguments ?? {})).finally(() => clearInterval(alive));
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
