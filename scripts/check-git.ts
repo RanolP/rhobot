@@ -43,6 +43,17 @@ export function cloneRepo(origin: string, path: string, sha: string, config = ""
   writeFileSync(join(git, "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ${JSON.stringify(origin)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n${config}`);
 }
 
+/** A repository at path with its working tree, as `git init` and one commit of files leave it. Returns that commit's sha. */
+export function sourceRepo(path: string, files: Record<string, string>): string {
+  const sha = bareRepo(`${path}.git`, files);
+  cloneRepo(`${path}.git`, path, sha);
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(path, name), text);
+  return sha;
+}
+
+/** Runs git as the repository's owner, whatever it answers. */
+export const gitAt = (cwd: string, ...args: string[]) => runCommand("git", ["-c", "commit.gpgsign=false", "-c", "user.name=user", "-c", "user.email=user@localhost", ...args], cwd);
+
 /** Runs git and returns its output; a failure fails the check. */
 export async function git(args: string[], cwd: string): Promise<string> {
   const r = await runCommand("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], cwd);
