@@ -16,7 +16,7 @@ try {
   const hubSecrets: { [name: string]: string } = { "fx-token": "s3cret" };
   const hub = new McpHub({ secret: async (name) => hubSecrets[name], now: () => hubNow, log: (m) => logs.push(m) });
   await hub.configure({ fx: { command: process.execPath, args: [fileURLToPath(new URL("../fixtures/pid-mcp.ts", import.meta.url))], env: { TOKEN: { secret: "fx-token" } } } });
-  // What sessions do with the hub (the guard, the work-only chat, the command line) is checked with the mcp tool in deploy.ts.
+  // What sessions do with the hub (the guard, the work-only chat, the command line) is checked with the mcp tool in mcp-cli.ts.
   const threadTool = (threadId: string) => toolCatalog({ tools: {} as AgentTools, deps: { hub }, threadId }).find((t) => t.name === "mcp")!;
   const threadA = threadTool("a"), threadB = threadTool("b");
   const pidOf = async (thread: typeof threadA) => Number(await thread.run({ line: "fx pid" }));
