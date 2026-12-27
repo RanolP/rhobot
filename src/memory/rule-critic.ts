@@ -35,7 +35,7 @@ export function rulePrompt(edit: RuleEdit): string {
     "</current_text>",
     "",
     "<proposed_edit>",
-    edit.proposed.slice(0, 6_000),
+    edit.proposed.slice(0, 12_000), // a whole skill (SKILL_MAX) fits: a cut one would be rejected for ending mid-sentence
     "</proposed_edit>",
   ].join("\n");
 }

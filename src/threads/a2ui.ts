@@ -122,6 +122,8 @@ export function foldSurfaces(ui: readonly UiEntry[]): Surface[] {
 
 /** The most of one surface's data model told back to the agent. */
 const MODEL_MAX = 6000;
+/** About how many pixels of a window the user sees without scrolling. Only the browser knows the real number, so this is a hint. */
+const FOLD = 800;
 /**
  * What show_ui does with its messages: checks them all, keeps those that change something and tells what the surfaces they
  * name hold now, the user's own input included (updateComponents with no components only reads). Throws on one that names no surface.
@@ -146,5 +148,9 @@ export function showSurfaces(messages: readonly unknown[], before: readonly UiEn
     const model = JSON.stringify(s.dataModel);
     return `${s.id}${s.window === undefined ? "" : ` (window "${s.window}", ui:${s.id})`} dataModel: ${model.length > MODEL_MAX ? `${model.slice(0, MODEL_MAX)}… (cut)` : model}`;
   });
-  return [changes.length === 0 ? "Nothing changed." : `${changes.length} message(s) shown in the panel only; Telegram users don't see it, so also send_message a short pointer if the user may be on Telegram.`, ...told].join("\n");
+  const tall = changes.flatMap((message) => {
+    const { components = [] } = (message["createSurface"] ?? message["updateComponents"] ?? {}) as { components?: Record<string, unknown>[] };
+    return components.filter((c) => c["component"] === "Html" && Number(c["height"]) > FOLD).map((c) => `Html "${String(c["id"])}" is ${Number(c["height"])}px high and a window often shows about ${FOLD}px, so what you added may be below the fold. Look at it in the panel before saying it is there.`);
+  });
+  return [changes.length === 0 ? "Nothing changed." : `${changes.length} message(s) shown in the panel only; Telegram users don't see it, so also send_message a short pointer if the user may be on Telegram.`, ...tall, ...told].join("\n");
 }

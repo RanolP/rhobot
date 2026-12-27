@@ -13,9 +13,15 @@ import { dirname, join, normalize } from "node:path";
 
 export const FIXTURE = "fixture.ts";
 
+/**
+ * Without its one-line type-only imports and re-exports: node erases them, so what they name cannot change how the file
+ * runs (the typecheck stage, always whole, covers the types). Followed as edges, they tied nearly every file to every check.
+ */
+const running = (text: string) => text.replace(/^(?:import|export) type .*$/gm, "");
+
 /** Repo-relative src modules a check file names: imports (static or dynamic) and spelled-out src/….ts paths. */
 export function modulesNamed(text: string): Set<string> {
-  return new Set([...text.matchAll(/\bsrc\/[\w./-]+?\.tsx?\b/g)].map((m) => normalize(m[0])));
+  return new Set([...running(text).matchAll(/\bsrc\/[\w./-]+?\.tsx?\b/g)].map((m) => normalize(m[0])));
 }
 
 /** A check that resolves the repo root (to read or scan the tree) can be reached by any file. */
@@ -37,7 +43,7 @@ export function reaching(changed: readonly string[], graph: ReadonlyMap<string, 
   return seen;
 }
 
-/** src's import graph: repo-relative .ts file -> the repo-relative files it imports (static or dynamic, relative specifiers). */
+/** src's import graph: repo-relative .ts file -> the repo-relative files it runs (static or dynamic imports, relative specifiers). */
 export function srcGraph(root: string): Map<string, string[]> {
   const graph = new Map<string, string[]>();
   const walk = (dir: string) => {
@@ -46,7 +52,7 @@ export function srcGraph(root: string): Map<string, string[]> {
       if (entry.isDirectory()) {
         if (entry.name !== "node_modules") walk(rel);
       } else if (/\.tsx?$/.test(entry.name)) {
-        const text = readFileSync(join(root, rel), "utf8");
+        const text = running(readFileSync(join(root, rel), "utf8"));
         graph.set(rel, [...text.matchAll(/(?:from\s+|import\s*\(\s*)["'](\.{1,2}\/[^"']+)["']/g)].map((m) => normalize(join(dirname(rel), m[1] ?? ""))));
       }
     }

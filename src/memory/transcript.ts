@@ -16,6 +16,8 @@ export type TranscriptEntry = {
   replyTo?: number;
   /** The request (request_decision, request_input) an out entry asked: the answer event names only this id. */
   requestId?: string;
+  /** An out message that only showed the work's progress (a draft replaced by the next one), not an answer. */
+  progress?: true;
 };
 
 /** A later line for an out entry: the message ids its delivery got. Merged into the entry on read. */
@@ -150,7 +152,8 @@ export class Transcript {
     const ids = idsOf(event);
     const own = direction === "in" ? ids : ids.replyTo === undefined ? {} : { replyTo: ids.replyTo };
     const asked = direction === "out" ? (event.payload as { request?: { id?: unknown } } | null | undefined)?.request?.id : undefined;
-    const entry: TranscriptEntry = { at: event.createdAt, threadId, direction, type: event.type, eventId: event.id, text: eventText(event), ...own, ...(typeof asked === "string" ? { requestId: asked } : {}) };
+    const progress = direction === "out" && (event.payload as { progress?: unknown } | null | undefined)?.progress !== undefined;
+    const entry: TranscriptEntry = { at: event.createdAt, threadId, direction, type: event.type, eventId: event.id, text: eventText(event), ...own, ...(typeof asked === "string" ? { requestId: asked } : {}), ...(progress ? { progress } : {}) };
     h.file.append(entry);
     h.seen.add(key);
   }
@@ -239,8 +242,8 @@ export class Transcript {
 
   /**
    * Response latency as the user felt it, from user chat messages since `since` (all chats, and byChannel per chat): ack (first anything back in the thread: a
-   * reaction or a message) and reply (first message back), p50/p95 in seconds, and how many got no message before the user
-   * spoke again (or by now). A burst of messages before any answer counts from its first one.
+   * reaction, a progress draft or an answer) and reply (first answer back: a message, file or sticker, not a progress
+   * draft), p50/p90 in seconds, and how many got no answer before the user spoke again (or by now). A burst of messages before any answer counts from its first one.
    */
   latency(since: string): unknown {
     type Stats = { messages: number; unanswered: number; ack: number[]; reply: number[]; done: number[] };
@@ -284,14 +287,15 @@ export class Transcript {
           }
           continue;
         }
-        if (e.direction === "out" && e.type === "message" && task !== undefined) task.last = t;
+        const answer = e.direction === "out" && ANSWER_TYPES.has(e.type) && e.progress !== true;
+        if (answer && task !== undefined) task.last = t;
         if (e.direction !== "out" || open === undefined) continue;
         const o = open;
         if (!o.acked) {
           add(o.channel, (s) => s.ack.push((t - o.at) / 1000));
           o.acked = true;
         }
-        if (e.type === "message") {
+        if (answer) {
           const sec = (t - o.at) / 1000;
           add(o.channel, (s) => s.reply.push(sec));
           slowest.push({ threadId: id, channel: o.channel, at: o.iso, replySec: Math.round(sec) });
@@ -309,6 +313,8 @@ export class Transcript {
 
 const USER_MESSAGE_TYPES = new Set(["telegram.message", "webchat.message", "slack.message", "discord.message"]);
 const USER_ANSWER_TYPES = new Set(["user.input", "user.decision"]);
+/** What a thread sends that answers the user by itself (a reaction only acknowledges). */
+const ANSWER_TYPES = new Set(["message", "file", "sticker"]);
 
 /**
  * One line of the conversation quoted into the session a handoff opens. Only the user's own words carry the user's name. A

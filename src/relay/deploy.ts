@@ -62,7 +62,11 @@ export function runWrangler(args: string[], cwd: string, timeoutMs = 5 * 60_000)
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code === 0) resolve(out);
-      else reject(Object.assign(new Error(`wrangler ${args.join(" ")} exited with ${code}: ${out.trim().split("\n").slice(-5).join(" | ")}`), { output: out }));
+      else {
+        // wrangler ends every failure with a bug-report and log-file footer, which would push the cause out of the last lines.
+        const lines = out.split("\n").filter((line) => line.trim() !== "" && !/If you think this is a bug|Logs were written to/.test(line));
+        reject(Object.assign(new Error(`wrangler ${args.join(" ")} exited with ${code}: ${lines.slice(-5).join(" | ")}`), { output: out }));
+      }
     });
   });
 }

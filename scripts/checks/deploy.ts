@@ -511,12 +511,14 @@ try {
     const ran: string[] = [];
     const fake = (fail?: string): Runner => async (command, args) => {
       const name = args.includes("--noEmit") ? "typecheck" : args.includes("--probe") ? "probe" : "check";
-      ran.push(name);
+      ran.push(name === "check" ? args.join(" ") : name);
       return name === fail ? { code: 1, output: `${command} broke` } : { code: 0, output: "" };
     };
-    assert.deepEqual(await selfCheck(fake(), "node", "/wt"), { ok: true, stages: ["typecheck", "check"] });
-    assert.deepEqual(ran, ["typecheck", "check"]);
-    const failed = await selfCheck(fake("check"), "node", "/wt");
+    assert.deepEqual(await selfCheck(fake(), "node", "/wt", undefined), { ok: true, stages: ["typecheck", "check"] });
+    assert.deepEqual(ran, ["typecheck", "scripts/check.ts"]);
+    // Regression caught: it ran every check file whatever the change, where the gate runs only those the change reaches.
+    const failed = await selfCheck(fake("check"), "node", "/wt", "good1");
+    assert.equal(ran.at(-1), "scripts/check.ts --since good1");
     assert.equal(failed.ok ? "" : failed.stage, "check");
     assert.ok(!failed.ok && failed.reason.includes("node broke"));
   }
