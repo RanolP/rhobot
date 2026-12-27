@@ -9,7 +9,7 @@ const st=new M.Stage(document.getElementById('cv')),D=Math.PI/180,C=Courier(st,4
 const shot=(yaw,vp,o={})=>st.draw({yaw:yaw*D,vp,target:[0,2.12,0],dist:12.6,pitch:.03,lw:1.8,hc:hd,...o});
 const foot=[-.05,.12,.1];
 const pages=[
- ()=>{[0,-40,-90,180].forEach((y,i)=>shot(y,[i*600,0,600,1800],{dist:14.5,lw:1.6}))},
+ ()=>{[[0,.11],[-40,.27],[-90,0],[180,-.07]].forEach(([y,s],i)=>shot(y,[i*600,0,600,1800],{dist:16.4,lw:1.6,target:[s*Math.cos(y*D),2.12,-s*Math.sin(y*D)]}))},
  ()=>{shot(-36,[0,0,1200,1800],{lw:2.4,dist:12.2});shot(-28,[1200,900,1200,900],{target:hd,dist:3.4,lw:2.4});shot(0,[1200,0,1200,900],{target:[0,2.95,.1],dist:5,lw:2.2})},
  ()=>{[[0,.03],[-35,.03],[-90,.03],[180,.1]].forEach(([y,p],i)=>shot(y,[(i%2)*1200,i<2?900:0,1200,900],{target:hd,dist:3.1,pitch:p,lw:2.4}))},
  ()=>{shot(-62,[0,900,1200,900],{target:bg,dist:2.6,lw:2.2});shot(-30,[1200,900,1200,900],{target:foot,dist:2.7,pitch:.45,lw:2.2});shot(-20,[0,0,1200,900],{target:[-.1,2.85,.4],dist:2.6,lw:2.2});shot(10,[1200,0,1200,900],{target:[.75,3.2,.3],dist:2.6,lw:2.2})}];
