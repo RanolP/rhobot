@@ -2,11 +2,11 @@
  * A chart picture from plain numbers: the SVG is drawn here (every word escaped), and a throwaway headless Chrome with
  * scripts off turns it into a PNG. The caller gives data only, never markup or a path, so a guest thread may use it.
  */
-import { existsSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { openShell } from "../browser/shell.ts";
 
 export const CHART_SHAPE = {
   kind: z.enum(["bar", "scatter", "line"]),
@@ -127,18 +127,15 @@ function plot(c: Chart, top: number, parts: string[]): number {
 /** Draws the chart and returns the PNG's path (a fresh temp file). */
 export async function renderChart(c: Chart): Promise<string> {
   const { svg, height } = chartSvg(c);
-  const { CHROME_PATHS } = await import("../browser/hub.ts");
-  const executablePath = CHROME_PATHS.find((p) => existsSync(p));
-  if (executablePath === undefined) throw new Error("no Chrome/Chromium found; install Google Chrome");
-  const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ executablePath, headless: true });
+  const shell = await openShell();
   try {
-    const page = await (await browser.newContext({ viewport: { width: W, height }, deviceScaleFactor: 2, javaScriptEnabled: false, offline: true })).newPage();
+    const page = await shell.newPage({ width: W, height, scale: 2 });
+    await page.send("Emulation.setScriptExecutionDisabled", { value: true });
     await page.setContent(`<body style="margin:0">${svg}</body>`);
     const out = join(await mkdtemp(join(tmpdir(), "rhobot-chart-")), "chart.png");
-    await writeFile(out, await page.screenshot({ type: "png" }));
+    await writeFile(out, Buffer.from((await page.send("Page.captureScreenshot", { format: "png" }))["data"], "base64"));
     return out;
   } finally {
-    await browser.close().catch(() => {});
+    await shell.close();
   }
 }

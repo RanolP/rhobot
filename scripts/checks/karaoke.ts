@@ -144,7 +144,7 @@ try {
       if (top === 140 && y < 20 + strip) continue;
       for (let x = 100; x < 200; x++) luma[(top + y) * 1920 + x] = x < 110 || x >= 190 || y < 30 || y >= 110 ? 24 : ink;
     }
-    return whole({ height: 280, planes: [luma, luma, luma, Buffer.alloc(luma.length, 255)] }, [{ h: 140, plainY: 0, sheetY: 140 }], [[90, 210]]);
+    return whole({ width: 1920, planes: [luma, luma, luma, Buffer.alloc(luma.length, 255)] }, [{ h: 140, plainY: 0, sheetY: 140 }], [[90, 210]]);
   };
   assert.deepEqual([still(0), still(50)], [true, false]);
 
