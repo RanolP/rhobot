@@ -99,7 +99,13 @@ export const channelOf =(widget: string): string | undefined =>
 export const anyBusy = (): boolean => data().busy.length > 0;
 /** How many of rhobot's messages in this thread are unread; undefined when none. */
 const unread = (id: string | undefined): number | undefined => (id === undefined ? undefined : data().unread?.[id]);
-/** The widget a thread declared, undefined when it has none or the list has not arrived. */
+/** Whether a listed conversation other than the one on screen has something unread or waits for an answer. */
+export const calls = (): boolean => {
+  const d = data();
+  const here = /^\/threads\/(.+)$/.exec(route())?.[1];
+  return [...d.live, ...d.ended].some(({ node: n }) => n.id !== here && (debug() || n.channel === true || n.temp === true || d.main?.includes(n.id) === true) && ((d.unread?.[n.id] ?? 0) > 0 || (d.waiting[n.id] ?? 0) > 0));
+};
+/** The widget a thread declared,undefined when it has none or the list has not arrived. */
 export const widgetOf = (id: string): string | undefined => data().live.find((r) => r.node.id === id)?.node.widget;
 
 /** Status and Settings are tools, not places the user works in: icon buttons at the sidebar's foot (Lucide activity and settings, stroked). */

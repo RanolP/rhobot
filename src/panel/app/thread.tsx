@@ -8,6 +8,7 @@ import { Head, reuse, Rows, Working } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
 import { anyBusy } from "./sidebar.tsx";
 import { Sketch } from "./sketch.tsx";
+import { DrawerToggle } from "./drawer.tsx";
 import { WorkToggle } from "./work.tsx";
 import { groupAsks } from "../deploy.ts";
 import { type AskGroup, Asked } from "./asks.tsx";
@@ -568,6 +569,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; canv
   return (
     <div class="chat">
       <header>
+        <DrawerToggle />
         <h1>{title()}</h1>
         <Show when={(view()?.header.length ?? 0) > 0}><Head parts={view()?.header ?? []} /></Show>
         <WorkToggle busy={anyBusy()} />
