@@ -548,7 +548,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
       const loose = song.shift === undefined && reads.some((r) => r.by === "score") ? looseOf(times) : undefined;
       if (loose !== undefined) open.push(`the tuning file has no sure place in the backing: ${loose}. Check it and say how much later the backing runs with 밀기 (0 if it fits)`);
       const gaps = cut.lines.flatMap((l, i) => gapsOf(found.lines[lines.indexOf(l)]!, reads[i]!, timed.moved));
-      if (gaps.length > 0) open.push(`neither ${song.scores ? "a note of the tuning file nor" : "a tuning file (none is given) nor"} the voice times ${gaps.join(", ")}. Give a 조교 file that sings it, or 시각 <word>=<from>-<to>`);
+      if (gaps.length > 0) open.push(`neither ${song.scores ? "a note of the tuning file nor" : "a tuning file (none is given) nor"} the voice times ${gaps.join(", ")}. Look first for another tuner's 조교 file that sings it (search the title with UST配布, VSQX, VPR, SVP) and add that voice with #목소리<n>; only when no file has it, measure 시각 <word>=<from>-<to>`);
       if (open.length > 0) throw new Error(open.join("; "));
       const [noted, told] = (["score", "given"] as const).map((by) => reads.filter((r) => r.by === by).length) as [number, number];
       const odd = reads.flatMap((r) => r.odd ?? []).filter(([ch]) => /\p{Script=Han}/u.test(ch)).map(([ch, ours, sung]) => `${ch}: ${ours}, sung ${sung}`);
