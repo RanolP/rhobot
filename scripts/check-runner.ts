@@ -4,7 +4,7 @@
 // A file that already passed on exactly what it would read now does not run again: check-trace.ts writes down what a run
 // reads, check-cache.ts keeps the passes. Nothing is guessed from imports or from which folder changed, and self_check, the
 // deploy gate and other threads' worktrees share the passes. Only a pass is kept; a failure always runs again.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { availableParallelism, setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,8 +21,34 @@ const NICE = 5;
 
 type Outcome = { name: string; code: number; ms: number; output: string };
 
-/** The slowest file takes well under half a minute; one still alive after this holds a timer, socket or child open, and the gate with it. */
-const FILE_LIMIT_MS = 3 * 60_000;
+/** The slowest file takes half a minute; one still alive after this holds a timer, socket or child open, and the gate with it. */
+const FILE_LIMIT_MS = 90_000;
+
+/**
+ * How long a check file may take on its own: a second, or what check-budget.json gives the ones that were slower when the
+ * limit came. An entry there only goes down, and goes away under a second: a check that got slower is made faster, or split.
+ */
+const BUDGET_MS = 1_000;
+/** What starting node takes on this Mac when nothing else runs; what it takes now says how much slower everything is. */
+const NODE_START_MS = 35;
+/** Checks that ran beside many others take two to three times as long; only a file past that is timed again on its own. */
+const CROWD = 3;
+
+/** How many times slower than idle the machine is, at most 4. */
+function slowness(): number {
+  const starts = [0, 0, 0].map(() => {
+    const at = performance.now();
+    spawnSync(process.execPath, ["-e", "0"], { stdio: "ignore" });
+    return performance.now() - at;
+  });
+  return Math.min(4, Math.max(1, Math.min(...starts) / NODE_START_MS));
+}
+
+function budgets(dir: string): (name: string) => number {
+  const file = join(dir, "..", "check-budget.json");
+  const slower = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, number>) : {};
+  return (name) => slower[name] ?? BUDGET_MS;
+}
 
 /**
  * Every check file loads much of src and the SDKs; node keeps them compiled here, by content, for half the CPU of a short
@@ -96,9 +122,23 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> 
       }
     });
     await Promise.all(workers);
+    // Too slow is a failure like any other, but a busy machine is not the check's fault: such a file runs again with no other
+    // check beside it, once more if that came close, and is measured against how slow the machine is then.
+    const budget = budgets(dir);
+    const late = outcomes.filter((o) => o.code === 0 && o.ms > budget(o.name) * (ran.length > workers.length ? CROWD : 1));
+    const slow = late.length === 0 ? 1 : slowness();
+    for (const o of late) {
+      const allowed = budget(o.name) * slow;
+      for (let tries = 0; tries < 2 && o.code === 0 && o.ms > allowed && (tries === 0 || o.ms < 1.5 * allowed); tries++) {
+        const again = await runOne(dir, o.name, FILE_LIMIT_MS, { file: join(traces, `${o.name}.again`), root: before.root });
+        Object.assign(o, { ...again, ms: Math.min(o.ms, again.ms) });
+      }
+      if (o.code === 0 && o.ms > allowed) Object.assign(o, { code: 1, output: `too slow: ${o.ms} ms on its own, ${budget(o.name)} allowed (the machine is at ${slow.toFixed(1)}x its idle time). Make it faster or split it by subject; scripts/check-budget.json only goes down.` });
+    }
     // Read once, after all the runs: a file edited since a run began leaves it open which text passed, so that pass is not kept.
     const after = new Checkout(root, cacheDir);
     for (const { name, trace, at, ms } of good) {
+      if (outcomes.some((o) => o.name === name && o.code !== 0)) continue; // found too slow since
       const inputs = inputsOf(after, trace);
       if (!after.changedAfter(inputs, at)) passes.keep(name, inputs, ms);
     }

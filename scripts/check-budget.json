@@ -1,0 +1,21 @@
+{
+  "browser-render.ts": 10000,
+  "code-ship.ts": 1200,
+  "code-sign.ts": 1700,
+  "git-push.ts": 1200,
+  "image-edit.ts": 1150,
+  "karaoke-backdrop.ts": 13000,
+  "karaoke-place.ts": 4500,
+  "karaoke-probe.ts": 4000,
+  "karaoke-video.ts": 17000,
+  "karaoke.ts": 1300,
+  "measure.ts": 1700,
+  "memory-repos.ts": 1200,
+  "self-restack.ts": 1150,
+  "telegram-dm.ts": 1200,
+  "vocals.ts": 26000,
+  "watch.ts": 1500,
+  "web-read.ts": 1300,
+  "worktree-tools.ts": 1150,
+  "worktree.ts": 1300
+}
