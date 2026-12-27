@@ -272,6 +272,9 @@ try {
     );
     assert.equal(s.tools.find((t) => t.tool === "x")?.retriesAfterError, 1);
     assert.equal(s.tools.find((t) => t.tool === "y")?.retriesAfterError, undefined);
+    // A slow call names its input and its error: without them nobody could tell which address hung.
+    const hung = { at: at(5), threadId: "a", tool: "web_read", ms: 900_000, ok: false, input: '{"url":"https://example.com/v"}', error: "no answer" };
+    assert.deepEqual(summarizeToolCalls([hung], t0).slowest, [hung]);
     // An image counts as one image, never as the chars of its base64: a screenshot is not text in the context.
     const picture = "A".repeat(900_000);
     assert.deepEqual(resultSize(new ToolImage(picture, "image/png")), { images: 1 });
