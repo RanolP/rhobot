@@ -144,6 +144,52 @@ try {
     assert.equal(dtOrch.threads.session(dtThread.id)?.sessionId, "dt-s");
   }
 
+  // dh. Regression caught: a handoff document that forgot a running dispatch left the new session unaware of it, so it started the
+  // same work again; exit and the idle judge were not told of running work either.
+  {
+    const dhPrompts: string[] = [];
+    const dhHolds: string[][] = [];
+    const dhIds: string[] = [];
+    let dhFinish: () => void = () => undefined;
+    const dhRunning = new Promise<void>((r) => { dhFinish = r; });
+    const dhBackend: AgentBackend = {
+      async run({ prompt, sessionId, tools }) {
+        if (prompt.startsWith("[background task")) {
+          await dhRunning;
+          return { sessionId: "dh-task", text: "report", usage: {} };
+        }
+        dhPrompts.push(prompt);
+        if (prompt.includes("start")) dhIds.push(tools.delegate?.("링크 읽기", "read it", true).id ?? "");
+        dhHolds.push(tools.holds?.() ?? []);
+        tools.handoff("DOC");
+        return { sessionId: sessionId ?? "dh-s", text: "", usage: {} };
+      },
+    };
+    const dhDir = join(tmp, "handoff-dh");
+    let dhCode: { id: string; title: string }[] = [{ id: "ct_9", title: "고치기" }];
+    const dhOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(dhBackend, { runningCode: () => dhCode, requests: { open: () => { throw new Error("asked"); }, all: () => [{ id: "rq1", threadId: dhOrch.threads.list()[0]?.id ?? "", kind: "input", question: "어느 쪽?" }, { id: "rq2", threadId: "other", kind: "input", question: "남의 질문" }] }, tasks: { max: 3, done: () => {} } }), unspecifiedFile: join(dhDir, "u.jsonl"), dataDir: dhDir, log: (m) => logs.push(m) });
+    dhOrch.start();
+    dhOrch.submit("Console", { type: "rss.item", payload: "start" });
+    await dhOrch.idle();
+    const [dhThread] = dhOrch.threads.list();
+    assert.ok(dhThread);
+    assert.ok(dhIds[0] !== undefined && dhIds[0] !== "");
+    assert.ok(dhHolds[0]?.some((h) => h.includes(dhIds[0]!)) && dhHolds[0].some((h) => h.includes("ct_9")), JSON.stringify(dhHolds[0]));
+    dhOrch.submit("Console", { type: "rss.item", payload: "next", threadId: dhThread.id });
+    await dhOrch.idle();
+    const opened = dhPrompts[1] ?? "";
+    assert.ok(opened.includes("DOC") && opened.includes(`delegate_task ${dhIds[0]}: 링크 읽기`) && opened.includes("code_task ct_9: 고치기") && opened.includes("rq1: 어느 쪽?"), opened);
+    assert.ok(!opened.includes("rq2"), "another thread's request is not listed");
+    // Finished work is not listed any more.
+    dhFinish();
+    dhCode = [];
+    await new Promise((r) => setTimeout(r, 30));
+    dhOrch.submit("Console", { type: "rss.item", payload: "later", threadId: dhThread.id });
+    await dhOrch.idle();
+    assert.ok(dhPrompts[2]?.includes("DOC") && !dhPrompts[2].includes("도는 중"), dhPrompts[2]);
+    await dhOrch.stop();
+  }
+
   // dn. Regression caught: a nexus dispatch forks the thread's session (its private conversation would leave for Fireworks),
   // runs on the thread's own agent, or carries rhobot's prompt; or its report does not say which model answered.
   {
@@ -297,7 +343,7 @@ try {
       await ieOrch.idle();
       assert.deepEqual(iePrompts.slice(1).map((p) => p.startsWith(mode === "handoff" ? IDLE_HANDOFF_PROMPT : IDLE_JUDGE_PROMPT)), [true], `${mode}: no /compact after exit`);
       // The judge gets the facts of what still points at the thread (here nothing), not just a rule to remember them.
-      assert.match(iePrompts[1] ?? "", /Nothing scheduled or awaiting an answer/);
+      assert.match(iePrompts[1] ?? "", /Nothing scheduled, running or awaiting an answer/);
       assert.match(String(ieSent), /idle housekeeping/);
       assert.equal(ieOrch.threads.list().length, 0, `${mode}: the thread ended`);
       await ieOrch.stop();
@@ -324,7 +370,7 @@ try {
     await new Promise((r) => setTimeout(r, 80));
     await itOrch.idle();
     assert.deepEqual(seen.holds, [], "nothing holds a finished temporary topic");
-    assert.match(seen.idle ?? "", /Nothing scheduled or awaiting an answer/);
+    assert.match(seen.idle ?? "", /Nothing scheduled, running or awaiting an answer/);
     await itOrch.stop();
   }
 
