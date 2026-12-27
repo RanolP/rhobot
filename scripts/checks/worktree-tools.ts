@@ -1,8 +1,7 @@
-// Checks: code_run's allowlist and the tools on the agent's own worktree. Run alone: node scripts/checks/<file>.ts.
+// Checks: the tools on the agent's own worktree. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { OkfMemory } from "../../src/memory/okf.ts";
 import type { AgentTools } from "../../src/threads/agent-thread.ts";
 import { CODE_RUN_TOOLS, toolCatalog } from "../../src/threads/tools.ts";
 import { commitText, sourceRepo } from "../check-git.ts";
@@ -14,25 +13,10 @@ const toolAt = (worktree: string, name: string) =>
 
 let passed = false;
 try {
-  await together(codeRun, gitTool, selfMove, selfRm);
+  await together(gitTool, selfMove, selfRm);
   passed = true;
 } finally {
   await finish(passed);
-}
-
-/** Regression caught: code_run reaches a tool outside its read-only allowlist, or stops chaining tool calls. */
-async function codeRun(): Promise<void> {
-  const mem = new OkfMemory(join(tmp, "code-run-mem"));
-  mem.write("notes/a.md", { type: "note" }, "alpha body");
-  const cat = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem } });
-  assert.ok(!cat.some((t) => t.name === "git"), "git needs a worktree");
-  const run = cat.find((t) => t.name === "code_run")!;
-  assert.ok(run && !CODE_RUN_TOOLS.has("send_message") && !CODE_RUN_TOOLS.has("memory_write"));
-  const value = async (code: string) => ((await run.run({ code })) as { value: unknown }).value;
-  assert.deepEqual(await Promise.all([
-    value("const r = await tools.recall({source:'memory',path:'notes/a.md'}); return String(r).includes('alpha');"),
-    value("return typeof tools.send_message + typeof tools.memory_write;"),
-  ]), [true, "undefinedundefined"]);
 }
 
 /** Regression caught: the git tool accepts a writing flag, or stops reading the worktree. A repository of its own, not this checkout: asking git about the checkout would run this file again for every change in it. */

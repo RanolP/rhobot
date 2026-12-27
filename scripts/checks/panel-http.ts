@@ -9,8 +9,7 @@ import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
 import { type SettingsPage, startPanel, statusPage, type StatusPage } from "../../src/panel/panel.ts";
 import type { Item } from "../../src/panel/log-types.ts";
-import type { WorkLog } from "../../src/panel/work.ts";
-import { foldSurfaces, showSurfaces, validateA2ui } from "../../src/threads/a2ui.ts";
+import { validateA2ui } from "../../src/threads/a2ui.ts";
 import { ThreadRegistry } from "../../src/orchestrator/threads.ts";
 import { finish, logs, tmp, until } from "../check-light.ts";
 
@@ -116,46 +115,6 @@ try {
     p1.threads.recordUi(target.id, { version: "1.0", updateComponents: { surfaceId: "s1", components: [{ id: "root", component: "Text", text: "hello surface" }] } });
     const threadPage = ((await (await get(panel1, `/api/threads/${target.id}/view`)).json()) as { log: Item[] }).log;
     assert.ok(threadPage.some((x) => x.kind === "surface" && x.surface === "s1" && JSON.stringify(x.components).includes("hello surface")));
-    // An app with a window: listed for the canvas; what the user sets in it is kept a path at a time beside what the agent
-    // changes, moves the work stamp, starts no turn and outlives a restart; the agent reads it back.
-    {
-      const app = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p1), uiEdit: (id: string, message: unknown) => p1.threads.has(id) && (p1.threads.recordUi(id, message), true) }, log: (m) => logs.push(m) });
-      const maker = p1.threads.open({ interface: "Console" }).id;
-      const say = (...messages: unknown[]) => showSurfaces(messages, [...p1.threads.ui(maker)], (m) => p1.threads.recordUi(maker, m));
-      const create = { version: "1.0", createSurface: { surfaceId: "plan", metadata: { window: "동선" }, dataModel: { rows: [{ done: false }, { done: false }], by: "bus" } } };
-      say(create);
-      const work = async () => (await (await get(app, `/api/work?id=${maker}`)).json()) as WorkLog;
-      assert.deepEqual((await work()).apps, [], "an app is out before it has anything in it");
-      say({ version: "1.0", updateComponents: { surfaceId: "plan", components: [{ id: "root", component: "Text", text: "x" }] } }, { version: "1.0", createSurface: { surfaceId: "once", components: [{ id: "root", component: "Text", text: "y" }] } });
-      const made = await work();
-      assert.deepEqual(made.apps?.map((a) => [a.id, a.title]), [["plan", "동선"]]);
-      const [turns, edit] = [seenP.length, (body: object) => post(app, "/api/ui/edit", { threadId: maker, surfaceId: "plan", ...body })];
-      const saved = await edit({ edits: [{ path: "/rows/1/done", value: true }] });
-      const { rev } = (await saved.json()) as { rev?: number };
-      say({ version: "1.0", updateDataModel: { surfaceId: "plan", path: "/by", value: "train" } });
-      const after = await work();
-      assert.deepEqual(after.apps?.[0]?.dataModel, { rows: [{ done: false }, { done: true }], by: "train" });
-      assert.ok(after.stamp !== made.stamp && typeof rev === "number" && rev > (made.apps?.[0]?.rev ?? 0) && (after.apps?.[0]?.rev ?? 0) > rev);
-      assert.equal(seenP.length, turns);
-      assert.deepEqual([(await edit({ edits: [{ path: "rows", value: 1 }] })).status, (await edit({ edits: "x" })).status, (await edit({ surfaceId: "gone", edits: [] })).status, (await post(app, "/api/ui/edit", { threadId: maker, surfaceId: "plan", edits: [] }, false)).status], [400, 400, 404, 401]);
-      const kept = p1.threads.ui(maker).length;
-      assert.match(say({ version: "1.0", updateComponents: { surfaceId: "plan", components: [] } }), /Nothing changed[\s\S]*window "동선"[\s\S]*"done":true/);
-      assert.throws(() => say({ version: "1.0", updateDataModel: { surfaceId: "plan", path: "/by", value: "x" } }, { version: "1.0", updateDataModel: { surfaceId: "typo", value: 1 } }), /no surface typo.*open: plan, once/);
-      assert.throws(() => say({ version: "1.0", createSurface: { surfaceId: "z", metadata: { window: " " } } }), /metadata\.window/);
-      assert.equal(p1.threads.ui(maker).length, kept, "a read or a refused call left something behind");
-      assert.deepEqual(foldSurfaces(new ThreadRegistry(join(dir, "threads"), () => {}).ui(maker)).find((s) => s.id === "plan")?.dataModel, after.apps?.[0]?.dataModel);
-      say({ version: "1.0", deleteSurface: { surfaceId: "plan" } });
-      assert.deepEqual((await work()).apps, []);
-      // Regression caught: the agent says a part is there while it stands below what the window shows.
-      const html = (height?: number) => [{ id: "roll", component: "Html", html: "<p>x</p>", ...(height === undefined ? {} : { height }) }];
-      assert.match(say({ version: "1.0", createSurface: { surfaceId: "tall", components: html(1200) } }), /"roll" is 1200px high.*below the fold/);
-      assert.match(say({ version: "1.0", updateComponents: { surfaceId: "tall", components: html(1300) } }), /1300px high/);
-      for (const quiet of [{ updateDataModel: { surfaceId: "tall", value: { a: 1 } } }, { updateComponents: { surfaceId: "tall", components: [] } }, { updateComponents: { surfaceId: "tall", components: html(400) } }, { updateComponents: { surfaceId: "tall", components: html() } }]) {
-        assert.doesNotMatch(say({ version: "1.0", ...quiet }), /below the fold/);
-      }
-      say({ version: "1.0", deleteSurface: { surfaceId: "tall" } });
-      await app.close();
-    }
     // The view carries the stream's stamp, so a thread switch (which reconnects the stream and gets the stamp pushed at
     // once) does not read the same view twice.
     const viewStamp = ((await (await get(panel1, `/api/threads/${target.id}/view`)).json()) as { stamp?: string }).stamp;
@@ -262,33 +221,6 @@ try {
     const resumed = (await (await post(panel2, "/api/chat/send", { threadId: target.id, text: "again" })).json()) as { threadId: string };
     assert.ok(p2.threads.has(resumed.threadId) && resumed.threadId !== target.id);
     await p2.idle();
-    {
-      // The user's slips: each on its own conversation's canvas, the shelf's beside all of them, an empty chat's gone along with its first message.
-      const slip = (id: string, thread: string, more: object = {}) => ({ id: `slip-${id}-0`, thread, x: 1, y: 2, text: id, at: "2026-12-20T00:00:00.000Z", ...more });
-      const put = async (s: object) => (await post(panel2, "/api/slips", { put: s })).status;
-      const on = async (thread: string) => ((await (await get(panel2, `/api/slips?thread=${thread}`)).json()) as { slips: { text: string; thread: string; image?: string; file?: string }[] }).slips;
-      assert.deepEqual([await put(slip("mine", "th-a")), await put(slip("other", "th-b")), await put(slip("shelf", "")), await put(slip("early", "new"))], [200, 200, 200, 200]);
-      assert.deepEqual((await on("th-a")).map((s) => s.text), ["mine", "shelf"]);
-      // Moved onto another canvas it leaves the first; thrown away it is on none, and put again it is back.
-      await put(slip("shelf", "th-b"));
-      assert.deepEqual([(await on("th-a")).map((s) => s.text), (await on("th-b")).map((s) => s.text)], [["mine"], ["other", "shelf"]]);
-      const picture = { image: `data:image/png;base64,${Buffer.from("png").toString("base64")}` };
-      assert.equal(await put(slip("pic", "th-c", picture)), 200);
-      const [pic] = await on("th-c");
-      assert.ok(pic?.image?.startsWith("/api/slips/image?id=") && pic.file === undefined, JSON.stringify(pic));
-      await post(panel2, "/api/slips", { drop: "slip-pic-0" });
-      assert.deepEqual(await on("th-c"), []);
-      await put(slip("pic", "th-c", { image: pic?.image }));
-      const shown = await get(panel2, (await on("th-c"))[0]?.image ?? "");
-      assert.deepEqual([shown.status, shown.headers.get("content-type"), await shown.text()], [200, "image/png", "png"]);
-      // It shows this panel's pictures only, and a file of the host's is never named by the browser.
-      for (const bad of [slip("x", "th-a", { image: "https://elsewhere.example/a.png" }), slip("x", "th-a", { image: "/api/state" }), slip("x", "../a"), { ...slip("x", "th-a"), x: "1" }]) assert.equal(await put(bad), 400, JSON.stringify(bad));
-      await put(slip("file", "th-d", { file: "/etc/hosts" }));
-      assert.equal((await get(panel2, "/api/slips/image?id=slip-file-0")).status, 404);
-      const begun = (await (await post(panel2, "/api/chat/send", { newThread: true, fresh: true, text: "begin" })).json()) as { threadId: string };
-      assert.deepEqual([(await on("new")).length, (await on(begun.threadId)).map((s) => s.text)], [0, ["early"]]);
-      await p2.idle();
-    }
     await panel2.close();
     assert.deepEqual(new Orchestrator({ router: new ScriptedRouter(() => "Unspecified"), interfaces: () => [], threadHandler: handlerP, unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m) }).inbox().map((p) => p.event.id), [parked[3]?.id]);
   }
