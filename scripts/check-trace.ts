@@ -78,6 +78,11 @@ function trace(target: string, root: string): void {
   wrap(fs.promises, "cp", walks);
   for (const holder of [fs, fs.promises]) for (const name of ["glob", "globSync"]) wrap(holder, name, () => note("tree", root));
 
+  // No check outlives a power cut, and macOS flushes the whole drive for each sync, one process at a time: eight checks
+  // writing journals side by side took 2.2 s for the 0.65 s one takes, most of that the flushes too (2026-12). Killed processes lose nothing
+  // by this. That the journal does ask for it is checked in scripts/checks/durable.ts.
+  for (const name of ["fsyncSync", "fdatasyncSync"]) Reflect.set(fs, name, () => undefined);
+
   const started = (args: unknown[], shell: boolean) => {
     const [command, second, third] = args;
     const given = Array.isArray(second) ? second.map(String) : [];

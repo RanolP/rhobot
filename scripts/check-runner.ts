@@ -6,17 +6,18 @@
 // deploy gate and other threads' worktrees share the passes. Only a pass is kept; a failure always runs again.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { availableParallelism, setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CACHE_DIR, Checkout, inputsOf, Passes } from "./check-cache.ts";
 
 /**
- * Check files at once on a machine with cores: half of them. The gate runs the probe and typecheck beside the check, on a
- * host that also runs the live version; one process per core starved them all (a sandbox check hit its wall-clock limit,
- * the probe took 4x as long, a plugin watcher read a half-written file).
+ * Check files at once on a machine with cores: all but two. The gate runs the probe and typecheck beside the check, on a
+ * host that also runs the live version; one process per core at the same priority starved them all (a sandbox check hit its
+ * wall-clock limit, the probe took 4x as long), so the checks also yield to whatever else wants a core (NICE).
  */
-export const checkConcurrency = (cores: number) => Math.max(1, Math.floor(cores / 2));
+export const checkConcurrency = (cores: number) => Math.max(1, cores - 2);
+const NICE = 5;
 
 type Outcome = { name: string; code: number; ms: number; output: string };
 
@@ -28,6 +29,10 @@ const FILE_LIMIT_MS = 3 * 60_000;
  * check (0.58 s to 0.27 s, 2026-12). Node never clears it, so each week starts a folder and drops the others.
  */
 const COMPILED = `compiled-${Math.floor(Date.now() / (7 * 86_400_000))}`;
+
+/** The git a check starts does not flush the drive for each object either (why: check-trace.ts); added after what the environment already sets. */
+const SET = Number(process.env["GIT_CONFIG_COUNT"] ?? 0) || 0;
+const GIT_UNSYNCED = { GIT_CONFIG_COUNT: String(SET + 1), [`GIT_CONFIG_KEY_${SET}`]: "core.fsync", [`GIT_CONFIG_VALUE_${SET}`]: "none" };
 
 const TRACE = fileURLToPath(new URL("./check-trace.ts", import.meta.url));
 /** What decides how a check runs, whatever it reads. */
@@ -52,7 +57,7 @@ export function runOne(dir: string, name: string, limitMs = FILE_LIMIT_MS, trace
     const child = spawn(process.execPath, [...flags, join(dir, name)], {
       stdio: ["ignore", "pipe", "pipe"],
       // Away from the checkout, so a program started without a folder of its own is not taken to read all of it.
-      ...(trace === undefined ? {} : { cwd: tmpdir(), env: { ...process.env, NODE_COMPILE_CACHE: join(CACHE_DIR, COMPILED), RHOBOT_CHECK_TRACE: trace.file, RHOBOT_CHECK_ROOT: trace.root } }),
+      ...(trace === undefined ? {} : { cwd: tmpdir(), env: { ...process.env, ...GIT_UNSYNCED, NODE_COMPILE_CACHE: join(CACHE_DIR, COMPILED), RHOBOT_CHECK_TRACE: trace.file, RHOBOT_CHECK_ROOT: trace.root } }),
     });
     let output = "";
     child.stdout.on("data", (d: Buffer) => (output += d.toString()));
@@ -112,6 +117,7 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> 
 
 /** Runs the checks and prints what failed and a closing line; the exit code. */
 export async function runChecks(dir: string): Promise<number> {
+  setPriority(NICE); // the check processes inherit it
   const run = await checkAll(dir);
   if (run.output !== "") console.error(run.output);
   console.log(run.summary);
