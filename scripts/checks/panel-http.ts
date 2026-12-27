@@ -1,6 +1,7 @@
 // Checks: the panel in front of a real orchestrator, over HTTP. One page, route or stream alone: panel-*.ts, with check-panel.ts.
 // Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
@@ -218,6 +219,18 @@ try {
     // Regression caught: the supervisor's health probe is refused for want of the panel cookie, so every deploy rolls back.
     const health = await get(panel2, "/healthz", false);
     assert.deepEqual([health.status, await health.text()], [200, "ok"]);
+    // Regression caught: a panel link followed from a chat app arrives without the Strict cookie, and a signed-in browser is told "unauthorized".
+    const follow = (path: string, mode = "navigate") => new Promise<{ status?: number; body: string }>((resolve, reject) => {
+      // Not fetch: it sets Sec-Fetch-Mode itself.
+      httpRequest({ host: "127.0.0.1", port: panel2.port, path, headers: { "Sec-Fetch-Mode": mode, "Sec-Fetch-Site": "cross-site" } }, (r) => {
+        let body = "";
+        r.on("data", (c: Buffer) => { body += c.toString("utf8"); }).on("end", () => resolve({ status: r.statusCode, body }));
+      }).on("error", reject).end();
+    });
+    const first = await follow("/threads/abc");
+    assert.ok(first.status === 200 && first.body.includes("location.replace(") && !first.body.includes("abc"), JSON.stringify(first));
+    // A signed-out browser stops at the second try, and nothing but a page is ever sent on.
+    assert.deepEqual([(await follow("/threads/abc?again=1")).status, (await follow("/api/sidebar")).status, (await follow("/app.js")).status, (await follow("/threads/abc", "cors")).status], [401, 401, 401, 401]);
     const resumed = (await (await post(panel2, "/api/chat/send", { threadId: target.id, text: "again" })).json()) as { threadId: string };
     assert.ok(p2.threads.has(resumed.threadId) && resumed.threadId !== target.id);
     await p2.idle();
