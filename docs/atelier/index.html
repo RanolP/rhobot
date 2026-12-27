@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}#root{position:relative;width:2100px;height:3300px;overflow:hidden}canvas{position:absolute;left:0;top:0}#err{position:absolute;left:20px;top:20px;font:26px monospace;color:#a00}</style>
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script></head><body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="2" data-width="2100" data-height="3300">
+<canvas id="cv" class="clip" data-start="0" data-duration="2" data-track-index="0" width="2100" height="3300"></canvas><div id="err"></div></div>
+<script>addEventListener('error',e=>{document.getElementById('err').textContent+=e.message+' '+(e.filename||'').split('/').pop()+':'+e.lineno+' '})</script>
+<script src="m3d/ink.js"></script><script src="m3d/eyeba.js"></script><script src="m3d/mold.js"></script><script src="m3d/body.js"></script><script src="m3d/wear.js"></script><script src="m3d/hand.js"></script><script src="m3d/courier.js"></script>
+<script>
+// 3D 자세를 일러스트와 같은 좌표(키 1=1860, 가운데 x=694, 바닥 y=2080)로 똑바로 앞에서 찍는다
+window.UNDER=(()=>{const cv=document.createElement('canvas');cv.width=2100;cv.height=3300;const st=new M.Stage(cv),C=Courier(st,4),all=st.ms,PX=1860/4,dist=45,h=2200/PX;
+ const snap=(ms,lw=2.6)=>{st.ms=ms;st.draw({yaw:0,pitch:0,dist,fov:2*Math.atan(h/2/dist),target:[(700-694)/PX,(2080-1100)/PX,0],lw,hc:C.head});const o=document.createElement('canvas');o.width=2100;o.height=3300;o.getContext('2d').drawImage(cv,0,0);return o};
+ const px=q=>[Math.round(694+q[0]*1860),Math.round(2080-q[1]*1860)];
+ return{full:snap(all),letter:snap([C.letter]),px:Object.fromEntries(['rightUpperArm','rightLowerArm','rightHand','leftUpperArm','leftLowerArm','leftHand'].map(b=>[b,px(C.joint(b))]).concat([['grip',px(C.grip)]]))}})();
+</script>
+<script src="ill/parts.js"></script><script src="ill/head.js"></script><script src="ill/hands2d.js"></script><script src="ill/shoes.js"></script><script>window.GUIDE=false</script><script src="ill/post.js"></script>
+<script>const o={v:0},tl=gsap.timeline({paused:true});const base=document.createElement('canvas');base.width=2100;base.height=3300;const cx=document.getElementById('cv').getContext('2d');cx.setTransform(1,0,0,1,0,0);base.getContext('2d').drawImage(cx.canvas,0,0);
+const draw=t=>{cx.globalAlpha=1;cx.drawImage(base,0,0);document.getElementById('err').textContent=t>1?JSON.stringify(UNDER.px):'';if(t>1){cx.globalAlpha=.6;cx.drawImage(UNDER.full,0,0);cx.globalAlpha=1}};
+tl.to(o,{v:2,duration:2,ease:'none',onUpdate:()=>draw(o.v)});window.__timelines=window.__timelines||{};window.__timelines.main=tl;</script>
+</body></html>
