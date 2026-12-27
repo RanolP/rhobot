@@ -51,6 +51,10 @@ try {
   const cut = chorusOf({ from: 4.8, to: 8 }, parseLrc(lrc), 0)!;
   assert.deepEqual([cut.start, cut.lines.map((l) => l.start)], [0, [4, 6]]);
   assert.deepEqual(chorusOf({ from: 4, to: 8 }, parseLrc(lrc), 2)!.lines.map((l) => l.start), [6]);
+  // Regression caught: a chorus stopped with its last word, or began at its second line, and nothing said so.
+  const [whole4] = [chorusOf({ from: 4, to: 5.5 }, parseLrc("[00:01.00] あい\n[00:04.00] うえ\n[00:06.00] おか\n[00:08.00]"), 0)!];
+  assert.ok(whole4.start + whole4.seconds - whole4.lines.at(-1)!.end >= 2.5);
+  assert.deepEqual(whole4.beside.map((b) => b.replace(/ \(.*/, "")), ["before: あい", "after: おか"]);
   const long = parseLrc(`[00:01.00] ${"あ".repeat(12)} ${"い".repeat(9)}うう`)[0]!;
   const said = (hangul: string): Glyph[] => [...hangul].map((ch) => ({ ch, start: 0, end: 0 }));
   const text = (glyphs: Glyph[]) => glyphs.map((g) => g.ch).join("");

@@ -86,6 +86,10 @@ try {
   const second = one([["ka", 13.7], ["ki", 13.9], ["na", 14.1], ["ra", 14.3], ["su", 14.5]]);
   const rolled = (await readLines(roll, {}, [first, second])).lines;
   assert.ok(rolled[1]!.times!.slice(-3).every((t) => t !== null && t[1] < 4), `the roll ends at ${JSON.stringify(rolled[1]!.times)}`);
+  // Regression caught: the ああ at a line's end, held on one note, took the two notes of a humming 18s later, and the chorus could not hold its last line.
+  const sigh = parseLrc("[00:01.00] 僕の空\n[00:04.00] 君の声\n[00:07.00] 止められない 嗚呼\n[00:30.00] 夜の雨");
+  const sighed = one([["bo", 11], ["ku", 11.2], ["no", 11.5], ["so", 12], ["ra", 12.3], ["ki", 14], ["mi", 14.2], ["no", 14.4], ["ko", 14.6], ["e", 14.8], ["to", 17], ["me", 17.3], ["ra", 17.6], ["re", 17.9], ["na", 18.2], ["i", 18.5], ["a", 18.8], ["a", 34], ["a", 34.3], ["yo", 40], ["ru", 40.3], ["no", 40.6], ["a", 41], ["me", 41.3]]);
+  assert.equal(Math.round((await readLines(sigh, {}, [sighed])).lines[2]!.times!.at(-1)![0] * 10) / 10, 8.8);
   // Whose voice sings a line, and none in particular where both do.
   assert.deepEqual([rolled[0]!.voices, rolled[2]!.voices], [[0, 0, 0], [1, 1, 1, 1, 1]]);
   assert.deepEqual((await readLines(roll, {}, [first, [...first, ...second]])).lines[0]!.voices, [null, null, null]);

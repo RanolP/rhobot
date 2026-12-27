@@ -410,6 +410,10 @@ def alike(a, b):
     return row[-1]
 
 
+# Seconds without singing that no line goes on over: an interlude.
+LONG_REST = 5
+
+
 def sing(lines, read, tracks, other=None, known=None):
     """Each line's units on the notes of a tuning file: ({line: [[start, end] or None per unit]} in the file's time, how much later that runs than the lyrics).
     With known, the dictionary's readings of a stretch of a line, other takes the kanji the notes sing otherwise than read: {line: {(first unit, last): kana}}."""
@@ -460,12 +464,16 @@ def sing(lines, read, tracks, other=None, known=None):
     def together(i, pairs, notes):
         """The pairs without a few at either end that lie past a rest and are no sure match: those notes sing another line."""
         exact = lambda g: sum(1 for k, j in g if not said[i][k][2] and said[i][k][1] == notes[j][2])  # noqa: E731
-        groups, last = [], None
+        runs, last = [], None
         for pair, end in zip(pairs, ends(pairs, notes)):
+            if last is None or notes[pair[1]][0] - last > LONG_REST:
+                runs.append([])
             if last is None or notes[pair[1]][0] - last > 0.6:
-                groups.append([])
-            groups[-1].append(pair)
+                runs[-1].append([])
+            runs[-1][-1].append(pair)
             last = end
+        # However well they match, notes on the far side of an interlude are not this line's.
+        groups = max(runs, key=lambda r: sum(map(exact, r)), default=[])
         while len(groups) > 1:
             loose = []
             for edge, beside in ((0, 1), (-1, -2)):
@@ -661,8 +669,10 @@ def sing(lines, read, tracks, other=None, known=None):
         for notes, by in zip(sung, whole):
             near = [j for j, n in enumerate(notes) if l["start"] - 1.5 < n[0] - lag < l["end"] + 1.5]
             tries = [by[i]] if i in by and abs(notes[by[i][0][1]][0] - lag - l["start"]) < 1.5 else []
-            if near:
-                tries.append([(k, j + near[0]) for k, j in lay([x[1:] for x in said[i]], [(notes[j][2], notes[j][3]) for j in near], True)])
+            # A line written as lasting up to the next one, past an interlude, is looked for on either side of it.
+            cuts = [0, *(x for x in range(1, len(near)) if notes[near[x]][0] - notes[near[x - 1]][1] > LONG_REST), len(near)]
+            for part in [near[a:b] for a, b in zip(cuts, cuts[1:]) if a < b]:
+                tries.append([(k, j + part[0]) for k, j in lay([x[1:] for x in said[i]], [(notes[j][2], notes[j][3]) for j in part], True)])
             found += [fit(i, pairs, notes) for pairs in tries if pairs]
         found.sort(key=lambda x: -x[0])
         if not found or found[0][0] < 0.6:

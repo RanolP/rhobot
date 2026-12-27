@@ -40,6 +40,8 @@ type LyricsItem = { trackName?: string; duration?: number; hasWordSync?: boolean
 /** Seconds of backing heard before the first word: the title card, then the first rows with a count of four. */
 const LEAD = 5;
 const CARD = 2.4;
+/** Seconds of backing after the last word, the last FADE of them dying away: a chorus that stops with its last word sounds cut off. */
+const [TAIL, FADE] = [2.8, 2.2];
 const MAX_BACKING_BYTES = 1_000_000_000;
 
 export function parseSongs(note: string): Concept[] {
@@ -171,7 +173,7 @@ export function pickLyrics(items: LyricsItem[], seconds: number, title?: string,
 const shifted = (lyrics: Line[], by: number): Line[] => lyrics.map((l) => ({ start: l.start + by, end: l.end + by, glyphs: l.glyphs.map((g) => later(g, by)), ...(l.phrases ? { phrases: l.phrases.map(([from, said]): Phrase => [from, said.map((g) => later(g, by))]) } : {}) }));
 
 /** The part of the lyrics (in the backing's time) a chorus covers, and the stretch of backing to cut for it. by: how much later the backing runs than the note's seconds. */
-export function chorusOf(song: Pick<Song, "from" | "to">, moved: Line[], by: number): { start: number; seconds: number; lines: Line[] } | undefined {
+export function chorusOf(song: Pick<Song, "from" | "to">, moved: Line[], by: number): { start: number; seconds: number; lines: Line[]; beside: string[] } | undefined {
   const [from, to] = [song.from + by, song.to + by];
   const first = moved.filter((l) => Math.abs(l.start - from) <= 2.5).sort((a, b) => Math.abs(a.start - from) - Math.abs(b.start - from))[0] ?? moved.find((l) => l.start >= from);
   if (first === undefined) return undefined;
@@ -180,8 +182,12 @@ export function chorusOf(song: Pick<Song, "from" | "to">, moved: Line[], by: num
   const last = Math.max(...lines.map((l) => l.end));
   const start = Math.max(0, first.start - LEAD);
   // Whole tenths are whole frames at 30 fps, so picture and sound of the joined clips cannot drift apart.
-  const seconds = Math.ceil((Math.max(last + 0.8, Math.min(to, last + 1.5)) - start) * 10) / 10;
-  return { start, seconds, lines };
+  const seconds = Math.ceil((last + TAIL - start) * 10) / 10;
+  // What is sung right before and after shows whoever set the seconds when a chorus was begun at its second line or left before its last.
+  const said = (l: Line) => l.glyphs.map((g) => g.ch).join("");
+  const [before, after] = [moved.findLast((l) => l.start < first.start), moved.find((l) => l.start > lines.at(-1)!.start)];
+  const beside = [...(before && first.start - before.end < 3 ? [`before: ${said(before)} (${Math.max(0, first.start - before.end).toFixed(1)}s)`] : []), ...(after && after.start - last < 3 ? [`after: ${said(after)} (${Math.max(0, after.start - last).toFixed(1)}s)`] : [])];
+  return { start, seconds, lines, beside };
 }
 
 const em = (ch: string) => (/[\s\u3000]/.test(ch) ? 0.35 : /[A-Z@&%]/.test(ch) ? 0.75 : /[\u0020-\u007e]/.test(ch) ? 0.55 : 1);
@@ -553,7 +559,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
   if (ready.length === 0 || ready.length < (o.count ?? 0)) throw new Error(`${ready.length} songs of "${concept.name}" are ready${o.count === undefined ? "" : `, ${o.count} were asked for`}:\n${told}`);
   const order = shuffled(ready, seed).slice(0, o.count);
   const wrong: string[] = [];
-  const cuts: { song: Song; file: string; timing: string; odd: string[]; guide: GuideNote[]; moved: number; start: number; seconds: number; lines: Line[] }[] = [];
+  const cuts: { song: Song; file: string; timing: string; odd: string[]; guide: GuideNote[]; moved: number; start: number; seconds: number; lines: Line[]; beside: string[] }[] = [];
   // The lyrics are asked for together: one by one the waiting adds up.
   const asked = new Map(order.slice(0, 10).map((s) => [s, lyrics(s)]));
   for (const early of asked.values()) early.catch(() => {});
@@ -604,7 +610,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
     const sound = async (c: (typeof cuts)[number], i: number) => {
       const [wav, guide] = [join(work, `${i}.wav`), join(work, `${i}-guide.wav`)];
       await writeFile(guide, guideWav(c.guide, c.seconds));
-      const mix = `[0:a]atrim=0:${c.seconds},loudnorm=I=-14:TP=-1.5,aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${c.seconds}[band];[band][1:a]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.84:level=0,afade=t=in:d=0.4,afade=t=out:st=${n2(c.seconds - 0.7)}:d=0.7,atrim=0:${c.seconds}[out]`;
+      const mix = `[0:a]atrim=0:${c.seconds},loudnorm=I=-14:TP=-1.5,aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${c.seconds}[band];[band][1:a]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.84:level=0,afade=t=in:d=0.4,afade=t=out:st=${n2(c.seconds - FADE)}:d=${FADE},atrim=0:${c.seconds}[out]`;
       made(wav, await ffmpeg(["-ss", String(c.start), ...(await inputOf(c.file)), ...(await inputOf(guide)), "-filter_complex", mix, "-map", "[out]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", wav]));
     };
     const studio = await openStudio();
@@ -631,7 +637,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
     await writeFile(join(out, "description.txt"), descriptionOf(concept.name, songs));
     const seconds = durationOf(await ffmpeg(["-i", video]));
     if (seconds === undefined || Math.abs(seconds - at) > 0.5) throw new Error(`the joined video is ${seconds}s long, not ${n2(at)}s`);
-    return { video, description: join(out, "description.txt"), seconds: n2(at), fps: FPS, seed, songs: cuts.map((c, i) => ({ title: c.song.title, at: n2(songs[i]!.at), timing: c.timing, guide: c.guide.length > 0 ? `${c.guide.length} notes` : "none: no tuning file that fits", moved: c.moved, ...(c.odd.length === 0 ? {} : { odd: c.odd }) })), left_out };
+    return { video, description: join(out, "description.txt"), seconds: n2(at), fps: FPS, seed, songs: cuts.map((c, i) => ({ title: c.song.title, at: n2(songs[i]!.at), timing: c.timing, guide: c.guide.length > 0 ? `${c.guide.length} notes` : "none: no tuning file that fits", moved: c.moved, ...(c.beside.length === 0 ? {} : { beside: c.beside }), ...(c.odd.length === 0 ? {} : { odd: c.odd }) })), left_out };
   } finally {
     await rm(work, { recursive: true, force: true });
   }
