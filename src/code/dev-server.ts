@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { miseShimsDir } from "../config/paths.ts";
 import type { Keep, KeptMap } from "../durable/kept.ts";
+import { SITE_PAGE_SCRIPT } from "../panel/site-bridge.ts";
 import type { Runner } from "../supervisor/releases.ts";
 import { insideDir } from "../supervisor/file-permission.ts";
 import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, coderEnv, listableParents, taskZdotdir, withShims } from "./code-tasks.ts";
@@ -236,11 +237,8 @@ export class DevServers {
   }
 }
 
-/** Runs first in every page passed on: the server writes its paths from its own root ("/api/list"), which here is the panel's. */
-const devScript = (base: string): string =>
-  `<script>(()=>{const b=${JSON.stringify(base)},o=location.origin;const f=(u)=>{const s=String(u);if(s.startsWith(b)||s.startsWith("//"))return u;if(s.startsWith("/"))return b+s.slice(1);if(s.startsWith(o+"/")&&!s.startsWith(o+b))return o+b+s.slice(o.length+1);return u};` +
-  `const F=window.fetch;window.fetch=(u,i)=>F(u instanceof Request?u:f(u),i);const E=window.EventSource;window.EventSource=class extends E{constructor(u,i){super(f(u),i)}};` +
-  `const O=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...r){return O.call(this,m,f(u),...r)}})()</script>`;
+/** Runs first in every page passed on. */
+const devScript = (base: string): string => `<script>(${SITE_PAGE_SCRIPT})(${JSON.stringify(base)})</script>`;
 
 /** A page of the server as the panel passes it on. */
 export function devPage(html: string, base: string): string {

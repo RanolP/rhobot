@@ -1,4 +1,5 @@
 import { CONFIRM_SCRIPT, CONFIRM_STYLE } from "./confirm-client.ts";
+import { SITE_PANEL_SCRIPT } from "./site-bridge.ts";
 import { SURFACE_SCRIPT } from "./surface-client.ts";
 
 /** The floating browser window (PiP): follows the host browser's tabs, paints the screencast on a canvas and sends mouse, wheel and key input back. No backticks or backslashes: it lives in a template string. */
@@ -397,4 +398,4 @@ body.work-open:has(#work.whole){--wk-w:0px;grid-template-columns:16rem minmax(0,
 /** The Solid app's page: the shared styles and the classic helpers it calls as globals (toast, renderSurface, the browser window), then the bundle. */
 export const appPage = () => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='13' font-size='13'%3E%F0%9F%A4%96%3C/text%3E%3C/svg%3E"><title>rhobot</title>
 <style>${STYLE}${THEME}${CONFIRM_STYLE}#root{display:contents}</style></head>
-<body><div id="root"></div><script>${CONFIRM_SCRIPT}${SURFACE_SCRIPT}${BROWSER_SCRIPT}</script><script type="module" src="/app.js"></script></body></html>`;
+<body><div id="root"></div><script>${CONFIRM_SCRIPT}${SURFACE_SCRIPT}${SITE_PANEL_SCRIPT}${BROWSER_SCRIPT}</script><script type="module" src="/app.js"></script></body></html>`;
