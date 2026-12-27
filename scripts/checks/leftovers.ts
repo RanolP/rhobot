@@ -8,6 +8,7 @@ import { parsePs, RUN_ENV, SHELLS_ENV, stopLeftovers, taskProcesses, type Proc }
 import { CodeTasks, taskZdotdir } from "../../src/code/code-tasks.ts";
 import { runCommand } from "../../src/supervisor/releases.ts";
 import { finish } from "../check-light.ts";
+import { fakeClone, fakeGit } from "../check-git.ts";
 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const dir = mkdtempSync(join(tmpdir(), "rhobot-leftovers-"));
@@ -33,7 +34,7 @@ try {
   const [node = 0] = await shell(`'${process.execPath}' -e 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" }); c.unref(); console.log(c.pid)'`, { ...env, [SHELLS_ENV]: "" });
   const [other = 0] = await shell("sleep 60 >/dev/null 2>&1 & echo $!", { [RUN_ENV]: "ct_b", [SHELLS_ENV]: join(dir, "ct_b") });
   assert.deepEqual([yes, stubborn, node, other].map(alive), [true, true, true, true], "each is left running by its shell");
-  const stopped = await stopLeftovers({ run: runCommand, id: "ct_a", shellsFile, since, graceMs: 300 });
+  const stopped = await stopLeftovers({ run: runCommand, id: "ct_a", shellsFile, since, graceMs: 100 });
   assert.deepEqual(stopped.sort(), ["node", "sleep", "yes"]);
   assert.deepEqual([yes, stubborn, node, other].map(alive), [false, false, false, true], "another task's process stays");
   assert.equal(existsSync(shellsFile), false, "the notes go with the processes");
@@ -52,14 +53,10 @@ try {
   assert.deepEqual(parsePs("  7  1  7 1-02:03:04 /bin/a b\n 8 1 8 00:05 c\n", 200_000).map((p) => [p.pid, p.started, p.command]), [[7, 200_000 - 93_784, "/bin/a b"], [8, 199_995, "c"]]);
 
   // The task itself: what a run leaves is stopped before its code.done, also when the run fails.
-  const git = async (args: string[], cwd: string) => { const r = await runCommand("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], cwd); assert.equal(r.code, 0, r.output); };
-  await git(["init", "-q", "-b", "main", join(dir, "origin")], dir);
-  await git(["commit", "-q", "--allow-empty", "-m", "init"], join(dir, "origin"));
   let left = 0;
   const done = new Promise<boolean>((resolve) => {
     const tasks = new CodeTasks({
-      dir: join(dir, "code"), run: runCommand,
-      clone: async (_repo, path) => { await git(["clone", "-q", join(dir, "origin"), path], dir); await git(["config", "commit.gpgsign", "false"], path); },
+      dir: join(dir, "code"), run: (command, ...rest) => (command === "/bin/ps" ? runCommand : fakeGit)(command, ...rest), clone: fakeClone,
       coder: async ({ shellsFile: file, id }) => { [left = 0] = await shell("yes >/dev/null 2>&1 & echo $!", { [RUN_ENV]: id, [SHELLS_ENV]: file }); assert.ok(alive(left) && readFileSync(file, "utf8") !== ""); throw new Error("cut off"); },
       onDone: () => resolve(alive(left)),
     });

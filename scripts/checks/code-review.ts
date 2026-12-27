@@ -19,7 +19,7 @@ try {
     await writeFile(join(dir, "f1.txt"), "x");
     await git(["add", "."], dir);
     await git(["commit", "-qm", "change 1"], dir);
-    return { ok: true, text: "did it" };
+    return { ok: true, text: "did it" }; // committed by real git: the review and the verify check that commit out
   };
   const clone = async (_repo: string, path: string) => cloneRepo(origin, path, base);
 

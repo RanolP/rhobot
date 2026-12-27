@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { onPath } from "../config/paths.ts";
 
 export type RunResult = { code: number | null; output: string };
 /**
@@ -14,7 +15,7 @@ export const WHOLE_DIFF = 2_000_000;
 
 export const runCommand: Runner = (command, args, cwd, keep = 20_000) =>
   new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(onPath(command), args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     const add = (chunk: Buffer) => (output = (output + chunk.toString()).slice(-keep));
     child.stdout.on("data", add);

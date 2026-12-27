@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { onPath } from "../config/paths.ts";
 import { treeCheck, type Runner } from "../supervisor/releases.ts";
 import type { GraphCommit } from "./git-graph.ts";
 
@@ -107,7 +108,7 @@ export async function gitStatus(run: Runner, repo: string, options: { fetch?: bo
 export function gitShow(repo: string, sha: string, max = MAX_DIFF_BYTES): Promise<{ ok: boolean; text: string; truncated: boolean }> {
   if (!/^[0-9a-f]{7,40}$/.test(sha)) return Promise.resolve({ ok: false, text: `not a commit sha: ${sha}`, truncated: false });
   return new Promise((resolve) => {
-    const child = spawn("git", ["-C", repo, "show", "--stat", "--patch", "--format=fuller", "--no-color", sha, "--"], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(onPath("git"),["-C", repo, "show", "--stat", "--patch", "--format=fuller", "--no-color", sha, "--"], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] });
     const chunks: Buffer[] = [];
     let size = 0;
     let truncated = false;

@@ -6,7 +6,7 @@ import type { HookCallbackMatcher, HookEvent } from "@anthropic-ai/claude-agent-
 import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 import { WHOLE_DIFF, type Runner } from "../supervisor/releases.ts";
 import { insideDir } from "../supervisor/file-permission.ts";
-import { miseShimsDir, packageBinPath } from "../config/paths.ts";
+import { miseShimsDir, onPath, packageBinPath } from "../config/paths.ts";
 import { sandboxNetwork } from "./network.ts";
 import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "./private-packages.ts";
 import { NOTE_SHELL, RUN_ENV, SHELLS_ENV, stopLeftovers } from "./leftovers.ts";
@@ -222,8 +222,8 @@ export class CodeTasks {
         await (this.#o.clone ?? ghClone(this.#o.run))(repo, clone);
       }
       await this.#git(["fetch", "--prune", "origin"], clone);
-      await this.#o.run("git", ["-C", clone, "worktree", "prune"], clone);
-      const head = base ?? (await this.#git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], clone).catch(() => "origin/main")).replace(/^origin\//, "");
+      const [remoteHead] = await Promise.all([base ?? this.#git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], clone).catch(() => "origin/main"), this.#o.run("git", ["-C", clone, "worktree", "prune"], clone)]);
+      const head = base ?? remoteHead.replace(/^origin\//, "");
       await this.#git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${head}`], clone).catch(() => {
         throw new Error(`${repo} has no branch ${head} on origin`);
       });
@@ -379,14 +379,13 @@ export class CodeTasks {
     // A direct ship left a commit url there: later commits of the same task (a review's fixes) ship again.
     if (task.pr !== undefined && !task.pr.includes("/commit/")) throw new Error(`${task.id} already has a pull request: ${task.pr}`);
     if (!existsSync(task.dir)) throw new Error(`the worktree of ${task.id} is gone`);
-    if ((await this.#git(["status", "--porcelain"], task.dir)) !== "") throw new Error(`${task.id} has uncommitted changes; code_send it to commit them first`);
-    const count = await this.#git(["rev-list", "--count", `origin/${task.base}..HEAD`], task.dir);
+    const [dirty, count] = await Promise.all([this.#git(["status", "--porcelain"], task.dir), this.#git(["rev-list", "--count", `origin/${task.base}..HEAD`], task.dir)]);
+    if (dirty !== "") throw new Error(`${task.id} has uncommitted changes; code_send it to commit them first`);
     if (count === "0") throw new Error(`${task.id} has no commits over origin/${task.base}`);
     // Signed when their run ended; this catches what could not be then, before the question, so the approved shas are the pushed ones.
     await this.#sign(task);
     const sha = await this.#git(["rev-parse", "HEAD"], task.dir);
-    const log = await this.#git(["log", "--oneline", "--no-decorate", `origin/${task.base}..HEAD`], task.dir);
-    const files = await this.#git(["diff", "--stat", `origin/${task.base}...HEAD`], task.dir);
+    const [log, files] = await Promise.all([this.#git(["log", "--oneline", "--no-decorate", `origin/${task.base}..${sha}`], task.dir), this.#git(["diff", "--stat", `origin/${task.base}...${sha}`], task.dir)]);
     const requestId = input.direct === true
       ? ask(`${task.repo}의 ${task.base}에 바로 push할까? (PR 없음, fast-forward만)\n커밋 ${count}개:\n${log}\n${files}`)
       : ask(`PR 올릴까?${input.draft ? " (draft)" : ""}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}\n(push 권한이 없는 레포면 네 계정에 fork를 만들어 거기서 올려)`);
@@ -464,8 +463,7 @@ export class CodeTasks {
   async #sign(task: CodeTask): Promise<Map<string, string>> {
     const signed = new Map<string, string>();
     if ((await this.#o.run("git", ["config", "--type=bool", "--get", "commit.gpgsign"], task.dir)).output.trim() !== "true") return signed;
-    const head = await this.#git(["rev-parse", "HEAD"], task.dir);
-    const email = await this.#git(["config", "--get", "user.email"], task.dir);
+    const [head, email] = await Promise.all([this.#git(["rev-parse", "HEAD"], task.dir), this.#git(["config", "--get", "user.email"], task.dir)]);
     const range = (await this.#o.run("git", ["rev-list", "--reverse", "--topo-order", head, "--not", "--remotes=origin"], task.dir, WHOLE_DIFF)).output;
     for (const sha of range.split("\n").filter((l) => l !== "")) {
       const raw = (await this.#o.run("git", ["cat-file", "commit", sha], task.dir, WHOLE_DIFF)).output;
@@ -486,7 +484,7 @@ export class CodeTasks {
         `GIT_COMMITTER_NAME=${committer[1]}`, `GIT_COMMITTER_EMAIL=${committer[2]}`, `GIT_COMMITTER_DATE=@${committer[3]}`,
       ];
       const args = ["commit-tree", ...(mine ? ["-S"] : []), ...parents.flatMap((p) => ["-p", signed.get(p) ?? p]), "-m", raw.slice(split + 2), tree];
-      const r = await this.#withinSigningTime(this.#o.run("env", [...env, "git", ...args], task.dir));
+      const r = await this.#withinSigningTime(this.#o.run("env", [...env, onPath("git"), ...args], task.dir));
       const made = r.code === 0 ? r.output.match(/^[0-9a-f]{40,64}$/gm)?.at(-1) : undefined;
       if (made === undefined) throw new Error(`signing commit ${sha.slice(0, 8)} failed: ${r.output.slice(-1000)}`);
       signed.set(sha, made);
@@ -610,8 +608,7 @@ export class CodeTasks {
       .then(async ({ cacheDir, shellsFile }) => {
         // First what a run cut off by a restart left: its end never came.
         await this.#stopLeftovers(task, shellsFile);
-        const gitDir = await this.#gitDir(task.dir);
-        const packages = await this.#privatePackages(task, cacheDir);
+        const [gitDir, packages] = await Promise.all([this.#gitDir(task.dir), this.#privatePackages(task, cacheDir)]);
         abort.signal.throwIfAborted();
         const told = packages === "" ? prompt : `${prompt}\n\n${packages}`;
         return this.#o.coder({

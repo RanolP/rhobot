@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultPaths } from "../config/paths.ts";
+import { defaultPaths, onPath } from "../config/paths.ts";
 
 /**
  * The hard stop for node_modules and huge files in a commit (2026-12-07: node_modules with a 366 MB SDK binary got into a
@@ -120,7 +120,7 @@ export function contentOffenders(patch: string, terms: readonly string[] = []): 
 /** Reads a git command's whole stdout (a listing or a patch is far past the 20 KB a Runner keeps). */
 function gitOut(dir: string, args: string[], input?: NodeJS.ReadableStream): Promise<{ code: number | null; out: string; err: string }> {
   return new Promise((resolve) => {
-    const child = spawn("git", ["-C", dir, ...args], { stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    const child = spawn(onPath("git"), ["-C", dir, ...args], { stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     if (input !== undefined && child.stdin !== null) input.pipe(child.stdin);
     const chunks: Buffer[] = [];
     let err = "";
@@ -143,8 +143,8 @@ if (main !== undefined && realpathSync(fileURLToPath(import.meta.url)) === realp
     process.exit(2);
   };
   // Read whole: an object listing is far past the 20 KB a Runner keeps.
-  const list = spawn("git", ["-C", dir, "rev-list", "--objects", rev, "--not", ...known, "--remotes=origin"], { stdio: ["ignore", "pipe", "pipe"] });
-  const check = spawn("git", ["-C", dir, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(rest)"], { stdio: ["pipe", "pipe", "pipe"] });
+  const list = spawn(onPath("git"), ["-C", dir, "rev-list", "--objects", rev, "--not", ...known, "--remotes=origin"], { stdio: ["ignore", "pipe", "pipe"] });
+  const check = spawn(onPath("git"), ["-C", dir, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(rest)"], { stdio: ["pipe", "pipe", "pipe"] });
   list.stdout.pipe(check.stdin);
   let stderr = "";
   list.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));

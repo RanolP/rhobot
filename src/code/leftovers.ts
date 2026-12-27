@@ -63,7 +63,18 @@ export function taskProcesses(procs: readonly Proc[], run: string, shells: strin
   return [...found.values()];
 }
 
+/** How long a signal gets to work; the wait ends as soon as every process is gone. */
 const GRACE_MS = 1_000;
+const POLL_MS = 10;
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+};
 
 /** Stops what the task left running, asking first (SIGTERM) and then not (SIGKILL). Returns the stopped programs' names; throws when the processes cannot be listed or some outlive it. */
 export async function stopLeftovers(o: { run: Runner; id: string; shellsFile: string; since: number; graceMs?: number }): Promise<string[]> {
@@ -85,7 +96,7 @@ export async function stopLeftovers(o: { run: Runner; id: string; shellsFile: st
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
     }
-    await new Promise((r) => setTimeout(r, o.graceMs ?? GRACE_MS));
+    for (const end = Date.now() + (o.graceMs ?? GRACE_MS); Date.now() < end && left.some((p) => alive(p.pid)); ) await new Promise((r) => setTimeout(r, POLL_MS));
   }
   const left = stopped.size === 0 ? [] : await list();
   if (left.length > 0) throw new Error(`still running after SIGKILL: ${left.map((p) => p.pid).join(", ")}`);

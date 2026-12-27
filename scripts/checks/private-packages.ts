@@ -1,14 +1,15 @@
 // Checks: private-packages (a code task's private npm packages are fetched on the host, the token never reaching the task). Run alone: node scripts/checks/private-packages.ts.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { miseCandidates } from "../../src/config/paths.ts";
 import { CodeTasks, type CodeDone } from "../../src/code/code-tasks.ts";
 import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "../../src/code/private-packages.ts";
 import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
-import { finish } from "../check-light.ts";
+import { finish, until } from "../check-light.ts";
+import { bareRepo, cloneRepo, fakeGit } from "../check-git.ts";
 
 let passed = false;
 const TOKEN ="gho_abcDEF123";
@@ -75,24 +76,20 @@ try {
   assert.match((await fetchPrivatePackages({ ...input, packageJson: "{}", run: host({ code: 0, output: "" }) })).error ?? "", /pins no pnpm/);
 
   // A task on such a repo works in a cache of its owner's, which other owners' tasks are never given, and its agent is told what is there.
-  const git = async (args: string[], cwd: string) => { const r = await runCommand("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], cwd); assert.equal(r.code, 0, r.output); };
-  const seed = join(root, "seed");
-  await mkdir(seed);
-  await git(["init", "-q", "-b", "main"], seed);
-  for (const [name, text] of [[".npmrc", npmrc], ["package.json", packageJson], ["pnpm-lock.yaml", lockfile]] as const) await writeFile(join(seed, name), text);
-  await git(["add", "."], seed);
-  await git(["commit", "-qm", "init"], seed);
+  // Real git only reads the files of the base branch.
+  const origin = join(root, "origin.git");
+  const base = bareRepo(origin, { ".npmrc": npmrc, "package.json": packageJson, "pnpm-lock.yaml": lockfile });
   const runs: { cacheDir: string; prompt: string }[] = [];
   const done: CodeDone[] = [];
   const dir = join(root, "code");
   const tasks = new CodeTasks({
     dir,
-    run: async (cmd, args, cwd, keep) => (args.includes("store") || cmd === "gh" ? host({ code: 0, output: "" })(cmd, args, cwd) : runCommand(cmd, args, cwd, keep)),
-    clone: async (_repo, path) => { await git(["clone", "-q", seed, path], root); await git(["config", "commit.gpgsign", "false"], path); },
+    run: async (cmd, args, cwd, keep) => (args.includes("store") || cmd === "gh" ? host({ code: 0, output: "" })(cmd, args, cwd) : (args[0] === "show" ? runCommand : fakeGit)(cmd, args, cwd, keep)),
+    clone: async (_repo, path) => cloneRepo(origin, path, base),
     coder: async ({ cacheDir, prompt, onSession }) => { onSession("s"); runs.push({ cacheDir, prompt }); return { ok: true, text: "done" }; },
     onDone: (_t, d) => done.push(d),
   });
-  const finished = async (n: number) => { for (let i = 0; i < 250 && done.length < n; i++) await new Promise((r) => setTimeout(r, 20)); assert.equal(done.length, n); };
+  const finished = (n: number) => until(() => done.length === n, `run ${n}`);
   await tasks.start("t", { repo: "acme/web", title: "a", instructions: "x" });
   await finished(1);
   assert.equal(runs[0]?.cacheDir, join(dir, "private-cache", "acme"));
