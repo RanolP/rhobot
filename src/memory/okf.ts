@@ -23,6 +23,9 @@ export type MemoryBasis = (typeof MEMORY_BASES)[number];
  */
 export type MemoryHit = MemoryConcept & { path: string; edited?: string; tokens: number; matched: string; lines: { line: number; text: string }[] };
 
+/** key: the file as it was when read. head, body: lower case, as words are looked for. */
+type SearchedConcept = { path: string; key: string; text: string; tokens: number; head: string; body: string };
+
 /** A concept's last write as "2026-12-15 (7d ago)" (Asia/Seoul calendar days); nothing when its timestamp is missing or broken. */
 export function editedAge(text: string, now: Date): { edited?: string } {
   const at = Date.parse(String(fields(text)["timestamp"]));
@@ -174,6 +177,36 @@ export class OkfMemory {
     return out;
   }
 
+  #read = new Map<string, SearchedConcept>();
+
+  /**
+   * A concept as search reads it, read again only when its file changed: reading every file for each search held rhobot's one
+   * thread for over half a second. The file's change time moves even when a sync sets its modification time back.
+   */
+  #searched(path: string): SearchedConcept {
+    const file = join(this.#root, path);
+    const { mtimeMs, ctimeMs, size, ino } = statSync(file);
+    const key = `${mtimeMs}:${ctimeMs}:${size}:${ino}`;
+    const had = this.#read.get(path);
+    if (had?.key === key) return had;
+    const raw = readFileSync(file, "utf8");
+    // A short word ("3d") would match a uuid by chance.
+    const text = raw.replace(/^uuid: .*$/m, "uuid:");
+    const lower = text.toLowerCase();
+    const end = lower.startsWith("---") ? lower.indexOf("\n---", 3) : -1;
+    const doc = { path, key, text, tokens: Math.ceil(Buffer.byteLength(raw, "utf8") / 4), head: path.toLowerCase() + "\n" + (end === -1 ? "" : lower.slice(0, end)), body: end === -1 ? lower : lower.slice(end + 4) };
+    this.#read.set(path, doc);
+    return doc;
+  }
+
+  /** Reads every concept ahead of the first search, letting other work in between files: right after a start that search took seconds. */
+  async warm(): Promise<void> {
+    for (const path of this.#all()) {
+      if (existsSync(join(this.#root, path))) this.#searched(path);
+      await new Promise((next) => setImmediate(next));
+    }
+  }
+
   /**
    * Concepts ranked by how well they match the query words (case-insensitive substrings). Concepts holding every word
    * come first, as before; concepts holding only some follow instead of vanishing, so one stray or misspelt word no longer
@@ -184,15 +217,9 @@ export class OkfMemory {
   search(query: string, limit = 20, track?: AccessTrack): MemoryHit[] {
     const words = [...new Set(query.toLowerCase().split(/\s+/).filter((w) => w !== ""))];
     if (words.length === 0) throw new Error("memory search needs a query");
-    const docs: { path: string; text: string; tokens: number; head: string; body: string }[] = [];
-    for (const path of this.#all()) {
-      const raw = readFileSync(join(this.#root, path), "utf8");
-      // A short word ("3d") would match a uuid by chance.
-      const text = raw.replace(/^uuid: .*$/m, "uuid:");
-      const lower = text.toLowerCase();
-      const end = lower.startsWith("---") ? lower.indexOf("\n---", 3) : -1;
-      docs.push({ path, text, tokens: Math.ceil(Buffer.byteLength(raw, "utf8") / 4),head: path.toLowerCase() + "\n" + (end === -1 ? "" : lower.slice(0, end)), body: end === -1 ? lower : lower.slice(end + 4) });
-    }
+    const docs = this.#all().map((path) => this.#searched(path));
+    // Only the concepts still there are kept.
+    this.#read = new Map(docs.map((d) => [d.path, d]));
     const df = words.map((w) => docs.filter((d) => d.head.includes(w) || d.body.includes(w)).length);
     const scored: { doc: (typeof docs)[number]; covered: number; score: number }[] = [];
     for (const doc of docs) {

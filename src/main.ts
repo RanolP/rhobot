@@ -1261,6 +1261,7 @@ const activate = async () => {
   onLogLine = (line) => stress.line(line);
   stress.start();
   latency.start();
+  void memory.warm().catch((error: unknown) => console.error(`memory: reading ahead failed: ${error instanceof Error ? error.message : String(error)}`));
   relay.start();
   // A deploy that changed relay/ also redeploys the Worker, in the background with the host's wrangler login.
   void relayAutoDeploy({
