@@ -3,9 +3,24 @@
 /** The slice of unpdf (pdf.js for Node, no native deps) used here; imported by a variable name so typecheck does not need it installed. */
 const UNPDF: string = "unpdf";
 type Unpdf = {
-  getDocumentProxy(data: Uint8Array): Promise<unknown>;
+  getDocumentProxy(data: Uint8Array, options: { BinaryDataFactory: unknown; cMapUrl: string; cMapPacked: boolean; useWorkerFetch: boolean }): Promise<unknown>;
   extractText(doc: unknown, options: { mergePages: false }): Promise<{ totalPages: number; text: string[] }>;
 };
+
+/** Adobe's character tables for Japanese, Korean and Chinese fonts. unpdf leaves them out, and without them that text vanishes from the page. */
+const CMAP_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.4.299/cmaps/";
+const cmaps = new Map<string, Uint8Array>();
+
+async function cmap(filename: string): Promise<Uint8Array> {
+  const known = cmaps.get(filename);
+  if (known) return known;
+  if (!/^[\w-]+\.bcmap$/.test(filename)) throw new Error(`not a character table: ${filename}`);
+  const res = await fetch(CMAP_URL + filename, { signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) throw new Error(`character table ${filename}: HTTP ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  cmaps.set(filename, bytes);
+  return bytes;
+}
 
 export const isPdf = (bytes: Uint8Array) => Buffer.from(bytes.subarray(0, 1024)).toString("latin1").includes("%PDF-");
 
@@ -96,7 +111,20 @@ const STRUCTURE_FIRST_PAGES = 20;
 /** The text of the chosen pages, each under a "--- page N ---" marker, cut at a page boundary within maxChars. */
 export async function pdfText(bytes: Uint8Array, pages?: string, maxChars = 60_000): Promise<string> {
   const { getDocumentProxy, extractText } = (await import(UNPDF)) as Unpdf;
-  const doc = await getDocumentProxy(new Uint8Array(bytes));
+  const missing = new Set<string>();
+  // pdf.js asks this for its data files; its own Node version only reads local paths.
+  class BinaryDataFactory {
+    async fetch({ kind, filename }: { kind: string; filename: string }): Promise<Uint8Array> {
+      if (kind !== "cMapUrl") throw new Error(`no ${kind} data here`);
+      try {
+        return await cmap(filename);
+      } catch (e) {
+        missing.add(filename.replace(/\.bcmap$/, ""));
+        throw e;
+      }
+    }
+  }
+  const doc = await getDocumentProxy(new Uint8Array(bytes), { BinaryDataFactory, cMapUrl: CMAP_URL, cMapPacked: true, useWorkerFetch: false });
   const { totalPages, text } = await extractText(doc, { mergePages: false });
   const chosen = pageList(pages, totalPages);
   const sections = chosen.map((p) => ({ page: p, text: (text[p - 1] ?? "").replace(/[ \t]+/g, " ").trim() }));
@@ -105,7 +133,7 @@ export async function pdfText(bytes: Uint8Array, pages?: string, maxChars = 60_0
   const outline = whole && totalPages > STRUCTURE_FIRST_PAGES ? await outlineLines(doc as OutlineDoc) : "";
   const head = [
     `[PDF: ${totalPages} pages; showing ${pages ?? "all"}]`,
-    empty ? "(no text layer on these pages: it is likely scanned or slides as images; render a page with page_image to look at it)" : "",
+    missing.size ? `(text is missing here: the character tables ${[...missing].join(", ")} for its Japanese, Korean or Chinese fonts could not be fetched; try again, or look at a page with page_image)` : empty ? "(no text layer on these pages: it is likely scanned or slides as images; render a page with page_image to look at it)" : "",
     outline ? `[outline: pick the sections you need and pass their pages]\n${outline}` : "",
   ].filter(Boolean).join("\n");
   return fitPages(head, sections, maxChars);
