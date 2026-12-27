@@ -1,7 +1,7 @@
 // Checks: which files the self-edit tools may touch. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { insideDir, selfToolPermission } from "../../src/supervisor/self.ts";
+import { insideDir, selfToolPermission } from "../../src/supervisor/file-permission.ts";
 import { finish } from "../check-light.ts";
 
 let passed = false;

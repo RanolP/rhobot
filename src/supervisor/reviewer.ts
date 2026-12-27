@@ -5,7 +5,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import { sdkEnv } from "../threads/sdk-env.ts";
 import { WHOLE_DIFF, type Runner } from "./releases.ts";
-import { insideDir } from "./self.ts";
+import { insideDir } from "./file-permission.ts";
 import { parseReview, reviewPrompt, type ReviewRound, type ReviewVerdict } from "./tier.ts";
 
 /** Read-only tools the reviewer gets on a snapshot of the reviewed commit. */

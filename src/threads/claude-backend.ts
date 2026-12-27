@@ -5,7 +5,7 @@ import { createSdkMcpServer, getSessionInfo, getSessionMessages, query, SYSTEM_P
 import { defaultPaths } from "../config/paths.ts";
 import { livePrompt } from "../config/prompts.ts";
 import { serveRunRoutes, type RunRoutes } from "../mcp/run-routes.ts";
-import { selfToolPermission } from "../supervisor/self.ts";
+import { selfToolPermission } from "../supervisor/file-permission.ts";
 import { isNexusModel, NEXUS_TOOLS, nexusModelId, type ToolGroup } from "../agents/agents.ts";
 import { CallSampler, firstCallOf, statsOf } from "../observers/usage-ledger.ts";
 import type { RateLimitInfo } from "../observers/budget.ts";

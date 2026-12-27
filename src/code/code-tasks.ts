@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { query, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
 import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 import { WHOLE_DIFF, type Runner } from "../supervisor/releases.ts";
-import { insideDir } from "../supervisor/self.ts";
+import { insideDir } from "../supervisor/file-permission.ts";
 import { miseShimsDir, packageBinPath } from "../config/paths.ts";
 import { sandboxNetwork } from "./network.ts";
 import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "./private-packages.ts";
