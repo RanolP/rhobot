@@ -32,5 +32,25 @@ export function slipOf(v: unknown): Slip | undefined {
   return { id: s.id, thread: s.thread, x: s.x as number, y: s.y as number, text: s.text.slice(0, SLIP_TEXT), at: s.at, ...(link === undefined ? {} : { link }), ...(image === undefined ? {} : { image }), ...(from === undefined ? {} : { from }) };
 }
 
+/** One thing the user did to a slip: how it was before (none: it was made then) and after (none: thrown away). */
+export type SlipStep = { was?: Slip; is?: Slip };
+export const SLIP_STEPS = 100;
+/**
+ * Takes the last step back that shows in this conversation, its canvas or the shelf: one done elsewhere waits until the user is there again.
+ * Of one slip the steps come back in order, so a step is passed over only together with the earlier ones of that slip.
+ */
+export function stepBack(steps: readonly SlipStep[], here: string): { step: SlipStep; rest: readonly SlipStep[] } | undefined {
+  const passed = new Set<string | undefined>();
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i] as SlipStep;
+    const id = (step.is ?? step.was)?.id;
+    // Where the slip is now; one thrown away was here if it was thrown away here.
+    const at = (step.is ?? step.was)?.thread;
+    if (!passed.has(id) && (at === here || at === SHELF)) return { step, rest: steps.toSpliced(i, 1) };
+    passed.add(id);
+  }
+  return undefined;
+}
+
 /** A slip as it is quoted in a message: where it is from, its words, its link. */
 export const slipQuote = (s: Slip): string => [`${s.from === undefined ? "" : `[${s.from.name}] `}${s.text}`, s.link !== undefined && s.link !== s.text ? s.link : ""].filter((l) => l !== "").join("\n");

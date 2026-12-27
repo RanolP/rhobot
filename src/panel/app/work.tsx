@@ -882,10 +882,6 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     push(zoom ? zoomAt(cam, at(e), Math.exp(-Math.max(-30, Math.min(30, e.deltaY)) * 0.01)) : { x: cam.x - e.deltaX, y: cam.y - e.deltaY, k: cam.k }, false);
   };
   const key = (e: KeyboardEvent) => {
-    if (e.target === desk && (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
-      e.preventDefault();
-      return slips.undo();
-    }
     if (e.target !== desk || e.metaKey || e.ctrlKey || e.altKey) return;
     const step = ({ ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] } as Record<string, [number, number]>)[e.key];
     if (step) {
