@@ -5,7 +5,7 @@
 // reads, check-cache.ts keeps the passes. Nothing is guessed from imports or from which folder changed, and self_check, the
 // deploy gate and other threads' worktrees share the passes. Only a pass is kept; a failure always runs again.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,6 +24,12 @@ type Outcome = { name: string; code: number; ms: number; output: string };
 
 /** The slowest file takes well under half a minute; one still alive after this holds a timer, socket or child open, and the gate with it. */
 const FILE_LIMIT_MS = 3 * 60_000;
+
+/**
+ * Every check file loads much of src and the SDKs; node keeps them compiled here, by content, for half the CPU of a short
+ * check (0.58 s to 0.27 s, 2026-12). Node never clears it, so each week starts a folder and drops the others.
+ */
+const COMPILED = `compiled-${Math.floor(Date.now() / (7 * 86_400_000))}`;
 
 const TRACE = fileURLToPath(new URL("./check-trace.ts", import.meta.url));
 /** What decides how a check runs, whatever it reads. */
@@ -48,7 +54,7 @@ export function runOne(dir: string, name: string, limitMs = FILE_LIMIT_MS, trace
     const child = spawn(process.execPath, [...flags, join(dir, name)], {
       stdio: ["ignore", "pipe", "pipe"],
       // Away from the checkout, so a program started without a folder of its own is not taken to read all of it.
-      ...(trace === undefined ? {} : { cwd: tmpdir(), env: { ...process.env, RHOBOT_CHECK_TRACE: trace.file, RHOBOT_CHECK_ROOT: trace.root } }),
+      ...(trace === undefined ? {} : { cwd: tmpdir(), env: { ...process.env, NODE_COMPILE_CACHE: join(CACHE_DIR, COMPILED), RHOBOT_CHECK_TRACE: trace.file, RHOBOT_CHECK_ROOT: trace.root } }),
     });
     let output = "";
     child.stdout.on("data", (d: Buffer) => (output += d.toString()));
@@ -67,6 +73,7 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> 
   const root = join(dir, "..", "..");
   const passes = new Passes(cacheDir, [process.version, ...HARNESS.map((f) => readFileSync(f, "utf8"))].join("\n"));
   const before = new Checkout(root);
+  if (existsSync(CACHE_DIR)) for (const old of readdirSync(CACHE_DIR)) if (old.startsWith("compiled") && old !== COMPILED) rmSync(join(CACHE_DIR, old), { recursive: true, force: true });
   const queue = names.filter((name) => passes.find(name, before) === undefined);
   const ran = [...queue];
   const outcomes: Outcome[] = [];
