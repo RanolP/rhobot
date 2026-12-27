@@ -8,6 +8,7 @@ import { WHOLE_DIFF, type Runner } from "../supervisor/releases.ts";
 import { insideDir } from "../supervisor/self.ts";
 import { miseShimsDir, packageBinPath } from "../config/paths.ts";
 import { sandboxNetwork } from "./network.ts";
+import { NOTE_SHELL, RUN_ENV, SHELLS_ENV, stopLeftovers } from "./leftovers.ts";
 
 /**
  * Code tasks: a coding agent on one of the user's GitHub repositories, on this machine, in the background (Amp's orb, local).
@@ -80,6 +81,9 @@ export type CodeDone = { id: string; title: string; repo: string; ok: boolean; t
 
 /** One run of the coding agent: a new session, or resume continues sessionId; steer hands it messages that arrived meanwhile. */
 export type Coder = (input: {
+  /** The task, and where its shells note themselves: how what they leave running is found (leftovers.ts). */
+  id: string;
+  shellsFile: string;
   dir: string;
   gitDir: string;
   cacheDir: string;
@@ -615,11 +619,16 @@ export class CodeTasks {
     this.#live.set(task.id, live);
     const timer = setTimeout(() => abort.abort("stopped at the time limit; code_send continues it"), this.#o.timeoutMs ?? TASK_TIMEOUT_MS);
     const cacheDir = join(this.#o.dir, "cache");
-    mkdirSync(cacheDir, { recursive: true });
+    const shellsFile = join(cacheDir, "shells", task.id);
+    mkdirSync(dirname(shellsFile), { recursive: true });
     const network = this.#o.network?.(task.repo) ?? [];
-    void this.#gitDir(task.dir)
+    // First what a run cut off by a restart left: its end never came.
+    void this.#stopLeftovers(task, shellsFile)
+      .then(() => this.#gitDir(task.dir))
       .then((gitDir) =>
         this.#o.coder({
+          id: task.id,
+          shellsFile,
           dir: task.dir,
           gitDir,
           cacheDir,
@@ -653,6 +662,7 @@ export class CodeTasks {
       )
       .then(async (r: { ok: boolean; text: string; costUsd?: number }) => {
         clearTimeout(timer);
+        await this.#stopLeftovers(task, shellsFile);
         if (r.costUsd !== undefined) task.costUsd = (task.costUsd ?? 0) + r.costUsd;
         // Still live here: a code_send during the signing waits as steering and is picked up just below.
         r = { ...r, text: r.text + (await this.#signRun(task)) };
@@ -684,6 +694,16 @@ export class CodeTasks {
         this.#save();
         await this.#report(task, r.ok, r.text, check);
       });
+  }
+
+  /** A failure is logged, not fatal: the task's work and report stand without it. */
+  async #stopLeftovers(task: CodeTask, shellsFile: string): Promise<void> {
+    try {
+      const stopped = await stopLeftovers({ run: this.#o.run, id: task.id, shellsFile, since: Date.parse(task.startedAt) / 1000 });
+      if (stopped.length > 0) console.log(`code-task: ${task.id} left ${stopped.length} process(es) running, stopped: ${stopped.join(" ")}`);
+    } catch (error) {
+      console.error(`code-task: ${task.id} leftovers not stopped: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Commits, diffstat and uncommitted files of a task's worktree against its base, for the goal judge. */
@@ -741,7 +761,7 @@ const TASK_TIMEOUT_MS = 2 * 3_600_000;
 const freshClock = (timeoutMs: number): string =>
   `Time limit: it started over with this message. This run is stopped at ${new Date(Date.now() + timeoutMs).toISOString()} (compare with date -u), whatever an earlier message said.`;
 
-/** In every task's prompt: each shell command has its own sandbox, so a process it leaves behind can be stopped by nobody but the user. */
+/** In every task's prompt: each shell command has its own sandbox, so the agent cannot stop a process an earlier one left. rhobot does when the run ends (leftovers.ts), which may be hours later. */
 const NO_LEFTOVERS =
   "This is the user's own machine, and each shell command gets its own sandbox: a later command cannot see or stop a process an earlier one left running. So a process you start with & must end inside the same command: set trap 'kill $(jobs -p) 2>/dev/null' EXIT before starting it, and put a time limit on it. Do not load the CPU, memory or disk on purpose (yes, stress loops) to see how code behaves on a busy machine; reason from the measured time and the limit instead.";
 
@@ -958,11 +978,11 @@ const ZSH_SECRET_UNSET = `() {
 }
 `;
 
-/** A ZDOTDIR with no user files, only the secret unset and mise's shims put first again: the system's startup files (nix-darwin's) set PATH anew over the one the child was given. */
+/** A ZDOTDIR with no user files, only the shell's note of itself (leftovers.ts), the secret unset and mise's shims put first again: the system's startup files (nix-darwin's) set PATH anew over the one the child was given. */
 export function taskZdotdir(path: string, shims: string): string {
   mkdirSync(path, { recursive: true });
   const first = `typeset -U path PATH\npath=('${shims.replaceAll("'", "'\\''")}' $path)\nexport PATH\n`;
-  for (const file of [".zshenv", ".zshrc"]) writeFileSync(join(path, file), ZSH_SECRET_UNSET + first);
+  for (const file of [".zshenv", ".zshrc"]) writeFileSync(join(path, file), (file === ".zshenv" ? NOTE_SHELL : "") + ZSH_SECRET_UNSET + first);
   return path;
 }
 
@@ -994,7 +1014,7 @@ export function codeToolPermission(dir: string, name: string, input: Record<stri
 /** The real coder over the Claude Agent SDK: file tools and sandboxed Bash in the worktree, the repo's own settings not loaded. */
 /** env: the SDK child's environment with the token (agent-thread.ts sdkEnv). privateDirs: rhobot's own config and data (memory, tokens), unreadable to sandboxed commands except the task's own dirs. */
 export function claudeCoder(options: { env: Record<string, string | undefined>; model?: string; privateDirs?: string[] }): Coder {
-  return async ({ dir, gitDir, cacheDir, prompt, readOnly, network, resume, signal, steer, onActivity, onSession }) => {
+  return async ({ id, shellsFile, dir, gitDir, cacheDir, prompt, readOnly, network, resume, signal, steer, onActivity, onSession }) => {
     const abort = new AbortController();
     signal.addEventListener("abort", () => abort.abort(), { once: true });
     const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
@@ -1053,6 +1073,8 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
           XDG_CACHE_HOME: cacheDir,
           // The CLI snapshots the user's shell startup files into every Bash call, re-exporting secrets the env filter dropped: an empty ZDOTDIR (and no BASH_ENV/ENV) keeps the user's rc files out.
           ZDOTDIR: taskZdotdir(join(cacheDir, "zdotdir"), miseShimsDir()),
+          [RUN_ENV]: id,
+          [SHELLS_ENV]: shellsFile,
           BASH_ENV: undefined,
           ENV: undefined,
           npm_config_cache: join(cacheDir, "npm"),
