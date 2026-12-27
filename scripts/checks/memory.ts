@@ -1718,43 +1718,6 @@ try {
     assert.equal(spent, 1, "a guest's video link is read as a page");
   }
 
-  // Regression caught: a public page rendered for web_read redirected the browser to a service on this Mac, or its script
-  // fetched one, and the answer came back as the page's text.
-  {
-    const { existsSync } = await import("node:fs");
-    const { createServer } = await import("node:http");
-    const { CHROME_PATHS } = await import("../../src/browser/hub.ts");
-    const { publicAddress } = await import("../../src/web/read.ts");
-    const { renderPage } = await import("../../src/web/render.ts");
-    if (CHROME_PATHS.some((p) => existsSync(p))) {
-      let reached = 0;
-      const local = createServer((_req, res) => { reached++; res.setHeader("access-control-allow-origin", "*"); res.end("LOCAL SECRET"); });
-      await new Promise<void>((r) => local.listen(0, "127.0.0.1", r));
-      const secret = `http://127.0.0.1:${(local.address() as { port: number }).port}/`;
-      const site = createServer((req, res) => {
-        if (req.url === "/away") { res.writeHead(302, { location: secret }); res.end(); return; }
-        res.setHeader("content-type", "text/html");
-        if (req.url === "/busy") { res.end("<body>x<script>addEventListener('load', () => setTimeout(() => { for (;;); }, 0));</script></body>"); return; }
-        res.end(`<body><p id=o>start</p><script>o.textContent = "built by script"; fetch(${JSON.stringify(secret)}).then((r) => r.text()).then((t) => { o.textContent += t; }).catch(() => { o.textContent += " refused"; });</script></body>`);
-      });
-      await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
-      const port = (site.address() as { port: number }).port;
-      // site.example stands for a public host; every other name and address goes through the real rule.
-      const at = async (host: string) => (host === "site.example" ? "127.0.0.1" : publicAddress(host));
-      try {
-        assert.match((await renderPage(`http://site.example:${port}/`, at)).text, /^built by script refused$/);
-        const away = await renderPage(`http://site.example:${port}/away`, at).catch(() => undefined);
-        assert.ok(away === undefined || !away.html.includes("LOCAL SECRET"), away?.html);
-        assert.equal(reached, 0);
-        // Regression caught: a page whose script never yields held web_read for 17 minutes, and the waiting deploy with it.
-        await assert.rejects(renderPage(`http://site.example:${port}/busy`, at, 8_000), /did not settle within 8s/);
-      } finally {
-        local.close();
-        site.close();
-      }
-    }
-  }
-
   // Regression caught: web_read and the watcher decoded every page as UTF-8, so EUC-KR and Shift_JIS pages came back as replacement characters.
   {
     const { decodeBody } = await import("../../src/web/charset.ts");

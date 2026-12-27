@@ -447,7 +447,7 @@ const activate = async () => {
         check: async (threadId: string) => {
           const worktree = await ensureWorktree(threadId);
           const tree = await worktreeTree(runCommand, worktree); // before the run: an edit made meanwhile was not checked
-          const result = await selfCheck(runCommand, process.execPath, worktree);
+          const result = await selfCheck(runCommand, process.execPath, worktree, readState(dataDir).good);
           if (tree !== undefined) checkedTrees.set(threadId, { tree, ...(result.ok ? {} : { failed: result.stage }) });
           return result;
         },
