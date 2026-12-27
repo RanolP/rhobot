@@ -423,7 +423,7 @@ const activate = async () => {
   const nexusKey = () => keyring(NEXUS_SECRET);
   const agents = new AgentCatalog({ dir: `${configDir}/agents`, defaultAgent: settings.defaultAgent, models: settings.models, accountReady: (account) => accountToken(account) !== undefined, nexusReady: () => nexusKey() !== undefined, log: (message) => console.error(message) });
   if (agents.default !== settings.defaultAgent) console.error(`defaultAgent "${settings.defaultAgent}" is not defined; using ${agents.default}`);
-  const agentSettings = { resolve: (id: string) => agents.resolve(id, settings.prompts.agentThread), prompts: new PromptStore(`${dataDir}/prompts`) };
+  const agentSettings = { resolve: (id: string) => agents.resolve(id, settings.prompts.agentThread), trials: () => agents.trials(), prompts: new PromptStore(`${dataDir}/prompts`) };
   // Self-editing only under the supervisor (it passes --supervised): elsewhere no one would act on a deploy request.
   // Each thread gets its own worktree at its first file-tool call (ensure is memoized per thread); a failure is that thread's
   // tool denial, never a crash.

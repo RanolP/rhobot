@@ -16,7 +16,7 @@ import { ensureThreadWorktree, forkBeforeWrite, removeThreadWorktree, selfCommit
 import { toolCatalog } from "../../src/threads/tools.ts";
 import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../../src/threads/agent-thread.ts";
 import { Transcript, eventText } from "../../src/memory/transcript.ts";
-import { AgentCatalog, BUILTIN_MODEL_NOTES, NEXUS_TASK_PROMPT, NEXUS_TOOLS, PromptStore, isFrontierModel, modelNote, nexusModelId, parseAgent } from "../../src/agents/agents.ts";
+import { AgentCatalog, BUILTIN_MODEL_NOTES, NEXUS_TASK_PROMPT, NEXUS_TOOLS, PromptStore, isFrontierModel, modelNote, nexusModelId, parseAgent, trialNote } from "../../src/agents/agents.ts";
 import { tmp, unspecifiedFile, logs, until, router, finish } from "./fixture.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
 import { splitSchedulesLine } from "../../src/threads/agent-thread.ts";
@@ -155,7 +155,8 @@ try {
           dnRuns.push({ ...(agent === undefined ? {} : { model: agent.model, prompt: agent.systemPrompt }), ...(sessionId === undefined ? {} : { sessionId }), ...(fork === undefined ? {} : { fork }) });
           return { sessionId: "dn-task", text: "report", usage: {}, stats: { costUsd: 0, durationMs: 2000, numTurns: 1, models: {}, calls: [{ model: "glm-5p3", out: 1, think: 0, vis: 1 }] } };
         }
-        if (sessionId !== undefined) tools.delegate?.("open", "read https://example.com", false, true);
+        // The thread is open on its own agent, so only the note on its event can send the feed's reading to the agent on trial.
+        if (sessionId !== undefined && prompt.includes("[시험 기간: nexus")) tools.delegate?.("open", "read https://example.com", false, true);
         return { sessionId: "dn-s", text: "", usage: {} };
       },
     };
@@ -163,13 +164,13 @@ try {
     const dnPrompt = join(tmp, "dn-prompt.md");
     await writeFile(dnPrompt, "private base prompt");
     const dnAgents = new AgentCatalog({ dir: join(tmp, "agents-dn-none"), nexusReady: () => true });
-    const dnOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(dnBackend, { agents: { resolve: (id: string) => dnAgents.resolve(id, dnPrompt), prompts: new PromptStore(join(dnDir, "prompts")) }, tasks: { max: 3, done: (_threadId, r) => { dnDone.push(r.text); } } }), unspecifiedFile: join(dnDir, "u.jsonl"), dataDir: dnDir, log: (m) => logs.push(m) });
+    const dnOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(dnBackend, { agents: { resolve: (id: string) => dnAgents.resolve(id, dnPrompt), trials: () => dnAgents.trials(Date.parse("2026-12-28T12:00+09:00")), prompts: new PromptStore(join(dnDir, "prompts")) }, tasks: { max: 3, done: (_threadId, r) => { dnDone.push(r.text); } } }), unspecifiedFile: join(dnDir, "u.jsonl"), dataDir: dnDir, log: (m) => logs.push(m) });
     dnOrch.start();
     dnOrch.submit("Console", { type: "stdin", payload: "one" });
     await dnOrch.idle();
     const [dnThread] = dnOrch.threads.list();
     assert.ok(dnThread);
-    dnOrch.submit("Console", { type: "stdin", payload: "two", threadId: dnThread.id });
+    dnOrch.submit("Console", { type: "rss.item", payload: { link: "https://example.com" }, threadId: dnThread.id });
     await dnOrch.idle();
     await new Promise((r) => setTimeout(r, 30));
     assert.deepEqual(dnRuns, [{ model: "nexus", prompt: NEXUS_TASK_PROMPT }]);
@@ -513,6 +514,18 @@ try {
     assert.throws(() => runEnv({}, "nexus", () => undefined), /no key/);
     assert.equal(runEnv({ A: "1" }, "opus", () => "fw_test").ANTHROPIC_BASE_URL, undefined);
     assert.equal(quotaPool("nexus"), "nexus");
+    // Regression caught: an agent on trial waits to be picked and is never used, or its trial goes on after the plan or the key is gone.
+    const during = Date.parse("2026-12-28T12:00+09:00");
+    const trials = cat.trials(during);
+    assert.deepEqual(trials.map((t) => t.id), ["nexus"]);
+    assert.match(trialNote({ type: "batch", payload: { events: [{ type: "rss.item" }] } }, trials), /시험 기간: nexus.*delegate_task\(nexus: true\)/s);
+    assert.equal(trialNote({ type: "deploy.succeeded" }, trials), "");
+    assert.deepEqual(cat.trials(Date.parse("2026-12-29T09:00+09:00")), [], "over at its date");
+    key = undefined;
+    assert.deepEqual(cat.trials(during), [], "over without the key");
+    assert.deepEqual(parseAgent("t1", "---\nmodel: x\ntrial_until: 2027-01-05T00:00+09:00\ntrial_task: do it\n---\n").trial, { until: "2027-01-05T00:00+09:00", task: "do it" });
+    assert.throws(() => parseAgent("t2", "---\nmodel: x\ntrial_until: 2027-01-05T00:00+09:00\n---\n"), /go together/);
+    assert.throws(() => parseAgent("t3", "---\nmodel: x\ntrial_until: 2027-01-05\ntrial_task: do it\n---\n"), /offset/);
   }
 
   // ag-a. Regression caught: an agent folder is not read (or a built-in override loses its model), a broken folder hides the others
