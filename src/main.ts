@@ -39,6 +39,7 @@ import { recentLogs, stampOutput, tailLog } from "./observers/process-log.ts";
 import { silenceWarnings } from "./observers/quiet-warnings.ts";
 import { AGENDA_DUE, DRIVE_BOUNDARY, DRIVE_IDLE, DRIVE_PREPARE, DRIVE_SOURCE, DRIVE_TICK, Drive, digestKey, driveRoute, idlePayload, inQuietHours } from "./drive/drive.ts";
 import { DRIVE_STRESS, Stress, type StressEntry } from "./drive/stress.ts";
+import { Latency } from "./observers/latency.ts";
 
 unquoteGitPaths();
 
@@ -73,9 +74,6 @@ import { fileLinkPreviewStore, startPanel, titleOf, TOPIC_LINGER_MS, topicOf } f
 import { ReadMarks } from "./panel/read-marks.ts";
 import { claudeCards, NewsCards } from "./news/cards.ts";
 
-/** Sidebar titles of threads, read once from each thread's journal (a thread's first message does not change). */
-const threadTitles = new Map<string, string>();
-const threadTopics = new Map<string, string | undefined>();
 import { repoMentions, threadMentions } from "./panel/mentions.ts";
 import { JiraLogin } from "./jira/login.ts";
 import { McpLogin } from "./mcp/login.ts";
@@ -86,6 +84,7 @@ import { WidgetStore } from "./relay/widgets.ts";
 import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
 import { syncAll } from "./scrum/sync.ts";
 import { submittedReader } from "./scrum/submitted.ts";
+import { addTodo, calendarReader, setTodoWhen, TodoNudger, userTodos } from "./todo/todos.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { bookmarkFlow, bookmarkStamp, bookPull, inboxBookmarks, localBookmarks, markRemoved, queueRemoval, removalDue, settleRemoval, startPull, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
 import { GrokBotUsage } from "./relay/grokbot-usage.ts";
@@ -397,6 +396,7 @@ const activate = async () => {
     may: () => drive.config.enabled && !inQuietHours(drive.config.quietHours, Date.now()) && (budget.percent("five_hour") ?? 0) < 75,
     wake: (wake) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_STRESS, payload: { ...wake, ...driveSkills() } }),
   });
+  const latency = new Latency({ slow: (kind, text) => stress.slow(kind, text) });
   recordFeedback = (id, outcome) => { drive.feedback({ id, outcome, threadId: "" }); };
   const driveOrigin = () =>
     telegram && settings.telegram.allowedUserIds[0] !== undefined
@@ -486,6 +486,12 @@ const activate = async () => {
   const reviewRounds = keep<ReviewRound[]>("review-rounds");
   /** How each conversation's windows were last laid out on the panel's canvas (arrange_windows). */
   const layouts = keep<Layout>("panel-layouts", 200);
+  // Sidebar titles and topics of threads, read once from each thread's journal (a thread's first message does not change) and
+  // kept over restarts: reading every thread's again held up the first page after each deploy. null: a thread without a topic.
+  const keptTitles = keep<string>("thread-titles", 1_000);
+  const keptTopics = keep<string | null>("thread-topics", 1_000);
+  const threadTitles = new Map(keptTitles.entries());
+  const threadTopics = new Map(keptTopics.entries());
   const reviewLog = new DeployReviewLog(`${dataDir}/deploy-reviews.jsonl`);
   const reviewing = new Set<string>(); // approvals this process has started a review of
   const heldApprovals = new HeldApprovals({ kept: keep("held-approvals"), settleMs: DEPLOY_SETTLE_MS, release: releaseDeployApprovals });
@@ -737,7 +743,7 @@ const activate = async () => {
   const mainThreads = (): string[] => [mainThread(), discordThread(), slackThread(), webMainThread()].filter((id): id is string => id !== undefined);
   // The thread handler's backend (every model's side), kept for what the panel reads of sessions.
   let agentBackend: ReturnType<typeof routedBackend> | undefined;
-  statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), todos: { mine: memory.list("todo/").map((c) => ({ title: c.title ?? c.path, ...(c.tags?.includes("someday") ? { someday: true } : {}) })), asks: requests.awaitingUser() }, now: Date.now() });
+  statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), todos: { mine: userTodos(memory), asks: requests.awaitingUser() }, now: Date.now() });
   const orchestrator = new Orchestrator({
     router,
     mainThreads,
@@ -1066,6 +1072,22 @@ const activate = async () => {
   });
   if (settings.panel.enabled) void newsCards.run();
   const cardsTimer = setInterval(() => { if (settings.panel.enabled) void newsCards.run(); }, 10 * 60_000);
+  // A to-do whose time comes near is told once in the main conversation, with no agent turn.
+  const todoNudger = new TodoNudger({
+    todos: () => userTodos(memory),
+    kept: keep("todo-nudges"),
+    say: (text) => {
+      const id = mainThread();
+      return id !== undefined && orchestrator.say(id, { text });
+    },
+  });
+  const nudgeTimer = setInterval(() => {
+    try {
+      todoNudger.run();
+    } catch (error) {
+      console.error(`todo nudge: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }, 60_000);
   // A daily snapshot of the data directory off this machine (the relay's R2 account, or RHOBOT_BACKUP_DIR), so a dead disk is recoverable.
   const relayDir = fileURLToPath(new URL("../relay", import.meta.url));
   const stopBackups = startBackups({
@@ -1238,6 +1260,7 @@ const activate = async () => {
   drive.start();
   onLogLine = (line) => stress.line(line);
   stress.start();
+  latency.start();
   relay.start();
   // A deploy that changed relay/ also redeploys the Worker, in the background with the host's wrangler login.
   void relayAutoDeploy({
@@ -1265,6 +1288,7 @@ const activate = async () => {
   const panel = settings.panel.enabled
     ? await startPanel({
         keep,
+        answered: (path, ms) => latency.answered(path, ms),
         webBuild: () => webBuild,
         uploadDir: `${dataDir}/uploads`,
         readMarks: new ReadMarks(`${dataDir}/panel-read.json`, (message) => console.error(message)),
@@ -1311,7 +1335,10 @@ const activate = async () => {
               return { ...r, layers };
             });
           },
-          userTodos: () => memory.list("todo/").map((c) => ({ path: c.path, title: c.title ?? c.path, ...(c.description === undefined ? {} : { description: c.description }), ...(c.tags?.includes("someday") ? { someday: true } : {}) })),
+          userTodos: () => userTodos(memory),
+          calendar: calendarReader((name, args) => hub.callTool(name, args), { log: (m) => console.error(m) }),
+          todoAdd: (title, when) => addTodo(memory, title, when),
+          todoWhen: (path, when) => setTodoWhen(memory, path, when),
           todoDone: (path) => {
             if (!path.startsWith("todo/") || !memory.list("todo/").some((c) => c.path === path)) return false;
             memory.remove(path, "사용자가 패널에서 끝냄");
@@ -1379,16 +1406,20 @@ const activate = async () => {
             if (threadTitles.has(id)) return threadTitles.get(id);
             const log = orchestrator.threadLog(id)?.log;
             const title = log === undefined ? undefined : titleOf(log);
-            if (title !== undefined) threadTitles.set(id, title);
+            if (title !== undefined) {
+              threadTitles.set(id, title);
+              keptTitles.set(id, title);
+            }
             return title;
           },
           // A thread's topic is fixed when it is split off, so it is read from the log once and cached like its title.
           threadTopic: (id) => {
-            if (threadTopics.has(id)) return threadTopics.get(id);
+            if (threadTopics.has(id)) return threadTopics.get(id) ?? undefined;
             const log = orchestrator.threadLog(id)?.log;
-            if (log === undefined) return undefined;
+            if (log === undefined || log.length === 0) return undefined;
             const topic = topicOf(log);
-            threadTopics.set(id, topic);
+            threadTopics.set(id, topic ?? null);
+            keptTopics.set(id, topic ?? null);
             return topic;
           },
           uiAction: (threadId, action) => {
@@ -1403,7 +1434,7 @@ const activate = async () => {
           },
           endedThreads: () => orchestrator.endedThreads(60, TOPIC_LINGER_MS),
           closeThread: (id) => orchestrator.closeThread(id),
-          toolCalls: async (id) => {
+          toolCalls: async (id, since) => {
             // Every session the thread ran on, so turns from before a rollover keep their calls; a later session wins an event both hold.
             // A running turn's session (a new thread's first, or one after a handoff) is recorded only when the turn ends: read it live too.
             const live = agentBackend?.liveSession?.(id);
@@ -1412,7 +1443,7 @@ const activate = async () => {
             return mergedToolCalls(id, all.flatMap((s) => {
               const sessionId = s.sessionId;
               return sessionId === undefined ? [] : [{ id: sessionId, stamp: transcriptStamp(sessionId, agentCwd), read: async () => agentBackend?.toolCalls?.(sessionId, s.backend) }];
-            }));
+            }), since);
           },
           dispatches: () => dispatches.list(),
           mainThread: mainThreads,
@@ -1517,6 +1548,7 @@ const activate = async () => {
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
     clearInterval(cardsTimer);
+    clearInterval(nudgeTimer);
     clearInterval(removalTimer);
     newsCards.stop();
     stopBackups();
@@ -1527,6 +1559,7 @@ const activate = async () => {
     scheduler.stop();
     drive.stop();
     stress.stop();
+    latency.stop();
     requests.stop();
     codeTasks.stopping();
     await plugins.stop();
@@ -1553,6 +1586,7 @@ const activate = async () => {
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
     clearInterval(cardsTimer);
+    clearInterval(nudgeTimer);
     clearInterval(removalTimer);
     newsCards.stop();
     stopBackups();
@@ -1564,6 +1598,7 @@ const activate = async () => {
     scheduler.stop();
     drive.stop();
     stress.stop();
+    latency.stop();
     settingsWatcher.close();
     fileWatcher.stop();
     watcher.stop();

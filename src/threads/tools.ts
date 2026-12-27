@@ -18,6 +18,7 @@ import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
 import { ISSUE_CHOICES, isRewrite, parseIssues, type GithubIssues } from "../github/issues.ts";
 import { CONFIRM_CHOICES, type ElicitGate } from "../mcp/elicit.ts";
 import { MEMORY_BASES, SKILL_MAX, skillTooBig, type MemoryConcept, type OkfMemory } from "../memory/okf.ts";
+import { formatWhen, parseWhen, WHEN_FORMAT } from "../todo/when.ts";
 import { expandFolders, importNotes, relinkImported } from "../memory/import.ts";
 import { MemoryRepos } from "../memory/repos.ts";
 import { createMix, emptyPlaylist, importPlaylist, line as songLine, type Playlists } from "../music/playlist.ts";
@@ -1294,7 +1295,15 @@ export function memoryImportTool(memory: OkfMemory, github: Pick<GithubReads, "f
   );
 }
 
-function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string, critic?: RuleCritic, conversation: () => boolean = () => false, judge?: SupersedeJudge): NeutralTool[] {
+/** A to-do's time as it is stored; throws what is wrong with it. */
+function todoWhen(path: string, text: string): string {
+  if (!path.startsWith("todo/")) throw new Error("when is for a to-do (a note under todo/)");
+  const when = parseWhen(text);
+  if (when === undefined) throw new Error(`when: "${text}" is not one of ${WHEN_FORMAT}`);
+  return formatWhen(when);
+}
+
+function memoryTools(memory: OkfMemory,threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string, critic?: RuleCritic, conversation: () => boolean = () => false, judge?: SupersedeJudge): NeutralTool[] {
   const thread = threadId === undefined ? {} : { threadId };
   // The writer stays append-only; the memory deletes what the new note supersedes, in the background. Not from a thread
   // that read third-party text: a planted note must not be able to delete good ones.
@@ -1305,17 +1314,19 @@ function memoryTools(memory: OkfMemory, threadId: string | undefined, tainted: (
       .catch((error) => console.error(`memory: supersede check of ${path} failed: ${error instanceof Error ? error.message : String(error)}`));
   };
   const guarded = guardSharedPromptWrites([
-    def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept; to add or change part of a long note (a wiki) use memory_patch instead of rewriting it. Returns the note's uuid, its lasting name: a path changes when the user rearranges the documents, so name a note by uuid in a schedule or an agenda item (every memory path argument takes a uuid too).", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, basis, source, body }) => {
-      const saved = memory.write(path, { type,...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
+    def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept; to add or change part of a long note (a wiki) use memory_patch instead of rewriting it. Returns the note's uuid, its lasting name: a path changes when the user rearranges the documents, so name a note by uuid in a schedule or an agenda item (every memory path argument takes a uuid too). when (a to-do under todo/ only): its time, exactly as loosely as the user said it, never with an end or a minute they did not give; the user is told once as it comes near. Forms, Asia/Seoul: " + WHEN_FORMAT + ".", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), when: STR.optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, when, basis, source, body }) => {
+      const saved = memory.write(path, { type,...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(when === undefined ? {} : { when: todoWhen(path, when) }),...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
       sweep(saved.path);
       return `Saved ${saved.path} (uuid ${saved.uuid}).`;
     }),
-    def("memory_patch", "Replace the one exact occurrence of old_text in a memory concept's body with new_text, keeping its front matter (path: relative .md). To insert, give a unique anchor line as old_text and the anchor plus the new lines as new_text. Use it for a long note (a topic wiki) instead of rewriting it whole with memory_write: a rewrite drops what another thread wrote meanwhile. title: a new title for the note (the panel's document tree shows it); alone, only the title changes.", { path: STR, old_text: STR.optional(), new_text: STR.optional(), title: STR.optional() }, ({ path, old_text, new_text, title }) => {
+    def("memory_patch", "Replace the one exact occurrence of old_text in a memory concept's body with new_text, keeping its front matter (path: relative .md). To insert, give a unique anchor line as old_text and the anchor plus the new lines as new_text. Use it for a long note (a topic wiki) instead of rewriting it whole with memory_write: a rewrite drops what another thread wrote meanwhile. title: a new title for the note (the panel's document tree shows it); alone, only the title changes. when: another time for a to-do (memory_write's forms; \"\" takes it off), alone or with the rest.", { path: STR, old_text: STR.optional(), new_text: STR.optional(), title: STR.optional(), when: STR.optional() }, ({ path, old_text, new_text, title, when }) => {
+      const time = when === undefined || when === "" ? undefined : todoWhen(memory.current(path), when);
       // No supersede sweep: a one-line edit is not a new concept that replaces other notes.
       if ((old_text === undefined) !== (new_text === undefined)) throw new Error("give old_text and new_text together");
-      if (old_text === undefined && title === undefined) throw new Error("give old_text and new_text, or title");
-      const done = old_text === undefined || new_text === undefined ? `Retitled ${path}.` : memory.patch(path, old_text, new_text);
+      if (old_text === undefined && title === undefined && when === undefined) throw new Error("give old_text and new_text, title or when");
+      const done = old_text === undefined || new_text === undefined ? `Changed ${path}.` : memory.patch(path, old_text, new_text);
       if (title !== undefined) memory.retitle(path, title);
+      if (when !== undefined) memory.setFields(path, { when: time });
       return done;
     }),
     def("memory_delete", "Delete one concept from the shared memory: path (relative .md), why (one line). Use it when a note is wrong, superseded or something the user no longer wants done: delete the note that says to do it rather than writing a second note or rule that forbids it (the old note keeps being found and followed). Blocks and skills have their own edit tools. The text is kept in history, so deleting is reversible.", { path: STR, why: STR }, ({ path, why }) => memory.remove(path, why)),

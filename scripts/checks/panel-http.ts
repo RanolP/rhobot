@@ -1159,6 +1159,21 @@ try {
         const next = await merge("t", [...old, session("live", "2", "now")]);
         assert.deepEqual([reads, next.size, next.get("e3")?.[0]?.name], [["live"], 81, "s3"]);
       }
+      // Regression caught: showing the end of a long thread after a restart read every session it ever ran on.
+      {
+        const { mergedSessionCalls } = await import("../../src/threads/agent-thread.ts");
+        const merge = mergedSessionCalls();
+        const reads: string[] = [];
+        const session = (id: string, stamp: string | undefined) => ({ id, stamp, read: async () => { reads.push(id); return new Map([[id, [{ name: id, input: {} }]]]); } });
+        const all = [session("old", "stat:1000.5:9"), session("edge", "stat:2000:9"), session("now", "stat:3000.25:9"), session("unknown", undefined)];
+        assert.deepEqual([[...(await merge("t", all, 2000)).keys()], reads], [["edge", "now", "unknown"], ["edge", "now", "unknown"]]);
+        reads.length = 0;
+        assert.deepEqual([[...(await merge("t", all)).keys()], reads], [["old", "edge", "now", "unknown"], ["old", "unknown"]], "going further back reads only what was left out");
+        reads.length = 0;
+        await merge("t", all.slice(0, 3), 2000);
+        await merge("t", all.slice(0, 3));
+        assert.deepEqual(reads, [], "what was read stays, whichever stretch is asked for");
+      }
       // A page measurement is "verb object": the verb and its purpose, never the raw script.
       assert.deepEqual(describeCall("mcp__r__browser_eval", { expression: "(() => 1)()", purpose: "카드 너비 재기" }), { icon: "🧮", title: "검사하기", target: "카드 너비 재기" });
       // Regression caught: the steps folded into browser_open/read/act lose their own verb.
@@ -1484,6 +1499,23 @@ try {
       const begun = (await (await post(panel2, "/api/chat/send", { newThread: true, fresh: true, text: "begin" })).json()) as { threadId: string };
       assert.deepEqual([(await on("new")).length, (await on(begun.threadId)).map((s) => s.text)], [0, ["early"]]);
       await p2.idle();
+    }
+    {
+      // Regression caught: only the last slip thrown away comes back, or one is taken back that is on a canvas the user is not looking at.
+      const { begun, stepBack } = await import("../../src/panel/slips.ts");
+      const at = (id: string, thread: string, x = 0) => ({ id, thread, x, y: 0, text: id, at: "2026-12-20T00:00:00.000Z" });
+      const [made, moved, shelved, elsewhere] = [{ is: at("a", "th-a") }, { was: at("a", "th-a"), is: at("a", "th-a", 9) }, { was: at("a", "th-a", 9), is: at("a", "") }, { was: at("a", ""), is: at("a", "th-b") }];
+      const thrown = { was: at("b", "th-a") };
+      const steps = [made, moved, thrown, shelved];
+      const one = stepBack(steps, "th-a");
+      const two = stepBack(one?.rest ?? [], "th-a");
+      const three = stepBack(two?.rest ?? [], "th-a");
+      assert.deepEqual([one?.step, two?.step, three?.step, three?.rest], [shelved, thrown, moved, [made]]);
+      // Carried on to another conversation, it is not pulled out of there by an undo here, which goes on to what was done here.
+      assert.deepEqual([stepBack([...steps, elsewhere], "th-a")?.step, stepBack([...steps, elsewhere], "th-b")?.step], [thrown, elsewhere]);
+      assert.equal(stepBack([made], "th-b"), undefined);
+      // Regression caught: a slip carried by the shelf onto a new chat is thrown away, or fetched back, by an undo after that chat has begun.
+      assert.deepEqual(begun([made, moved, shelved, thrown, { was: at("a", ""), is: at("a", "new") }]), [thrown]);
     }
     await panel2.close();
     assert.deepEqual(new Orchestrator({ router: new ScriptedRouter(() => "Unspecified"), interfaces: () => [], threadHandler: handlerP, unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m) }).inbox().map((p) => p.event.id), [parked[3]?.id]);

@@ -153,6 +153,32 @@ try {
   await withRef((r) => ({ ...r, at: { ...refRecord.at, offset: refRecord.at.offset + 1 } }));
   assert.deepEqual(locOrch.threadLog(locThread.id)?.log.map((l) => l.event.payload), ["scanned"], "a locator whose bytes moved falls back to the scan");
 
+  // k3. Regression caught: the panel read and parsed a long thread's whole record again on every look at it (several a second).
+  {
+    const orch = mk(join(tmp, "durable-kept-log"), { handler: idleHandler });
+    orch.start();
+    orch.submit("TelegramDM", { type: "thread-start" });
+    await orch.idle();
+    const id = orch.threads.list()[0]!.id;
+    const first = orch.threadLog(id);
+    assert.ok(first !== undefined && first === orch.threadLog(id), "an unchanged record is not read again");
+    orch.submit("check", { type: "work", threadId: id, payload: "next" });
+    await orch.idle();
+    const second = orch.threadLog(id);
+    assert.ok(second?.log.some((l) => l.event.payload === "next"), "a new entry shows");
+    assert.equal(second?.log[0]?.event, first.log[0]?.event, "a body it held is not read again");
+    // The list of ended threads is kept between looks: it must still follow a thread ending and one reopening.
+    assert.deepEqual(orch.endedThreads(5).map((t) => t.id), []);
+    orch.closeThread(id);
+    await orch.idle();
+    assert.deepEqual(orch.endedThreads(5).map((t) => t.id), [id], "an ended thread is listed at once");
+    const before = logs.length;
+    assert.ok(orch.reviveThread(id));
+    logs.splice(before); // says that it reopened
+    assert.deepEqual(orch.endedThreads(5).map((t) => t.id), [], "a reopened one is not");
+    await orch.stop();
+  }
+
   // l. Regression caught: dedup state or done ids accumulate in memory (the old ever-growing id set) or dedup breaks without it.
   const dirE = join(tmp, "durable-e");
   const many = mk(dirE);

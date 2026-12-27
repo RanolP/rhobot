@@ -24,6 +24,8 @@ import type { FollowerDay } from "./followers.ts";
 import type { Project } from "../memory/projects.ts";
 import type { NoteRef } from "./notes.ts";
 import { deployCard, foldDeploys, type Layer } from "./deploy.ts";
+import type { CalendarEvent, Todo } from "../todo/todos.ts";
+import { formatWhen, parseWhen } from "../todo/when.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
 import { COOKIE, hasPanelCookie, pagesBuild, servePages } from "./pages.ts";
 import { browserHub, type BrowserInput } from "../browser/hub.ts";
@@ -115,7 +117,13 @@ export type PanelDeps = {
   /** layers: on a self-deploy approval, its stack up to and including it, bottom first. */
   requests: () => { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[]; layers?: Layer[] }[];
   /** The user's own to-dos (memory notes under todo/, one per item), listed under 할 일 beside what threads ask. */
-  userTodos?: () => { path: string; title: string; description?: string; someday?: boolean }[];
+  userTodos?: () => Todo[];
+  /** The next week of the user's calendar as last read, shown among the to-dos by time. */
+  calendar?: () => CalendarEvent[];
+  /** Writes a to-do (when: its time, src/todo/when.ts); returns its path. */
+  todoAdd?: (title: string, when: string | undefined) => string;
+  /** Gives a to-do another time, or none; false when no such to-do. */
+  todoWhen?: (path: string, when: string | undefined) => boolean;
   /** Marks one of the user's to-dos done (the note leaves memory; history keeps it); false when no such to-do. */
   todoDone?: (path: string) => boolean;
   /** Answers an open request: an input's text, or a decision's option text; false when no open request takes that answer (answered 409). */
@@ -142,8 +150,8 @@ export type PanelDeps = {
   endedThreads: () => { id: string; origin: { interface: string }; agent?: string; parent?: string; causeType?: string; channel?: boolean; endedAt: string }[];
   /** Ends an open thread on the user's say (now, or after its running turn); undefined when no open thread has that id (answered 409). */
   closeThread: (threadId: string) => "archived" | "after-turn" | undefined;
-  /** Tool calls of the thread's agent session, keyed by the event whose turn made them. */
-  toolCalls: (threadId: string) => Promise<Map<string, ToolCall[]>>;
+  /** Tool calls of the thread's agent sessions, keyed by the event whose turn made them. since (ms): only what the turns from then on need; older ones may be missing. */
+  toolCalls: (threadId: string, since?: number) => Promise<Map<string, ToolCall[]>>;
   /** Dispatches (파견, delegate_task forks), shown as child threads of the thread that sent them; absent: none. */
   dispatches?: () => readonly Dispatch[];
   /** A finished dispatch's own tool calls (from its fork session). */
@@ -292,6 +300,8 @@ export function statusPage(deps: PanelDeps) {
 }
 /** How many sources the work pane lists when fewer are running. */
 const WORK_SOURCES = 6;
+/** How many of a thread's latest entries its view shows until more are asked for (thread.tsx PAGE). */
+const VIEW_TAIL = 150;
 /** A thread's calls as a number that moves when one is made and again when it comes back. */
 const countCalls = (tools: ReadonlyMap<string, ToolCall[]>): number => {
   let n = 0;
@@ -1134,7 +1144,7 @@ export function dispatchLog(d: Dispatch, calls: ToolCall[]): Log {
  * Starts the panel on 127.0.0.1. Every request needs the cookie that the one-time URL (?token=) sets, except that URL itself.
  * webBuild: the build of the web process that serves the pages (web.ts); undefined while this process serves its own.
  */
-export async function startPanel(options: { port: number; deps: PanelDeps; webBuild?: () => string | undefined; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks; keep?: Keep }): Promise<Panel> {
+export async function startPanel(options: { port: number; deps: PanelDeps; webBuild?: () => string | undefined; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks; keep?: Keep; /** Told of each answer once it is sent, and how long it took. */ answered?: (path: string, ms: number) => void }): Promise<Panel> {
   const keep = options.keep ?? keepNothing;
   /** The user's slips on every canvas and the shelf. file: where the picture one was given is kept; the browser is told only its address. gone: when it was thrown away; put again until SLIP_UNDO later, it is back whole. */
   const slips = keep<Slip & { file?: string; gone?: number }>("canvas-slips", 5_000);
@@ -1188,8 +1198,10 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
     const main = options.deps.mainThread?.() ?? [];
     const mine = options.deps.userTodos?.() ?? [];
-    return JSON.stringify({ ...forest, main, todos, mine, waiting: Object.fromEntries(waiting), unread, busy: [...new Set([...options.deps.busy(), ...running, ...(options.deps.codeTasks?.() ?? []).filter((t) => t.running).map((t) => t.threadId)])] });
+    return JSON.stringify({ ...forest, main, todos, mine, events: options.deps.calendar?.() ?? [], waiting: Object.fromEntries(waiting), unread, busy: [...new Set([...options.deps.busy(), ...running, ...(options.deps.codeTasks?.() ?? []).filter((t) => t.running).map((t) => t.threadId)])] });
   };
+  /** When the last n entries of a log began (ms): an entry copied in from another thread may be older than those around it. */
+  const startOf = (log: readonly { event: Event }[], n: number): number => log.slice(-n).reduce((min, x) => Math.min(min, Date.parse(x.event.createdAt)), Date.now());
   // What a thread's view is drawn from, cheaply: it moves whenever /api/threads/<id>/view would answer differently.
   // Tool calls are read only while a turn runs (they change without the log changing only then).
   const threadStamp = async (id: string): Promise<string> => {
@@ -1203,7 +1215,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     const busy = options.deps.busy().has(id);
     let calls = "";
     if (busy) {
-      calls = String(countCalls(await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>())));
+      calls = String(countCalls(await options.deps.toolCalls(id, startOf(thread.log, VIEW_TAIL)).catch(() => new Map<string, ToolCall[]>())));
     }
     const lastEvent = thread.log[thread.log.length - 1]?.event.id ?? "";
     const asked = askedHere(thread.log, id);
@@ -1241,8 +1253,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     const { heard, said, asks, layout, apps = [] } = talkIn(s.threadId);
     const talk = [heard?.id, said?.id, layout?.id, ...apps.map((a) => `${a.id}@${a.rev}`), ...asks.flatMap((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)])].join();
     if (s.kind === "task") return `${s.running}:${options.deps.codeTaskStamp?.(s.id) ?? ""}:${talk}`;
-    const last = options.deps.conversation(s.id)?.log.at(-1)?.event.id ?? "";
-    return `${s.running}:${last}:${talk}:${s.running ? countCalls(await options.deps.toolCalls(s.id).catch(() => new Map<string, ToolCall[]>())) : ""}`;
+    const log = options.deps.conversation(s.id)?.log ?? [];
+    const last = log.at(-1)?.event.id ?? "";
+    return `${s.running}:${last}:${talk}:${s.running ? countCalls(await options.deps.toolCalls(s.id, startOf(log, VIEW_TAIL)).catch(() => new Map<string, ToolCall[]>())) : ""}`;
   };
   /** Every tool known, in its place in the toolbox. */
   const toolFiles = (): ToolFile[] => {
@@ -1250,10 +1263,12 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     const file = (t: { name: string; description?: string }, cli: boolean): ToolFile => ({ path: placeOf(t.name), about: firstSentence(t.description ?? ""), text: t.description ?? "", ...(cli ? { cli: true } : {}) });
     return box === undefined ? [] : [...box.own.map((t) => file(t, t.cli)), ...box.remote.map((t) => file(t, true))];
   };
-  const workTurns = async (s: WorkSource) => {
+  /** whole: every turn the thread had, else those its latest entries reach. */
+  const workTurns = async (s: WorkSource, whole: boolean) => {
     if (s.kind === "task") return [{ key: "", calls: (await options.deps.codeTaskCalls?.(s.id)) ?? [] }];
-    const events = new Map((options.deps.conversation(s.id)?.log ?? []).filter((x) => x.direction === "in").map(({ event }) => [event.id, event]));
-    return [...(await options.deps.toolCalls(s.id))].map(([ev, calls]) => {
+    const log = options.deps.conversation(s.id)?.log ?? [];
+    const events = new Map(log.filter((x) => x.direction === "in").map(({ event }) => [event.id, event]));
+    return [...(await options.deps.toolCalls(s.id, whole ? undefined : startOf(log, VIEW_TAIL)))].map(([ev, calls]) => {
       const event = events.get(ev);
       const shot = (i: number) => `/api/threads/${encodeURIComponent(s.id)}/shot?ev=${encodeURIComponent(ev)}&i=${i}`;
       if (event === undefined) return { key: ev, calls, shot };
@@ -1361,6 +1376,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
       // The supervisor's health probe: says only that the process serves requests, so it needs no cookie.
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
       if (!hasPanelCookie(req, token)) return void send(res, 401, "text/plain", "unauthorized");
+      const began = performance.now();
+      if (options.answered) res.on("finish", () => options.answered?.(url.pathname, performance.now() - began));
       if (await servePages(req, res, url.pathname, log)) return;
       if (req.method === "GET" && url.pathname === "/api/sidebar") return void sendPolled(req, res, sidebarJson());
       // The live summary: the sidebar and the browser tabs in full (both small), and for the thread and the page on screen
@@ -1444,13 +1461,17 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         const stamp = await workStamp(s);
         // One catalog for every search in the record.
         let files: ToolFile[] | undefined;
-        const shown = workEntries(await workTurns(s), s.running, { tool: shortTool, describe: describeCall, view: resultView, hidden: HIDDEN_TOOLS, tools: () => (files ??= toolFiles()), ...(options.deps.notes ? { place: options.deps.notes.place } : {}) }, Number.isFinite(n) && n > 0 ? Math.floor(n) : 120);
+        const entriesOf = async (whole: boolean) => workEntries(await workTurns(s, whole), s.running, { tool: shortTool, describe: describeCall, view: resultView, hidden: HIDDEN_TOOLS, tools: () => (files ??= toolFiles()), ...(options.deps.notes ? { place: options.deps.notes.place } : {}) }, Number.isFinite(n) && n > 0 ? Math.floor(n) : 120);
+        // The latest turns usually fill the record; when they do not, the older ones are read too.
+        const recent = await entriesOf(false);
+        const shown = recent.more > 0 || s.kind === "task" ? recent : await entriesOf(true);
         const view: WorkLog = { id: s.id, stamp, running: s.running, ...shown, ...talkIn(s.threadId) };
         return void sendPolled(req, res, JSON.stringify(view));
       }
       const shotPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/shot$/.exec(url.pathname);
       if (req.method === "GET" && shotPath) {
-        const calls = (await options.deps.toolCalls(shotPath[1] as string).catch(() => new Map<string, ToolCall[]>())).get(url.searchParams.get("ev") ?? "");
+        const at = options.deps.conversation(shotPath[1] as string)?.log.find((x) => x.event.id === url.searchParams.get("ev"))?.event.createdAt;
+        const calls = (await options.deps.toolCalls(shotPath[1] as string, at === undefined ? undefined : Date.parse(at)).catch(() => new Map<string, ToolCall[]>())).get(url.searchParams.get("ev") ?? "");
         const m = /^data:([^;,]+);base64,(.*)$/s.exec(calls?.[Number(url.searchParams.get("i"))]?.result?.image ?? "");
         if (!m) return void send(res, 404, "text/plain", "no screenshot");
         return void res.writeHead(200, { "Content-Type": m[1] as string, "Cache-Control": "private, max-age=86400" }).end(Buffer.from(m[2] as string, "base64"));
@@ -1500,13 +1521,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         const t0 = Date.now();
         const stamp = await threadStamp(id);
         const t1 = Date.now();
-        const raw = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
+        // The page asks for the latest stretch (tail entries); "이전 대화 더 보기" asks again with a bigger tail.
+        const tailParam = Number(url.searchParams.get("tail") ?? VIEW_TAIL);
+        const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
+        const raw = await options.deps.toolCalls(id, tail === undefined ? undefined : startOf(thread.log, tail)).catch(() => new Map<string, ToolCall[]>());
         const t2 = Date.now();
         // Screenshots stay out of the view (each is hundreds of KB of base64): the page fetches them by URL when shown.
         const tools = new Map([...raw].map(([ev, calls]): [string, ToolCall[]] => [ev, calls.map((c, i) => c.result?.image?.startsWith("data:") ? { ...c, result: { ...c.result, image: `/api/threads/${encodeURIComponent(id)}/shot?ev=${encodeURIComponent(ev)}&i=${i}` } } : c)]));
-        // The page asks for the latest stretch (tail entries, default 150); "이전 대화 더 보기" asks again with a bigger tail.
-        const tailParam = Number(url.searchParams.get("tail") ?? "150");
-        const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
         const marked = (thread.open ? options.deps.threads() : options.deps.endedThreads().filter(isTopic)).some((t) => t.id === id && t.origin.interface === "WebChat");
         const readAt = marks.at(id);
         const jobs = await jobsOf(id, tail === undefined ? thread.log : thread.log.slice(-tail));
@@ -1761,12 +1782,24 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         uploads.set(token, line);
         return void send(res, 200, "application/json", JSON.stringify({ token }));
       }
-      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/note", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/ui/edit","/api/deploy/decide", "/api/git/push", "/api/slips"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/todos/add", "/api/todos/when", "/api/note", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/ui/edit","/api/deploy/decide", "/api/git/push", "/api/slips"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
         const body = await readJson(req, url.pathname === "/api/chat/send" || url.pathname === "/api/slips" ? MAX_UPLOAD : MAX_BODY);
         const ok = (extra: object = {}) => send(res, 200, "application/json", JSON.stringify({ ok: true, ...extra }));
         try {
+          if (url.pathname === "/api/todos/add" || url.pathname === "/api/todos/when") {
+            const { id: path, title, when: time } = body;
+            const when = typeof time === "string" && time !== "" ? parseWhen(time) : undefined;
+            if (typeof time !== "string" || (time !== "" && when === undefined)) return void send(res, 400, "text/plain", "when is not a time");
+            const stored = when && formatWhen(when);
+            if (url.pathname === "/api/todos/add") {
+              if (typeof title !== "string" || title.trim() === "" || !options.deps.todoAdd) return void send(res, 400, "text/plain", "title is empty");
+              return void ok({ id: options.deps.todoAdd(title.trim(), stored) });
+            }
+            if (typeof path !== "string" || !options.deps.todoWhen?.(path, stored)) return void send(res, 409, "text/plain", "no such to-do");
+            return void ok();
+          }
           if (url.pathname === "/api/jira/login") {
             options.deps.jiraLogin.start(body["force"] === true);
             return void ok();

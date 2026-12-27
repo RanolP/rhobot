@@ -19,6 +19,10 @@ import { ResourceBroker, type ResourceHandle, type ResourceSpec } from "./resour
 import { createUnspecified, markUnspecified, nullSink, readUnspecified, type Parked, type Sink } from "./sinks.ts";
 import { FALLBACK_AGENT, ORCHESTRATOR, placeImported, ThreadRegistry, type ThreadCause, type ThreadLogEntry, type ThreadSession } from "./threads.ts";
 
+type ThreadLog = { open: boolean; origin: InterfaceRef; agent: string; auto?: true; session?: ThreadSession; sessions: ThreadSession[]; cause?: ThreadCause; parent?: string; log: ThreadLogEntry[]; ui: { afterEventId?: string; message: unknown }[] };
+/** How many threads' records threadLog holds on to: those on a screen or at work, not every one ever listed. */
+const THREAD_LOGS_KEPT = 16;
+
 /** What the user typed in a chat: the router may not park these in Unspecified (see #route). */
 const CHAT_MESSAGES = OWNER_CHAT;
 /** Every way someone speaks in a chat (a Slack guest's mention too), for keeping other events out of a main conversation. */
@@ -577,11 +581,17 @@ export class Orchestrator {
    * A thread's record for the panel, open or archived: its origin, latest session, and each journaled event with its body,
    * oldest first. Bodies come from the active and archived week files; an id found in neither is left out.
    */
-  threadLog(threadId: string): { open: boolean; origin: InterfaceRef; agent: string; auto?: true; session?: ThreadSession; sessions: ThreadSession[]; cause?: ThreadCause; parent?: string; log: ThreadLogEntry[]; ui: { afterEventId?: string; message: unknown }[] } | undefined {
+  threadLog(threadId: string): ThreadLog | undefined {
     if (!/^[A-Za-z0-9_-]+$/.test(threadId)) return undefined;
     const open = this.threads.has(threadId);
     const file = join(this.#dataDir, ...(open ? ["threads"] : ["archive", "threads"]), `${threadId}.jsonl`);
-    if (!existsSync(file)) return undefined;
+    const stat = statSync(file, { throwIfNoEntry: false });
+    if (stat === undefined) return undefined;
+    // The panel asks for the thread on screen several times a second: an unchanged record is not read again, and of a
+    // changed one only the bodies it did not hold. Both hold because records are only ever appended.
+    const stamp = `${file}:${stat.mtimeMs}:${stat.size}`;
+    const kept = this.#threadLogs.get(threadId);
+    if (kept?.stamp === stamp && kept.shown !== undefined) return kept.shown;
     let origin: InterfaceRef = { interface: ORCHESTRATOR };
     let agent: { agent: string; auto?: true } = { agent: this.#agents?.default ?? FALLBACK_AGENT };
     let session: ThreadSession | undefined;
@@ -607,9 +617,14 @@ export class Orchestrator {
     }
     // Refs recorded with a locator read their body directly; older refs, and locators whose bytes moved, scan the week files.
     const bodies = new Map<string, Event>();
+    const located = new Map<string, Event>();
     for (const r of refs) {
-      const event = r.at === undefined || bodies.has(r.eventId) ? undefined : this.#events.read(r.at, r.eventId);
-      if (event !== undefined) bodies.set(r.eventId, event);
+      if (r.at === undefined || bodies.has(r.eventId)) continue;
+      const place = `${r.at.week}:${r.at.offset}:${r.at.length}:${r.eventId}`;
+      const event = kept?.located.get(place) ?? this.#events.read(r.at, r.eventId);
+      if (event === undefined) continue;
+      bodies.set(r.eventId, event);
+      located.set(place, event);
     }
     const missing = new Set(refs.map((r) => r.eventId).filter((id) => !bodies.has(id)));
     for (const [id, event] of this.#events.find(missing)) bodies.set(id, event);
@@ -619,8 +634,15 @@ export class Orchestrator {
     }));
     const firstIn = log.find((l) => l.direction === "in" && l.importedFrom === undefined)?.event;
     const parent = cause !== undefined ? cause.parent : firstIn === undefined ? undefined : parentOf(firstIn, threadId);
-    return { open, origin, ...agent, ...(session === undefined ? {} : { session }), sessions, ...(cause === undefined ? {} : { cause }), ...(parent === undefined ? {} : { parent }), log, ui };
+    const shown: ThreadLog = { open, origin, ...agent, ...(session === undefined ? {} : { session }), sessions, ...(cause === undefined ? {} : { cause }), ...(parent === undefined ? {} : { parent }), log, ui };
+    this.#threadLogs.delete(threadId);
+    // With a body still missing it is looked for again next time.
+    this.#threadLogs.set(threadId, { stamp, located, ...(refs.every((r) => bodies.has(r.eventId)) ? { shown } : {}) });
+    if (this.#threadLogs.size > THREAD_LOGS_KEPT) this.#threadLogs.delete(this.#threadLogs.keys().next().value as string);
+    return shown;
   }
+  /** threadLog's last answers, the least recently built dropped first. */
+  readonly #threadLogs = new Map<string, { stamp: string; located: Map<string, Event>; shown?: ThreadLog }>();
 
   /**
    * Ends an open thread on the user's say, as if its agent had called exit: archived now when idle, or once the
@@ -724,14 +746,22 @@ export class Orchestrator {
   /** An ended thread's row as read from its log; its file moves only when it is reopened and ends again. */
   readonly #endedRows = new Map<string, { id: string; origin: InterfaceRef; agent?: string; parent?: string; causeType?: string; channel?: true; endedAt: string }>();
 
+  #endedFiles: { dirMs: number; files: { id: string; endedAt: string }[] } | undefined;
+
   /** Archived threads, most recently ended first, for the panel: the last n, and every one that ended within withinMs (a busy day ends more than n). */
   endedThreads(n: number, withinMs = 0): { id: string; origin: InterfaceRef; agent?: string; parent?: string; causeType?: string; channel?: true; endedAt: string }[] {
     const dir = join(this.#dataDir, "archive", "threads");
-    if (!existsSync(dir)) return [];
-    return readdirSync(dir)
-      .filter((name) => name.endsWith(".jsonl"))
-      .map((name) => ({ id: name.slice(0, -".jsonl".length), endedAt: statSync(join(dir, name)).mtime.toISOString() }))
-      .sort((a, b) => b.endedAt.localeCompare(a.endedAt))
+    const stat = statSync(dir, { throwIfNoEntry: false });
+    if (stat === undefined) return [];
+    // The panel asks several times a second. An archived file is never written, only moved in or out, which moves the directory's own time.
+    if (this.#endedFiles?.dirMs !== stat.mtimeMs) {
+      const files = readdirSync(dir)
+        .filter((name) => name.endsWith(".jsonl"))
+        .map((name) => ({ id: name.slice(0, -".jsonl".length), endedAt: statSync(join(dir, name)).mtime.toISOString() }))
+        .sort((a, b) => b.endedAt.localeCompare(a.endedAt));
+      this.#endedFiles = { dirMs: stat.mtimeMs, files };
+    }
+    return this.#endedFiles.files
       .filter((t, i) => i < n || Date.now() - Date.parse(t.endedAt) < withinMs)
       .map((t) => {
         const had = this.#endedRows.get(t.id);
