@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { miseShimsDir } from "../config/paths.ts";
 import type { Keep, KeptMap } from "../durable/kept.ts";
 import type { Runner } from "../supervisor/releases.ts";
@@ -46,6 +46,12 @@ const MAX_RESTARTS = 3;
 const real = (path: string): string => (existsSync(path) ? realpathSync(path) : path);
 const home = (path: string): string => path.replace(/^~(?=\/)/, homedir());
 const subpaths = (paths: readonly string[]): string => paths.map((p) => `(subpath ${JSON.stringify(real(home(p)))})`).join(" ");
+/** Every folder above the paths, up to the root. */
+const above = (paths: readonly string[]): string[] => {
+  const found = new Set<string>();
+  for (const path of paths) for (let d = dirname(path); !found.has(d); d = dirname(d)) found.add(d);
+  return [...found];
+};
 
 /** The Seatbelt profile of a dev server; a later rule wins over an earlier one. */
 export function devProfile(place: Pick<DevPlace, "dir" | "gitDir" | "cacheDir">, options: { privateDirs: readonly string[]; watch: boolean }): string {
@@ -60,6 +66,8 @@ export function devProfile(place: Pick<DevPlace, "dir" | "gitDir" | "cacheDir">,
     `(deny file-write*)(allow file-write* ${subpaths([dir, place.cacheDir])} (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))`,
     `(deny file-read* ${subpaths([...CODE_SECRET_PATHS, ...privateDirs])})(allow file-read-metadata ${subpaths(privateDirs)})`,
     `(allow file-read* ${subpaths([dir, place.gitDir, place.cacheDir, ...CODE_TOOLCHAIN_PATHS])} ${parents})`,
+    // git resolves its paths with an lstat of every folder above them, denied ones (~/Library/Application Support) too: that they exist, not what is in them.
+    `(allow file-read-metadata ${above([dir, real(place.gitDir), real(place.cacheDir), ...toolchains.map(real)]).map((p) => `(literal ${JSON.stringify(p)})`).join(" ")})`,
     ...(secretsInside.length === 0 ? [] : [`(deny file-read* ${subpaths(secretsInside)})`]),
     '(deny network*)(allow network-bind (local ip "localhost:*"))(allow network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))',
     `(deny mach-lookup)(allow mach-lookup ${services.map((s) => `(global-name "${s}")`).join(" ")})`,

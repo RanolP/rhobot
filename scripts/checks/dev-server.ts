@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { DEV_PATH, devPage, DevServers, forwardDev } from "../../src/code/dev-server.ts";
+import { DEV_PATH, devPage, devProfile, DevServers, forwardDev } from "../../src/code/dev-server.ts";
 import { keepIn } from "../../src/durable/kept.ts";
 import { runCommand } from "../../src/supervisor/releases.ts";
 import { tmp, finish } from "./fixture.ts";
@@ -21,6 +23,17 @@ try {
   assert.equal(DEV_PATH.exec("/api/dev/short/api/list"), null);
 
   if (existsSync("/usr/bin/sandbox-exec")) {
+    // Regression caught: git in a worktree under the denied ~/Library/Application Support failed ("Invalid path"), as it could not lstat that folder.
+    const denied = join(homedir(), "Library", "Application Support");
+    const under = join(denied, "rhobot-check-none", "code");
+    const profile = devProfile({ dir: join(under, "work", "ct_1"), gitDir: join(under, "repo", ".git"), cacheDir: join(under, "cache") }, { privateDirs: [join(denied, "rhobot-check-none")], watch: false });
+    const boxed = (...argv: string[]) => spawnSync("/usr/bin/sandbox-exec", ["-p", profile, ...argv], { encoding: "utf8" });
+    if (existsSync(denied)) {
+      const seen = boxed("/usr/bin/stat", "-f", "%N", denied);
+      assert.equal(seen.status, 0, seen.stderr);
+      assert.notEqual(boxed("/bin/ls", denied).status, 0, "what is in it stays hidden");
+    }
+
     const data = join(realpathSync(mkdtempSync(join(tmp, "dev-server-"))), "data");
     const dir = join(data, "code", "work", "ct_1");
     const cacheDir = join(data, "code", "cache");
