@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
 import { whole } from "../../src/media/karaoke-film.ts";
 import { readScore } from "../../src/media/karaoke-score.ts";
-import { gapsOf, looseOf, readLines, type Glyph, type Line, type Timing } from "../../src/media/karaoke-timing.ts";
+import { gapsOf, looseOf, readLines, strayOf, type Glyph, type Line, type Timing } from "../../src/media/karaoke-timing.ts";
 import { imageMeasure }from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
 import { finish } from "./fixture.ts";
@@ -140,6 +140,10 @@ try {
   // Regression caught: a preview with hardly any singing left the file a beat off, and the band's beat alone was taken for a proof.
   assert.equal(placed(2.7, [0, 0, 0, 0], [6, 3, 0]), false);
   assert.deepEqual([placed(1.3, [0, 0.02, 0, 0]),placed(0.05, []), placed(2, [0, 0, 0.09, 0]), looseOf({ lines: [], tuned: { by: "written times" } }) === undefined], [true, false, false, false]);
+  // Regression caught: a 밀기 measured against another tuning file's first note ran the words 0.22s late, between the beats, and was taken as checked.
+  const strays = (shift: number) => strayOf({ lines: [], tuned: { band: [-1.073, 1.3], fits: [0, 0.45, 0.59, 0.735, 0.89] } }, shift);
+  assert.deepEqual([strays(0), strays(0.59), strays(0.6)], [undefined, undefined, undefined]);
+  assert.match(strays(0.815) ?? "", /0\.815 .*0\.59, 0\.735, 0\.89/);
 
   songs[0]!.songs[1]!.given = [["かきくけ", 6, 7.8]];
   const got = await makeKaraoke(songs, { concept: "시험", seed: 1 }, { ...deaf, timing: async (s, _f, _n, lines) => ({ ...(await heard(lines, s.given ? [1] : [])), melody: [[2, 3, 81], [4.2, 4.8, 81], [4.7, 5.4, 81]] }) });

@@ -30,8 +30,8 @@ export type Line = { start: number; end: number; glyphs: Glyph[]; phrases?: Phra
 /** units: [from, to, how many morae] of characters read together. times are theirs [start, end, the start of each mora, null where no note begins with it, the notes at another pitch its sounds go on to], by the tuning file (by: "score"), the note (by: "given") or the voice. heard: what the voice says of a line the tuning file times, and how well it fits. odd: [characters, our reading, what the tuning file sings]. voices: the voice that sings each unit, null for several. */
 export type Reading = { voices?: (number | null)[];units: [number, number, number][]; phrases: [number, Syllable[]][]; ruby?: [number, number, string][]; times?: ([number, number, (number | null)[]?, [number, number][]?] | null)[]; score?: number; heard?: [([number, number] | null)[], number]; by?: "score" | "given"; odd?: [string, string, string][] };
 /** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. melody: the tuning file's notes in the backing's time.
- * tuned: how the tuning file was laid on the backing. pairs: how many units the voice was asked for, how many of them agree on one shift, and that shift. band: [by how much, how far the sounds that set in there stand above a usual shift]; quarters: how far each quarter of the song is off that. */
-export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: { why?: string; by?: string; pairs?: [number, number, number]; band?: [number, number]; quarters?: number[] }; melody?: GuideNote[] };
+ * tuned: how the tuning file was laid on the backing. pairs: how many units the voice was asked for, how many of them agree on one shift, and that shift. band: [by how much, how far the sounds that set in there stand above a usual shift]; fits: how much later than that they set in with the notes too; quarters: how far each quarter of the song is off that. */
+export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: { why?: string; by?: string; pairs?: [number, number, number]; band?: [number, number]; fits?: number[]; quarters?: number[] }; melody?: GuideNote[] };
 
 const TEXT_PACKAGES = ["fugashi==1.5.2", "unidic-lite==1.0.8"];
 const VOICE_PACKAGES = [...TEXT_PACKAGES, "numpy==2.2.6", "torch==2.11.0", "torchaudio==2.11.0", "soundfile==0.14.0"];
@@ -285,6 +285,14 @@ export function looseOf(timing: Timing): string | undefined {
   if (t.band[1] < 1) return `the backing's sounds do not set in with the tuning file's notes at ${t.band[0]}s (${t.band[1]}, at least 1 is sure)`;
   const off = t.quarters?.findIndex((q) => Math.abs(q) > 0.05) ?? -1;
   return off === -1 ? undefined : `quarter ${off + 1} of the tuning file runs ${t.quarters![off]}s off the rest`;
+}
+
+/** Why a 밀기 the note gives cannot be right: it puts the tuning file's notes between the backing's sounds. */
+export function strayOf(timing: Timing, shift: number): string | undefined {
+  const fits = timing.tuned?.fits;
+  if (shift === 0 || fits === undefined || fits.some((f) => Math.abs(f - shift) <= 0.025)) return undefined;
+  const near = [...fits].sort((a, b) => Math.abs(a - shift) - Math.abs(b - shift)).slice(0, 4).sort((a, b) => a - b);
+  return `밀기 ${shift} puts the tuning file's notes where nothing sets in in the backing; near it they fit at 밀기 ${near.join(", ")}. Measure again which of these the singing says, against the notes of the 조교 file this line names`;
 }
 
 /** The lines with the times of a timing put on them. */

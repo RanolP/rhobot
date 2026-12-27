@@ -766,6 +766,18 @@ def settle(starts, by, reach, sounds):
     return float(tries[got.argmax()]), round(float(got.max() - np.median(got)), 2), len(starts)
 
 
+def fits(starts, by, sounds):
+    """How much later than `by`, up to two seconds either way, the notes also start where sounds set in: each at least half as clear as the clearest. A place between them is wrong whoever names it."""
+    import numpy as np
+
+    t, rise = sounds
+    starts = np.array(sorted({round(s, 3) for s in starts}))
+    tries = np.arange(-400, 401) * 0.005
+    got = np.array([np.interp(starts + by + g, t, rise).mean() for g in tries])
+    got -= np.median(got)
+    return [round(float(tries[i]), 3) for i in range(1, len(got) - 1) if got[i - 1] <= got[i] > got[i + 1] and got[i] >= got.max() / 2]
+
+
 def later(t, by):
     """A unit's time [start, end, the start of each mora, the notes held on to] moved, None staying None."""
     return None if t is None else [later(x, by) for x in t] if isinstance(t, (list, tuple)) else round(t + by, 3)
@@ -840,7 +852,7 @@ def tune(lines, read, tracks, voiced, offset, heard):
     by, clear, n = settle(starts, near if sure else -lag, 0.12, (voice[0] + offset, voice[1]))
     exact, firm, _ = settle(starts, by, 0.05, band)
     quarters = [starts[k * len(starts) // 4 : (k + 1) * len(starts) // 4] for k in range(4)] if len(tracks) == 1 else []
-    said = {"lines": len(sung), "pairs": [of, count, round(near, 3)], "written": round(-lag, 3), "voice": [round(by, 3), clear, n], "band": [round(exact, 3), firm], "quarters": [round(settle(q, exact, 0.1, band)[0] - exact, 3) for q in quarters]}
+    said = {"lines": len(sung), "pairs": [of, count, round(near, 3)], "written": round(-lag, 3), "voice": [round(by, 3), clear, n], "band": [round(exact, 3), firm], "fits": fits(starts, exact, band), "quarters": [round(settle(q, exact, 0.1, band)[0] - exact, 3) for q in quarters]}
     key, said["key"] = key_of(tracks, exact - offset, singing, 22050)
     return {i: ([later(t, exact) for t in times], *rest) for i, (times, *rest) in sung.items()}, said, melody(tracks, exact, key)
 

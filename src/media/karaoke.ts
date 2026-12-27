@@ -28,7 +28,7 @@ import { durationOf } from "./frames.ts";
 import { FPS, HEIGHT, openStudio, WIDTH, type Sheet, type Show, type Sweep } from "./karaoke-film.ts";
 import { guideLine, guideWav, type GuideNote } from "./karaoke-guide.ts";
 import { readScore, type Note } from "./karaoke-score.ts";
-import { applyTiming, bareTitle, ffmpeg, gapsOf, giveTimes, inputOf, keptAnswer, later, looseOf, made, timeLines, type Given, type Glyph, type Line, type Phrase, type Timing } from "./karaoke-timing.ts";
+import { applyTiming, bareTitle, ffmpeg, gapsOf, giveTimes, inputOf, keptAnswer, later, looseOf, made, strayOf, timeLines, type Given, type Glyph, type Line, type Phrase, type Timing } from "./karaoke-timing.ts";
 import { formatOf } from "./measure.ts";
 
 /** A singer of a song with several, and the colour of what they sing alone. */
@@ -576,6 +576,8 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
       // A 밀기 in the note says the place was checked.
       const loose = song.shift === undefined && reads.some((r) => r.by === "score") ? looseOf(times) : undefined;
       if (loose !== undefined) open.push(`the tuning file has no sure place in the backing: ${loose}. Check it and say how much later the backing runs with 밀기 (0 if it fits)`);
+      const stray = reads.some((r) => r.by === "score") ? strayOf(times, shift) : undefined;
+      if (stray !== undefined) open.push(stray);
       const gaps = cut.lines.flatMap((l, i) => gapsOf(found.lines[lines.indexOf(l)]!, reads[i]!, timed.moved));
       if (gaps.length > 0) open.push(`neither ${song.scores ? "a note of the tuning file nor" : "a tuning file (none is given) nor"} the voice times ${gaps.join(", ")}. Look first for another tuner's 조교 file that sings it (search the title with UST配布, VSQX, VPR, SVP) and add that voice with #목소리<n>; only when no file has it, measure 시각 <word>=<from>-<to>`);
       if (open.length > 0) throw new Error(open.join("; "));
