@@ -161,7 +161,8 @@ try {
       const started = await tasks.start("t1", { repo: "acme/web", title: "fix", instructions: "fix the header" });
       assert.equal(started.base, "main", "the remote default branch");
       assert.equal(started.branch, `rhobot/code/${started.id}`);
-      for (let i = 0; i < 100 && prompts.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      // Looked at every 5 ms, given up after 15 s: 2 s ran out when other work held the machine, and the check failed by chance.
+      for (let i = 0; i < 3000 && prompts.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
       assert.ok(prompts[0]?.prompt.includes("fix the header") && prompts[0].prompt.includes("Never push"));
       assert.deepEqual(tasks.send(started.id, "also the footer"), { id: started.id, delivered: "steer" });
       assert.equal((tasks.list("t1")[0] as { activity: string[] }).activity.length, 1);
@@ -187,7 +188,7 @@ try {
       assert.equal(splitCodeTasksLine(adopt, "t2", payload), line, "a redelivered split says the same");
       assert.deepEqual([tasks.list("t1").length, tasks.list("t2").length], [0, 1]);
       release();
-      for (let i = 0; i < 100 && doneCode.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && doneCode.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
       const first = doneCode[0];
       assert.equal(first?.[0], "t2", "the thread it moved to hears the end");
       tasks.adopt([started.id], "t2", "t1");
@@ -197,7 +198,7 @@ try {
       assert.ok((await readFile(join(cdir, "code", "work", started.id, "f1.txt"), "utf8")).includes("also the footer"), "steering reached the run");
       assert.equal(tasks.get(started.id)?.state, "done");
       assert.deepEqual(tasks.send(started.id, "now the sidebar"), { id: started.id, delivered: "resumed" });
-      for (let i = 0; i < 100 && doneCode.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && doneCode.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(prompts[1]?.resume, "sess-1", "a follow-up resumes the session");
       // The limit restarts with each run: a resumed session told only "2 hours after it starts" counts from its first start and quits early.
       const until = Date.parse(/stopped at (\S+)/.exec(prompts[1]?.prompt ?? "")?.[1] ?? "");
@@ -220,7 +221,7 @@ try {
       await git(["add", "."], workDir);
       await git(["commit", "-qm", "late change"], workDir);
       tasks.resolveShip("req2", true, (t, s) => shipped.push([t, s]));
-      for (let i = 0; i < 100 && shipped.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && shipped.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
       assert.ok(shipped[0]?.[1].ok === false && /new commits since the ship question/.test(shipped[0][1].error ?? ""), JSON.stringify(shipped[0]));
       assert.equal(ghCalls.length, 0, "no PR for an unapproved commit");
       assert.ok(!(await git(["branch", "--list", started.branch], origin)).includes(started.branch), "nothing pushed");
@@ -242,14 +243,14 @@ try {
       assert.equal((await git(["rev-parse", "HEAD"], workDir)).trim(), unsignedHead, "a failed signing leaves the branch");
       await writeFile(signer, "#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED D' >&2\nprintf -- '-----BEGIN PGP SIGNATURE-----\\n\\nfake\\n-----END PGP SIGNATURE-----\\n'\n", { mode: 0o755 });
       tasks.send(started.id, "one more");
-      for (let i = 0; i < 250 && doneCode.length < 3; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && doneCode.length < 3; i++) await new Promise((r) => setTimeout(r, 5));
       const signedHead = (await git(["rev-parse", "HEAD"], workDir)).trim();
       assert.match(await git(["cat-file", "commit", signedHead], workDir), /^gpgsig /m, "signed by the time the run is reported");
       const signedDone = doneCode.pop()?.[1];
       assert.ok(signedDone?.commits.includes(signedHead.slice(0, 7)) && signedDone.text.includes(`→ ${signedHead.slice(0, 7)}`), JSON.stringify(signedDone));
       await tasks.stageShip({ id: started.id, title: "Fix header", body: "what and why", draft: false }, ask);
       tasks.resolveShip("req4", true, (t, s) => shipped.push([t, s]));
-      for (let i = 0; i < 250 && shipped.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && shipped.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
       const pushed = (await git(["rev-list", `main..${started.branch}`], origin)).trim().split("\n");
       assert.equal(pushed.length, 4);
       for (const sha of pushed) assert.match(await git(["cat-file", "commit", sha], origin), /^gpgsig -----BEGIN PGP SIGNATURE-----/m, "every pushed commit is signed");
@@ -272,7 +273,7 @@ try {
       }
       // Review: read-only, in the task's worktree; reported as code.done with kind review.
       const reviewed = await tasks.review("t1", { id: started.id, focus: "the header" });
-      for (let i = 0; i < 100 && doneCode.length < 3; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && doneCode.length < 3; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(doneCode[2]?.[1].kind, "review");
       assert.equal(doneCode[2]?.[1].id, reviewed.id);
       assert.ok(doneCode[2]?.[1].text.includes("verdict") && doneCode[2][1].commits.includes("change 2"));
@@ -284,7 +285,7 @@ try {
       assert.match(reviewedSha, /^[0-9a-f]{40}$/);
       const verified = await tasks.verify("t1", { id: reviewed.id });
       assert.equal(verified.sha, reviewedSha);
-      for (let i = 0; i < 100 && doneCode.length < 4; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && doneCode.length < 4; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(doneCode[3]?.[1].kind, "verify");
       assert.deepEqual(doneCode[3]?.[1].verify, { verdict: "unrecorded", reason: "no rhobot-verify block" });
       assert.ok(prompts.at(-1)?.prompt.includes("reproduce") && prompts.at(-1)?.prompt.includes("verdict: ship") && prompts.at(-1)?.prompt.includes(reviewedSha));
@@ -301,7 +302,7 @@ try {
       const restarted = new CodeTasks({ dir: join(cdir, "code"), run: runCommand, coder, onDone: (_t, d) => after.push(d) });
       const promptsBefore = prompts.length;
       restarted.recover();
-      for (let i = 0; i < 100 && after.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && after.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(prompts[promptsBefore]?.resume, "sess-1", "the restart resumes the same session");
       assert.ok(prompts[promptsBefore]?.prompt.includes("restarted") && prompts[promptsBefore].prompt.includes("also the logo"), prompts[promptsBefore]?.prompt);
       assert.equal(after[0]?.ok, true, "the resumed run finishes and reports");
@@ -316,7 +317,7 @@ try {
       const resumed = new CodeTasks({ dir: join(cdir, "code"), run: runCommand, coder, onDone: (_t, d) => afterStop.push(d) });
       resumed.send(started.id, "go on");
       assert.equal(resumed.get(started.id)?.queued, undefined, "stale steering stays queued");
-      for (let i = 0; i < 100 && afterStop.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && afterStop.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
       // Regression caught: a few deploys while a task runs count as a crash loop and stop it.
       const deployed = JSON.parse(await readFile(file, "utf8")) as { state: string; restarts?: number }[];
       deployed[0]!.state = "running";
@@ -345,7 +346,7 @@ try {
       const restarted2 = new CodeTasks({ dir: join(cdir, "code"), run: runCommand, coder, onDone: (_t, d) => after2.push(d) });
       const promptsBefore2 = prompts.length;
       restarted2.recover();
-      for (let i = 0; i < 100 && after2.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && after2.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(after2[0]?.ok, false);
       assert.equal(prompts.length, promptsBefore2, "no resume past the cap");
       assert.equal(restarted2.get(started.id)?.state, "interrupted");
@@ -383,7 +384,7 @@ try {
         onDone: (_t, d) => goalDone.push(d),
       });
       await goalTasks.start("t2", { repo: "acme/web", title: "g", instructions: "do it", goal: "pnpm test passes" });
-      for (let i = 0; i < 100 && goalDone.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && goalDone.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(goalPrompts.length, 2);
       assert.ok(goalPrompts[0]?.includes("Done when: pnpm test passes") && goalPrompts[1]?.includes("tests not run"));
       assert.deepEqual(goalDone[0]?.goal, { met: true, reason: "tests pass", rounds: 1 });
@@ -403,9 +404,9 @@ try {
         onDone: (_t, d) => followDone.push(d),
       });
       const followed = await followTasks.start("t4", { repo: "acme/web", title: "f", instructions: "count", goal: "report has counts" });
-      for (let i = 0; i < 100 && followDone.length < 1; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && followDone.length < 1; i++) await new Promise((r) => setTimeout(r, 5));
       followTasks.send(followed.id, "which path was it?");
-      for (let i = 0; i < 100 && followDone.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && followDone.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(followRuns, 2, "the answer is not sent back for the old goal");
       assert.equal(followDone[1]?.text, "the path is /x");
       assert.ok(followGoals[1]?.includes("which path was it?") && followGoals[1].includes("report has counts"), followGoals[1]);
@@ -421,7 +422,7 @@ try {
       for (const title of ["a", "b", "c", "d"]) await manyTasks.start("t5", { repo: "acme/web", title, instructions: "do it" });
       assert.equal(manyTasks.list("t5").filter((t) => t.state === "running").length, 4);
       finishAll();
-      for (let i = 0; i < 100 && manyDone.length < 4; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && manyDone.length < 4; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(manyDone.length, 4);
       // A cut report says it is cut, and a stopped run says who stopped it: the time limit or code_stop.
       const endDone: CodeDone[] = [];
@@ -431,7 +432,7 @@ try {
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
         onDone: (_t, d) => endDone.push(d),
       });
-      const ended = async (n: number) => { for (let i = 0; i < 100 && endDone.length < n; i++) await new Promise((r) => setTimeout(r, 20)); return endDone[n - 1]; };
+      const ended = async (n: number) => { for (let i = 0; i < 3000 && endDone.length < n; i++) await new Promise((r) => setTimeout(r, 5)); return endDone[n - 1]; };
       const endLong = endTasks();
       await endLong.start("t6", { repo: "acme/web", title: "long", instructions: "write a lot" });
       assert.ok((await ended(1))?.text.endsWith("x\n[cut here: 10 more chars]"), endDone[0]?.text.slice(-60));
@@ -450,14 +451,14 @@ try {
         onDone: (_t, d) => blockedDone.push(d),
       });
       const stuck = await blockedTasks.start("t3", { repo: "acme/web", title: "b", instructions: "do it", goal: "pnpm test passes" });
-      for (let i = 0; i < 100 && blockedDone.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && blockedDone.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(blockedRuns, 1, "a blocked run takes no more goal rounds");
       assert.deepEqual(blockedDone[0]?.goal, { met: false, reason: "needs the API key", rounds: 0, blocked: true });
       assert.equal(blockedTasks.get(stuck.id)?.state, "blocked");
       assert.deepEqual(parseVerdict('{"met": true, "blocked": true, "reason": "asks which key"}'), { met: false, reason: "asks which key", blocked: true });
       // Investigate: read-only, its own prompt, nothing to ship.
       const asked = await goalTasks.start("t2", { repo: "acme/web", title: "why", instructions: "why is the header sticky?", investigate: true });
-      for (let i = 0; i < 100 && goalDone.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && goalDone.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(goalDone[1]?.kind, "investigate");
       assert.ok(goalPrompts.at(-1)?.includes("code investigator") && goalPrompts.at(-1)?.includes("why is the header sticky?"));
       await assert.rejects(goalTasks.stageShip({ id: asked.id, title: "x", body: "", draft: false }, () => "r"), /read-only investigate/);
@@ -465,7 +466,7 @@ try {
       const lateCount = goalPrompts.length;
       const late = await goalTasks.start("t2", { repo: "acme/web", title: "late", instructions: "small fix" });
       assert.deepEqual(goalTasks.send(late.id, "and the footer"), { id: late.id, delivered: "steer" });
-      for (let i = 0; i < 100 && goalDone.length < 3; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && goalDone.length < 3; i++) await new Promise((r) => setTimeout(r, 5));
       assert.equal(goalPrompts.length, lateCount + 2);
       assert.ok(goalPrompts.at(-1)?.includes("sent while you were finishing") && goalPrompts.at(-1)?.includes("and the footer"));
       await new Promise((r) => setTimeout(r, 50));
@@ -473,7 +474,7 @@ try {
       // Sources: another repo the task reads (a migration's origin) is checked out inside the worktree, since the sandbox reads
       // nothing outside it and cannot clone a private repo; it stays out of git status and its path reaches the prompt.
       const migrated = await goalTasks.start("t2", { repo: "acme/web", title: "migrate", instructions: "copy the notes", sources: ["acme/old"] });
-      for (let i = 0; i < 100 && goalDone.length < 4; i++) await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 3000 && goalDone.length < 4; i++) await new Promise((r) => setTimeout(r, 5));
       const srcPath = join(cdir, "code-goal", "work", migrated.id, ".rhobot-sources", "acme__old");
       assert.equal(await readFile(join(srcPath, "README.md"), "utf8"), "hi\n", "the source is readable inside the worktree");
       assert.ok(goalPrompts.at(-1)?.includes("Read-only source repositories") && goalPrompts.at(-1)?.includes(srcPath), goalPrompts.at(-1));
