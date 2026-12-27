@@ -229,6 +229,11 @@ try {
     });
     const first = await follow("/threads/abc");
     assert.ok(first.status === 200 && first.body.includes("location.replace(") && !first.body.includes("abc"), JSON.stringify(first));
+    // Regression caught: a panel link whose path is //another.host/status sends the browser on to that host.
+    let sentTo = "";
+    const script = /<script>(.*)<\/script>/.exec((await follow("//evil.example/status")).body)?.[1] ?? "";
+    new Function("location", script)({ origin: "https://panel.example", pathname: "//evil.example/status", hash: "#x", replace: (to: string) => { sentTo = new URL(to, "https://panel.example").href; } });
+    assert.equal(sentTo, "https://panel.example//evil.example/status?again=1#x");
     // A signed-out browser stops at the second try, and nothing but a page is ever sent on.
     assert.deepEqual([(await follow("/threads/abc?again=1")).status, (await follow("/api/sidebar")).status, (await follow("/app.js")).status, (await follow("/threads/abc", "cors")).status], [401, 401, 401, 401]);
     const resumed = (await (await post(panel2, "/api/chat/send", { threadId: target.id, text: "again" })).json()) as { threadId: string };

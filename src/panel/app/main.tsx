@@ -11,7 +11,7 @@ import { openApp, showWork, WorkPane, workOpen } from "./work.tsx";
 import { installZoom } from "./zoom.ts";
 
 // The mark of a link's second try (pages.ts refuse): copied along with the address it would refuse the next first try.
-if (new URLSearchParams(location.search).has("again")) history.replaceState(history.state, "", location.pathname + location.hash);
+if (new URLSearchParams(location.search).has("again")) history.replaceState(history.state, "", location.origin + location.pathname + location.hash);
 
 installZoom();
 installPlayer();

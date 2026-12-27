@@ -35,8 +35,8 @@ export function refuse(req: IncomingMessage, res: ServerResponse): void {
   const send = (status: number, type: string, body: string) => void res.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store" }).end(body);
   if (req.method !== "GET" || req.headers["sec-fetch-mode"] !== "navigate" || !PAGE.test(url.pathname)) return send(401, "text/plain", "unauthorized");
   if (url.searchParams.has("again")) return send(401, "text/plain", "이 브라우저는 패널에 로그인돼 있지 않아. 텔레그램에서 \"패널 로그인 링크 줘\"라고 하면 로그인 버튼을 보내 줄게.");
-  // By script, not a refresh header: it keeps the fragment (/notes#id), which the server never sees.
-  send(200, "text/html", '<!doctype html><script>location.replace(location.pathname + "?again=1" + location.hash)</script>');
+  // By script, not a refresh header: it keeps the fragment (/notes#id), which the server never sees. With the origin: a path of //host/status alone would lead to that host.
+  send(200, "text/html", '<!doctype html><script>location.replace(location.origin + location.pathname + "?again=1" + location.hash)</script>');
 }
 
 /** Answers a page or bundle request of an authorized client; false when the path is neither. */
