@@ -1,4 +1,4 @@
-// Checks: browser-render (src/web/render.ts, a page read in a real headless Chrome; about 15 seconds, so apart from the other web checks). Run alone: node scripts/checks/browser-render.ts.
+// Checks: browser-render (src/web/render.ts, a page read in a real headless Chrome, so apart from the other web checks). Run alone: node scripts/checks/browser-render.ts.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
@@ -27,12 +27,15 @@ try {
     // site.example stands for a public host; every other name and address goes through the real rule.
     const at = async (host: string) => (host === "site.example" ? "127.0.0.1" : publicAddress(host));
     try {
-      assert.match((await renderPage(`http://site.example:${port}/`, at)).text, /^built by script refused$/);
-      const away = await renderPage(`http://site.example:${port}/away`, at).catch(() => undefined);
+      const [built, away] = await Promise.all([
+        renderPage(`http://site.example:${port}/`, at),
+        renderPage(`http://site.example:${port}/away`, at).catch(() => undefined),
+        // Regression caught: a page whose script never yields held web_read for 17 minutes, and the waiting deploy with it.
+        assert.rejects(renderPage(`http://site.example:${port}/busy`, at, 1_500), /did not settle within 1.5s/),
+      ]);
+      assert.match(built.text, /^built by script refused$/);
       assert.ok(away === undefined || !away.html.includes("LOCAL SECRET"), away?.html);
       assert.equal(reached, 0);
-      // Regression caught: a page whose script never yields held web_read for 17 minutes, and the waiting deploy with it.
-      await assert.rejects(renderPage(`http://site.example:${port}/busy`, at, 8_000), /did not settle within 8s/);
     } finally {
       local.close();
       site.close();

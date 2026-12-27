@@ -1,7 +1,7 @@
 // Checks: image_measure and voice_measure against pictures and sounds whose right answer is known. Run alone: node scripts/checks/measure.ts.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatOf, imageMeasure, voiceMeasure } from "../../src/media/measure.ts";
@@ -46,27 +46,45 @@ try {
   await assert.rejects(voiceMeasure({ source: (writeFileSync(join(dir, "x.wav"), "#EXTM3U\n/etc/passwd\n"), join(dir, "x.wav")) }), /Not a picture, video or sound/);
   await assert.rejects(imageMeasure({ source: "http://127.0.0.1:1/a.png", op: "colors" }), /local/);
 
-  // Two filled boxes and an outlined cell, to the pixel.
+  await Promise.all([boxesToThePixel(), drawnLine(), crossing(), heldAndGlided()]);
+  passed = true;
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+  await finish(passed);
+}
+
+/** Two filled boxes and an outlined cell. */
+async function boxesToThePixel(): Promise<void> {
   const inBox = (x: number, y: number, [a, b, w, h]: readonly number[]) => x >= a! && x < a! + w! && y >= b! && y < b! + h!;
   const [red, blue, cell] = [[20, 30, 60, 40], [120, 30, 50, 100], [220, 40, 101, 81]] as const;
   const scene = (dx = 0) => (x: number, y: number): [number, number, number] | undefined =>
     inBox(x, y, red) ? [200, 30, 30] : inBox(x - dx, y, blue) ? [30, 60, 200] : inBox(x, y, cell) && !inBox(x, y, [221, 41, 99, 79]) ? [0, 0, 0] : undefined;
   const boxes = picture("boxes", scene());
-  const shapes = (await imageMeasure({ source: boxes, op: "shapes" })).result["shapes"] as Row[];
+  const [shapes, sampled, moved] = await Promise.all([
+    imageMeasure({ source: boxes, op: "shapes" }).then((r) => r.result["shapes"] as Row[]),
+    imageMeasure({ source: boxes, op: "colors", points: [{ x: 20, y: 30 }, { x: 19, y: 30 }] }).then((r) => r.result),
+    imageMeasure({ source: boxes, op: "diff", other: picture("moved", scene(10)) }).then((r) => r.result["changes"] as Row[]),
+  ]);
   const has = (x: number, y: number, width: number, height: number, color: string) => assert.ok(shapes.some((s) => s["x"] === x && s["y"] === y && s["width"] === width && s["height"] === height && s["color"] === color), `${color} ${x},${y} ${width}x${height} in ${JSON.stringify(shapes)}`);
   has(20, 30, 60, 40, "#c81e1e");
   has(120, 30, 50, 100, "#1e3cc8");
   has(221, 41, 99, 79, "#ffffff");
-  const sampled = (await imageMeasure({ source: boxes, op: "colors", points: [{ x: 20, y: 30 }, { x: 19, y: 30 }] })).result;
   assert.deepEqual((sampled["points"] as Row[]).map((p) => p["color"]), ["#c81e1e", "#ffffff"]);
   near((sampled["palette"] as Row[]).find((p) => p["color"] === "#1e3cc8")?.["share"], 5000 / 80000, 0.001, "blue share");
-  const moved = (await imageMeasure({ source: boxes, op: "diff", other: picture("moved", scene(10)) })).result["changes"] as Row[];
   assert.deepEqual([moved.length, Math.min(...moved.map((m) => m["x"]!)), Math.max(...moved.map((m) => m["x"]! + m["width"]!))], [2, 120, 180]);
+}
 
-  // A drawn line: flat, a spike, a rise. Its height in the chart's own units comes from two marks.
+/** A drawn line: flat, a spike, a rise. Its height in the chart's own units comes from two marks. */
+async function drawnLine(): Promise<void> {
   const line = (x: number) => (x < 150 ? 150 : x < 170 ? 150 - (x - 150) * 5 : x < 190 ? 50 + (x - 170) * 5 : x < 250 ? 150 : x < 290 ? 150 - (x - 250) * 2 : 70);
   const drawn = picture("line", (x, y) => (x >= 20 && x < 380 && Math.abs(y - line(x)) <= (x >= 150 && x < 190 ? 3 : 1) ? [140, 110, 80] : y % 40 === 0 ? [230, 220, 210] : undefined));
-  const read = (await imageMeasure({ source: drawn, op: "curve", color: "#8c6e50", axes: { y: [{ px: 150, value: 0 }, { px: 130, value: 1 }] }, points: [{ x: 100, y: 0 }, { x: 270, y: 0 }, { x: 390, y: 0 }] })).result;
+  // Regression caught: beside filled bars of nearly its colour the path ran along the bars and skipped the spike.
+  const barred = picture("barred", (x, y) => (Math.abs(y - line(x)) <= (x >= 150 && x < 190 ? 3 : 1) ? [140, 110, 80] : (x >= 20 && x < 150 && Math.abs(y - 150) <= 12) || (x >= 260 && x < 380 && Math.abs(y - 70) <= 12) ? [172, 145, 116] : undefined));
+  const [read, along] = await Promise.all([
+    imageMeasure({ source: drawn, op: "curve", color: "#8c6e50", axes: { y: [{ px: 150, value: 0 }, { px: 130, value: 1 }] }, points: [{ x: 100, y: 0 }, { x: 270, y: 0 }, { x: 390, y: 0 }] }).then((r) => r.result),
+    imageMeasure({ source: barred, op: "curve", color: "#8c6e50" }).then((r) => r.result),
+    assert.rejects(imageMeasure({ source: drawn, op: "curve", color: "#00ff00" }), /No line of that colour/),
+  ]);
   assert.deepEqual([read["from_x"], read["to_x"]], [20, 379]);
   const highest = read["highest"] as Row;
   near(highest["x"], 170, 2, "spike x");
@@ -75,14 +93,12 @@ try {
   near(at[0]?.["y_value"], 0, 0.06, "flat");
   near(at[1]?.["y_value"], 2, 0.1, "rise");
   assert.ok(at[2]?.["missing"]);
-  await assert.rejects(imageMeasure({ source: drawn, op: "curve", color: "#00ff00" }), /No line of that colour/);
-  // Regression caught: beside filled bars of nearly its colour the path ran along the bars and skipped the spike.
-  const barred = picture("barred", (x, y) => (Math.abs(y - line(x)) <= (x >= 150 && x < 190 ? 3 : 1) ? [140, 110, 80] : (x >= 20 && x < 150 && Math.abs(y - 150) <= 12) || (x >= 260 && x < 380 && Math.abs(y - 70) <= 12) ? [172, 145, 116] : undefined));
-  const along = (await imageMeasure({ source: barred, op: "curve", color: "#8c6e50" })).result;
   near((along["highest"] as Row)["y"], 50, 4, "spike beside bars");
   assert.ok((along["to_x"] as number) >= 370, "and on through the bar");
+}
 
-  // A square crossing a video, 100 px a second.
+/** A square crossing a video, 100 px a second. */
+async function crossing(): Promise<void> {
   const film = join(dir, "film.mp4");
   execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "color=white:size=400x200:rate=25:duration=2", "-f", "lavfi", "-i", "color=red:size=40x40:rate=25:duration=2", "-filter_complex", "[0][1]overlay=x=100*t:y=80", "-pix_fmt", "yuv420p", film]);
   const frames = (await imageMeasure({ source: film, op: "motion", at: 0, to: 2 })).result["frames"] as Row[];
@@ -91,21 +107,22 @@ try {
   near(last["y"], 80, 2, "its top");
   await assert.rejects(imageMeasure({ source: film, op: "colors", at: 9 }), /2s long|2\.0\ds long/);
   await assert.rejects(voiceMeasure({ source: film }), /no sound track/);
+}
 
-  // A held A3, then a glide of four semitones up and back.
+/** A held A3, then a glide of four semitones up and back. */
+async function heldAndGlided(): Promise<void> {
   const glide = (t: number) => 220 * 2 ** ((t < 1 ? 0 : t < 1.2 ? (t - 1) * 20 : t < 1.4 ? (1.4 - t) * 20 : 0) / 12);
-  const voice = (await voiceMeasure({ source: tone("glide", 2, glide) })).result;
+  const source = tone("glide", 2, glide);
+  // A song is measured by the voice taken out of it, here the glide out of another tone (vocals.ts is the check of the real one).
+  const separate = async (job: string) => (assert.equal(readFileSync(join(job, "mix.wav")).readUInt16LE(22), 2, "a song goes in stereo"), copyFileSync(source, join(job, "a.wav")), { path: "the vocal" });
+  const [voice, later, song] = await Promise.all([voiceMeasure({ source }).then((r) => r.result), voiceMeasure({ source, from: 1, to: 1.5 }).then((r) => r.result), voiceMeasure({ source: tone("other", 2, () => 330), song: true }, separate).then((r) => r.result)]);
+  near((song["pitch"] as Record<string, Row>)["median"]?.["hz"], 220, 0.5, "the voice's pitch, not the song's");
+  assert.deepEqual(song["vocal"], { path: "the vocal" });
   const pitch = voice["pitch"] as Record<string, Row>;
   near(pitch["median"]?.["hz"], 220, 0.5, "held pitch");
   assert.match(String(pitch["median"]?.["note"]), /^A3[+-]\d$/);
   near(pitch["highest"]?.["hz"], 220 * 2 ** (4 / 12), 5, "top of the glide");
   const turns = (voice["stretches"] as { turns: [number, number, string][] }[])[0]!.turns;
   near(turns.reduce((a, b) => (b[1] > a[1] ? b : a))[0], 1.2, 0.02, "when it tops");
-  const later = (await voiceMeasure({ source: tone("glide", 2, glide), from: 1, to: 1.5 })).result;
   near((later["stretches"] as { turns: [number, number, string][] }[])[0]!.turns.reduce((a, b) => (b[1] > a[1] ? b : a))[0], 1.2, 0.02, "the same moment in a cut");
-
-  passed = true;
-} finally {
-  rmSync(dir, { recursive: true, force: true });
-  await finish(passed);
 }

@@ -9,7 +9,7 @@ import { checkAll, runOne } from "../check-runner.ts";
 // Regression caught: a check file ran again although nothing it reads had changed (one prompt edited, and all of them ran),
 // or did not run although something it reads had: through an import, a data file, a file that was missing, a folder's
 // names, a worker thread, a dependency, or a program pointed at the checkout.
-{
+async function rerun(): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "rhobot-passes-"));
   const cache = join(root, ".tmp-cache");
   const put = (path: string, text: string) => (mkdirSync(join(root, path, ".."), { recursive: true }), writeFileSync(join(root, path), text));
@@ -66,16 +66,17 @@ import { checkAll, runOne } from "../check-runner.ts";
 }
 
 // Regression caught: a check that passed but left a timer running held self_check and the deploy gate for hours.
-{
+async function leaking(): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "rhobot-runner-"));
   try {
     writeFileSync(join(dir, "leak.ts"), `console.log("asserted"); setTimeout(() => {}, 20_000);`);
     writeFileSync(join(dir, "fine.ts"), `console.log("asserted");`);
-    const [leak, fine] = await Promise.all([runOne(dir, "leak.ts", 2_000), runOne(dir, "fine.ts")]);
-    assert.ok(leak.code === 1 && leak.ms < 10_000 && /asserted[\s\S]*still running after 2s/.test(leak.output), JSON.stringify(leak));
+    const [leak, fine] = await Promise.all([runOne(dir, "leak.ts", 1_000), runOne(dir, "fine.ts")]);
+    assert.ok(leak.code === 1 && leak.ms < 10_000 && /asserted[\s\S]*still running after 1s/.test(leak.output), JSON.stringify(leak));
     assert.equal(fine.code, 0, fine.output);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+await Promise.all([rerun(), leaking()]);
 console.log("check runner: ok");

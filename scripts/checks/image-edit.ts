@@ -41,9 +41,10 @@ try {
       const pixel = inflateSync(Buffer.concat(idat)); // the first pixel is stored as it is under every PNG filter
       return { result: (JSON.parse(text.text) as { result: unknown }).result, shown: [png.readUInt32BE(16), png.readUInt32BE(20)], red: pixel[1]! > pixel[3]! };
     };
-    const { red: _, ...whole } = await look({});
-    assert.deepEqual(whole, { result: { width: 1600, height: 800 }, shown: [768, 384] });
-    for (const [x, y] of [[1000, 500], [1000, 0], [0, 500], [0, 0]]) assert.deepEqual(await look({ crop: { x, y, width: 16, height: 16 } }), { result: { width: 16, height: 16 }, shown: [16, 16], red: true }, `crop at ${x},${y}`);
+    await Promise.all([
+      look({}).then(({ red: _, ...whole }) => assert.deepEqual(whole, { result: { width: 1600, height: 800 }, shown: [768, 384] })),
+      ...[[1000, 500], [1000, 0], [0, 500], [0, 0]].map(async ([x, y]) => assert.deepEqual(await look({ crop: { x, y, width: 16, height: 16 } }), { result: { width: 16, height: 16 }, shown: [16, 16], red: true }, `crop at ${x},${y}`)),
+    ]);
   }
   passed = true;
 } finally {

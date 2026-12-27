@@ -171,6 +171,16 @@ export class Passes {
     return undefined;
   }
 
+  /** How long this check file took when it last passed; one never seen may take longest of all. */
+  took(name: string): number {
+    const last = this.#entries(name)[0];
+    try {
+      return last === undefined ? Infinity : (JSON.parse(readFileSync(last.file, "utf8")) as Pass).ms;
+    } catch {
+      return Infinity;
+    }
+  }
+
   keep(name: string, inputs: Input[], ms: number): void {
     // Every check loads its own file; a trace without inputs is a trace that failed.
     if (!inputs.some(([kind, path]) => kind === "file" && path.endsWith(name))) return;

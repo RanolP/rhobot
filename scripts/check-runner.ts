@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CACHE_DIR, Checkout, inputsOf, Passes, type Input } from "./check-cache.ts";
+import { CACHE_DIR, Checkout, inputsOf, Passes } from "./check-cache.ts";
 
 /**
  * Check files at once on a machine with cores: half of them. The gate runs the probe and typecheck beside the check, on a
@@ -72,11 +72,13 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> 
   const passes = new Passes(cacheDir, [process.version, ...HARNESS.map((f) => readFileSync(f, "utf8"))].join("\n"));
   const before = new Checkout(root);
   if (existsSync(CACHE_DIR)) for (const old of readdirSync(CACHE_DIR)) if (old.startsWith("compiled") && old !== COMPILED) rmSync(join(CACHE_DIR, old), { recursive: true, force: true });
-  const queue = names.filter((name) => passes.find(name, before) === undefined);
-  const ran = [...queue];
+  const ran = names.filter((name) => passes.find(name, before) === undefined);
+  // The longest begin first, so none of them is still running when the rest are done.
+  const took = new Map(ran.map((name) => [name, passes.took(name)]));
+  const queue = [...ran].sort((a, b) => (took.get(a) === took.get(b) ? 0 : took.get(b)! - took.get(a)!));
   const outcomes: Outcome[] = [];
   const traces = mkdtempSync(join(tmpdir(), "rhobot-trace-"));
-  const all: { name: string; inputs: Input[]; ms: number }[] = [];
+  const good: { name: string; trace: string; at: number; ms: number }[] = [];
   try {
     const workers = Array.from({ length: Math.min(checkConcurrency(availableParallelism()), queue.length) }, async () => {
       for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
@@ -84,15 +86,16 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> 
         const file = join(traces, name);
         const outcome = await runOne(dir, name, FILE_LIMIT_MS, { file, root: before.root });
         outcomes.push(outcome);
-        if (outcome.code !== 0) continue;
-        // Read after the run: a file edited meanwhile leaves it open which text passed, so that pass is not kept.
-        const after = new Checkout(root);
-        const inputs = inputsOf(after, readFileSync(file, "utf8"));
-        if (!after.changedAfter(inputs, at)) all.push({ name, inputs, ms: outcome.ms });
+        if (outcome.code === 0) good.push({ name, trace: readFileSync(file, "utf8"), at, ms: outcome.ms });
       }
     });
     await Promise.all(workers);
-    for (const { name, inputs, ms } of all) passes.keep(name, inputs, ms);
+    // Read once, after all the runs: a file edited since a run began leaves it open which text passed, so that pass is not kept.
+    const after = new Checkout(root);
+    for (const { name, trace, at, ms } of good) {
+      const inputs = inputsOf(after, trace);
+      if (!after.changedAfter(inputs, at)) passes.keep(name, inputs, ms);
+    }
   } finally {
     rmSync(traces, { recursive: true, force: true });
   }
