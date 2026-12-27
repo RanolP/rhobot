@@ -1,3 +1,4 @@
+import { stressSignature } from "../drive/stress.ts";
 import { JsonlFile } from "../durable/journal.ts";
 
 /** One tool call of an agent run: which tool, how long, whether it threw (and the head of the error), the result's size (chars of text, number of images), code_run's sandbox usage, and the head of its input (inputPreview). */
@@ -48,7 +49,18 @@ export function repeatedWork(rows: ToolCallRow[]) {
 
 const pct = (sorted: number[], p: number) => (sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))]!);
 
-/** Per tool since a time: calls, errors, retriesAfterError (same thread called it again right after it failed), p50/p95/max ms, result size (total and p95/max chars, from rows that recorded it) and the latest error heads; code_run's sandbox usage summed; the slowest calls with what they were given and how they failed; the tools whose results fill the context most. */
+/** The kinds of error among failed calls (same message but for ids, addresses and numbers), most frequent first, each with its count and latest case: the last few errors alone hide the one that keeps coming back. */
+function commonErrors(failed: ToolCallRow[]) {
+  const kinds = new Map<string, { count: number; last: ToolCallRow }>();
+  for (const r of failed) {
+    const kind = stressSignature((r.error ?? "").replace(/https?:\/\/[^\s"')]+/g, "<url>")).slice(0, 80);
+    kinds.set(kind, { count: (kinds.get(kind)?.count ?? 0) + 1, last: r });
+  }
+  return [...kinds.values()].sort((a, b) => b.count - a.count || b.last.at.localeCompare(a.last.at)).slice(0, 3)
+    .map(({ count, last }) => ({ count, at: last.at, threadId: last.threadId, error: last.error, ...(last.input === undefined ? {} : { input: last.input }) }));
+}
+
+/** Per tool since a time: calls, errors, retriesAfterError (same thread called it again right after it failed), p50/p95/max ms, result size (total and p95/max chars, from rows that recorded it) and the commonest errors; code_run's sandbox usage summed; the slowest calls with what they were given and how they failed; the tools whose results fill the context most. */
 export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
   const recent = rows.filter((r) => Date.parse(r.at) >= sinceMs);
   const by = new Map<string, ToolCallRow[]>();
@@ -71,7 +83,7 @@ export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
       const size: { totalChars?: number; p95Chars?: number; maxChars?: number } = chars.length === 0 ? {} : { totalChars: chars.reduce((a, b) => a + b, 0), p95Chars: pct(chars, 0.95), maxChars: chars[chars.length - 1]! };
       const images = list.reduce((a, r) => a + (r.images ?? 0), 0);
       const retriesAfterError = retries.get(tool) ?? 0;
-      return { tool, calls: list.length, errors: errors.length, ...(retriesAfterError === 0 ? {} : { retriesAfterError }), p50Ms: pct(ms, 0.5), p95Ms: pct(ms, 0.95), maxMs: ms[ms.length - 1] ?? 0, ...size, ...(images === 0 ? {} : { images }), ...(errors.length === 0 ? {} : { lastErrors: errors.slice(-3).map((r) => ({ at: r.at, threadId: r.threadId, error: r.error })) }) };
+      return { tool, calls: list.length, errors: errors.length, ...(retriesAfterError === 0 ? {} : { retriesAfterError }), p50Ms: pct(ms, 0.5), p95Ms: pct(ms, 0.95), maxMs: ms[ms.length - 1] ?? 0, ...size, ...(images === 0 ? {} : { images }), ...(errors.length === 0 ? {} : { commonErrors: commonErrors(errors) }) };
     })
     .sort((a, b) => b.calls - a.calls);
   // Which tools put the most text into context (the field-mask / output-capping question).

@@ -272,6 +272,10 @@ try {
     );
     assert.equal(s.tools.find((t) => t.tool === "x")?.retriesAfterError, 1);
     assert.equal(s.tools.find((t) => t.tool === "y")?.retriesAfterError, undefined);
+    // An error that keeps coming back leads, with its count, even when newer one-off errors came after it.
+    const failed = (i: number, error: string) => ({ at: at(10 + i), threadId: "a", tool: "z", ms: 1, ok: false, error });
+    const common = summarizeToolCalls([1, 2, 3, 4].map((i) => failed(i, `Could not read https://example.com/${"p".repeat(i)}: HTTP 40${i}`)).concat(["one", "two", "three"].map((e, i) => failed(9 + i, e))), t0).tools[0]?.commonErrors;
+    assert.deepEqual(common?.map((e) => [e.count, e.error]), [[4, "Could not read https://example.com/pppp: HTTP 404"], [1, "three"], [1, "two"]]);
     // A slow call names its input and its error: without them nobody could tell which address hung.
     const hung = { at: at(5), threadId: "a", tool: "web_read", ms: 900_000, ok: false, input: '{"url":"https://example.com/v"}', error: "no answer" };
     assert.deepEqual(summarizeToolCalls([hung], t0).slowest, [hung]);
