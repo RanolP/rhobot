@@ -276,9 +276,9 @@ function Message(props: { item: ItemOf<"msg"> } & RowActs) {
         )}
       </Show>
       <For each={props.item.files} keyed={false}>{(f) => <span class="file-chip">📎 {f()}</span>}</For>
-      {/* Its first moment, to press: player.ts opens it in a window. */}
+      {/* A picture of its first moment, to press: player.ts opens it in a window. Not a <video>, each of which would load its file. */}
       <Show when={props.item.download?.video}>
-        {(src) => <a class="film" href={src()} data-name={props.item.download?.name} draggable="false" aria-label={`${props.item.download?.name ?? "영상"} 재생`}><video src={`${src()}#t=0.5`} preload="metadata" muted playsinline tabindex="-1" /><i aria-hidden="true" /></a>}
+        {(src) => <a class="film" href={src()} data-name={props.item.download?.name} draggable="false" aria-label={`${props.item.download?.name ?? "영상"} 재생`}><img src={props.item.download?.still} loading="lazy" alt="" draggable="false" /><i aria-hidden="true" /></a>}
       </Show>
       <Show when={props.item.download}>{(f) => <a class="file-chip" href={f().href} download={f().name}>📎 {f().name} 받기</a>}</Show>
       <For each={props.item.images} keyed={false}>{(src) => <img class="shot" loading="lazy" alt="첨부 이미지" src={src()} />}</For>

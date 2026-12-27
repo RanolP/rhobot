@@ -14,6 +14,20 @@ export function durationOf(stderr: string): number | undefined {
   return m === null ? undefined : Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 
+/** A small JPEG of how a local video begins, to stand for it on a page. Undefined when FFmpeg cannot make one. */
+export async function firstLook(path: string): Promise<Buffer | undefined> {
+  const ffmpeg = ffBinary("ffmpeg");
+  if (ffmpeg === undefined) return undefined;
+  const input = ["-protocol_whitelist", "file", "-f", /\.webm$/i.test(path) ? "matroska" : "mov", "-i", path];
+  // Half a second in, past a black first frame; a shorter video has only its first.
+  for (const at of ["0.5", "0"]) {
+    const args = ["-loglevel", "error", "-nostdin", "-ss", at, ...input, "-an", "-frames:v", "1", "-vf", "scale=704:704:force_original_aspect_ratio=decrease", "-q:v", "4", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"];
+    const made = await new Promise<Buffer>((resolve) => execFile(ffmpeg, args, { timeout: 20_000, maxBuffer: 10_000_000, encoding: "buffer" }, (e, out) => resolve(e === null ? out : Buffer.alloc(0))));
+    if (made.length > 0) return made;
+  }
+  return undefined;
+}
+
 export async function videoFrames(bytes: Uint8Array, mimeType: string, at?: number): Promise<{ data: string; mimeType: string; note: string }> {
   const ffmpeg = ffBinary("ffmpeg");
   if (ffmpeg === undefined) throw new Error("FFmpeg is not installed, so the video cannot be shown.");

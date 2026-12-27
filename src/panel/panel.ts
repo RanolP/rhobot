@@ -44,6 +44,7 @@ import type { Layout } from "./desk.ts";
 import { NEW_CHAT, ownImage, SHELF, type Slip, slipOf } from "./slips.ts";
 import { maskSecrets, slip, workEntries, type WorkLog, type WorkSource } from "./work.ts";
 import { xMedia } from "../relay/x-media.ts";
+import { firstLook } from "../media/frames.ts";
 
 type McpRow = { name: string; state: "running" | "idle" | "failed"; lastError?: string; auth?: "not-logged-in" | "ok" | "refresh-failing" };
 const MAX_BODY = 64 * 1024;
@@ -895,14 +896,20 @@ export function eventFile(direction: "in" | "out", event: Event): { name: string
 const VIDEO_MIME: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/mp4", webm: "video/webm" };
 const videoMime = (path: string | undefined): string | undefined => VIDEO_MIME[(path?.split(".").pop() ?? "").toLowerCase()];
 
-/** Streams a file, or the one stretch of it asked for: a player starts at once and jumps ahead without the rest. */
+/**
+ * The most one answer to an open-ended range ("from here on") carries. A player asks for the next stretch by itself.
+ * Without this, one that has buffered enough stops reading but holds its connection, with the rest of the file waiting
+ * in it: Firefox does so, and a browser has six connections to a plain HTTP host.
+ */
+export const STRETCH = 2 * 1024 * 1024;
+/** Streams a file, or a stretch of it from where it is asked for: a player starts at once and jumps ahead without the rest. */
 async function sendStretch(req: IncomingMessage, res: ServerResponse, path: string, mime: string): Promise<void> {
   const { size } = statSync(path);
   const base = { "Content-Type": mime, "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes", "Cache-Control": "private, no-cache" };
   const [, a = "", b = ""] = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "") ?? [];
   const asked = a !== "" || b !== "";
   const start = a !== "" ? Number(a) : b !== "" ? Math.max(0, size - Number(b)) : 0;
-  const end = a !== "" && b !== "" ? Math.min(Number(b), size - 1) : size - 1;
+  const end = a === "" ? size - 1 : Math.min(b === "" ? start + STRETCH - 1 : Number(b), size - 1);
   if (asked && start > end) return void res.writeHead(416, { ...base, "Content-Range": `bytes */${size}` }).end();
   res.writeHead(asked ? 206 : 200, { ...base, "Content-Length": end - start + 1, ...(asked ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}) });
   if (size === 0) return void res.end();
@@ -1115,7 +1122,7 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
       const files = dir === "in" && text !== undefined ? [...text.matchAll(FILE_MARK)].map((m) => /\[파일: (.+?) \(\d+ bytes\)/.exec(m[0])?.[1]?.split("/").pop() ?? "파일") : [];
       const sent = count > 0 ? undefined : eventFile(dir, e);
       const at = (route: string) => `/api/threads/${encodeURIComponent(view?.id ?? "")}/${route}?ev=${encodeURIComponent(e.id)}`;
-      const download = sent === undefined ? undefined : { name: sent.name, href: at("file"), ...(videoMime(sent.path) === undefined ? {} : { video: at("video") }) };
+      const download = sent === undefined ? undefined : { name: sent.name, href: at("file"), ...(videoMime(sent.path) === undefined ? {} : { video: at("video"), still: at("still") }) };
       let words = download !== undefined ? (typeof payload["caption"] === "string" ? payload["caption"] : "") : text ?? (count > 0 && typeof payload["caption"] === "string" ? payload["caption"] : undefined);
       if (dir === "in" && words !== undefined) words = (count > 0 ? words.replace(IMAGE_MARK, "") : words).replace(FILE_MARK, "");
       // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
@@ -1506,13 +1513,16 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         const name = encodeURIComponent(file.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
         return void res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename*=UTF-8''${name}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache" }).end(body);
       }
-      const videoPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/video$/.exec(url.pathname);
+      const videoPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/(video|still)$/.exec(url.pathname);
       if (req.method === "GET" && videoPath) {
         const entry = options.deps.conversation(videoPath[1] as string)?.log.find((x) => x.event.id === url.searchParams.get("ev"));
         const path = entry && eventFile(entry.direction, entry.event)?.path;
         const mime = videoMime(path);
         if (path === undefined || mime === undefined) return void send(res, 404, "text/plain", "no video");
-        return await sendStretch(req, res, path, mime);
+        if (videoPath[2] === "video") return await sendStretch(req, res, path, mime);
+        const still = await firstLook(path);
+        if (still === undefined) return void send(res, 404, "text/plain", "no picture");
+        return void res.writeHead(200, { "Content-Type": "image/jpeg", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400" }).end(still);
       }
       const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
       if (req.method === "GET" && viewPath) {

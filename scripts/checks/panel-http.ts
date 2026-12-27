@@ -9,7 +9,8 @@ import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { type Message } from "../../src/threads/gemini-app-backend.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
-import { callGroups, describeCall, editKind, exploreSteps, FILE_MARK, groupCalls, guestTalk, IMAGE_MARK, logItems, resultView, saveBlob, saveUpload, type SettingsPage, startPanel, statusPage, type StatusPage, threadForest, titleOf } from "../../src/panel/panel.ts";
+import { callGroups, describeCall, editKind, exploreSteps, FILE_MARK, groupCalls, guestTalk, IMAGE_MARK, logItems, resultView, saveBlob, saveUpload, type SettingsPage, startPanel, statusPage, type StatusPage, STRETCH, threadForest, titleOf } from "../../src/panel/panel.ts";
+import { ffBinary } from "../../src/media/video.ts";
 import { followerMonth, kstToday, readDays, shiftMonth } from "../../src/panel/followers.ts";
 import { byFrequency, cadence, dayTime, frequency, monthOf, occurrences, scheduleHeadline, until as untilWords, weekOf } from "../../src/panel/schedules.ts";
 import type { Item, ItemOf } from "../../src/panel/log-types.ts";
@@ -1267,6 +1268,15 @@ try {
         assert.deepEqual(await ask("bytes=10-"), [416, "bytes */10", ""]);
         assert.equal((await ask(undefined, "v2"))[0], 404);
         assert.equal((await get(pv, "/api/threads/th/video?ev=v1", false)).status, 401);
+        // Regression caught: each video of a conversation was loaded to show its first moment, and "from here on" was answered with all the rest: the one being watched waited behind them.
+        assert.equal(shown?.download?.still, "/api/threads/th/still?ev=v1");
+        (await import("node:fs")).writeFileSync(film, Buffer.alloc(STRETCH + 10, 97));
+        assert.equal((await ask("bytes=5-"))[1], `bytes 5-${STRETCH + 4}/${STRETCH + 10}`);
+        assert.equal((await ask(`bytes=${STRETCH}-`))[1], `bytes ${STRETCH}-${STRETCH + 9}/${STRETCH + 10}`);
+        assert.equal((await get(pv, "/api/threads/th/still?ev=v1")).status, 404);
+        (await import("node:child_process")).execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=0.3:size=320x240:rate=10", "-pix_fmt", "yuv420p", "-y", film]);
+        const still = await get(pv, "/api/threads/th/still?ev=v1");
+        assert.deepEqual([still.status, still.headers.get("content-type"), Buffer.from(await still.arrayBuffer()).subarray(0, 2).toString("hex")], [200, "image/jpeg", "ffd8"]);
         await pv.close();
       }
       // Any attached file is saved under its own name; a zip is also unpacked (no escaping the folder); a typed mark is stripped.
