@@ -3,8 +3,9 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { JiraError } from "./auth.ts";
 import type { Document } from "domhandler";
-import { applyOp, fragment, nodeHtml, parse, roundTrip, select, selectJq, serialize, shown, sortKey, summary, type Op } from "./html-edit.ts";
+import { applyOp, fragment, nodeHtml, parse, roundTrip, select, selectJq, serialize, shown, sortKey, summary } from "./html-edit.ts";
 import type { JiraMcp } from "./mcp.ts";
+import type { Op } from "./ops.ts";
 
 // Staged edits: queue stages one edit against a card's description, nothing is written until apply, which pre-flights
 // every card and then writes one editJiraIssue per card. Jira has no transaction, so a clean zero-write abort is the

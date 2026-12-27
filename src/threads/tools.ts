@@ -4,15 +4,15 @@ import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, type Win, WIN_IDS } from "../pan
 import { WINDOWS, WORK_APPS } from "../panel/windows.ts";
 import { projectDue } from "../memory/projects.ts";
 import type { AgentTools } from "./agent-thread.ts";
+import { resultSize, ToolImage, ToolParts } from "./tool-result.ts";
 import { GUEST_TOOLS, improveRequests, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED, workHubTool } from "./guest.ts";
-import { stripInvisible } from "../sources/invisible.ts";
 import { nextCron } from "../scheduler/scheduler.ts";
 import type { ToolGroup } from "../agents/agents.ts";
 import type { JiraReads } from "../jira/cards.ts";
 import type { ScrumStore } from "../scrum/store.ts";
 import type { JiraFlow } from "../jira/flow.ts";
 import type { JiraEdit } from "../jira/edit.ts";
-import { OPS } from "../jira/html-edit.ts";
+import { OPS } from "../jira/ops.ts";
 import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts";
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
 import { ISSUE_CHOICES, isRewrite, parseIssues, type GithubIssues } from "../github/issues.ts";
@@ -30,7 +30,8 @@ import { summarize, type ReplayResult, type RouteRecord } from "../router/record
 import { GUARDED_TOOLS, destructiveHubCall, hubIntentRefusal, intentRefusal, strictIntentRefusal, type IntentGuard } from "../guard/intent.ts";
 import type { McpHub } from "../mcp/hub.ts";
 import { createMcpCli } from "../sandbox/mcpcli.ts";
-import { CLEANUP_CHOICES, codeStatus, SHIP_CHOICES, type CodeTask } from "../code/code-tasks.ts";
+import type { CodeTask } from "../code/code-tasks.ts";
+import { CLEANUP_CHOICES, codeStatus, SHIP_CHOICES } from "../code/code-status.ts";
 import type { DevServers } from "../code/dev-server.ts";
 import { FILE_WATCH, LOCALHOST, NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { createMessageLintGate } from "./message-lint.ts";
@@ -38,9 +39,9 @@ import { CHART_SHAPE, renderChart } from "../media/chart.ts";
 import { inputPreview } from "../observers/tool-calls.ts";
 import { OUTBOUND_GATED, OUTSIDE_WORK, currentPrivateTerms, outboundOffenders, outboundRefusal, outsideWorkOffenders, outsideWorkRefusal } from "../guard/outbound.ts";
 import { untrustedInputs } from "../supervisor/tier.ts";
-import { CRITIC_MAX_ROUNDS, type RuleCritic, type RuleEdit } from "../memory/rule-critic.ts";
+import type { RuleCritic } from "../memory/rule-critic.ts";
 import { supersede, type SupersedeJudge } from "../memory/supersede.ts";
-import { SHARED_WRITE_CHOICES, SharedWriteApprovals, sharedWriteApprovals, sharedWriteQuestion } from "../memory/shared-write-approvals.ts";
+import { critiqueSharedPromptWrites, gateMemoryWrites, guardSharedPromptWrites, ruleEditOf, SKILL_WRITES, USER_CONVERSATION_TYPES } from "./shared-writes.ts";
 import { pasteCallback } from "../mcp/oauth.ts";
 import { constants } from "node:fs";
 import { copyFile, mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
@@ -88,7 +89,7 @@ async function writeBinary(base64: string, name: string | undefined): Promise<st
 
 /**
  * The rhobot tools, defined once for every backend. A backend only exposes them: the Claude Agent SDK as in-process MCP tools
- * (agent-thread.ts), Codex as a local MCP route per run (codex-backend.ts). Name, description, input schema and behaviour live here.
+ * (claude-backend.ts), Codex as a local MCP route per run (codex-backend.ts). Name, description, input schema and behaviour live here.
  */
 export type NeutralTool = {
   name: string;
@@ -190,7 +191,7 @@ export type ToolDeps = {
   intent?: IntentGuard;
   /** Code tasks (src/code/code-tasks.ts): a sandboxed coding agent per task on a GitHub repo, in its own worktree; results come back as code.done events. */
   code?: {
-    start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; investigate?: boolean; sources?: string[] }): Promise<unknown>;
+    start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; check?: string; investigate?: boolean; sources?: string[] }): Promise<unknown>;
     send(id: string, text: string): unknown;
     stop(id: string): boolean;
     list(threadId?: string): Omit<CodeTask, "dir">[];
@@ -384,25 +385,6 @@ const workShareTool = (memory: OkfMemory | undefined): NeutralTool => def(
   },
 );
 
-/**
- * Size of a tool result as the agent will read it, so the ledger shows which tools fill the context: text in chars, images
- * by count (their base64 is not read as text). Empty when it cannot be measured.
- */
-export const resultSize = (value: unknown): { chars?: number; images?: number } => {
-  if (typeof value === "string") return { chars: value.length };
-  if (value instanceof ToolImage) return { images: 1 };
-  if (value instanceof ToolParts) {
-    const texts = value.parts.flatMap((p) => (p.type === "text" ? [p.text.length] : []));
-    const images = value.parts.length - texts.length;
-    return { ...(texts.length === 0 ? {} : { chars: texts.reduce((a, b) => a + b, 0) }), ...(images === 0 ? {} : { images }) };
-  }
-  try {
-    const chars = JSON.stringify(value)?.length;
-    return chars === undefined ? {} : { chars };
-  } catch {
-    return {};
-  }
-};
 
 /** Records each call of t (observability): time, outcome, result size, the head of an error, and for code_run its sandbox usage. Never changes the result. */
 const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"]>["calls"]>, threadId: string | undefined): NeutralTool => ({
@@ -896,35 +878,6 @@ function gitTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<un
   });
 }
 
-/** A tool value shown to the model as an image (base64 data), not as JSON text. */
-export class ToolImage {
-  readonly data: string;
-  readonly mimeType: string;
-  constructor(data: string, mimeType: string) {
-    this.data = data;
-    this.mimeType = mimeType;
-  }
-}
-
-/** A tool result of several parts (text and images), as another MCP server returned it. */
-export class ToolParts {
-  readonly parts: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
-  constructor(parts: ToolParts["parts"]) {
-    this.parts = parts;
-  }
-}
-
-/** A tool result: a string is text, a ToolImage is an image, any other value is JSON; a failure is the message (isError), so the agent can correct its call. */
-export async function toolResult(body: () => unknown): Promise<{ isError?: true; content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] }> {
-  try {
-    const value = await body();
-    if (value instanceof ToolImage) return { content: [{ type: "image", data: value.data, mimeType: value.mimeType }] };
-    if (value instanceof ToolParts) return { content: value.parts.length ? value.parts : [{ type: "text", text: "(empty result)" }] };
-    return { content: [{ type: "text" as const, text: typeof value === "string" ? value : (JSON.stringify(value) ?? "") }] };
-  } catch (error) {
-    return { isError: true as const, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] };
-  }
-}
 
 const STR = z.string();
 /**
@@ -1135,99 +1088,6 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string, cod
  */
 const RULE_TEXT_GUIDE = "Write it as a general rule, short: the mechanism (what goes wrong) and the action, in words that fit every case of that kind. Keep the case out of the body: source names, figures, message or event ids, model names and dates go to memory (a note via memory_write, pointed at by evidence), not the rule. Before adding a sentence, look for one it can replace or merge with, so the text does not only grow; if the new rule is longer than one sentence, it is probably still about the one case. Bad: \"focus gets Vercel's three questions (2026-04): …, as the Feb report caught 6.6→2.0\". Good: \"focus also asks what tests cannot show: behaviour after rollout, blast radius and rollback.\"";
 
-/** Writes that land in every later session's prompt: the memory blocks and the skills. */
-export const SHARED_PROMPT_WRITES: ReadonlySet<string> = new Set(["memory_block_append", "memory_block_replace", "memory_block_rethink", "skill_write", "skill_patch"]);
-
-/**
- * Skills are know-how rhobot improves by trying them, not rules the user signs off: with the rule critic in place a
- * skill write in a conversation with the user is reviewed by it alone, even after reading third-party text. A thread no
- * user ever spoke in (an event thread: rss, mail, github) has only the attacker's text and the critic, which lets an edit
- * through after CRITIC_MAX_ROUNDS, so there a skill write asks the user like a block write. Blocks always ask.
- */
-const USER_CONVERSATION_TYPES: ReadonlySet<string> = new Set(["telegram.message", "webchat.message", "discord.message"]);
-const SKILL_WRITES: ReadonlySet<string> = new Set(["skill_write", "skill_patch"]);
-
-/**
- * Clinejection (2026-02) went from an injected issue title to the release secrets through a store the low-trust workflow
- * shared with the trusted one (the Actions cache). Blocks and skills are rhobot's shared store: a thread that read a third
- * party's text could plant an instruction every later thread follows. Such a thread asks the user to approve that exact
- * write (ask; the approval binds to the arguments and runs once), or, with no way to ask, proposes instead (a note, an agenda item).
- */
-export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => string[], ask?: (question: string, options: string[]) => string, exempt: ReadonlySet<string> | (() => ReadonlySet<string>) = new Set(), precheck?: (tool: string, args: Record<string, unknown>) => void): NeutralTool[] {
-  const exemptNow = typeof exempt === "function" ? exempt : () => exempt;
-  return tools.map((t) => (SHARED_PROMPT_WRITES.has(t.name) ? { ...t, description: `${t.description} intent: one line in the user's language saying the direction of the change (what rhobot will do differently), not the text; a thread that read third-party text asks the user to confirm that line, so it must read on its own to someone who has not seen this thread: no internal labels, ids or shorthand ("검증용", "그 세 줄"). Bad: "검증용". Good: "리뷰 체크리스트 문구에서 출처 이름을 빼고 일반 규칙으로 줄인다".`, shape: { ...t.shape, intent: z.string().optional() }, run: (raw: unknown) => {
-    const { intent, ...args } = (raw ?? {}) as Record<string, unknown>;
-    if (exemptNow().has(t.name)) return t.run(args);
-    const seen = tainted();
-    if (seen.length === 0) return t.run(args);
-    const key = SharedWriteApprovals.key(t.name, args);
-    if (sharedWriteApprovals.consume(key)) {
-      // A write that fails (over a size limit, old text not found) keeps its approval: the user approved the content, not one attempt.
-      try {
-        const out = t.run(args);
-        if (out instanceof Promise) return out.catch((error: unknown) => { sharedWriteApprovals.grant(key); throw error; });
-        return out;
-      } catch (error) {
-        sharedWriteApprovals.grant(key);
-        throw error;
-      }
-    }
-    if (ask === undefined) throw new Error(`${t.name} refused: this thread read third-party text (${seen.join(", ")}), and blocks and skills reach every later session's prompt, so an injected instruction would spread. Write the proposed change as a memory note (memory_write, with its source) and an agenda item; a thread with the user in it applies it.`);
-    let id = sharedWriteApprovals.pendingFor(key);
-    if (id === undefined) {
-      // Validate before asking: an edit that cannot land (over the limit, old text missing) would spend the user's approval and ask again.
-      precheck?.(t.name, args);
-      id = ask(sharedWriteQuestion(t.name, args, typeof intent === "string" ? intent : undefined), [...SHARED_WRITE_CHOICES]);
-      sharedWriteApprovals.stage(id, key, { tool: t.name, args });
-    }
-    throw new Error(`${t.name} waits for the user: this thread read third-party text (${seen.join(", ")}), so the user was asked to approve this exact change (request ${id}). End the turn or go on with other work; after the user.decision with that requestId says "${SHARED_WRITE_CHOICES[0]}", call ${t.name} again with the same arguments (intent may differ): that event carries them as approvedCall.args, so copy them from there rather than rewriting them.`);
-  } } : t));
-}
-
-/** What a shared-prompt write changes, for the critic: the target and the text it lands in, and the proposed edit. */
-function ruleEditOf(memory: OkfMemory, tool: string, args: Record<string, unknown>): RuleEdit | undefined {
-  const s = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : "");
-  const evidence = s("evidence") || undefined;
-  const skill = (name: string) => { try { return memory.skillRead(name, { track: false }); } catch { return ""; } };
-  const block = (label: string) => memory.blocks().find((b) => b.label === label)?.value ?? "";
-  switch (tool) {
-    case "skill_patch": return { tool, target: `skill ${s("name")}`, current: skill(s("name")), proposed: `replace:\n${s("old_text")}\nwith:\n${s("new_text")}`, ...(evidence ? { evidence } : {}) };
-    case "skill_write": return { tool, target: `skill ${s("name")}`, current: skill(s("name")), proposed: `description: ${s("description")}\n\n${s("body")}` };
-    case "memory_block_append": return { tool, target: `block ${s("label")}`, current: block(s("label")), proposed: `append line:\n${s("content")}` };
-    case "memory_block_replace": return { tool, target: `block ${s("label")}`, current: block(s("label")), proposed: `replace:\n${s("old_content")}\nwith:\n${s("new_content")}` };
-    case "memory_block_rethink": return { tool, target: `block ${s("label")}`, current: block(s("label")), proposed: `rewrite whole block as:\n${s("new_value")}` };
-    default: return undefined;
-  }
-}
-
-/**
- * The critic's side of the editor-critic loop (rule-critic.ts): a shared-prompt write runs only after a separate reviewer
- * accepts it; a rejection goes back to the agent as findings and a suggested rewrite, to revise and call again. After
- * CRITIC_MAX_ROUNDS rejections of one target in a row the agent's version goes through, findings attached. A deletion is
- * never reviewed: removing text is the cure the critic would prescribe anyway.
- */
-export function critiqueSharedPromptWrites(tools: NeutralTool[], critic: RuleCritic, describe: (tool: string, args: Record<string, unknown>) => RuleEdit | undefined, rounds: Map<string, number> = new Map()): NeutralTool[] {
-  // An edit already accepted is not reviewed again when it is retried as is (after the user's approval, say).
-  const accepted = new Set<string>();
-  return tools.map((t) => (SHARED_PROMPT_WRITES.has(t.name) ? { ...t, run: async (raw: unknown) => {
-    const { intent: _intent, ...args } = (raw ?? {}) as Record<string, unknown>;
-    const deletion = (t.name === "skill_patch" && args["new_text"] === "") || (t.name === "memory_block_replace" && args["new_content"] === "");
-    const edit = deletion ? undefined : describe(t.name, args);
-    const key = SharedWriteApprovals.key(t.name, args);
-    if (edit === undefined || accepted.has(key)) return t.run(raw);
-    const verdict = await critic(edit);
-    if (verdict.accept) accepted.add(key);
-    const n = rounds.get(edit.target) ?? 0;
-    if (!verdict.accept && n + 1 < CRITIC_MAX_ROUNDS) {
-      rounds.set(edit.target, n + 1);
-      throw new Error(`${t.name} rejected by the rule critic (round ${n + 1}/${CRITIC_MAX_ROUNDS}): ${verdict.findings.join(" / ") || "no reason given"}${verdict.suggestion ? `\nSuggested text: ${verdict.suggestion}` : ""}\nRevise (take the suggestion or answer the findings in your own better version) and call ${t.name} again; move any case detail into a memory note.`);
-    }
-    rounds.delete(edit.target);
-    const out = await t.run(raw);
-    return verdict.accept ? out : { result: out, critic: `went through after ${CRITIC_MAX_ROUNDS} rounds without agreement: ${verdict.findings.join(" / ")}` };
-  } } : t));
-}
-
 /** One memory folder kept as its own private GitHub repository (src/memory/repos.ts). */
 export function memoryRepoTool(repos: MemoryRepos, memory: OkfMemory): NeutralTool {
   return def(
@@ -1427,37 +1287,6 @@ function memoryTools(memory: OkfMemory,threadId: string | undefined, tainted: ()
   return gateMemoryWrites(critic === undefined ? guarded : critiqueSharedPromptWrites(guarded, critic, (tool, args) => ruleEditOf(memory, tool, args)));
 }
 
-/** Tools whose text lands in the shared memory and is read back by later sessions. */
-const MEMORY_WRITES: ReadonlySet<string> = new Set(["memory_write", "memory_patch", "memory_move", ...SHARED_PROMPT_WRITES]);
-
-/**
- * Harness markup a later session trusts as rhobot's own frame, not memory content. Text copied from a web page or an MCP
- * result that carries one would, once recalled, pose as a system message in every later session (cross-session poisoning).
- */
-const FORGED_TAG = /<\/?(system-reminder|memory_blocks|pasted_content|functions?_?results?|antml:[a-z_]+)\b/i;
-/** Credentials by their published prefixes: a key written into memory is read by every later session and backed up. */
-const SECRET = /\b(sk-ant-[A-Za-z0-9_-]{20,}|sk-(proj-)?[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|xox[abpr]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})/;
-
-/**
- * Write gate for memory (the idea Claude Code applies before saving memories): hidden characters are dropped, and text
- * carrying forged harness tags or a credential is refused, whatever thread writes it. Old-text arguments are matched
- * against stored text, so they pass through as given.
- */
-export function gateMemoryWrites(tools: NeutralTool[]): NeutralTool[] {
-  const MATCH_ARGS = new Set(["old_text", "old_content"]);
-  // Lists and objects are walked too: memory_move's paths end up in the notes that link to them.
-  const clean = (tool: string, k: string, v: unknown): unknown => {
-    if (MATCH_ARGS.has(k)) return v;
-    if (Array.isArray(v)) return v.map((x) => clean(tool, k, x));
-    if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([key, x]) => [key, clean(tool, key, x)]));
-    if (typeof v !== "string") return v;
-    const tag = FORGED_TAG.exec(v);
-    if (tag) throw new Error(`${tool} refused: ${k} contains the harness tag ${tag[0]}>, which a later session would read as a system message. Quote it without the angle brackets if the note is about it.`);
-    if (SECRET.test(v)) throw new Error(`${tool} refused: ${k} contains what looks like a credential. Keep secrets out of memory (secret_request stores them); write where it lives instead.`);
-    return stripInvisible(v);
-  };
-  return tools.map((t) => (MEMORY_WRITES.has(t.name) ? { ...t, run: (raw: unknown) => t.run(clean(t.name, "args", raw ?? {})) } : t));
-}
 
 /** Every tool name offered to any run since start, so the tools review can list registered tools nobody called. */
 const catalogNames = new Set<string>();
@@ -1741,7 +1570,7 @@ function telegramTools(telegram: NonNullable<ToolDeps["telegram"]>): NeutralTool
 function selfTools(deploy: NonNullable<ToolDeps["deploy"]>): NeutralTool[] {
   const check = deploy.check;
   return [
-    ...(check ? [def("self_check", `Run the deploy gate's typecheck (tsc --noEmit -p .) and check script (scripts/check.ts, running the files under scripts/checks that your change since the running version can reach) in your worktree as it stands, uncommitted edits included. Returns {ok:true, stages, ran: which check files ran, why, and each one's seconds} or {ok:false, stage, reason} with the log tail. Takes a while; run it before self_deploy and fix what fails.`, {}, () => check())] : []),
+    ...(check ? [def("self_check", `Run the deploy gate's typecheck (tsc --noEmit -p .) and check script (scripts/check.ts, running the files under scripts/checks that have not passed yet on what they would read now) in your worktree as it stands, uncommitted edits included. Returns {ok:true, stages, ran: how many check files ran and each one's seconds} or {ok:false, stage, reason} with the log tail. Takes a while; run it before self_deploy and fix what fails.`, {}, () => check())] : []),
     selfDeployTool(deploy),
     ...(deploy.withdraw ? [selfWithdrawTool(deploy.withdraw)] : []),
     selfRemoveTool(deploy),
@@ -1919,9 +1748,9 @@ function codeTools(tools: AgentTools, code: NonNullable<ToolDeps["code"]>, threa
   return [
     def(
       "code_task",
-      "Start a coding agent on a GitHub repository (owner/name) on this machine, in the background: rhobot clones the repo (once), makes a fresh worktree on a new branch rhobot/code/<id> from origin/<base> (default branch when absent), and a Claude Code agent with file tools and a sandboxed shell (writes only in its worktree; network only to package registries, GitHub and the repo's code_network domains) does the instructions, runs tests and commits. Nothing is pushed. It has no rhobot tools or memory: instructions must be self-contained (goal, context, constraints, how to verify). Returns {id, branch, base} at once; a code.done event (id, title, repo, ok, text, branch, commits, diffstat, dirty, costUsd) arrives in this thread when it ends. Each repo needs the user's one-time permission (the first call asks). A deploy of rhobot restarts it and interrupts running tasks (code_send resumes them). goal: a checkable done-condition (e.g. \"pnpm test passes and the header no longer overlaps on mobile\"); then a judge reads each report and, while it is not met, the task goes on by itself for up to 3 more rounds before code.done (whose goal field says met, reason, rounds). investigate: true for a question about the code instead of a change (why does X happen, where is Y handled, how does this repo or a dependency do Z): the agent only reads (no edits) and code.done (kind investigate) carries the answer with file:line evidence. sources: other repos (owner/name) the task must read, e.g. the origin of a migration: the sandbox cannot clone private repos or read outside its worktree, so each is checked out read-only inside the worktree (git-ignored) and its path is given to the agent; each needs the same one-time permission.",
-      { repo: STR, title: STR, instructions: STR, base: STR.optional(), goal: STR.optional(), investigate: z.boolean().optional(), sources: z.array(STR).optional() },
-      async ({ repo, title, instructions, base, goal, investigate, sources }) => {
+      "Start a coding agent on a GitHub repository (owner/name) on this machine, in the background: rhobot clones the repo (once), makes a fresh worktree on a new branch rhobot/code/<id> from origin/<base> (default branch when absent), and a Claude Code agent with file tools and a sandboxed shell (writes only in its worktree; network only to package registries, GitHub and the repo's code_network domains) does the instructions, runs tests and commits. Nothing is pushed. It has no rhobot tools or memory: instructions must be self-contained (goal, context, constraints, how to verify). Returns {id, branch, base} at once; a code.done event (id, title, repo, ok, text, branch, commits, diffstat, dirty, costUsd) arrives in this thread when it ends. Each repo needs the user's one-time permission (the first call asks). A deploy of rhobot restarts it and interrupts running tasks (code_send resumes them). goal: a checkable done-condition (e.g. \"pnpm test passes and the header no longer overlaps on mobile\"); then a judge reads each report and, while it is not met, the task goes on by itself for up to 3 more rounds before code.done (whose goal field says met, reason, rounds). check: one command line that proves it (e.g. \"pnpm test -- header\"): the agent runs it in its sandbox and rhobot reads the exit code itself, so the task is not met until it exited 0 on the final files, whatever the report claims (code.done's check field says passed). Give it whenever such a command exists; it must finish within 10 minutes, and goal keeps what no command can show. investigate: true for a question about the code instead of a change (why does X happen, where is Y handled, how does this repo or a dependency do Z): the agent only reads (no edits) and code.done (kind investigate) carries the answer with file:line evidence. sources: other repos (owner/name) the task must read, e.g. the origin of a migration: the sandbox cannot clone private repos or read outside its worktree, so each is checked out read-only inside the worktree (git-ignored) and its path is given to the agent; each needs the same one-time permission.",
+      { repo: STR, title: STR, instructions: STR, base: STR.optional(), goal: STR.optional(), check: STR.optional(), investigate: z.boolean().optional(), sources: z.array(STR).optional() },
+      async ({ repo, title, instructions, base, goal, check, investigate, sources }) => {
         // A source repo is cloned to this machine too, so it needs the same one-time permission as the repo itself.
         for (const r of [repo, ...(sources ?? [])]) {
           if (code.grants.allowed(r)) continue;
@@ -1932,7 +1761,7 @@ function codeTools(tools: AgentTools, code: NonNullable<ToolDeps["code"]>, threa
           }
           throw new Error(`${r} is not allowed for code tasks yet: the user was asked (request ${id}). End the turn; retry after the user.decision with that requestId says "${GRANT_CHOICES[0]}".`);
         }
-        return code.start(threadId, { repo, title, instructions, ...(base === undefined ? {} : { base }), ...(goal === undefined ? {} : { goal }), ...(investigate === true ? { investigate } : {}), ...(sources === undefined || sources.length === 0 ? {} : { sources }) });
+        return code.start(threadId, { repo, title, instructions, ...(base === undefined ? {} : { base }), ...(goal === undefined ? {} : { goal }), ...(check === undefined ? {} : { check }), ...(investigate === true ? { investigate } : {}), ...(sources === undefined || sources.length === 0 ? {} : { sources }) });
       },
     ),
     def("code_send", "More instructions for a code task: a running one gets them after its next tool call (steer), or, if it finishes first, resumes with them before its code.done; a finished, blocked (answer its question), failed or interrupted one resumes its session with them in the same worktree, and a new code.done follows.", { id: STR, text: STR }, ({ id, text }) => code.send(id, text)),

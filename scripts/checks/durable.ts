@@ -7,14 +7,31 @@ import type { Event } from "../../src/orchestrator/event.ts";
 import type { Interface } from "../../src/interfaces/interface.ts";
 import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
-import { isoWeek } from "../../src/durable/journal.ts";
-import { existsSync } from "node:fs";
+import { isoWeek, JsonlFile } from "../../src/durable/journal.ts";
+import fs, { existsSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { readdir } from "node:fs/promises";
 import { Requests } from "../../src/requests/requests.ts";
-import { tmp, unspecifiedFile, logs, handler, until, routed, router, orchestrator, finish } from "./fixture.ts";
+import { finish, logs, tmp, until } from "../check-light.ts";
 
 let passed = false;
 try {
+  // Regression caught: a record is not on disk when append returns, so a power cut loses what the caller already moved past.
+  {
+    const file = join(tmp, "synced.jsonl");
+    const atSync: string[] = [];
+    const real = fs.fdatasyncSync;
+    fs.fdatasyncSync = () => void atSync.push(fs.readFileSync(file, "utf8"));
+    syncBuiltinESMExports();
+    const journal = new JsonlFile(file);
+    journal.append(1);
+    journal.append(2);
+    journal.close();
+    fs.fdatasyncSync = real;
+    syncBuiltinESMExports();
+    assert.deepEqual(atSync, ["1\n", "1\n2\n"], "synced after each write");
+  }
+
   // Durability: each scenario gets a fresh dataDir; "crash" = an orchestrator abandoned without stop().
   const durableRouterCalls: string[] = [];
   const durableRouter = new ScriptedRouter(({ state, criteria }) => {

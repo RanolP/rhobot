@@ -1,33 +1,26 @@
-// Shared fixture of the check files: temp dirs, the plugin directory and an orchestrator. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
+// Checks: the orchestrator's basics: routing, threads, the sinks and plugin interfaces. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
+import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import { PluginDirectory } from "../../src/plugins/loader.ts";
-import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
+import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
+import { finish, logs, tmp, until } from "../check-light.ts";
 
-export const tmp = await mkdtemp(join(tmpdir(), "rhobot-check-"));
-export const pluginDir = join(tmp, "plugins");
-export const unspecifiedFile = join(tmp, "data", "unspecified.jsonl");
-export const logs: string[] = [];
-// Settings fixture: config.ts writes it first; usage.ts and relay.ts rewrite settingsFile themselves.
-export const cfgDir = join(tmp, "cfg");
-export const defaultsDir = join(tmp, "defaults");
-export const settingsFile = join(cfgDir, "settings.json");
-await mkdir(cfgDir, { recursive: true });
-export const seenByPlugin: { describe: string; payload: unknown }[] = [];
+const pluginDir = join(tmp, "plugins");
+const unspecifiedFile = join(tmp, "data", "unspecified.jsonl");
+const seenByPlugin: { describe: string; payload: unknown }[] = [];
 Reflect.set(globalThis, "rhobotCheckSeen", seenByPlugin);
 
-export const echoPlugin = (describe: string, transform: string) => `export default {
+const echoPlugin = (describe: string, transform: string) => `export default {
   name: "echo", describe: "${describe}",
   deliver(event) { globalThis.rhobotCheckSeen.push({ describe: "${describe}", payload: ${transform} }); },
 };`;
 
-export const seenByHandler: Event[] = [];
-export const handler: ThreadHandler = {
+const seenByHandler: Event[] = [];
+const handler: ThreadHandler = {
   name: "threads",
   receive(event, ctx) {
     seenByHandler.push(event);
@@ -35,19 +28,8 @@ export const handler: ThreadHandler = {
   },
 };
 
-export async function until(condition: () => boolean, what: string): Promise<void> {
-  // 15 s: fs.watch-driven loads (plugins) took over 5 s while another deploy ran on the host (deploy 0e01e263).
-  const deadline = Date.now() + 15_000;
-  while (!condition()) {
-    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-}
-
-export const readAll = async (dir: string) => (await Promise.all((await readdir(dir)).map((f) => readFile(join(dir, f), "utf8")))).join("");
-
-export const routed: Event[] = [];
-export const router = new ScriptedRouter(({ state, criteria }) => {
+const routed: Event[] = [];
+const router = new ScriptedRouter(({ state, criteria }) => {
   routed.push(state);
   switch (state.type) {
     case "user": return "새 스레드";
@@ -67,11 +49,11 @@ async function writePlugin(name: string, text: string): Promise<void> {
   await rename(aside, join(pluginDir, name));
 }
 
-export const plugins = new PluginDirectory(pluginDir, (message) => logs.push(message));
-export const orchestrator = new Orchestrator({ router, interfaces: () => plugins.interfaces, threadHandler: handler, unspecifiedFile, dataDir: join(tmp, "data"), log: (m) => logs.push(m) });
+const plugins = new PluginDirectory(pluginDir, (message) => logs.push(message));
+const orchestrator = new Orchestrator({ router, interfaces: () => plugins.interfaces, threadHandler: handler, unspecifiedFile, dataDir: join(tmp, "data"), log: (m) => logs.push(m) });
 
-// The setup every check file ran before its own scenarios (and the orchestrator basics a-e it asserts).
-{
+let passed = false;
+try {
   // Written before start so the initial scan loads it: waiting on fs.watch here timed out under a concurrent deploy gate.
   await mkdir(pluginDir, { recursive: true });
   await writePlugin("echo.js", echoPlugin("echo v1", "event.payload"));
@@ -126,18 +108,9 @@ export const orchestrator = new Orchestrator({ router, interfaces: () => plugins
   assert.deepEqual(seenByPlugin.at(-1), { describe: "echo version two", payload: "HI" });
   assert.ok(Object.keys(router.requests.at(-1)?.criteria ?? {}).includes("echo"), "a message is offered the interfaces");
 
-}
-
-/** Ends a check file: a passing one must have logged nothing unexpected; the fixture is torn down either way. */
-export async function finish(passed: boolean): Promise<void> {
-  try {
-    if (!passed) return;
-    // Regression caught: a router, plugin, interface or thread-handler failure was swallowed without a log line.
-    logs.splice(0, logs.length, ...logs.filter((m) => !m.includes("dropping re-emitted"))); // expected from the redelivery scenarios k and l
-    assert.deepEqual(logs, []);
-  } finally {
-    await plugins.stop();
-    await orchestrator.stop();
-    await rm(tmp, { recursive: true, force: true });
-  }
+  await plugins.stop();
+  await orchestrator.stop();
+  passed = true;
+} finally {
+  await finish(passed);
 }

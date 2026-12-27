@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { OkfMemory } from "../../src/memory/okf.ts";
 import { addTodo, calendarReader, parseEvents, setTodoWhen, TodoNudger, userTodos } from "../../src/todo/todos.ts";
 import { formatWhen, isNow, isPast, nudgeAt, parseWhen, readWhen, stretches, toTomorrow, wall, whenLabel } from "../../src/todo/when.ts";
-import { finish, tmp } from "./fixture.ts";
+import { finish, tmp } from "../check-light.ts";
 
 let passed = false;
 try {

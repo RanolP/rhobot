@@ -1,6 +1,5 @@
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
-import { sdkEnv } from "../threads/agent-thread.ts";
+import { sdkEnv } from "../threads/sdk-env.ts";
 
 /** One proposed edit to text every later prompt carries (a skill or a memory block). */
 export type RuleEdit = { tool: string; target: string; current: string; proposed: string; evidence?: string };
@@ -60,6 +59,7 @@ export function parseRuleVerdict(text: string): RuleVerdict | undefined {
 export function claudeRuleCritic(options: { oauthToken: string; model?: string; onStats?: (stats: RunStats) => void }): RuleCritic {
   return async (edit) => {
     try {
+      const { query } = await import("@anthropic-ai/claude-agent-sdk");
       let text = "";
       for await (const message of query({ prompt: rulePrompt(edit), options: { model: options.model ?? "opus", tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: sdkEnv(options.oauthToken) } })) {
         if (message.type !== "result") continue;

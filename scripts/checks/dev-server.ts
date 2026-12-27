@@ -3,13 +3,12 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DEV_PATH, devPage, devProfile, DevServers, forwardDev } from "../../src/code/dev-server.ts";
 import { keepIn } from "../../src/durable/kept.ts";
 import { runCommand } from "../../src/supervisor/releases.ts";
-import { tmp, finish } from "./fixture.ts";
+import { tmp, finish } from "../check-light.ts";
 
 const freePort = (): Promise<number> => new Promise((resolve) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address() as AddressInfo; s.close(() => resolve(port)); }); });
 
@@ -30,12 +29,10 @@ try {
     const denied = join(homedir(), "Library", "Application Support");
     const under = join(denied, "rhobot-check-none", "code");
     const profile = devProfile({ dir: join(under, "work", "ct_1"), gitDir: join(under, "repo", ".git"), cacheDir: join(under, "cache") }, { privateDirs: [join(denied, "rhobot-check-none")], watch: false });
-    const boxed = (...argv: string[]) => spawnSync("/usr/bin/sandbox-exec", ["-p", profile, ...argv], { encoding: "utf8" });
-    if (existsSync(denied)) {
-      const seen = boxed("/usr/bin/stat", "-f", "%N", denied);
-      assert.equal(seen.status, 0, seen.stderr);
-      assert.notEqual(boxed("/bin/ls", denied).status, 0, "what is in it stays hidden");
-    }
+    const boxed = (...argv: string[]) => runCommand("/usr/bin/sandbox-exec", ["-p", profile, ...argv], tmp);
+    const [seen, listed] = existsSync(denied) ? await Promise.all([boxed("/usr/bin/stat", "-f", "%N", denied), boxed("/bin/ls", denied)]) : [];
+    assert.equal(seen?.code ?? 0, 0, seen?.output);
+    assert.notEqual(listed?.code, 0, "what is in it stays hidden");
 
     const data = join(realpathSync(mkdtempSync(join(tmp, "dev-server-"))), "data");
     const dir = join(data, "code", "work", "ct_1");
@@ -62,7 +59,11 @@ try {
     const first = make();
     const port = await freePort();
     const command = `exec '${process.execPath}' server.mjs ${port}`;
-    await assert.rejects(first.serve("t", { id: "ct_1", command: "echo broken; exit 3", port }), /ended before[\s\S]*broken/);
+    // What a command that ended left in its group is stopped too, though the group's leader is gone.
+    const broken = await first.serve("t", { id: "ct_1", command: "sleep 60 >/dev/null 2>&1 & echo broken $!; exit 3", port }).then(() => "served", (e: Error) => e.message);
+    const left = Number(/ended before[\s\S]*broken (\d+)/.exec(broken)?.[1]);
+    assert.ok(left > 0, broken);
+    assert.throws(() => process.kill(left, 0), /ESRCH/);
     network = [];
     await assert.rejects(first.serve("t", { id: "ct_1", command, port }), /code_network add localhost/);
     network = ["localhost"];

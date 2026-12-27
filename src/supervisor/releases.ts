@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { onPath } from "../config/paths.ts";
 
 export type RunResult = { code: number | null; output: string };
 /**
@@ -14,7 +15,7 @@ export const WHOLE_DIFF = 2_000_000;
 
 export const runCommand: Runner = (command, args, cwd, keep = 20_000) =>
   new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(onPath(command), args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     const add = (chunk: Buffer) => (output = (output + chunk.toString()).slice(-keep));
     child.stdout.on("data", add);
@@ -87,8 +88,8 @@ export async function gate(run: Runner, node: string, dir: string, stages?: read
   const steps: [string, string, string[]][] = [
     ["tree", node, [TREE_GUARD, dir, "HEAD", ...known]],
     ["typecheck", join(dir, "node_modules", ".bin", "tsc"), ["--noEmit", "-p", ".", "--incremental", "--tsBuildInfoFile", TS_BUILD_INFO]],
-    // Against the running good version only the check files the change can reach run (scripts/check-runner.ts).
-    ["check", node, ["scripts/check.ts", ...(known[0] === undefined ? [] : ["--since", known[0]])]],
+    // Only the check files that have not passed yet on what they would read here run (scripts/check-runner.ts).
+    ["check", node, ["scripts/check.ts"]],
     ["probe", node, ["src/main.ts", "--probe"]],
   ];
   const runStep = async ([stage, command, args]: [string, string, string[]]) => {

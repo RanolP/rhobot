@@ -1,8 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import { GEMINI_APP_BACKEND, RESUME_PROMPT, withBlocks, type AgentBackend, type AgentRun, type AgentTools, type ToolCallRecord } from "./agent-thread.ts";
-import { toolCatalog, toolResult, type ToolDeps } from "./tools.ts";
+import { GEMINI_APP_BACKEND, RESUME_PROMPT, type AgentBackend, type AgentRun, type AgentTools } from "./agent-thread.ts";
+import { withBlocks } from "./system-prompt.ts";
+import type { ToolCallRecord } from "./tool-calls.ts";
+import { toolResult } from "./tool-result.ts";
+import { toolCatalog, type ToolDeps } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
 import { livePrompt } from "../config/prompts.ts";
 import type { OkfMemory } from "../memory/okf.ts";

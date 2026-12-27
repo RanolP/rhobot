@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
 import type { Browser, BrowserContext, CDPSession, Page } from "playwright-core";
 import { stripInvisible } from "../sources/invisible.ts";
+import { chromePath } from "./shell.ts";
 
 /** One streamed frame of a tab: a JPEG (base64) and the page size it shows. */
 export type Frame = { data: string; width: number; height: number };
@@ -19,14 +19,6 @@ type Tab = { id: string; page: Page; cdp: CDPSession; viewers: Set<(f: Frame) =>
 export type View = { width?: number; height?: number; colorScheme?: "light" | "dark" };
 
 const CONSOLE_KEEP = 200;
-
-export const CHROME_PATHS = [
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
 
 /** A nonce per process: the page cannot predict it, so it cannot fake the end marker and talk as the tool. */
 const NONCE = randomBytes(6).toString("hex");
@@ -71,8 +63,7 @@ export class BrowserHub {
   private async ctx(): Promise<BrowserContext> {
     if (!this.context) {
       this.context = (async () => {
-        const executablePath = CHROME_PATHS.find((p) => p !== "" && existsSync(p));
-        if (!executablePath) throw new Error("no Chrome/Chromium found; install Google Chrome");
+        const executablePath = chromePath();
         const { chromium } = await import("playwright-core");
         this.browser = chromium.launch({ executablePath, headless: true });
         const browser = await this.browser;

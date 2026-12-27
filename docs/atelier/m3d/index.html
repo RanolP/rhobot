@@ -1,0 +1,30 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}#root{position:relative;width:2400px;height:1800px;overflow:hidden;background:#e6f1fa}canvas{position:absolute;left:0;top:0}#err{position:absolute;left:20px;top:10px;font:22px monospace;color:#a00}</style>
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script></head><body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="7" data-width="2400" data-height="1800">
+<canvas id="cv" class="clip" data-start="0" data-duration="7" data-track-index="0" width="2400" height="1800"></canvas><div id="err"></div></div>
+<script>addEventListener('error',e=>{document.getElementById('err').textContent+=e.message+' '+(e.filename||'').split('/').pop()+':'+e.lineno+':'+e.colno+'\n'})</script>
+<script src="mold.js"></script><script src="body.js"></script><script src="ink.js"></script><script src="eyeba.js"></script><script src="wear.js"></script><script src="hand.js"></script><script src="courier.js"></script>
+<script>
+const st=new M.Stage(document.getElementById('cv')),D=Math.PI/180,C=Courier(st,4),hd=C.head,bg=C.bag;
+const shot=(yaw,vp,o={})=>st.draw({yaw:yaw*D,vp,target:[0,2.12,0],dist:12.6,pitch:.03,lw:1.8,hc:hd,...o});
+const foot=[-.05,.12,.1];
+const pages=[
+ ()=>{[0,-40,-90,180].forEach((y,i)=>shot(y,[i*600,0,600,1800],{dist:14.5,lw:1.6}))},
+ ()=>{shot(-36,[0,0,1200,1800],{lw:2.4,dist:12.2});shot(-28,[1200,900,1200,900],{target:hd,dist:3.4,lw:2.4});shot(0,[1200,0,1200,900],{target:[0,2.95,.1],dist:5,lw:2.2})},
+ ()=>{[[0,.03],[-35,.03],[-90,.03],[180,.1]].forEach(([y,p],i)=>shot(y,[(i%2)*1200,i<2?900:0,1200,900],{target:hd,dist:3.1,pitch:p,lw:2.4}))},
+ ()=>{shot(-62,[0,900,1200,900],{target:bg,dist:2.6,lw:2.2});shot(-30,[1200,900,1200,900],{target:foot,dist:2.7,pitch:.45,lw:2.2});shot(-20,[0,0,1200,900],{target:[-.1,2.85,.4],dist:2.6,lw:2.2});shot(10,[1200,0,1200,900],{target:[.75,3.2,.3],dist:2.6,lw:2.2})}];
+// 손 각도 시트: 자세마다 손바닥, 엄지 쪽, 손등, 새끼 쪽, 손끝이 앞을 향한 단축
+const SKH={sh:[.94,.77,.80],line:[.60,.32,.38],rim:.05,recv:1,soft:.02,th:.50,ow:.9};
+function handMs(pose){const keep=st.ms;st.ms=[];const K=.155,B=Hand.build(pose),to=q=>[-q[2]*K,(q[0]-6.2)*K+2.1,-q[1]*K],dr=d=>[-d[2],d[0],-d[1]],put=(m,mat)=>st.add({...m,p:m.p.map(to),n:m.n.map(dr)},mat);B.skin.forEach(m=>put(m,SKH));B.nails.forEach(m=>put(m,{...SKH,ow:.5,recv:0,th:.3}));B.lines.forEach(m=>put(m,{...SKH,ow:0,recv:0,sh:[1,1,1]}));
+ const o=pose.obj;if(o&&o.hw){const a=W.box(o.c,V.mul(o.s,7),V.mul(o.w,o.hw),V.mul(o.n,o.ht));put({...a,n:W.normals(a),t:a.p.map(()=>[0,0]),c:a.p.map(()=>M.hex('#b5704f'))},{line:[.2,.09,.13]})}else if(o){const a=W.box(V.add(o.c,V.mul(o.u,2.6)),V.mul(o.u,5),V.mul(o.r,7.4),V.mul(o.n,.1));put({...a,n:W.normals(a),t:a.p.map(()=>[0,0]),c:a.p.map(()=>M.hex('#fdfdff'))},{sh:[.8,.84,.95],line:[.3,.35,.5]})}
+ const r=st.ms;st.ms=keep;return r}
+const V=M.V,CM=st.ms;let HM=null;const VW=[[0,.03],[-90,.03],[180,.03],[90,.03],[20,1.15]];
+function sheet(names,zoom){HM=HM||{};const keep=st.ms;names.forEach((n,r)=>{HM[n]=HM[n]||handMs(Hand.POSES[n]);st.ms=HM[n];VW.forEach(([y,p],c)=>{const w=2400/VW.length,h=1800/names.length;st.draw({yaw:y*D,pitch:p,vp:[c*w,1800-(r+1)*h,w,h],target:[0,2.05,0],dist:zoom,lw:1.8})})});st.ms=keep}
+pages.push(()=>sheet(['flat','relax','fist','strap','letter'],11.2),()=>{const a=(y,vp,o)=>shot(y,vp,{lw:2.4,...o});a(0,[0,0,1200,1800],{target:[0,2.9,.1],dist:8});a(-50,[1200,900,1200,900],{target:[-.1,2.75,.2],dist:4.4});a(0,[1200,0,1200,900],{target:[.62,3.02,.3],dist:3.2})});
+// 표정 넷: 정면과 살짝 튼 얼굴
+pages.push(()=>{C.faces.forEach((e,i)=>{C.face(e);shot([10,-22,-14,16][i],[(i%2)*1200,i<2?900:0,1200,900],{target:V.add(hd,[0,-.06,0]),dist:2.6,lw:2.6})});C.face('기본')});
+const lab=document.createElement('div');lab.style.cssText='position:absolute;inset:0;font:600 30px sans-serif;color:#4a5570;display:none';document.getElementById('root').appendChild(lab);['손바닥','엄지 쪽','손등','새끼 쪽','손끝이 앞으로'].forEach((t,i)=>lab.insertAdjacentHTML('beforeend',`<div style="position:absolute;left:${i*480+20}px;top:14px">${t}</div>`));['편 손','힘 뺀 손','주먹','끈 쥔 손','편지 든 손'].forEach((t,i)=>lab.insertAdjacentHTML('beforeend',`<div style="position:absolute;left:20px;top:${i*360+320}px">${t}</div>`));
+if(window.Hand){const e=Object.entries(Hand.POSES).map(([k,p])=>k+': '+['Index','Middle','Ring','Little'].map(f=>p[f].map(Math.round).join('/')).join(' ')+' 엄지 '+p.thumb.map(Math.round).join('/')+' 넘음 ['+Hand.check(p)+']');window.LOG=(window.LOG||[]).concat(e)}
+function draw(t){const i=Math.min(6,Math.floor(t+1e-3));document.getElementById('err').textContent=i===5&&window.SHOWLOG?(window.LOG||[]).join('\n'):'';lab.style.display=i===4?'block':'none';st.ms=CM;pages[i]()}
+draw(0);window.__timelines={};const o={v:0},tl=gsap.timeline({paused:true});tl.to(o,{v:7,duration:7,ease:'none',onUpdate:()=>draw(o.v)});window.__timelines.main=tl;
+</script></body></html>

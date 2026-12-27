@@ -1,22 +1,20 @@
 /**
  * Measures what a model only estimates: a picture or a video's frames with OpenCV (measure-image.py), a voice with Praat (measure-voice.py),
- * taken out of its song first by Meta's DeFormer when asked (measure-vocals.py).
- * Python and its packages come from uv at pinned versions. The caller picks one of a few measurements; no code from outside runs. The file
+ * taken out of its song first by Meta's DeFormer when asked (vocals.ts).
+ * Python and its packages come from uv at pinned versions (uv.ts). The caller picks one of a few measurements; no code from outside runs. The file
  * is untrusted: FFmpeg gets a named demuxer and no protocol but file, and Python runs isolated, without this process's environment.
  */
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { cliBin, miseExec, userCliEnv } from "../config/paths.ts";
 import { followPublic } from "../web/read.ts";
 import { durationOf } from "./frames.ts";
+import { exec, uvRun } from "./uv.ts";
 import { ffBinary } from "./video.ts";
+import { vocalOf } from "./vocals.ts";
 
 const PACKAGES = ["numpy==2.2.6", "opencv-python-headless==4.13.0.92", "praat-parselmouth==0.4.7"];
-const VOCAL_PACKAGES = ["numpy==2.2.6", "mlx==0.33.0", "torch==2.11.0", "torchaudio==2.11.0", "soundfile==0.14.0", "deformer @ https://github.com/facebookresearch/DeFormer/archive/479901744958475bca09d0c1e52ae088752fb056.tar.gz"];
 /** The longest stretch of a song one call separates: some 3.5 seconds of work for each second of it on an M5. */
 const MAX_SONG_SECONDS = 60;
 const MAX_BYTES = 200_000_000;
@@ -64,10 +62,6 @@ async function load(source: string): Promise<{ bytes: Uint8Array; format: NonNul
   return { bytes, format };
 }
 
-type Ran = { ok: boolean; out: string; err: string };
-const exec = (cmd: string, args: string[], cwd: string, timeout: number, env?: NodeJS.ProcessEnv): Promise<Ran> =>
-  new Promise((resolve) => execFile(cmd, args, { cwd, timeout, maxBuffer: 10_000_000, ...(env === undefined ? {} : { env }) }, (e, out, err) => resolve({ ok: e === null, out: String(out), err: String(err) || (e?.message ?? "") })));
-
 /** Runs FFmpeg on the file named in. Its output's absence is the caller's to judge; the length is what it says of the input. */
 async function ffmpeg(dir: string, format: string, before: string[], after: string[]): Promise<{ seconds: number | undefined; err: string }> {
   const bin = ffBinary("ffmpeg");
@@ -76,21 +70,6 @@ async function ffmpeg(dir: string, format: string, before: string[], after: stri
   return { seconds: durationOf(err), err };
 }
 const lastLine = (s: string) => s.trim().split("\n").at(-1) ?? "";
-
-/** Runs a script on a job dir. uv answers from its cache; only when that lacks something does it go to the network. */
-export async function uvRun(dir: string, script: string, packages: readonly string[], limitMs: number): Promise<Ran> {
-  const bare = cliBin("uv");
-  const uv = miseExec("uv") ?? (bare === undefined ? undefined : { cmd: bare, args: [] });
-  if (uv === undefined) throw new Error("Neither mise nor uv was found, so the measuring scripts cannot run.");
-  const env = Object.fromEntries(Object.entries(userCliEnv()).filter(([k]) => /^(PATH|HOME|USER|TMPDIR|LANG|SSL_CERT_FILE|(MISE|UV|XDG)_\w+|https?_proxy)$/i.test(k)));
-  const run = (offline: boolean) => exec(uv.cmd, [...uv.args, "run", "--no-project", "--no-config", ...(offline ? ["--offline"] : []), "--python", "3.12", ...packages.flatMap((p) => ["--with", p]), "python", "-I", fileURLToPath(new URL(script, import.meta.url)), dir], dir, offline ? limitMs : limitMs + 180_000, env);
-  const started = join(dir, "started");
-  await rm(started, { force: true });
-  let ran = await run(true);
-  if (!existsSync(started)) ran = await run(false);
-  if (!existsSync(started)) throw new Error(`uv could not prepare Python with ${packages.join(", ")}: ${ran.err.trim().slice(-600)}`);
-  return ran;
-}
 
 /** A measuring script's result for a job dir, with the picture it drew. */
 async function python(dir: string, script: string, args: object): Promise<Measured> {
@@ -156,20 +135,8 @@ export const imageMeasure = (a: ImageMeasureArgs): Promise<Measured> =>
     return python(dir, "measure-image.py", { ...args, start, step });
   });
 
-let separating: Promise<unknown> = Promise.resolve();
-/** Leaves only the singing of the job's mix.wav in a.wav, one job at a time: each holds some 8 GB. The stereo vocal is kept for the caller. */
-export async function vocalOf(dir: string): Promise<Record<string, unknown>> {
-  const turn = separating.then(() => uvRun(dir, "measure-vocals.py", VOCAL_PACKAGES, 900_000));
-  separating = turn.catch(() => undefined);
-  const ran = await turn;
-  const said = await readFile(join(dir, "vocals.json"), "utf8").then((t) => JSON.parse(t) as Record<string, unknown>, () => undefined);
-  if (said === undefined) throw new Error(`Separating the vocal broke or ran out of time: ${ran.err.trim().slice(-600)}`);
-  const path = join(await mkdtemp(join(tmpdir(), "rhobot-measured-")), "vocals.wav");
-  await copyFile(join(dir, "vocals.wav"), path);
-  return { path, ...said };
-}
-
-export const voiceMeasure =(a: VoiceMeasureArgs): Promise<Measured> =>
+/** separate: what takes the voice out of a song (its check has one that needs no model). */
+export const voiceMeasure = (a: VoiceMeasureArgs, separate = vocalOf): Promise<Measured> =>
   inJob(async (dir) => {
     const { bytes, format } = await load(a.source);
     if (format === "image") throw new Error("That is a picture; it has no sound.");
@@ -182,7 +149,7 @@ export const voiceMeasure =(a: VoiceMeasureArgs): Promise<Measured> =>
     const { seconds, err } = await ffmpeg(dir, format, ["-ss", String(start)], ["-t", String(span), "-vn", "-ac", a.song ? "2" : "1", "-ar", "44100", "-c:a", "pcm_s16le", "-y", sound]);
     if (seconds !== undefined && start >= seconds) throw beyond(start, seconds, err);
     if (!existsSync(sound)) throw new Error(/does not contain any stream|matches no streams/i.test(err) ? "The file has no sound track." : `FFmpeg could not read its sound: ${lastLine(err)}`);
-    const vocal = a.song ? await vocalOf(dir) : undefined;
+    const vocal = a.song ? await separate(dir) : undefined;
     const got = await python(dir, "measure-voice.py", { start, floor: a.floor, ceiling: a.ceiling });
     const end = Math.min(a.to ?? Infinity, seconds ?? Infinity);
     const result = { ...got.result, ...(vocal === undefined ? {} : { vocal }), ...(end - start > most + 0.5 ? { not_measured: `after ${start + most}s: one call takes ${most}s, go on with from` } : {}) };

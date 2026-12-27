@@ -6,6 +6,7 @@ import type { SecretStore } from "../config/secrets.ts";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ElicitGate } from "./elicit.ts";
+import { SEPARATOR } from "./names.ts";
 
 /** A tools/call result kept whole: the SDK's typed schema would strip the stateless round-trip fields (resultType, inputRequests). */
 const LooseResult = z.looseObject({});
@@ -29,8 +30,6 @@ export type McpServers = Record<string, McpServerConfig>;
 
 export type HubTool = { name: string; description?: string; inputSchema: { type: "object"; [key: string]: unknown } };
 
-/** Tool names are server + SEPARATOR + tool, so a server name must not contain the separator. */
-export const SEPARATOR = "__";
 export const IDLE_MS = 10 * 60_000;
 
 /**
