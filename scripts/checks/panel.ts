@@ -330,11 +330,18 @@ try {
     assert.equal(rangeText("2026-12-26", "2026-12-26", "2026-12-22"), "12월 26일(토)");
     assert.equal(rangeText("2028-05-01", "2028-05-02", "2026-12-22"), "2028년 5월 1일(월)~2일(화)");
     // Regression caught: a video cut off by a restart of the host stayed dead, and pressing it again showed nothing at all.
-    const { afterError } = await import("../../src/panel/app/player.ts");
-    assert.deepEqual([afterError(2, 0, 1), afterError(4, 502, 1), afterError(4, 206, 1), afterError(2, 206, 5)], ["wait", "wait", "load", "load"]);
-    assert.match(afterError(4, 404, 1), /없어졌어/);
-    assert.match(afterError(4, 206, 2), /못 여는/);
-    assert.match(afterError(2, 0, 10), /다시 누르면/);
+    const { errorJudge } = await import("../../src/panel/app/player.ts");
+    const judged = (...errors: [number, number, boolean][]) => {
+      const judge = errorJudge();
+      return errors.map((e) => judge.next(...e));
+    };
+    // A load begun during the restart ends as code 4: once the host answers again it is loaded, also when a reload met the restart.
+    assert.deepEqual(judged([4, 502, true], [4, 0, false], [4, 206, false]), ["wait", "wait", "load"]);
+    assert.deepEqual(judged([2, 206, true], [4, 0, true], [4, 206, false]), ["load", "wait", "load"]);
+    assert.deepEqual(judged([4, 502, true], [4, 206, false], [4, 0, true], [4, 206, false]), ["wait", "load", "wait", "load"]);
+    assert.match(judged([4, 404, true])[0] ?? "", /없어졌어/);
+    assert.match(judged([4, 206, true], [4, 206, true])[1] ?? "", /못 여는/);
+    assert.match(judged(...Array.from({ length: 10 }, (): [number, number, boolean] => [2, 0, false])).at(-1) ?? "", /다시 누르면/);
     assert.deepEqual(parseHints("no json", text), []);
     const fake = (async () => new Response(JSON.stringify({ content: [{ type: "text", text: answer }] }))) as unknown as typeof fetch;
     assert.equal((await claudeFeedforward({ oauthToken: "t", fetchImpl: fake })(text, "")).length, 2);

@@ -30,14 +30,23 @@ const RETRY = 2000;
 /**
  * What to do when a video stopped with an error: what a fresh request for the file answers (0: nothing answered) tells a
  * host that is restarting from a file that is gone or that the browser cannot play. The error alone does not: a load
- * that met the restart also ends as "not supported". A string is what to tell the user, for good.
+ * that met the restart also ends as "not supported", so only loads that failed while the host was answering (`fresh`:
+ * asked right after the error, not after a wait) count against the video. A string is what to tell the user, for good.
  */
-export function afterError(code: number | undefined, status: number, failed: number): "load" | "wait" | string {
-  if (status === 404) return "영상 파일이 없어졌어";
-  const ok = status >= 200 && status < 300;
-  if (ok && failed > 1 && code !== 2) return "이 브라우저가 못 여는 영상이야";
-  if (failed >= TRIES) return "영상을 받다가 끊겼어. 영상을 다시 누르면 이어서 틀게";
-  return ok ? "load" : "wait";
+export function errorJudge() {
+  let failed = 0;
+  let refused = 0;
+  return {
+    reset: () => void (failed = refused = 0),
+    next: (code: number, status: number, fresh: boolean): "load" | "wait" | string => {
+      failed++;
+      if (status === 404) return "영상 파일이 없어졌어";
+      const ok = status >= 200 && status < 300;
+      if (ok && fresh && code !== 2 && ++refused > 1) return "이 브라우저가 못 여는 영상이야";
+      if (failed >= TRIES) return "영상을 받다가 끊겼어. 영상을 다시 누르면 이어서 틀게";
+      return ok ? "load" : "wait";
+    },
+  };
 }
 
 export function installPlayer() {
@@ -202,7 +211,7 @@ function build() {
 
   /** Where the video was when its connection broke, until it is loaded again. */
   let cut: { at: number; playing: boolean } | undefined;
-  let failed = 0;
+  const judge = errorJudge();
   let broke = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
   const start = (src: string) => {
@@ -212,27 +221,26 @@ function build() {
     if (cut?.playing !== false) void video.play().catch(() => {});
   };
   // A restart of the host (each deploy) breaks the connection: the video is taken up again where it was.
-  const revive = async () => {
+  const revive = async (fresh: boolean) => {
     const src = video.src;
-    failed++;
     const status = await fetch(src, { headers: { Range: "bytes=0-0" } }).then((r) => r.status, () => 0);
     // Closed, another video, or pressed again meanwhile.
     if (video.src !== src || video.error === null) return;
-    const next = afterError(video.error.code, status, failed);
+    const next = judge.next(video.error.code, status, fresh);
     if (next === "load") return start(src);
     said.textContent = next === "wait" ? "연결이 끊겨서 다시 잇는 중…" : next;
-    if (next === "wait") retry = setTimeout(() => void revive(), RETRY);
+    if (next === "wait") retry = setTimeout(() => void revive(false), RETRY);
     wake();
   };
   video.addEventListener("error", () => {
     cut ??= { at: video.currentTime, playing: !video.paused };
     broke = cut.at;
-    void revive();
+    void revive(true);
   });
   video.addEventListener("waiting", () => (said.textContent = "받는 중…"));
   for (const on of ["canplay", "playing"]) video.addEventListener(on, () => (said.textContent = ""));
   // Only getting past the place counts as mended: a spot that cannot be decoded loads again well and breaks again.
-  video.addEventListener("timeupdate", () => { if (video.error === null && video.currentTime > broke + 1) failed = 0; });
+  video.addEventListener("timeupdate", () => { if (video.error === null && video.currentTime > broke + 1) judge.reset(); });
 
   let held: { px: number; py: number; from: { x: number; y: number; w: number }; corner: string | undefined; picture: boolean; moved: boolean } | undefined;
   /** The last press was one on the picture that moved nothing. */
@@ -310,7 +318,7 @@ function build() {
       if (other || video.error !== null) {
         // The same video after it broke goes on from where it was.
         cut = other || cut === undefined ? undefined : { ...cut, playing: true };
-        failed = 0;
+        judge.reset();
         start(src);
         fit();
       } else void video.play().catch(() => {});
