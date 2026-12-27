@@ -1,6 +1,6 @@
 // Checks: runner (scripts/check-runner.ts runs again only the check files whose inputs changed). Run alone: node scripts/checks/runner.ts.
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Checkout, PASS_LIFE_MS, Passes } from "../check-cache.ts";
 import { finish, tmp } from "../check-light.ts";
@@ -37,12 +37,16 @@ function checkout(): string {
     "scripts/checks/kept.ts": `import { kept } from "../../src/kept.ts"; kept();`,
     "scripts/checks/worker.ts": `import { Worker } from "node:worker_threads"; import { once } from "node:events"; const w = new Worker(${url("src/worker.ts")}); await once(w, "message"); await w.terminate();`,
     "scripts/checks/tool.ts": `import { execFile } from "node:child_process"; import { promisify } from "node:util"; import { fileURLToPath } from "node:url"; const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(${url("src/tool.ts")})]); if (!stdout) throw new Error("promisify lost its shape");`,
-    "scripts/checks/tree.ts": `import { execFileSync } from "node:child_process"; import { fileURLToPath } from "node:url"; execFileSync("ls", { cwd: fileURLToPath(${url("src")}) });`,
+    "src/page.ts": `import { p } from "./in-page.ts"; console.log(p);`,
+    "src/in-page.ts": "export const p = 1;",
+    "scripts/checks/bundle.ts": `import { fileURLToPath } from "node:url"; import { build } from "esbuild"; const { outputFiles } = await build({ entryPoints: [fileURLToPath(${url("src/page.ts")})], bundle: true, write: false }); if (!outputFiles[0]?.text.includes("p = 1")) throw new Error("not bundled");`,
+    "scripts/checks/tree.ts":`import { execFileSync } from "node:child_process"; import { fileURLToPath } from "node:url"; execFileSync("ls", { cwd: fileURLToPath(${url("src")}) });`,
   };
   for (const [path, text] of Object.entries(files)) {
     put(root, path, text);
     utimesSync(join(root, path), 1, 1); // one written in the millisecond the run begins may be another text than the one that passed
   }
+  symlinkSync(realpathSync(new URL("../../node_modules/esbuild", import.meta.url)), join(root, "release/node_modules/esbuild"));
   symlinkSync(join(root, "release/node_modules"), join(root, "node_modules"));
   return root;
 }
@@ -56,7 +60,7 @@ try {
   // One process for all of them, so each comes after others in it.
   const runAll = (root: string) => checkAll(join(root, "scripts/checks"), join(root, ".tmp-cache"), 1000, 1);
   const all = await runAll(first);
-  assert.deepEqual([names(all.ran), all.code], [["again", "imports", "kept", "names", "prompt", "tool", "tree", "worker"], 0], all.output);
+  assert.deepEqual([names(all.ran), all.code], [["again", "bundle", "imports", "kept", "names", "prompt", "tool", "tree", "worker"], 0], all.output);
   assert.ok(!all.summary.includes("only on their own"), all.summary);
   // Each case has a checkout of its own, with the passes of the first: they hold for any checkout of the same files.
   let copies = 0;
@@ -77,10 +81,11 @@ try {
   reruns({ "src/in-worker.ts": "export const w = 2;" }, ["tree", "worker"]);
   reruns({ "config/prompt.md": "hello" }, ["prompt", "tree"]);
   reruns({ "release/node_modules/dep/inner.js": "export const dep = 2;" }, ["again", "names"]);
-  reruns({ "release/node_modules/dep/table.bin": "2" }, ["again", "names"]);
+  reruns({ "release/node_modules/dep/table.bin": "2" }, ["again", "bundle", "names"], "a dependency's file counts for all that come after it in the process and use one");
   reruns({ "config/kept.md": "other" }, ["again", "kept", "tree"]);
   reruns({ "config/extra.md": "new" }, ["prompt", "tree"], "a file it looked for and missed");
   reruns({ "src/in-tool.ts": "export const t = 2;" }, ["tool", "tree"]);
+  reruns({ "src/in-page.ts": "export const p = 2;" }, ["bundle", "tree"], "what a bundler read in its own process");
   reruns({ "src/new.ts": "" }, ["names", "tree"], "a new name in a folder it lists");
   // A failure is told every time, and never kept; what passed is, also for the text before.
   const root = copy();
@@ -88,7 +93,7 @@ try {
   const failed = await runAll(root);
   assert.deepEqual([failed.code, failed.ran], [1, ["imports.ts", "tree.ts"]]);
   assert.match(failed.output, /imports\.ts failed[^]*a is below zero/);
-  assert.match(failed.summary, /^check: 7\/8 files passed in .*ran 2, 6 read nothing that changed/);
+  assert.match(failed.summary, /^check: 8\/9 files passed in .*ran 2, 7 read nothing that changed/);
   assert.deepEqual(after(root, {}), ["imports"]);
   assert.deepEqual(after(root, { "src/deep.ts": "export const n: number = 1;" }), [], "back to what had passed");
   hashes(first);

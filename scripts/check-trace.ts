@@ -11,7 +11,7 @@
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { registerHooks, stripTypeScriptTypes, syncBuiltinESMExports } from "node:module";
+import { registerHooks,stripTypeScriptTypes, syncBuiltinESMExports } from "node:module";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -111,12 +111,40 @@ function trace(target: string, root: string): void {
     },
     // A module loaded under several numbers is stripped of its types once.
     load(url, context, next) {
+      if (url.endsWith("/node_modules/esbuild/lib/main.js")) return { format: "commonjs", source: `${read(fileURLToPath(url), "utf8")}\n;globalThis[Symbol.for("rhobot.check-trace.bundler")](module);`, shortCircuit: true };
       if (!/\.ts\?\d+$/.test(url) || !ours(url)) return next(url, context);
       const path = fileURLToPath(url);
       let source = stripped.get(path);
       if (source === undefined) stripped.set(path, (source = strip(read(path, "utf8"))));
       return { format: "module", source, shortCircuit: true };
     },
+  });
+  /**
+   * esbuild opens the sources it bundles in a process of its own, but says afterwards which: a build names those. Taken to
+   * read all of src, the check that bundles the panel's app ran for every change to the rest.
+   */
+  let bundlerWatched = false;
+  const BUNDLER = Symbol.for("rhobot.check-trace.bundler");
+  Reflect.set(globalThis, BUNDLER, (module: { exports: typeof import("esbuild") }) => {
+    bundlerWatched = true;
+    const { build } = module.exports;
+    module.exports = {
+      ...module.exports,
+      build: (async (options: import("esbuild").BuildOptions) => {
+        try {
+          const result = await build({ ...options, metafile: true });
+          const from = options.absWorkingDir ?? process.cwd();
+          for (const file of Object.keys(result.metafile.inputs)) if (!inDependency(resolve(from, file))) note("file", resolve(from, file));
+          // The versions of the dependencies it bundled, and how it reads TypeScript.
+          for (const file of ["pnpm-lock.yaml", "tsconfig.json"]) note("file", join(root, file));
+          return result;
+        } catch (error) {
+          note("src", root);
+          throw error;
+        }
+      }) as typeof build,
+      ...Object.fromEntries((["buildSync", "context"] as const).map((name) => [name, () => { throw new Error(`esbuild's ${name} does not tell check-trace.ts what it reads; use build`); }])),
+    };
   });
   /**
    * Stripped sources are kept by content beside what node compiled: node does that only for modules it loads itself, and
@@ -192,8 +220,8 @@ function trace(target: string, root: string): void {
     const candidates = name.includes("/") ? [isAbsolute(name) ? name : resolve(cwd, name)] : (options?.env?.["PATH"] ?? process.env["PATH"] ?? "").split(delimiter).map((dir) => join(dir, name));
     const program = candidates.find((path) => exists(path));
     if (program !== undefined) note("program", program);
-    // esbuild opens the sources it bundles itself.
-    if (/\besbuild\b/.test(name)) note("src", root);
+    // Started by its own module, it is asked instead.
+    if (/\besbuild\b/.test(name) && !bundlerWatched) note("src", root);
   };
   for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "fork"]) wrap(childProcess, name, (args) => started(name === "fork" ? [process.execPath, [String(args[0]), ...(Array.isArray(args[1]) ? args[1] : [])], args[2]] : args, false));
   for (const name of ["exec", "execSync"]) wrap(childProcess, name, (args) => started(args, true));
