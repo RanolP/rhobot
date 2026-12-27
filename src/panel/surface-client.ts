@@ -452,6 +452,16 @@ function build(surface, id, scope, depth) {
       node.srcdoc = htmlPage(show(r(c.html)), r(c.value));
       break;
     }
+    // Site (rhobot extension): the live page of a dev server (code_serve), and of nothing else; an opaque origin keeps it off the panel.
+    case "Site": {
+      const src = String(show(r(c.src)));
+      if (!/^\/api\/dev\/[0-9a-f]{32}\/$/.test(src)) { node = el("div", "ui-unknown", "(not a dev server's page)"); break; }
+      node = el("iframe", "ui-site");
+      node.sandbox = "allow-scripts allow-forms allow-modals allow-downloads";
+      node.title = show(r(c.title));
+      node.src = src;
+      break;
+    }
     default: node = el("div", "ui-unknown", "(unsupported component " + show(c.component) + ")");
   }
   return node;

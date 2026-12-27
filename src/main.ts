@@ -94,6 +94,7 @@ import { claudeFeedforward } from "./panel/feedforward.ts";
 import { claudeQuickReplies } from "./panel/quick-replies.ts";
 import { readAnswer, X_RESULT_EVENT, XSearch } from "./relay/x-search.ts";
 import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
+import { DevServers } from "./code/dev-server.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
 import { NETWORK_CHOICES, RepoNetwork } from "./code/network.ts";
 
@@ -499,7 +500,8 @@ const activate = async () => {
   const ruleCritic = claudeRuleCritic({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "rule.critic", ...stats }) });
   const supersedeJudge = claudeSupersedeJudge({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "memory.supersede", ...stats }) });
   const codeTasks = new CodeTasks({ keep, dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
-  const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork };
+  const devServers = new DevServers({ keep, run: runCommand, place: codeTasks.place.bind(codeTasks), network: (repo) => codeNetwork.domains(repo), env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] });
+  const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork, dev: devServers };
   // X search through the user's Grok Bot (src/relay/x-search.ts): a routine webhook out, its result back through the relay's /x/done.
   const grokBotUsage = new GrokBotUsage({ keep });
   const xSearch = new XSearch({ store: keyringStore(), relayUrl: () => relay.url(), usage: grokBotUsage, onAnswer: (run, result) => {
@@ -973,6 +975,7 @@ const activate = async () => {
   }, 60_000);
   // Code tasks a restart cut off: their threads hear so (code_send resumes them).
   codeTasks.recover();
+  void devServers.recover();
   // Dispatches (delegate_task) a restart cut off: their threads would otherwise wait forever for the task.done.
   for (const d of dispatches.takeInterrupted()) {
     if (orchestrator.threads.has(d.threadId)) orchestrator.submit("BackgroundTask", { type: TASK_DONE_EVENT, threadId: d.threadId, payload: { id: d.id, title: d.title, ok: false, text: d.text ?? "" } });
@@ -1206,7 +1209,7 @@ const activate = async () => {
       codeTasks.resolveShip(answer.requestId, answer.choice === SHIP_CHOICES[0], (threadId, shipped) => toThread(threadId, CODE_SHIPPED_EVENT, shipped));
       void githubIssues.resolve(answer.requestId, answer.choice === ISSUE_CHOICES[0], (threadId, filed) => toThread(threadId, ISSUES_FILED_EVENT, filed));
       // A cleanup approval removes the worktrees here, from the user's answer; the agent hears the answer as usual.
-      void codeTasks.resolveCleanup(answer.requestId, answer.choice === CLEANUP_CHOICES[0]).catch((error: unknown) => console.error(`code cleanup failed: ${error instanceof Error ? error.message : String(error)}`));
+      void codeTasks.resolveCleanup(answer.requestId, answer.choice === CLEANUP_CHOICES[0]).then((r) => Promise.all((r?.removed ?? []).map((id) => devServers.stop(id)))).catch((error: unknown) => console.error(`code cleanup failed: ${error instanceof Error ? error.message : String(error)}`));
     }
     const approved = answer?.choice === DEPLOY_CHOICES[0];
     const requestId = accepted.type === "user.decision" && typeof answer?.requestId === "string" ? answer.requestId : undefined;
@@ -1454,6 +1457,7 @@ const activate = async () => {
             return (await agentBackend?.toolCalls?.(d.sessionId, d.backend))?.get(id) ?? [];
           },
           codeTasks: () => codeTasks.list().map((t) => ({ id: t.id, threadId: t.threadId, title: t.title, startedAt: t.startedAt, running: t.state === "running" })),
+          devPort: (key) => devServers.port(key),
           codeTaskStamp: (id) => {
             const t = codeTasks.get(id);
             return t?.sessionId === undefined ? undefined : transcriptStamp(t.sessionId, t.dir);
@@ -1563,6 +1567,7 @@ const activate = async () => {
     latency.stop();
     requests.stop();
     codeTasks.stopping();
+    await devServers.stopping();
     await plugins.stop();
     settingsWatcher.close();
     fileWatcher.stop();
@@ -1611,6 +1616,7 @@ const activate = async () => {
     await Promise.race([Promise.all([orchestrator.drain(), taskControl?.suspendAll()]), new Promise((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS))]);
     requests.stop();
     codeTasks.stopping();
+    await devServers.stopping();
     await plugins.stop();
     // Tell the supervisor the work is done so it holds requests at the proxy, then wait for its go before the panel closes
     // (an older supervisor never answers, hence the cap).

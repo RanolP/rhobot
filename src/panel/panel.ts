@@ -29,6 +29,7 @@ import { formatWhen, parseWhen } from "../todo/when.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
 import { COOKIE, hasPanelCookie, pagesBuild, servePages } from "./pages.ts";
 import { browserHub, type BrowserInput } from "../browser/hub.ts";
+import { DEV_PATH, forwardDev } from "../code/dev-server.ts";
 import type { LoginState } from "../jira/login.ts";
 import type { McpLoginState } from "../mcp/login.ts";
 import type { Parked } from "../orchestrator/sinks.ts";
@@ -171,6 +172,8 @@ export type PanelDeps = {
   codeTasks?: () => readonly { id: string; threadId: string; title: string; startedAt: string; running: boolean }[];
   codeTaskStamp?: (id: string) => string | undefined;
   codeTaskCalls?: (id: string) => Promise<ToolCall[]>;
+  /** The port of the dev server (code_serve) a page path's key names; absent: none. */
+  devPort?: (key: string) => number | undefined;
   /** True while the thread is writing a message to the chat page; its progress draft's text when it shows one. */
   composing: (threadId: string) => boolean | string;
   /** Threads with an event queued or a turn running. */
@@ -1392,6 +1395,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
       }
       // The supervisor's health probe: says only that the process serves requests, so it needs no cookie.
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
+      // A dev server's page has an opaque origin and so no cookie: the key in its path is its pass, to that server alone.
+      const dev = DEV_PATH.exec(url.pathname);
+      if (dev !== null) {
+        const at = options.deps.devPort?.(dev[1] ?? "");
+        if (at === undefined) return void send(res, 404, "text/plain", "no such dev server");
+        return forwardDev(req, res, { port: at, base: `/api/dev/${dev[1]}/`, path: `${dev[2]}${url.search}` });
+      }
       if (!hasPanelCookie(req, token)) return void send(res, 401, "text/plain", "unauthorized");
       const began = performance.now();
       if (options.answered) res.on("finish", () => options.answered?.(url.pathname, performance.now() - began));
