@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { userCliEnv } from "../config/paths.ts";
@@ -25,6 +25,12 @@ export function projectPathProblem(rel: string): string | undefined {
   const n = normalize(rel);
   if (n.startsWith("..") || n.split(/[\\/]/).includes("..")) return `file path leaves the project: ${rel}`;
   return undefined;
+}
+
+/** This check's snapshot PNGs, absolute, from its report: each run saves them in a folder of its own, beside those of earlier runs. */
+export function snapshotPaths(dir: string, snapshots: unknown): string[] {
+  const files = (snapshots as { files?: unknown } | undefined)?.files;
+  return Array.isArray(files) ? files.filter((f): f is string => typeof f === "string").map((f) => (isAbsolute(f) ? f : join(dir, f))) : [];
 }
 
 const npx = (): string => {
@@ -105,8 +111,7 @@ export async function videoRender(a: VideoRenderArgs): Promise<string> {
     report = undefined;
   }
   if (!report) return JSON.stringify({ ok: false, stage: "check", dir, error: tail(`${check.out}\n${check.err}`), hint: "The CLI did not run: Node >= 22.19 and FFmpeg are needed; run again after fixing the setup it names." });
-  const snapDir = join(dir, ".hyperframes", "artifacts", "snapshots");
-  const snapshots = existsSync(snapDir) ? (await readdir(snapDir)).filter((f) => f.endsWith(".png")).map((f) => join(snapDir, f)) : report.snapshots;
+  const snapshots = snapshotPaths(dir, report.snapshots);
   if (report.ok === false) return JSON.stringify({ ok: false, stage: "check", dir, report: tail(check.out, 6000), snapshots, hint: "Fix every error (each has a Fix: line) and call again." });
   if (a.render === false) return JSON.stringify({ ok: true, stage: "check", dir, snapshots, warnings: tail(check.out, 3000), hint: "Read the snapshot PNGs to look at the frames; call again with render to make the file." });
   const ext = a.format === "gif" ? "gif" : "mp4";

@@ -1,7 +1,7 @@
 // Checks: basics. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
 import { resultParts, toParts } from "../../src/media/desktop.ts";
-import { ffBinary, HYPERFRAMES_SPEC, projectPathProblem } from "../../src/media/video.ts";
+import { ffBinary, HYPERFRAMES_SPEC, projectPathProblem, snapshotPaths } from "../../src/media/video.ts";
 import { WRANGLER_SPEC } from "../../src/relay/deploy.ts";
 import { appTokenMismatch, socketAppId } from "../../src/interfaces/slack.ts";
 import { readFileSync as readWorkspaceFile } from "node:fs";
@@ -65,6 +65,9 @@ try {
   assert.ok(projectPathProblem("../escape.html"));
   assert.ok(projectPathProblem("a/../../escape.html"));
   assert.ok(projectPathProblem("/etc/passwd"));
+  // Regression caught: the CLI saves each run's snapshots in a folder of its own, and the result listed none.
+  assert.deepEqual(snapshotPaths("/p", { enabled: true, files: [".hyperframes/artifacts/snapshots/run-2/frame-00.png"] }), ["/p/.hyperframes/artifacts/snapshots/run-2/frame-00.png"]);
+  assert.deepEqual(snapshotPaths("/p", undefined), []);
   // tts_batch: a made clip is never paid for twice, the budget holds across providers, and the key stays out of the ledger.
   {
     const { applyAliases, audioOf, planClip, ttsBatch, wavStats } = await import("../../src/media/tts.ts");
