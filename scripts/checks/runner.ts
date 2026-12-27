@@ -1,9 +1,8 @@
 // Checks: runner (scripts/check-runner.ts runs again only the check files whose inputs changed). Run alone: node scripts/checks/runner.ts.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { Checkout, PASS_LIFE_MS, Passes } from "../check-cache.ts";
 import { checkAll, FIXTURE, runOne } from "../check-runner.ts";
 
@@ -63,14 +62,6 @@ import { checkAll, FIXTURE, runOne } from "../check-runner.ts";
     assert.deepEqual([kept("one", 2000), kept("two", 2000), kept("one", 1000 + PASS_LIFE_MS)], [true, false, false]);
   } finally {
     rmSync(root, { recursive: true, force: true });
-  }
-}
-
-// Every check file ends through the fixture's finish (its leak check on logs and its teardown), so none passes without them.
-{
-  const dir = fileURLToPath(new URL(".", import.meta.url));
-  for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts") && n !== FIXTURE && n !== "runner.ts")) {
-    assert.match(readFileSync(dir + f, "utf8"), /await finish\(passed\)/, `${f} must end with the fixture's finish(passed)`);
   }
 }
 

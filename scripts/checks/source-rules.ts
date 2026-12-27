@@ -1,5 +1,5 @@
-// Checks: rules on the source text itself. It reads all of src, so it runs for any change there: keep it to reading, no imports
-// of src. Run alone: node scripts/checks/<file>.ts.
+// Checks: rules on the text of src and of the checks. It reads all of them, so it runs for any change there: keep it to
+// reading, no imports of src. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,12 @@ try {
     const mainSrc = readFileSync(join(srcRoot, "src/main.ts"), "utf8");
     for (const backend of ["claudeAgentSdkBackend", "codexBackend", "geminiAppBackend"]) assert.match(mainSrc, new RegExp(`${backend}\\(\\{[^\\n]*\\bdeps: toolDeps\\b`), `${backend} in src/main.ts must get deps: toolDeps`);
     assert.match(mainSrc, /const toolDeps = \{[^\n]*\bruleCritic\b[^\n]*\bsupersede: supersedeJudge\b/);
+  }
+
+  // Every check file ends through finish (its leak check on logs and its teardown), so none passes without them.
+  const checks = join(srcRoot, "scripts/checks");
+  for (const f of readdirSync(checks).filter((n) => n.endsWith(".ts") && n !== "fixture.ts" && n !== "runner.ts")) {
+    assert.match(readFileSync(join(checks, f), "utf8"), /await finish\(passed\)/, `${f} must end with finish(passed)`);
   }
   passed = true;
 } finally {
