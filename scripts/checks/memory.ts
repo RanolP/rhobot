@@ -1326,6 +1326,12 @@ try {
       assert.deepEqual([read("src/a.ts"), read("src/new.ts")], ["one\nfour", "  two `\\n${x}`\r\nthree\n"]);
       assert.deepEqual(await move.run({ from: "src/a.ts", to: "src/b.ts", start: 2, end: 2, first: "four", last: "four" }), { moved: 1, to_line: 2 });
       assert.deepEqual([read("src/a.ts"), read("src/b.ts")], ["one\n", "head\nfour\n"]);
+      // A draft in a scratch folder can be moved in, but nothing is moved out to one.
+      mkdirSync(join(wt, ".tmp-x"));
+      writeFileSync(join(wt, ".tmp-x/d.js"), "draft\n");
+      await assert.rejects(async () => move.run({ from: "src/b.ts", to: ".tmp-x/e.js", start: 1, end: 1, first: "head", last: "head" }), /not under/);
+      assert.deepEqual(await move.run({ from: ".tmp-x/d.js", to: "src/d.js", start: 1, end: 1, first: "draft", last: "draft" }), { moved: 1, to_line: 1 });
+      assert.deepEqual([read(".tmp-x/d.js"), read("src/d.js")], ["", "draft\n"]);
     }
     // Regression caught: self_rm leaves the agent's own new file stuck in the worktree, loses its text, or deletes an ignored file.
     {

@@ -1733,7 +1733,7 @@ function selfTools(deploy: NonNullable<ToolDeps["deploy"]>): NeutralTool[] {
 function selfMoveTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
   return def(
     "self_move",
-    "Move whole lines from one file of your own source worktree to another, byte for byte: use it to split a file or move a long block instead of writing the text out again. from, to: paths under src, scripts, config or docs, absolute or relative to the worktree; to is created when missing, else the lines go at its end. start, end: 1-based line numbers, both included. first, last: how line start and line end begin (after indentation), checked before anything is written, so a stale line number moves nothing. Imports and exports are yours to fix after. Returns {moved, to_line}.",
+    "Move whole lines from one file of your own source worktree to another, byte for byte: use it to split a file or move a long block instead of writing the text out again. from, to: paths under src, scripts, config or docs (from also under a git-ignored scratch folder .tmp-*, to keep a draft that turned out well), absolute or relative to the worktree; to is created when missing, else the lines go at its end. start, end: 1-based line numbers, both included. first, last: how line start and line end begin (after indentation), checked before anything is written, so a stale line number moves nothing. Imports and exports are yours to fix after. Returns {moved, to_line}.",
     { from: STR, to: STR, start: z.number().int().min(1), end: z.number().int().min(1), first: STR.min(1), last: STR.min(1) },
     async ({ from, to, start, end, first, last }) => {
       await ensure?.();
@@ -1742,17 +1742,18 @@ function selfMoveTool({ worktree, ensure }: { worktree: string; ensure?(): Promi
       const refuse = (why: string): never => { throw new Error(`self_move: ${why}; nothing was moved`); };
       const root = await realpath(worktree);
       // The parent is resolved through symlinks and the file itself may not be one, so neither path leads out of the worktree.
-      const locate = async (p: string): Promise<{ abs: string; exists: boolean; id?: string }> => {
+      const locate = async (p: string, scratch = false): Promise<{ abs: string; exists: boolean; id?: string }> => {
         const given = resolve(worktree, p);
         const parent = await realpath(dirname(given)).catch(() => refuse(`no such directory: ${p}`));
         const abs = join(parent, basename(given));
         const [top, ...rest] = relative(root, abs).split(sep);
-        if (!["src", "scripts", "config", "docs"].includes(top ?? "") || rest.length === 0) refuse(`not under src, scripts, config or docs: ${p}`);
+        const allowed = ["src", "scripts", "config", "docs"].includes(top ?? "") || (scratch && (top ?? "").startsWith(".tmp-"));
+        if (!allowed || rest.length === 0) refuse(`not under src, scripts, config or docs: ${p}`);
         const s = await lstat(abs).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? undefined : refuse(error.message)));
         if (s !== undefined && !s.isFile()) refuse(`not a file: ${p}`);
         return { abs, exists: s !== undefined, ...(s ? { id: `${s.dev}:${s.ino}` } : {}) };
       };
-      const [source, target] = [await locate(from), await locate(to)];
+      const [source, target] = [await locate(from, true), await locate(to)];
       if (!source.exists) refuse(`no such file: ${from}`);
       // By inode, not by path: src/a.ts and src/A.ts are one file on a case-insensitive disk.
       if (source.id === target.id) refuse("from and to are the same file");
