@@ -641,6 +641,32 @@ try {
           mkdirSync(restored);
           execFileSync("tar", ["-xzf", join(out, made.name ?? ""), "-C", restored]);
           assert.deepEqual(keepIn(restored)<number>("m").entries(), [["9", 9], ["5", 5]]);
+          // A snapshot over the upload limit goes up in parts that join into the whole, a stale oversized one from a failed
+          // upload is not sent again, and only the top folder of an excluded name is skipped, not one inside the memory.
+          const { randomBytes } = await import("node:crypto");
+          const [data, bucket, joined] = [join(tmp, "big-data"), join(tmp, "big-bucket"), join(tmp, "big-restored")];
+          for (const d of [join(data, "karaoke"), join(data, "memory/karaoke"), join(data, "backups"), bucket, joined]) mkdirSync(d, { recursive: true });
+          const noise = randomBytes(1200);
+          writeFileSync(join(data, "karaoke/song.wav"), noise);
+          writeFileSync(join(data, "memory/karaoke/note.md"), noise);
+          const now = new Date("2026-01-02T00:00:00Z");
+          writeFileSync(join(data, "backups/rhobot-2026-01-02.tar.gz"), "stale");
+          const wrangler = async (args: string[]) => {
+            if (args[1] !== "object") return "";
+            const bytes = readText(args[5]!);
+            assert.ok(bytes.length <= 100, "a part over the limit");
+            writeFileSync(join(bucket, args[3]!.split("/")[1]!), bytes);
+            return "";
+          };
+          const sent = await runBackup({ dataDir: data, dest: { kind: "r2", bucket: "b" }, keep: 2, wrangler, partBytes: 100, now });
+          assert.equal(sent.ok, true, sent.error);
+          const parts = listDir(bucket).sort();
+          assert.ok(parts.length > 1 && parts.every((p) => /^rhobot-2026-01-02\.tar\.gz\.\d+of\d+$/.test(p)), parts.join());
+          writeFileSync(join(joined, "all.tar.gz"), Buffer.concat(parts.map((p) => readText(join(bucket, p)))));
+          execFileSync("tar", ["-xzf", join(joined, "all.tar.gz"), "-C", joined]);
+          assert.deepEqual(readText(join(joined, "memory/karaoke/note.md")), noise);
+          assert.equal(existsSync(join(joined, "karaoke")), false);
+          assert.deepEqual(listDir(join(data, "backups")), ["rhobot-2026-01-02.tar.gz"]);
         }
         // The channel question's 👀 still becomes ✅ when the answer is written by the process after the restart.
         const standby = createSlack({ botToken: "t", appToken: "a", keep: keepIn(dir), log: () => {} });
