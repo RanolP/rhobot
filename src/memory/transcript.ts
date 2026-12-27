@@ -225,18 +225,23 @@ export class Transcript {
     const until = utcBound(q.until);
     const words = (q.query ?? "").toLowerCase().split(/\s+/).filter((w) => w !== "");
     const limit = Math.max(1, Math.min(q.limit ?? 20, 100));
-    const hits: { e: TranscriptEntry; n: number }[] = [];
+    const hits: { e: TranscriptEntry; n: number; exact: boolean }[] = [];
+    // A bare number is most often a chat message id: that message and its replies come first, and in texts it counts only as a
+    // number of its own, not as digits inside a longer id.
+    const bare = words.length === 1 && /^\d+$/.test(words[0]!) ? words[0]! : undefined;
+    const alone = bare === undefined ? undefined : new RegExp(`(?<!\\d)${bare}(?!\\d)`);
     for (const id of ids) {
       for (const e of this.#read(id)) {
         if (since !== undefined && e.at < since) continue;
         if (until !== undefined && e.at > until) continue;
         // Message ids are searchable too: a query of a bare id finds the message and its replies.
         const hay = `${e.type} ${e.text} ${(e.messageIds ?? []).join(" ")} ${e.replyTo ?? ""}`.toLowerCase();
-        if (words.every((w) => hay.includes(w))) hits.push({ e, n: hits.length });
+        const exact = bare !== undefined && [...(e.messageIds ?? []), e.replyTo].some((id) => String(id) === bare);
+        if (exact || (alone === undefined ? words.every((w) => hay.includes(w)) : alone.test(hay))) hits.push({ e, n: hits.length, exact });
       }
     }
     // Newest first; entries of the same millisecond keep their file order, reversed.
-    hits.sort((a, b) => b.e.at.localeCompare(a.e.at) || b.n - a.n);
+    hits.sort((a, b) => Number(b.exact) - Number(a.exact) || b.e.at.localeCompare(a.e.at) || b.n - a.n);
     return hits.slice(0, limit).map(({ e }) => ({ ...e, text: snippet(e.text, words[0]) }));
   }
 

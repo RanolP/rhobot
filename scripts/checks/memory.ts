@@ -1619,6 +1619,12 @@ try {
     await windowed({ threadId: "g", tool: "fastmail__delete_email", args: { ids: ["m1"] } });
     assert.ok(state.includes("Move the old build mail to the trash? [선택지: Trash / Keep]"), "the answer comes with its question");
     assert.ok(!state.includes("An unrelated question"), "only the answered question is added");
+    // Regression caught: a bare message id also matched digits inside longer ids, and those newer hits buried the message itself.
+    put(40, "in", "telegram.message", { text: "the message", messageId: 5710 });
+    put(41, "in", "telegram.message", { text: "a reply", messageId: 5711, replyTo: { messageId: 5710 } });
+    put(42, "in", "telegram.message", { text: "it cost 5710 won", messageId: 5712 });
+    put(43, "in", "telegram.message", { text: "see status/2115710999", messageId: 5713 });
+    assert.deepEqual(archive.search({ query: "5710" }).map((e) => e.eventId), ["q41", "q40", "q42"]);
     // Regression caught: the guard saw bare mail ids beside a question that named subjects, so it held an approved delete and could not tell a wrong mail.
     const readMail = async (name: string, args: Record<string, unknown>) => {
       assert.equal(name, "fastmail__read_email");
