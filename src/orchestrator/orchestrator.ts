@@ -14,7 +14,7 @@ import { buildDestinations, droppable, type Destination } from "./destinations.t
 import type { Event, EventInput, InterfaceRef } from "./event.ts";
 import { Pipeline, type Route, type Rule } from "./pipeline.ts";
 import { AsyncQueue } from "./queue.ts";
-import { OWNER_CHAT } from "./chat.ts";
+import { chatClock, OWNER_CHAT } from "./chat.ts";
 import { ResourceBroker, type ResourceHandle, type ResourceSpec } from "./resources.ts";
 import { createUnspecified, markUnspecified, nullSink, readUnspecified, type Parked, type Sink } from "./sinks.ts";
 import { FALLBACK_AGENT, ORCHESTRATOR, placeImported, ThreadRegistry, type ThreadCause, type ThreadLogEntry, type ThreadSession } from "./threads.ts";
@@ -1376,10 +1376,11 @@ export class Orchestrator {
   /** The worker turn's status as the main session reads it. */
   #statusLine(threadId: string): string {
     const activity = this.#activity.get(threadId);
-    if (!activity) return "워커 턴이 막 끝났거나 시작 전이다.";
     const now = Date.now();
+    const clock = `현재 시각: ${chatClock(now)}`;
+    if (!activity) return `${clock}\n워커 턴이 막 끝났거나 시작 전이다.`;
     const secs = (from: number) => `${Math.round((now - from) / 1000)}초`;
-    const parts = [`워커 턴 진행 ${secs(activity.startedAt)}째`, `처리 중인 요청: ${activity.request}`];
+    const parts = [clock, `워커 턴 진행${secs(activity.startedAt)}째`, `처리 중인 요청: ${activity.request}`];
     parts.push(activity.tool ? `지금 실행 중인 도구: ${activity.tool.name} (${secs(activity.tool.since)}째)` : "지금 모델이 생각하는 중(도구 실행 없음)");
     if (activity.progress) parts.push(`마지막 진행 표시:\n${activity.progress}`);
     return parts.join("\n");
@@ -1391,7 +1392,7 @@ export class Orchestrator {
         .filter((e) => e.text.trim() !== "" && e.type !== "pin")
         .slice(0, n)
         .reverse()
-        .map((e) => `${e.direction === "in" ? "←" : "→"} [${e.type}] ${clip(e.text, 300)}`)
+        .map((e) => `${e.direction === "in" ? "←" : "→"} ${chatClock(e.at)} [${e.type}] ${clip(e.text, 300)}`)
         .join("\n");
     } catch {
       return "";

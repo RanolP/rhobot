@@ -489,6 +489,29 @@ try {
     await o.stop();
   }
 
+  // bv2x. Regression caught: the main session was given no clock and undated lines, so it told the user to go to a meeting
+  // that was already over.
+  {
+    const dir = await mkdtemp(join(tmp, "front-clock-"));
+    const given: { status: string; recent: string }[] = [];
+    const o = new Orchestrator({
+      router: new ScriptedRouter(({ state }) => (state.type === "telegram.message" ? "새 스레드" : "Null")),
+      interfaces: () => [],
+      threadHandler: { name: "threads", receive() {} },
+      transcript: { record() {}, search: () => [{ at: "2026-01-02T07:46:00.000Z", direction: "in", type: "telegram.message", text: "이따 미팅" }] },
+      front: async ({ status, recent }) => { given.push({ status, recent }); return { reply: "", react: "", forward: true, stop: false }; },
+      unspecifiedFile: join(dir, "u.jsonl"),
+      dataDir: dir,
+      log: (m) => logs.push(m),
+    });
+    o.start();
+    o.submit("TelegramDM", { type: "telegram.message", payload: { text: "배달 막혔어" } });
+    await o.idle();
+    assert.match(given[0]?.status ?? "", /^현재 시각: \d{4}-\d\d-\d\d \d\d:\d\d KST\n/);
+    assert.match(given[0]?.recent ?? "", /2026-01-02 16:46 KST \[telegram\.message\] 이따 미팅/);
+    await o.stop();
+  }
+
   // bv3. An event submitted while the orchestrator drains is journaled, not dispatched, and a new process replays it.
   {
     const dir = await mkdtemp(join(tmp, "drain-replay-"));

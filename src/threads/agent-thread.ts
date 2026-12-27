@@ -23,7 +23,7 @@ import { CallSampler, firstCallOf, statsOf, type RunStats } from "../observers/u
 import type { RateLimitInfo } from "../observers/budget.ts";
 import type { Scheduler, ScheduleSpec } from "../scheduler/scheduler.ts";
 import type { Event as RhobotEvent, InterfaceRef } from "../orchestrator/event.ts";
-import { OWNER_CHAT } from "../orchestrator/chat.ts";
+import { chatClock, OWNER_CHAT } from "../orchestrator/chat.ts";
 import type { DeliveryReceipt } from "../interfaces/interface.ts";
 import type { Rollovers, ThreadRegistry } from "../orchestrator/threads.ts";
 import { askPayload, type Requests } from "../requests/requests.ts";
@@ -1499,7 +1499,9 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
       // A guest is given none: the guides are the user's instructions, like the system prompt a guest does not see.
       const guided = new Set(live?.sessionId === undefined ? [] : (sessionGuides.get(live.sessionId) ?? []));
       const guideFor = (e: { type: string; payload?: unknown }) => (isGuestOrigin(thread.origin) ? "" : eventGuides(e, guided));
-      if (!idleWake) prompt += guideFor(event);
+      // The SDK tells the model the date but not the time, which what the user says often turns on (a meeting that is over by now).
+      const clockFor = (e: { type: string }) => (OWNER_CHAT.has(e.type) || e.type === "batch" ? `\n[현재 시각 ${chatClock(Date.now())}]` : "");
+      if (!idleWake) prompt += clockFor(event) + guideFor(event);
       // The idle judge decides from what it remembers, and a self_deploy approved minutes ago is easy to forget: hand it the
       // facts of what still points at this thread, so the judgement stays the agent's but is not made blind.
       if (idleWake) prompt = `${prompt}\n${idleHoldsLine(threadId, options.scheduler, options.requests)}`;
@@ -1741,7 +1743,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             ...(ctx.takeSteers && !idleWake && !retiring ? { steer: () => {
               const said = ctx.takeSteers?.(isUserTurn) ?? [];
               if (said.length > 0) userSpoke = true;
-              return said.map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}${guideFor(e)}`);
+              return said.map((e) => `[event ${e.id}] ${e.type}\n${render(e.payload)}${clockFor(e)}${guideFor(e)}`);
             } } : {}),
             ...(ctx.activity && !idleWake && !retiring ? { activity: (update: { tool?: string | null; progress?: string }) => ctx.activity?.(update) } : {}),
             ...(ctx.interruptible && !idleWake && !retiring ? { interruptible: (interrupt: (() => void) | undefined) => ctx.interruptible?.(interrupt) } : {}),
