@@ -30,9 +30,12 @@ try {
   const since = Date.now() / 1000;
   const shellsFile = join(dir, "ct_a");
   const env = { [RUN_ENV]: "ct_a", [SHELLS_ENV]: shellsFile };
-  const [yes = 0, stubborn = 0] = await shell("yes >/dev/null 2>&1 & echo $!; (trap '' TERM; exec sleep 60) >/dev/null 2>&1 & echo $!", env);
-  const [node = 0] = await shell(`'${process.execPath}' -e 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" }); c.unref(); console.log(c.pid)'`, { ...env, [SHELLS_ENV]: "" });
-  const [other = 0] = await shell("sleep 60 >/dev/null 2>&1 & echo $!", { [RUN_ENV]: "ct_b", [SHELLS_ENV]: join(dir, "ct_b") });
+  taskZdotdir(join(dir, "zdotdir"), "/nowhere"); // written once, before the shells that read it start together
+  const [[yes = 0, stubborn = 0], [node = 0], [other = 0]] = await Promise.all([
+    shell("yes >/dev/null 2>&1 & echo $!; (trap '' TERM; exec sleep 60) >/dev/null 2>&1 & echo $!", env),
+    shell(`'${process.execPath}' -e 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" }); c.unref(); console.log(c.pid)'`, { ...env, [SHELLS_ENV]: "" }),
+    shell("sleep 60 >/dev/null 2>&1 & echo $!", { [RUN_ENV]: "ct_b", [SHELLS_ENV]: join(dir, "ct_b") }),
+  ]);
   assert.deepEqual([yes, stubborn, node, other].map(alive), [true, true, true, true], "each is left running by its shell");
   const stopped = await stopLeftovers({ run: runCommand, id: "ct_a", shellsFile, since, graceMs: 100 });
   assert.deepEqual(stopped.sort(), ["node", "sleep", "yes"]);

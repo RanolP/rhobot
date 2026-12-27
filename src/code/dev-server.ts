@@ -81,6 +81,15 @@ const listening = (port: number): Promise<boolean> =>
     socket.once("connect", () => { socket.destroy(); resolve(true); });
     socket.once("error", () => resolve(false));
   });
+/** Whether anything is left of a process group; one of ended processes nobody waited for still counts. */
+const groupLeft = (pgid: number): boolean => {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+};
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 export class DevServers {
@@ -111,7 +120,7 @@ export class DevServers {
         const live = this.#live.get(id);
         if (live === undefined || live.ended) throw new Error(`the command ended before port ${port} answered:\n${live?.log ?? ""}`);
         if (Date.now() > until) throw new Error(`port ${port} did not answer in time; build first with code_send, then serve. Its output:\n${live.log}`);
-        await sleep(200);
+        await sleep(25);
       }
     } catch (error) {
       await this.stop(id);
@@ -167,8 +176,8 @@ export class DevServers {
     if (row.pid === undefined || row.startedAt === undefined) return;
     const pid = row.pid, since = row.startedAt;
     const ours = async () => {
-      const r = await this.#o.run("/bin/ps", ["-A", "-ww", "-o", "pid=,ppid=,pgid=,etime=,command="], "/", 64_000_000);
-      if (r.code !== 0) throw new Error(`ps exited ${r.code}`);
+      const r = await this.#o.run("/bin/ps", ["-g", String(pid), "-ww", "-o", "pid=,ppid=,pgid=,etime=,command="], "/", 64_000_000);
+      if (r.code !== 0 && r.output.trim() !== "") throw new Error(`ps exited ${r.code}: ${r.output.slice(-500)}`); // 1 and nothing said: no such group
       const group = parsePs(r.output, Date.now() / 1000).filter((p) => p.pgid === pid && !p.command.endsWith("<defunct>"));
       // The system gives a pid out again: only a group whose leader is as old as the row, or whose members are no older, is ours.
       const leader = group.find((p) => p.pid === pid);
@@ -181,7 +190,7 @@ export class DevServers {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
-      for (let i = 0; i < 10 && (await ours()); i++) await sleep(100);
+      for (const end = Date.now() + 1_000; Date.now() < end; await sleep(10)) if (!groupLeft(pid)) return;
     }
   }
 
@@ -277,7 +286,7 @@ export function forwardDev(req: IncomingMessage, res: ServerResponse, o: { port:
     up.on("error", (error: NodeJS.ErrnoException) => {
       if (res.headersSent) return void res.destroy();
       // It starts again with rhobot: a page left open waits for it, since an EventSource answered with an error never asks again.
-      if (read && error.code === "ECONNREFUSED" && Date.now() < until) return void setTimeout(send, 300);
+      if (read && error.code === "ECONNREFUSED" && Date.now() < until) return void setTimeout(send, 50);
       res.writeHead(503, { "content-type": "text/plain; charset=utf-8", ...cors }).end("개발 서버가 응답하지 않아");
     });
     res.on("close", () => up.destroy());

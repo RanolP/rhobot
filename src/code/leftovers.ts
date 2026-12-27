@@ -85,8 +85,8 @@ export async function stopLeftovers(o: { run: Runner; id: string; shellsFile: st
     return taskProcesses(parsePs(r.output, Date.now() / 1000), o.id, existsSync(o.shellsFile) ? readFileSync(o.shellsFile, "utf8") : "", o.since, process.pid);
   };
   const stopped = new Map<number, string>();
+  let left = await list();
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-    const left = await list();
     if (left.length === 0) break;
     for (const p of left) {
       stopped.set(p.pid, basename(p.command.split(" ")[0] ?? ""));
@@ -97,8 +97,8 @@ export async function stopLeftovers(o: { run: Runner; id: string; shellsFile: st
       }
     }
     for (const end = Date.now() + (o.graceMs ?? GRACE_MS); Date.now() < end && left.some((p) => alive(p.pid)); ) await new Promise((r) => setTimeout(r, POLL_MS));
+    left = await list(); // again: one may have started another while it was asked to stop
   }
-  const left = stopped.size === 0 ? [] : await list();
   if (left.length > 0) throw new Error(`still running after SIGKILL: ${left.map((p) => p.pid).join(", ")}`);
   rmSync(o.shellsFile, { force: true });
   return [...stopped.values()];

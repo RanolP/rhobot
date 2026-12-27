@@ -64,7 +64,7 @@ export function rev(dir: string, name: string): string | undefined {
   if (name.endsWith("^")) {
     const sha = rev(dir, name.slice(0, -1));
     assert.ok(sha !== undefined, `${name}: nothing there`);
-    return /\nparent (\w{40})/.exec(inflateSync(readFileSync(join(shared, "objects", sha.slice(0, 2), sha.slice(2)))).toString())?.[1];
+    return /\nparent (\w{40})/.exec(commitText(dir, sha))?.[1];
   }
   if (/^[0-9a-f]{40}$/.test(name)) return name;
   const file = join(name === "HEAD" ? own : shared, name);
@@ -74,6 +74,21 @@ export function rev(dir: string, name: string): string | undefined {
   }
   const packed = join(shared, "packed-refs");
   return existsSync(packed) ? new RegExp(`^(\\w{40}) ${name}$`, "m").exec(readFileSync(packed, "utf8"))?.[1] : undefined;
+}
+
+/** A commit as `git cat-file commit` prints it, one still in an object file of its own (git packs only on a big push or gc). */
+export function commitText(dir: string, sha: string): string {
+  const raw = inflateSync(readFileSync(join(gitDirs(dir).shared, "objects", sha.slice(0, 2), sha.slice(2))));
+  return raw.subarray(raw.indexOf(0) + 1).toString();
+}
+
+/** Commits files, the whole tree, on the branch the checkout at path is on, and leaves it clean there. Returns the commit's sha. */
+export function commitAll(path: string, message: string, files: Files): string {
+  const branch = readFileSync(join(gitDirs(path).own, "HEAD"), "utf8").trim().replace("ref: refs/heads/", "");
+  const parent = rev(path, "HEAD");
+  const sha = putCommit(path, message, files, ...(parent === undefined ? [] : [parent]));
+  checkOut(path, branch, sha, files);
+  return sha;
 }
 
 /** Leaves the checkout at path on branch, at sha, clean: files, written with the index that `git switch` would. */

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { CodeTasks, type CodeDone, type CodeShipped } from "../../src/code/code-tasks.ts";
 import type { Runner } from "../../src/supervisor/releases.ts";
 import { tmp, until, finish } from "../check-light.ts";
-import { bareRepo, cloneRepo, git, gitOnly } from "../check-git.ts";
+import { bareRepo, cloneRepo, commitAll, commitText, git, gitOnly, rev } from "../check-git.ts";
 
 let passed = false;
 try {
@@ -20,16 +20,13 @@ try {
   const doneCode: CodeDone[] = [];
   const run: Runner = async (cmd, args, cwd, keep) => (cmd === "gh" ? { code: 0, output: "https://github.com/acme/web/pull/7\n" } : gitOnly(cmd, args, cwd, keep));
   let runs = 0;
+  let files: Record<string, string> = { "README.md": "hi\n" };
   const tasks = new CodeTasks({
     dir: join(tmp, "code"), run, clone: async (_repo, path) => cloneRepo(origin, path, base, signing), onDone: (_t, d) => doneCode.push(d),
     coder: async ({ dir, onSession }) => {
       onSession("s");
       runs++;
-      for (const part of runs === 1 ? ["a", "b"] : ["a"]) {
-        await writeFile(join(dir, `f${runs}${part}.txt`), "x");
-        await git(["add", "."], dir);
-        await git(["commit", "-qm", `change ${runs}${part}`], dir);
-      }
+      for (const part of runs === 1 ? ["1a", "1b"] : ["2a"]) commitAll(dir, `change ${part}`, (files = { ...files, [`f${part}.txt`]: "x" }));
       return { ok: true, text: `did ${runs}` };
     },
   });
@@ -38,18 +35,19 @@ try {
   assert.ok(doneCode[0]?.ok === true && /not signed yet, code_ship tries again: signing commit .* failed: [^]*refused/.test(doneCode[0].text), doneCode[0]?.text);
   const workDir = join(tmp, "code", "work", started.id);
   const facts = (ref: string) => git(["log", "--no-show-signature", "--date=raw", "--format=%T|%an|%ae|%ad|%cn|%ce|%cd|%B", `origin/main..${ref}`], workDir);
-  const headOf = async () => (await git(["rev-parse", "HEAD"], workDir)).trim();
-  const [unsignedHead, before] = await Promise.all([headOf(), facts("HEAD")]);
+  const headOf = () => rev(workDir, "HEAD") ?? "";
+  const unsignedHead = headOf();
+  const before = await facts("HEAD");
   const questions: string[] = [];
   const ask = (q: string) => { questions.push(q); return `req${questions.length}`; };
   await assert.rejects(tasks.stageShip({ id: started.id, title: "Fix header", body: "what and why", draft: false }, ask), /signing commit .* failed/);
   assert.equal(questions.length, 0, "nothing unsigned is asked about");
-  assert.equal(await headOf(), unsignedHead, "a failed signing leaves the branch");
+  assert.equal(headOf(), unsignedHead, "a failed signing leaves the branch");
   await writeFile(signer, "#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED D' >&2\nprintf -- '-----BEGIN PGP SIGNATURE-----\\n\\nfake\\n-----END PGP SIGNATURE-----\\n'\n", { mode: 0o755 });
   tasks.send(started.id, "one more");
   await until(() => doneCode.length === 2, "the second run");
-  const signedHead = await headOf();
-  assert.match(await git(["cat-file", "commit", signedHead], workDir), /^gpgsig /m, "signed by the time the run is reported");
+  const signedHead = headOf();
+  assert.match(commitText(workDir, signedHead), /^gpgsig /m, "signed by the time the run is reported");
   const signedDone = doneCode[1];
   assert.ok(signedDone?.commits.includes(signedHead.slice(0, 7)) && signedDone.text.includes(`→ ${signedHead.slice(0, 7)}`), JSON.stringify(signedDone));
   const shipped: CodeShipped[] = [];
@@ -57,12 +55,14 @@ try {
   tasks.resolveShip("req1", true, (_t, s) => shipped.push(s));
   await until(() => shipped.length === 1, "the ship");
   assert.equal(shipped[0]?.ok, true, shipped[0]?.error);
-  const pushed = (await git(["rev-list", `main..${started.branch}`], origin)).trim().split("\n");
+  const pushed: string[] = [];
+  for (let sha = rev(origin, `refs/heads/${started.branch}`); sha !== undefined && sha !== base; sha = rev(origin, `${sha}^`)) pushed.push(sha);
   assert.equal(pushed.length, 3);
-  await Promise.all(pushed.map(async (sha) => assert.match(await git(["cat-file", "commit", sha], origin), /^gpgsig -----BEGIN PGP SIGNATURE-----/m, "every pushed commit is signed")));
-  assert.equal(await facts("HEAD~1"), before, "signing keeps trees, people, dates and messages");
+  for (const sha of pushed) assert.match(commitText(origin, sha), /^gpgsig -----BEGIN PGP SIGNATURE-----/m, "every pushed commit is signed");
+  const [after, status] = await Promise.all([facts("HEAD~1"), git(["status", "--porcelain"], workDir)]);
+  assert.equal(after, before, "signing keeps trees, people, dates and messages");
   assert.equal(signedHead, pushed[0], "what was reported and approved is what is pushed");
-  assert.equal((await git(["status", "--porcelain"], workDir)).trim(), "");
+  assert.equal(status.trim(), "");
   passed = true;
 } finally {
   await finish(passed);
