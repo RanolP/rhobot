@@ -100,11 +100,14 @@ function lineOf(parts: { text: string; start: number }[], end: number): Line {
   return { start: parts[0]!.start, end: glyphs.at(-1)?.end ?? end, glyphs };
 }
 
+/** A reading some write in brackets behind its kanji, 永遠（トワ）, is not sung a second time; a chorus there, 空（ラララ）, is. */
+const unread = (s: string): string => s.replace(/(\p{Script=Han})[（(]([ぁ-ゖァ-ヶー]+)[）)]/gu, (all, kanji: string, kana: string) => (/(.)\1/u.test(kana) ? all : kanji));
+
 /** lrclib's line times ([mm:ss.xx] text); an empty line ends the one before it. Brackets and commas, which each writer sets otherwise, only take a row's room: a space stands for them. */
 export function parseLrc(lrc: string): Line[] {
   const rows = lrc.split("\n").flatMap((l) => {
     const m = /^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*?)\s*$/.exec(l);
-    return m ? [{ start: Number(m[1]) * 60 + Number(m[2]), text: m[3]!.replace(/[\s\u3000]*[（）()「」『』、。，,"“”][\s\u3000（）()「」『』、。，,"“”]*/g, " ").trim() }] : [];
+    return m ? [{ start: Number(m[1]) * 60 + Number(m[2]), text: unread(m[3]!).replace(/[\s\u3000]*[（）()「」『』、。，,"“”][\s\u3000（）()「」『』、。，,"“”]*/g, " ").trim() }] : [];
   });
   return rows.flatMap((r, i) => (r.text === "" ? [] : [lineOf([r], rows[i + 1]?.start ?? r.start + 8)]));
 }

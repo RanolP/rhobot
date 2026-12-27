@@ -44,6 +44,7 @@ try {
   const translated = { ...once, syncedLyrics: once.syncedLyrics.replaceAll("\n", " 너의 하늘은 아름다워\n") };
   const second = pickLyrics([once, again, translated], 180, "ひとつ")!.lines[1]!.glyphs.map((g) => g.ch).join("");
   assert.equal(second, "あいのように 消える 消える");
+  assert.deepEqual(parseLrc("[00:01.00] 永遠（トワ）の命\n[00:03.00] 空（ラララ）へ").map((l) => l.glyphs.map((g) => g.ch).join("")), ["永遠の命", "空 ラララ へ"]);
   assert.equal(pickLyrics([{ duration: 180, hasWordSync: true, lyricsfile: yaml, syncedLyrics: "[00:01.00] ちがう" }], 180)?.words, false);
   // Word times of a remix that shares three lines of four are not this song's.
   assert.equal(pickLyrics([{ duration: 180, hasWordSync: true, lyricsfile: yaml, syncedLyrics: "[00:01.00] あい\n[00:02.00] うえ\n[00:03.00] いう\n[00:04.00] ちがう" }], 180)?.words, false);

@@ -82,11 +82,11 @@ const plain = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[\s!?！
 /** A track's name without who sings it: a remix or another version keeps its mark and so its difference. */
 export const bareTitle = (name: string): string => plain(name.replace(/【.*?】/g, "").replace(/\s*[（(]?(feat|with)\b.*$/i, ""));
 
-/** The releases that may be this recording: its title, by its author, about as long as the backing; the closest length first. */
+/** The releases that may be this recording: its title, by its author; the closest length first. A backing may have a longer lead or tail than its release: whether the preview is in it, its sound tells. */
 export function releasesOf(tracks: readonly Track[], song: { title: string; artist: string }, seconds: number): Track[] {
   const off = (t: Track) => Math.abs(t.trackTimeMillis / 1000 - seconds);
   return tracks
-    .filter((t) => t.previewUrl !== undefined && plain(t.artistName).includes(plain(song.artist)) && bareTitle(t.trackName) === bareTitle(song.title) && off(t) < 12)
+    .filter((t) => t.previewUrl !== undefined && plain(t.artistName).includes(plain(song.artist)) && bareTitle(t.trackName) === bareTitle(song.title) && off(t) < 45)
     .sort((a, b) => off(a) - off(b));
 }
 
@@ -114,11 +114,13 @@ async function previewsOf(song: { title: string; artist: string }, seconds: numb
 export async function timeLines(song: { id: string; title: string; artist: string }, backing: string, seconds: number, lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][], store: string, log: (s: string) => void = () => {}): Promise<Timing> {
   await mkdir(store, { recursive: true });
   const script = await readFile(new URL("karaoke-lyrics.py", import.meta.url), "utf8");
-  const key = createHash("sha256").update(JSON.stringify([script, backing, lines, readings, scores])).digest("hex").slice(0, 16);
+  const tracks = (await previewsOf(song, seconds, store)).slice(0, 3);
+  // What it was timed by is part of it: a note that names the artist otherwise may find a preview where there was none.
+  const key = createHash("sha256").update(JSON.stringify([script, backing, lines, readings, scores, tracks.map((t) => t.trackId)])).digest("hex").slice(0, 16);
   const kept = join(store, `${song.id}-${key}.json`);
   if (existsSync(kept)) return JSON.parse(await readFile(kept, "utf8")) as Timing;
   let best: Timing | undefined;
-  for (const track of (await previewsOf(song, seconds, store)).slice(0, 3)) {
+  for (const track of tracks) {
     const got = await inJob(async (dir) => {
       const { res } = await followPublic(track.previewUrl!, { signal: AbortSignal.timeout(60_000) });
       if (!res.ok) throw new Error(`preview: HTTP ${res.status}`);
