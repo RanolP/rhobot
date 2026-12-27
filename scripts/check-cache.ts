@@ -234,7 +234,8 @@ export class Passes {
     if (!inputs.some(([kind, path]) => kind === "file" && path.endsWith(name))) return;
     const dir = join(this.#dir, name);
     mkdirSync(dir, { recursive: true });
-    const file = join(dir, `${sha(JSON.stringify(inputs.map((i) => i.join(" ")).sort()))}.json`);
+    // The harness too: a thread with another version of it would replace the passes of all the others.
+    const file = join(dir, `${sha(JSON.stringify([this.#harness, ...inputs.map((i) => i.join(" ")).sort()]))}.json`);
     writeFileSync(`${file}.${process.pid}`, JSON.stringify({ harness: this.#harness, at: this.#now(), ms, inputs } satisfies Pass));
     renameSync(`${file}.${process.pid}`, file);
     for (const old of this.#entries(name).slice(KEEP)) rmSync(old.file, { force: true });

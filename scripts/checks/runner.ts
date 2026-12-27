@@ -116,10 +116,17 @@ function hashes(root: string): void {
   assert.equal(seen("one"), one);
 }
 
-/** A pass is good for a week, and only for the runner and node it was made with. */
+/**
+ * A pass is good for a week, and only for the runner and node it was made with. Regression caught: a thread with another runner
+ * replaced the passes of the rest, and their next self_check ran everything.
+ */
 function life(root: string): void {
   const now = new Checkout(root);
-  const kept = (harness: string, at: number) => new Passes(join(root, ".tmp-kept"), harness, () => at).find("prompt.ts", now) !== undefined;
-  new Passes(join(root, ".tmp-kept"), "one", () => 1000).keep("prompt.ts", [["file", "scripts/checks/prompt.ts", now.state("file", "scripts/checks/prompt.ts")]], 1);
+  const passes = (harness: string, at: number) => new Passes(join(root, ".tmp-kept"), harness, () => at);
+  const kept = (harness: string, at: number) => passes(harness, at).find("prompt.ts", now) !== undefined;
+  const keep = (harness: string) => passes(harness, 1000).keep("prompt.ts", [["file", "scripts/checks/prompt.ts", now.state("file", "scripts/checks/prompt.ts")]], 1);
+  keep("one");
   assert.deepEqual([kept("one", 2000), kept("two", 2000), kept("one", 1000 + PASS_LIFE_MS)], [true, false, false]);
+  keep("two");
+  assert.deepEqual([kept("one", 2000), kept("two", 2000)], [true, true]);
 }

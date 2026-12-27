@@ -206,6 +206,7 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGE
       for (let tries = 0; tries < 4 && o.code === 0 && o.ms > allowed && (tries === 0 || o.ms < 1.5 * allowed); tries++) {
         slow = await slowness();
         allowed = budget * slow;
+        if (o.ms <= allowed) break; // nothing but the machine
         const again = await runOne(dir, o.name, FILE_LIMIT_MS, { file: join(traces, `${o.name}.again`), root: before.root });
         Object.assign(o, { ...again, ms: Math.min(o.ms, again.ms) });
       }
