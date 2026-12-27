@@ -71,6 +71,11 @@ try {
   const sungFrom = (at: number, notes: [string, number][]) => { let t = at; return notes.map(([l, n]): Note => [t, (t += n), l, 60]); };
   const held = [...sungFrom(11, longNotes), ...sungFrom(14, [["bo", 0.2], ["ku", 0.2], ["no", 0.2], ["so", 0.2], ["ra", 0.2]]), ...sungFrom(17, longNotes.map(([l, n]) => [l, l === "sho" || l === "mo" ? 0.5 : n]))];
   assert.deepEqual(applyTiming(long, await readLines(long, {}, [held])).lines.map(hangulOf), ["쇼모힌난테", "보쿠노 소라", "쇼우모우힌난테"]);
+  // A vowel that goes on to another full note is written again there, and っ closes that one; a quick turn, a note cut in two at one pitch and the next line's first word are none.
+  const far = parseLrc("[00:01.00] どこにだって\n[00:04.00] どこにだって\n[00:07.00] どこにだって\n[00:10.00] 僕の空\n[00:12.00] 青い空");
+  const farNotes = (at: number, a: [string, number, number][]) => { let t = at; return ([["do", 0.2, 60], ["ko", 0.2, 62], ["ni", 0.2, 60], ["da", 0.2, 62], ...a, ["te", 0.4, 65]] as [string, number, number][]).map(([l, n, pitch]): Note => [t, (t += n), l, pitch]); };
+  const going = [...farNotes(11, [["a", 0.2, 64]]), ...farNotes(14, [["-", 0.05, 64]]), ...farNotes(17, [["a", 0.2, 62]]), ...sungFrom(20, [["bo", 0.2], ["ku", 0.2], ["no", 0.2], ["so", 0.2], ["ra", 1.2]]), ...sungFrom(22, [["a", 0.2], ["o", 0.2], ["i", 0.2], ["so", 0.2], ["ra", 0.2]]).map(([a, b, l]): Note => [a, b, l, 64])];
+  assert.deepEqual(applyTiming(far, await readLines(far, {}, [going])).lines.map(hangulOf), ["도코니다앗테", "도코니닷테", "도코니닷테", "보쿠노 소라", "아오이 소라"]);
   // Endings and particles in katakana are read as the hiragana they stand for; a loanword beside kanji stays one.
   const old = ["歌モ聞コエナイヨ", "東京シンデレラ"];
   assert.deepEqual(applyTiming(old.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), { lines: await readOf(old) }).lines.map(hangulOf), ["우타모 키코에나이요", "토우쿄우 신데레라"]);

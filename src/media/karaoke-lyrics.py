@@ -4,7 +4,7 @@ args.json: {lines: [{text, start, end}], readings: {surface: kana}} with the tim
 excerpt), excerpt.wav (the excerpt itself) and backing.wav in the dir, the excerpt is found in the backing and every line it holds is aligned.
 scores in args, the voices of a tuning file as [[start, end, lyric, pitch]], give the times of the lines that fit them; the voice then only says where that file lies.
 result.json: {lines: [{units: [[from, to, morae]], phrases: [[from, syllables in Hangul (spell)]], ruby: [[from, to, kana] over kanji],
-times?: [[start, end, [start or null per mora; by a tuning file only where a note begins]?] per unit], voices?: [which of scores sings it, or null, per unit], score?, heard?: [[[start, end] or null per unit] by the voice, its score] where the tuning file gives times}], melody?: [[start, end, pitch]], offset?, peak?, moved?}.
+times?: [[start, end, [start or null per mora; by a tuning file only where a note begins]?, [[start, end] of each note at another pitch its sounds go on to]?] per unit], voices?: [which of scores sings it, or null, per unit], score?, heard?: [[[start, end] or null per unit] by the voice, its score] where the tuning file gives times}], melody?: [[start, end, pitch]], offset?, peak?, moved?}.
 A unit is a stretch of characters that share a reading; its times are seconds of the backing.
 """
 import json
@@ -421,7 +421,7 @@ def sing(lines, read, tracks, other=None, known=None):
     for notes in tracks:
         flat = [(n, i, len(s), x) for n in notes for s in [note_sounds(n[2])] for i, x in enumerate(s)]
         sounds = held(x for *_, x in flat)
-        sung.append([(n[0] + (n[1] - n[0]) * i / c, n[0] + (n[1] - n[0]) * (i + 1) / c, s, x == "=", i == 0) for (n, i, c, x), s in zip(flat, sounds)])
+        sung.append([(n[0] + (n[1] - n[0]) * i / c, n[0] + (n[1] - n[0]) * (i + 1) / c, s, x == "=", i == 0, n[3]) for (n, i, c, x), s in zip(flat, sounds)])
     if len(sung) > 1:
         # Voices that take turns within a line are one more voice, together.
         both = []
@@ -440,6 +440,22 @@ def sing(lines, read, tracks, other=None, known=None):
                     break
                 end = held_on[1]
             yield end
+
+    def turns(i, pairs, notes):
+        """Of each pair's sound, the notes at another pitch it goes on to: [start, end]. A vowel another line's words are laid on is not its own."""
+        taken = {j for notes_, by in zip(sung, whole) if notes_ is notes for x, others in by.items() if x != i for _, j in others}
+        for (_, j), end in zip(pairs, ends(pairs, notes)):
+            pitch, out = notes[j][5], []
+            for x in range(j + 1, len(notes)):
+                n = notes[x]
+                if n[1] > end + 0.001 or x in taken and not n[3]:
+                    break
+                if n[5] != pitch:
+                    out.append([n[0], n[1]])
+                elif out:
+                    out[-1][1] = n[1]
+                pitch = n[5]
+            yield out
 
     def together(i, pairs, notes):
         """The pairs without a few at either end that lie past a rest and are no sure match: those notes sing another line."""
@@ -472,11 +488,12 @@ def sing(lines, read, tracks, other=None, known=None):
         right = len(hits)
         sure = {said[i][k][0] for k in hits} - {said[i][k][0] for k in firm if k not in hits}
         times = [None] * len(read[i][0])
-        for (k, j), end in zip(pairs, ends(pairs, notes)):
+        for (k, j), end, on in zip(pairs, ends(pairs, notes), turns(i, pairs, notes)):
             u = said[i][k][0]
+            on = [*(times[u][3] if times[u] else []), *on]
             begins = times[u][2] if times[u] else [None] * sum(x[0] == u for x in said[i])
             begins[k - next(n for n, x in enumerate(said[i]) if x[0] == u)] = notes[j][0] if notes[j][4] else None
-            times[u] = [times[u][0] if times[u] else notes[j][0], end, begins]
+            times[u] = [times[u][0] if times[u] else notes[j][0], end, begins, on]
         odd = []
         for u in range(len(read[i][0])):
             own = [k for k, x in enumerate(said[i]) if x[0] == u and not x[2]]
@@ -750,9 +767,8 @@ def settle(starts, by, reach, sounds):
 
 
 def later(t, by):
-    """A unit's time [start, end, the start of each mora] moved, None staying None."""
-    move = lambda x: None if x is None else round(x + by, 3)  # noqa: E731
-    return t and [move(t[0]), move(t[1]), *([[move(x) for x in t[2]]] if len(t) > 2 else [])]
+    """A unit's time [start, end, the start of each mora, the notes held on to] moved, None staying None."""
+    return None if t is None else [later(x, by) for x in t] if isinstance(t, (list, tuple)) else round(t + by, 3)
 
 
 def melody(tracks, by, key=0):
