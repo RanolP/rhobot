@@ -1255,6 +1255,22 @@ try {
       assert.deepEqual(await move.run({ from: "src/a.ts", to: "src/b.ts", start: 2, end: 2, first: "four", last: "four" }), { moved: 1, to_line: 2 });
       assert.deepEqual([read("src/a.ts"), read("src/b.ts")], ["one\n", "head\nfour\n"]);
     }
+    // Regression caught: self_rm leaves the agent's own new file stuck in the worktree, loses its text, or deletes an ignored file.
+    {
+      const { existsSync, mkdtempSync, writeFileSync } = await import("node:fs");
+      const { execFileSync } = await import("node:child_process");
+      const wt = mkdtempSync(join(tmp, "rm-"));
+      const inWt = (...args: string[]) => execFileSync("git", args, { cwd: wt, encoding: "utf8" });
+      inWt("init", "-q");
+      for (const [f, text] of [[".gitignore", "secret\n"], ["old.ts", "old\n"], ["new.ts", "new\n"], ["secret", "s\n"]] as const) writeFileSync(join(wt, f), text);
+      inWt("add", ".gitignore", "old.ts");
+      const remove = toolCatalog({ tools: {} as AgentTools, deps: { deploy: { worktree: wt, run: async () => ({ sha: "", committed: false, approvalRequest: "" }) } } }).find((t) => t.name === "self_rm")!;
+      await assert.rejects(async () => remove.run({ paths: ["new.ts", "secret"] }), /git ignores secret/);
+      assert.ok(existsSync(join(wt, "new.ts")) && existsSync(join(wt, "secret")), "a refusal removes nothing");
+      const out = (await remove.run({ paths: ["old.ts", "new.ts"] })) as { removed: string[]; saved: Record<string, string> };
+      assert.deepEqual([out.removed, Object.keys(out.saved), existsSync(join(wt, "old.ts")), existsSync(join(wt, "new.ts"))], [["old.ts", "new.ts"], ["new.ts"], false, false]);
+      assert.equal(inWt("show", out.saved["new.ts"]!), "new\n");
+    }
   }
 
   // w2b. Regression caught: web_read's page_image fails on a Mac without poppler (pdftoppm ENOENT) instead of rendering with PDFKit.

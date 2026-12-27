@@ -1713,7 +1713,7 @@ function selfMoveTool({ worktree, ensure }: { worktree: string; ensure?(): Promi
 
 /** Deletes files in the self worktree (Write and Edit cannot): files only, inside the worktree, never under .git; self_deploy commits the deletion. */
 function selfRemoveTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
-  return def("self_rm", "Delete files from your own source worktree (Write and Edit cannot): paths are absolute or relative to the worktree, files git tracks only (no directories, no untracked files), never under .git. The next self_deploy commits the deletion like any edit. Returns {removed}.", { paths: z.array(STR).min(1).max(50) }, async ({ paths }) => {
+  return def("self_rm", "Delete files from your own source worktree (Write and Edit cannot): paths are absolute or relative to the worktree, files only (no directories), none that git ignores, never under .git. The next self_deploy commits the deletion like any edit. Returns {removed}, and for files never committed saved: {path: blob}, whose text git show <blob> still gives.", { paths: z.array(STR).min(1).max(50) }, async ({ paths }) => {
     await ensure?.();
     const { resolve, relative, isAbsolute, sep, dirname, basename, join } = await import("node:path");
     const { lstat, rm, realpath } = await import("node:fs/promises");
@@ -1736,15 +1736,23 @@ function selfRemoveTool({ worktree, ensure }: { worktree: string; ensure?(): Pro
       if (!s.isFile() && !s.isSymbolicLink()) throw new Error(`self_rm: not a file: ${rel}; nothing was removed`);
       targets.push({ abs, rel });
     }
-    // Only files git tracks: a deletion stays recoverable from history, and untracked files (secrets, uncommitted work) are out of reach.
+    // A deletion stays recoverable: a tracked file from history, a new one from the blob stored here first. Files git ignores
+    // (secrets, dependencies) are out of reach.
     const { execFile } = await import("node:child_process");
-    const tracked = await new Promise<Set<string>>((ok, fail) => {
-      execFile("git", ["-C", root, "ls-files", "-z", "--", ...targets.map((t) => t.rel)], { maxBuffer: 1_000_000, timeout: 15_000 }, (err, stdout) => (err ? fail(new Error(`self_rm: git ls-files failed: ${err.message}`)) : ok(new Set(stdout.split("\0").filter((s) => s !== "")))));
+    const git = (args: string[]) => new Promise<string>((ok, fail) => {
+      execFile("git", ["-C", root, ...args], { maxBuffer: 1_000_000, timeout: 15_000 }, (err, stdout) => (err ? fail(new Error(`self_rm: git ${args[0]} failed: ${err.message}; nothing was removed`)) : ok(stdout)));
     });
+    const listed = async (...flags: string[]) => new Set((await git(["--literal-pathspecs", "ls-files", "-z", ...flags, "--", ...targets.map((t) => t.rel)])).split("\0"));
+    const tracked = await listed();
+    const fresh = await listed("--others", "--exclude-standard");
+    const saved: Record<string, string> = {};
     const untracked = targets.filter((t) => !tracked.has(t.rel.split(sep).join("/")));
-    if (untracked.length > 0) throw new Error(`self_rm: only files git tracks can be removed; untracked: ${untracked.map((t) => t.rel).join(", ")}; nothing was removed`);
+    const refused = untracked.filter((t) => !fresh.has(t.rel.split(sep).join("/")));
+    if (refused.length > 0) throw new Error(`self_rm: git ignores ${refused.map((t) => t.rel).join(", ")}; nothing was removed`);
+    for (const t of untracked) if (!(await lstat(t.abs)).isFile()) throw new Error(`self_rm: a new symlink cannot be kept for recovery: ${t.rel}; nothing was removed`);
+    for (const t of untracked) saved[t.rel] = (await git(["hash-object", "-w", "--no-filters", "--", t.abs])).trim();
     for (const t of targets) await rm(t.abs);
-    return { removed: targets.map((t) => t.rel) };
+    return { removed: targets.map((t) => t.rel), ...(untracked.length > 0 ? { saved } : {}) };
   });
 }
 
