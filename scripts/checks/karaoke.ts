@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
 import { whole } from "../../src/media/karaoke-film.ts";
+import { placeOf } from "../../src/media/karaoke-picture.ts";
 import { readScore } from "../../src/media/karaoke-score.ts";
 import { smoothed } from "../../src/media/karaoke-guide.ts";
 import { applyTiming, gapsOf, looseOf, readLines, strayOf, type Glyph, type Line, type Timing } from "../../src/media/karaoke-timing.ts";
@@ -145,7 +146,7 @@ try {
     }) };
   };
   // What nothing times is an error that names it, for every song at once, and no video; a time in the note mends it, one that fits no such word is an error too.
-  const deaf = { backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: lrc }], timing: async (_s: unknown, _f: string, _n: number, lines: Line[]) => heard(lines, [1]), out: dir };
+  const deaf = { backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: lrc }], timing: async (_s: unknown, _f: string, _n: number, lines: Line[]) => heard(lines, [1]), video: async () => undefined, out: dir };
   const failed = async (given?: [string, number, number][]) => makeKaraoke([{ name: "시험", songs: songs[0]!.songs.map((s) => ({ ...s, ...(given ? { given } : {}) })) }], { concept: "시험" }, deaf).then(() => "", (e: Error) => e.message);
   assert.match(await failed(), /2 of 2 songs[^]*ひとつ: .*"かきくけ" \(somewhere in [^]*ふたつ: .*"かきくけ"/);
   assert.match(await failed([["さし", 6, 7]]), /시각 さし=6-7 fits no word/);
@@ -193,8 +194,15 @@ try {
 
   // A kanji sung on several notes, some long and some short, is filled a little further every tenth of a second, never back; what a singer of two sings alone has that singer's colour.
   const parts = [{ name: "가", color: "#FFD24A" }, { name: "나", color: "#6CC4FF" }];
+  // Behind it runs the song's own video, here grey and from its sixth second on white, darkened: the backing began a second after it, so that is the clip's fifth.
+  const clip = join(dir, "clip.mp4");
+  execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "color=gray:s=320x240:r=25:d=6,format=yuv420p", "-f", "lavfi", "-i", "color=white:s=320x240:r=25:d=8,format=yuv420p", "-f", "lavfi", "-i", "anoisesrc=d=60:a=0.3:seed=3,volume='if(lt(mod(t\\,1.7)\\,0.1)+lt(mod(t*t/9\\,2.3)\\,0.2)\\,1\\,0.02)':eval=frame", "-filter_complex", "[0:v][1:v]concat,pad=426:240:(ow-iw)/2:0[v]", "-map", "[v]", "-map", "2:a", clip]);
+  const later = join(dir, "later.wav");
+  execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-i", clip, "-vn", "-af", "adelay=2500:all=1", later]);
+  const place = await placeOf(clip, later);
+  assert.ok(Math.abs(place.later - 2.5) < 0.03 && place.alike > 0.8 && place.next < 0.5, `the video's place: ${JSON.stringify(place)}`);
   const two = await makeKaraoke([{ name: "둘", songs: [{ ...songs[0]!.songs[0]!, parts }] }], { concept: "둘", seed: 1 }, {
-    backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: "[00:04.00] 脆\n[00:06.00] かきくけ\n[00:08.00]" }], out: dir,
+    backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: "[00:04.00] 脆\n[00:06.00] かきくけ\n[00:08.00]" }], video: async () => ({ file: clip, later: -1 }), out: dir,
     timing: async () => ({ lines: [
       { units: [[0, 1, 4]], phrases: [[0, []]], by: "score", times: [[4, 5.6, [4, 4.2, 5, 5.3]]], voices: [0] },
       { units: [[0, 4, 4]], phrases: [[0, []]], by: "score", times: [[6, 7, [6, 6.25, 6.5, 6.75]]], voices: [1] },
@@ -208,6 +216,8 @@ try {
   };
   const grown = Array.from({ length: 16 }, (_, k) => spanOf(4.05 + k * 0.1, [255, 210, 74], 126));
   assert.ok(grown.every((n, k) => k === 0 || n >= grown[k - 1]! - 20) && new Set(grown).size > 11 && grown.at(-1)! > 5000, `the kanji's fill: ${grown.join(" ")}`);
+  const corner = (at: number) => spawnSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-ss", String(at), "-i", two.video, "-frames:v", "1", "-vf", "crop=100:100:1800:960,scale=1:1,format=gray", "-f", "rawvideo", "-"]).stdout[0]!;
+  assert.ok(corner(4.8) > 40 && corner(4.8) < 80 && corner(5.2) > 90 && corner(5.2) < 135, `the video behind: ${corner(4.8)} and then ${corner(5.2)}`);
   const sung = [spanOf(6.9, [108, 196, 255], 1470), spanOf(6.9, [255, 168, 255], 1470)];
   assert.ok(sung[0]! > 3000 && sung[1]! < 50, `the second singer's colour, and the common one: ${sung.join(" ")}`);
 
@@ -218,7 +228,7 @@ try {
       if (top === 140 && y < 20 + strip) continue;
       for (let x = 100; x < 200; x++) luma[(top + y) * 1920 + x] = x < 110 || x >= 190 || y < 30 || y >= 110 ? 24 : ink;
     }
-    return whole({ height: 280, planes: [luma, luma, luma] }, [{ h: 140, plainY: 0, sheetY: 140 }], [[90, 210]]);
+    return whole({ height: 280, planes: [luma, luma, luma, Buffer.alloc(luma.length, 255)] }, [{ h: 140, plainY: 0, sheetY: 140 }], [[90, 210]]);
   };
   assert.deepEqual([still(0), still(50)], [true, false]);
 

@@ -4,6 +4,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
+import { videoInput } from "./karaoke-picture.ts";
 import { ffBinary } from "./video.ts";
 
 export const [WIDTH, HEIGHT, FPS] = [1920, 1080, 30];
@@ -14,7 +15,12 @@ export type Sweep = { points: [number, number][]; after: number; y: number; h: n
 export type Sheet = { html: string; height: number; seconds: number; shows: Show[]; sweeps: Sweep[] };
 
 /** Which frames of a clip are made, from..to (not included). after: the picture the clip before ends with, over which this one's first `over` frames come up. last: is given this one's own. */
-export type Join = { from: number; to: number; over: number; after?: Promise<Buffer>; last?: (frame: Buffer) => void };
+export type Join = { from: number; to: number; over: number; after?: Promise<Buffer>; last?: (frame: Buffer) => void; behind?: Behind; behindBefore?: Behind };
+/** A video under a clip, and its second at the clip's beginning (may lie before its own). behindBefore: the clip before's, at the moment this one's first frame comes. */
+export type Behind = { file: string; at: number; crop?: string };
+
+/** The video made a ground for letters: so small that its own writing and lines go soft, and dark. */
+const GROUND = `fps=${FPS},scale=480:270:force_original_aspect_ratio=increase:out_color_matrix=bt709:out_range=tv,crop=480:270,format=yuv420p,lutyuv=y=16+(val-16)*0.42:u=128+(val-128)*0.65:v=128+(val-128)*0.65,scale=${WIDTH}:${HEIGHT}:flags=fast_bilinear,setsar=1`;
 
 /** The share filled at a time. */
 export function filled(points: readonly [number, number][], t: number): number {
@@ -24,16 +30,31 @@ export function filled(points: readonly [number, number][], t: number): number {
   return from + ((to - from) * (t - a)) / (b - a);
 }
 
-/** Planes of a YUV 4:2:0 picture, one after the other as FFmpeg takes them. */
-type Picture = { height: number; planes: [Buffer, Buffer, Buffer] };
+/** Planes of a YUV 4:2:0 picture, one after the other as FFmpeg takes them, and how opaque each of its points is. */
+type Picture = { height: number; planes: [Buffer, Buffer, Buffer, Buffer] };
 const planesOf = (bytes: Buffer, height: number): Picture["planes"] => {
   const size = WIDTH * height;
-  return [bytes.subarray(0, size), bytes.subarray(size, size * 1.25), bytes.subarray(size * 1.25, size * 1.5)];
+  return [bytes.subarray(0, size), bytes.subarray(size, size * 1.25), bytes.subarray(size * 1.25, size * 1.5), bytes.subarray(size * 1.5, size * 2.5)];
 };
+/** One picture `share` of the way from another: each point has the colour of whichever of them is there. */
+function mix(before: Buffer, after: Buffer, share: number, out: Buffer): void {
+  const [a, b, o] = [before, after, out].map((x) => planesOf(x, HEIGHT)) as [Picture["planes"], Picture["planes"], Picture["planes"]];
+  for (let i = 0; i < o[3].length; i++) {
+    const [p, q] = [a[3][i]! * (1 - share), b[3][i]! * share];
+    o[3][i] = p + q + 0.5;
+    o[0][i] = a[0][i]! + (p + q === 0 ? 0 : ((b[0][i]! - a[0][i]!) * q) / (p + q)) + 0.5;
+  }
+  for (let i = 0; i < o[1].length; i++) {
+    const at = Math.floor(i / (WIDTH / 2)) * 2 * WIDTH + (i % (WIDTH / 2)) * 2;
+    const [p, q] = [a[3][at]! * (1 - share), b[3][at]! * share];
+    const part = p + q === 0 ? 0 : q / (p + q);
+    for (const c of [1, 2] as const) o[c][i] = a[c][i]! + (b[c][i]! - a[c][i]!) * part + 0.5;
+  }
+}
 /** Copies the columns x0..x1 of a band. y, sheetY and h are even. */
 function copy(from: Picture, to: Picture, x0: number, x1: number, sheetX: number, sheetY: number, y: number, h: number): void {
   for (const [p, plane] of from.planes.entries()) {
-    const d = p === 0 ? 1 : 2;
+    const d = p === 0 || p === 3 ? 1 : 2;
     const [left, right, source, stride] = [Math.floor(x0 / d), Math.ceil(x1 / d), Math.floor(sheetX / d), WIDTH / d];
     for (let row = 0; row < h / d; row++) {
       const at = (sheetY / d + row) * stride + source;
@@ -46,11 +67,14 @@ function copy(from: Picture, to: Picture, x0: number, x1: number, sheetX: number
 const OUTLINE = 27;
 /** Whether every letter is whole on the picture. A busy Chrome may leave letters out of a strip of it; a letter and its filled twin have the same outline, unless one of them lies in such a strip. */
 export function whole(stills: Picture, sweeps: readonly Pick<Sweep, "h" | "sheetY" | "plainY">[], edges: readonly [number, number][]): boolean {
-  const luma = stills.planes[0];
+  const [luma, , , there] = stills.planes;
   return sweeps.every((s, k) => {
     let lost = 0;
     for (let row = 0; row < s.h; row++) {
-      const [plain, done] = [s.plainY, s.sheetY].map((y) => luma.subarray((y + row) * WIDTH + edges[k]![0], (y + row) * WIDTH + edges[k]![1]).reduce((n, v) => n + Number(v < OUTLINE), 0)) as [number, number];
+      const [plain, done] = [s.plainY, s.sheetY].map((y) => {
+        const line = (y + row) * WIDTH;
+        return luma.subarray(line + edges[k]![0], line + edges[k]![1]).reduce((n, v, x) => n + Number(v < OUTLINE && there[line + edges[k]![0] + x]! > 127), 0);
+      }) as [number, number];
       if (Math.min(plain, done) === 0 && Math.max(plain, done) >= 6) lost++;
     }
     return lost < 4;
@@ -97,20 +121,23 @@ export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string, 
         }
         return found;
       }, shots * SHOT);
-      const decode = spawn(ffmpeg, ["-loglevel", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "-", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-f", "rawvideo", "-"], { stdio: ["pipe", "pipe", "pipe"] });
+      const decode = spawn(ffmpeg, ["-loglevel", "error", "-f", "image2pipe", "-c:v", "png", "-i", "-", "-vf", "format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p", "-f", "rawvideo", "-"], { stdio: ["pipe", "pipe", "pipe"] });
       const raw = ended(decode);
       raw.catch(() => {});
       decode.stdin.on("error", () => {});
+      // What the sheet leaves empty is see-through. Asked of Chrome itself, which then packs the picture in a third of the time.
+      const chrome = await context.newCDPSession(page);
+      await chrome.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
       for (let k = 0; k < shots; k++) {
-        await page.evaluate((y) => window.scrollTo(0, y), k * SHOT);
-        decode.stdin.write(await page.screenshot({ type: "jpeg", quality: 100 }));
+        await page.evaluate((y) => new Promise((r) => { window.scrollTo(0, y); requestAnimationFrame(() => requestAnimationFrame(r)); }), k * SHOT);
+        decode.stdin.write(Buffer.from((await chrome.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: true, clip: { x: 0, y: k * SHOT, width: WIDTH, height: SHOT, scale: 1 } })).data, "base64"));
       }
       decode.stdin.end();
       const bytes = await raw;
-      const one = WIDTH * SHOT * 1.5;
+      const one = WIDTH * SHOT * 2.5;
       if (bytes.length !== one * shots) throw new Error(`the sheet's picture is ${bytes.length} bytes, not ${one * shots}`);
       const parts = Array.from({ length: shots }, (_, k) => planesOf(bytes.subarray(k * one, (k + 1) * one), SHOT));
-      return { stills: { height: shots * SHOT, planes: [0, 1, 2].map((p) => Buffer.concat(parts.map((x) => x[p]!))) as Picture["planes"] }, edges };
+      return { stills: { height: shots * SHOT, planes: [0, 1, 2, 3].map((p) => Buffer.concat(parts.map((x) => x[p]!))) as Picture["planes"] }, edges };
     } finally {
       await context.close().catch(() => {});
     }
@@ -125,7 +152,7 @@ export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string, 
     }
     /** The clip from its beginning: a frame, and what brings it on to a time. */
     const play = () => {
-      const frame = Buffer.alloc(WIDTH * HEIGHT * 1.5);
+      const frame = Buffer.alloc(WIDTH * HEIGHT * 2.5);
       const screen: Picture = { height: HEIGHT, planes: planesOf(frame, HEIGHT) };
       const shows = [...sheet.shows].sort((a, b) => a.at - b.at);
       const letters = sheet.sweeps.map((s, k) => ({ ...s, reached: edges[k]![0], left: edges[k]![0], right: edges[k]![1] }));
@@ -155,7 +182,12 @@ export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string, 
     const { frame, to } = play();
     const mixed = Buffer.alloc(before ? frame.length : 0);
     const colour = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
-    const encode = spawn(ffmpeg, ["-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", `${WIDTH}x${HEIGHT}`, "-r", String(FPS), "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "17", ...colour, "-video_track_timescale", "15360", "-y", out], { stdio: ["pipe", "ignore", "pipe"] });
+    // Under the letters: this clip's video, coming up over the one before's as the letters do. Where there is none it is black.
+    const under = [...(before ? [{ of: join.behindBefore, from: 0, frames: join.over + 1 }] : []), { of: join.behind, from: join.from / FPS, frames: join.to - join.from }];
+    const inputs = under.flatMap(({ of, from, frames }) => (of ? ["-ss", String(Math.max(0, of.at + from)), "-t", String(frames / FPS + 1), "-an", ...videoInput(of.file)] : ["-f", "lavfi", "-i", `color=black:s=${WIDTH}x${HEIGHT}:r=${FPS}`]));
+    const grounds = under.map(({ of, from, frames }, i) => `[${i + 1}:v]${of ? `${of.crop ? `${of.crop},` : ""}${GROUND},tpad=start_duration=${Math.max(0, -of.at - from)}:stop=-1:stop_mode=clone,` : ""}trim=end_frame=${frames},settb=1/${FPS},setpts=N,format=yuv420p[g${i}]`);
+    const graph = [...grounds, ...(before ? [`[g0][g1]xfade=duration=${join.over / FPS}:offset=0[g]`] : []), `[${before ? "g" : "g0"}][0:v]overlay=format=yuv420:eof_action=pass,format=yuv420p[out]`].join(";");
+    const encode = spawn(ffmpeg, ["-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuva420p", "-s", `${WIDTH}x${HEIGHT}`, "-r", String(FPS), "-i", "-", ...inputs, "-filter_complex", graph, "-map", "[out]", "-frames:v", String(join.to - join.from), "-r", String(FPS), "-c:v", "libx264", "-preset", "superfast", "-crf", "23", ...colour, "-video_track_timescale", "15360", "-y", out], { stdio: ["pipe", "ignore", "pipe"] });
     const done = ended(encode);
     done.catch(() => {});
     encode.stdin.on("error", () => {});
@@ -164,7 +196,7 @@ export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string, 
       if (n < join.from) continue;
       const share = (n - join.from + 1) / (join.over + 1);
       const fading = before !== undefined && share < 1;
-      if (fading) for (let i = 0; i < mixed.length; i++) mixed[i] = before[i]! + (frame[i]! - before[i]!) * share;
+      if (fading) mix(before, frame, share, mixed);
       // The frame is changed in place, so FFmpeg must have taken it before the next one is made.
       const failed = await new Promise<Error | null | undefined>((r) => encode.stdin.write(fading ? mixed : frame, r));
       if (failed) break;

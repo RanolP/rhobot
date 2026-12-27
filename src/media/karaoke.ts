@@ -12,6 +12,8 @@
  * file named after its video id or title lies in the backing folder.
  * 시각 <word>=<from>-<to>, ... says when a word is sung that neither the tuning file nor the voice times, in seconds of the backing. 보류 <why> leaves a song out.
  * 작곡 <name> is the artist as Koreans write the name; the screen and the description show it, the searches go on by the artist's own.
+ * The linked video runs dark and soft behind the words (karaoke-picture.ts), laid on the backing by its sound; where that says nothing sure, 화면 <seconds> is how
+ * much later the backing runs than the video, and 화면 없음 leaves a plain ground.
  * 가사 <number> takes one entry of lrclib instead of what a search for the title and the artist finds.
  *
  * Judgement goes into the note; from there on nothing is guessed. The same note, concept, count and seed give the same video, and whatever the note
@@ -26,15 +28,16 @@ import { defaultPaths } from "../config/paths.ts";
 import { readZip } from "../mcp/drive-unzip.ts";
 import { followPublic } from "../web/read.ts";
 import { durationOf } from "./frames.ts";
-import { FPS, HEIGHT, openStudio, WIDTH, type Sheet, type Show, type Sweep } from "./karaoke-film.ts";
+import { FPS, HEIGHT, openStudio, WIDTH, type Behind, type Sheet, type Show, type Sweep } from "./karaoke-film.ts";
 import { guideLine, guideWav, smoothed, type GuideNote } from "./karaoke-guide.ts";
+import { backdropOf, barsOff, type Backdrop } from "./karaoke-picture.ts";
 import { readScore, type Note } from "./karaoke-score.ts";
 import { applyTiming, bareTitle, ffmpeg, gapsOf, giveTimes, inputOf, keptAnswer, later, looseOf, made, strayOf, timeLines, type Given, type Glyph, type Line, type Phrase, type Timing } from "./karaoke-timing.ts";
 import { formatOf } from "./measure.ts";
 
 /** A singer of a song with several, and the colour of what they sing alone. */
 export type Part = { name: string; color: string };
-export type Song = { parts?: Part[]; id: string; title: string; korean?: string; artist: string; maker?: string; from: number; to: number; backing?: string; scores?: string[]; lyrics?: number; shift?: number; readings?: Record<string, string>; given?: Given[]; held?: string; credit?: string };
+export type Song = { parts?: Part[]; id: string; title: string; korean?: string; artist: string; maker?: string; from: number; to: number; backing?: string; scores?: string[]; lyrics?: number; picture?: number | "none"; shift?: number; readings?: Record<string, string>; given?: Given[]; held?: string; credit?: string };
 export type Concept = { name: string; songs: Song[] };
 type LyricsItem = { trackName?: string; duration?: number; hasWordSync?: boolean; syncedLyrics?: string | null; lyricsfile?: string | null };
 
@@ -70,12 +73,15 @@ export function parseSongs(note: string): Concept[] {
     const readings = pairs && (Object.fromEntries(pairs) as Record<string, string>);
     const lyrics = field("가사");
     if (lyrics !== undefined && !/^\d+$/.test(lyrics)) throw new Error(`${m[3]}: 가사 must be the number of an lrclib entry`);
+    const shown = field("화면");
+    const picture = shown === undefined ? undefined : shown === "없음" ? "none" : Number(shown);
+    if (Number.isNaN(picture)) throw new Error(`${m[3]}: 화면 must be seconds or 없음`);
     const parts = field("파트")?.split(/\s+/).map((p): Part => {
       const [, name, color] = /^(.+)(#[0-9a-f]{6})$/i.exec(p) ?? [];
       if (name === undefined) throw new Error(`${m[3]}: 파트 must be like 린#FFD24A みきとP#6CC4FF`);
       return { name, color: color! };
     });
-    concepts.at(-1)!.songs.push({ ...(parts ? { parts } : {}), id: m[4]!, title: m[3]!, artist: artist!, from: Number(m[1]), to: Number(m[2]), ...(shift === undefined ? {} : { shift }), ...(given ? { given } : {}), ...(held ? { held } : {}), ...(korean ? { korean } : {}), ...(maker ? { maker } : {}), ...(backing ? { backing } : {}), ...(scores ? { scores } : {}), ...(lyrics ? { lyrics: Number(lyrics) } : {}), ...(readings ? { readings } : {}), ...(credit ? { credit } : {}) });
+    concepts.at(-1)!.songs.push({ ...(parts ? { parts } : {}), id: m[4]!, title: m[3]!, artist: artist!, from: Number(m[1]), to: Number(m[2]), ...(shift === undefined ? {} : { shift }), ...(picture === undefined ? {} : { picture }), ...(given ? { given } : {}), ...(held ? { held } : {}), ...(korean ? { korean } : {}), ...(maker ? { maker } : {}), ...(backing ? { backing } : {}), ...(scores ? { scores } : {}), ...(lyrics ? { lyrics: Number(lyrics) } : {}), ...(readings ? { readings } : {}), ...(credit ? { credit } : {}) });
   }
   return concepts.filter((c) => c.songs.length > 0);
 }
@@ -300,7 +306,7 @@ const [SLOT_X, SLOT_H, SLOT_TOPS] = [240, 290, [230, 584]] as const;
 const BANDS = { ruby: [0, 60], sung: [60, 200], read: [200, SLOT_H] } as const;
 
 /** One song's clip, to be filmed (karaoke-film.ts): a title card, a count of four, then two rows at a time, each character filled while it is sung. */
-export function clipSheet(a: { concept: string; song: Pick<Song, "title" | "artist" | "korean" | "maker" | "parts">; index: number; total: number; start: number; seconds: number; lines: Line[] }): Sheet {
+export function clipSheet(a: { concept: string; song: Pick<Song, "title" | "artist" | "korean" | "maker" | "parts">; index: number; total: number; start: number; seconds: number; lines: Line[]; video?: boolean }): Sheet {
   const [ground, light, light2, left, right] = LOOKS[a.index % LOOKS.length]!;
   const rows = rowsOf(a.lines).map((r) => r.map((w): Word => ({ hangul: w.hangul.map((g) => later(g, -a.start)), glyphs: w.glyphs.map((g) => later(g, -a.start)) })));
   const starts = rows.map((r) => r[0]!.glyphs[0]!.start);
@@ -314,7 +320,7 @@ export function clipSheet(a: { concept: string; song: Pick<Song, "title" | "arti
   const panels: string[] = [];
   let height = 0;
   const piece = (inner: string, y: number, h: number): number => {
-    panels.push(`<div class="panel" style="height:${h}px"><div class="screen" style="top:${-y}px"><div class="light" id="l1"></div><div class="light" id="l2"></div>${inner}</div></div>`);
+    panels.push(`<div class="panel" style="height:${h}px"><div class="screen" style="top:${-y}px">${a.video ? "" : `<div class="light" id="l1"></div><div class="light" id="l2"></div>`}${inner}</div></div>`);
     height += h;
     return height - h;
   };
@@ -370,10 +376,10 @@ export function clipSheet(a: { concept: string; song: Pick<Song, "title" | "arti
 <html lang="ko"><head><meta charset="utf-8"><style>
 @font-face { font-family: JP; src: local('Hiragino Sans W7'), local('HiraginoSans-W7'); }
 @font-face { font-family: KR; src: local('Apple SD Gothic Neo Bold'), local('AppleSDGothicNeo-Bold'); }
-body { margin: 0; background: ${ground}; }
+body { margin: 0; }
 ::-webkit-scrollbar { display: none; }
 .panel { position: relative; width: ${WIDTH}px; overflow: hidden; }
-.screen { position: absolute; left: 0; width: ${WIDTH}px; height: ${HEIGHT}px; overflow: hidden; background: ${ground}; color: #fff; font-family: JP, KR, sans-serif; font-weight: 700; }
+.screen { position: absolute; left: 0; width: ${WIDTH}px; height: ${HEIGHT}px; overflow: hidden; ${a.video ? "" : `background: ${ground}; `}color: #fff; font-family: JP, KR, sans-serif; font-weight: 700; }
 .light { position: absolute; width: 1500px; height: 1500px; border-radius: 50%; opacity: 0.55; }
 #l1 { left: -150px; top: -570px; background: radial-gradient(circle, ${light} 0%, transparent 68%); }
 #l2 { left: 520px; top: 80px; background: radial-gradient(circle, ${light2} 0%, transparent 68%); }
@@ -384,6 +390,7 @@ body { margin: 0; background: ${ground}; }
 .info { position: absolute; top: 676px; height: 62px; border-bottom: 2px solid #ffffff99; font-family: KR; font-size: 38px; line-height: 1.4; white-space: nowrap; }
 .info em { font-style: normal; color: #FFE680; margin-right: 18px; }
 #now { position: absolute; left: 255px; top: 72px; width: 1470px; font-family: KR, JP; font-size: 38px; line-height: 1.4; white-space: nowrap; }
+.info, #now { text-shadow: 0 0 6px #0C0814, 0 0 6px #0C0814, 0 0 14px #0C0814; }
 .row { position: absolute; left: 255px; width: ${ROW_WIDTH}px; height: 166px; line-height: 166px; white-space: nowrap; isolation: isolate; }
 .up { top: ${SLOT_TOPS[0] + 40}px; text-align: left; }
 .down { top: ${SLOT_TOPS[1] + 40}px; text-align: right; }
@@ -533,7 +540,7 @@ export function descriptionOf(concept: string, songs: readonly { song: Song; at:
 
 export type KaraokeOptions = { concept: string; count?: number; seed?: number; only?: string[]; log?: (line: string) => void };
 /** Where the songs' sound and lyrics come from and the video goes; the check gives its own. */
-export type KaraokeSources = { backing: (song: Song) => Promise<string>; lyrics: (song: Song) => Promise<LyricsItem[]>; timing: (song: Song, backing: string, seconds: number, lines: Line[]) => Promise<Timing>; out: string };
+export type KaraokeSources = { backing: (song: Song) => Promise<string>; lyrics: (song: Song) => Promise<LyricsItem[]>; timing: (song: Song, backing: string, seconds: number, lines: Line[]) => Promise<Timing>; video: (song: Song, backing: string) => Promise<Backdrop | undefined>; out: string };
 
 export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given: Partial<KaraokeSources> = {}) {
   const concept = concepts.find((c) => c.name === o.concept);
@@ -547,6 +554,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
     if (s.parts && s.parts.length !== voices.length) throw new Error(`파트 names ${s.parts.length} singers, the tuning files have ${voices.length} voices`);
     return timeLines(s, file, seconds, lines, s.readings ?? {}, voices, join(karaokeDir(), "timing"), log);
   });
+  const video = given.video ?? (async (s: Song, file: string) => (s.picture === "none" ? undefined : backdropOf(s.id, file, join(karaokeDir(), "video"), s.picture)));
   const missing = (o.only ?? []).filter((t) => !concept.songs.some((s) => s.title === t));
   if (missing.length > 0) throw new Error(`not in "${concept.name}": ${missing.join(", ")}`);
   // Which songs are used hangs on the note alone, not on what goes wrong today.
@@ -562,7 +570,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
   if (ready.length === 0 || ready.length < (o.count ?? 0)) throw new Error(`${ready.length} songs of "${concept.name}" are ready${o.count === undefined ? "" : `, ${o.count} were asked for`}:\n${told}`);
   const order = shuffled(ready, seed).slice(0, o.count);
   const wrong: string[] = [];
-  const cuts: { song: Song; file: string; timing: string; odd: string[]; guide: GuideNote[]; moved: number; start: number; seconds: number; lines: Line[]; beside: string[] }[] = [];
+  const cuts: { song: Song; file: string; behind?: Behind; timing: string; odd: string[]; guide: GuideNote[]; moved: number; start: number; seconds: number; lines: Line[]; beside: string[] }[] = [];
   // The lyrics are asked for together: one by one the waiting adds up.
   const asked = new Map(order.slice(0, 10).map((s) => [s, lyrics(s)]));
   for (const early of asked.values()) early.catch(() => {});
@@ -589,6 +597,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
       if (stray !== undefined) open.push(stray);
       const gaps = cut.lines.flatMap((l, i) => gapsOf(found.lines[lines.indexOf(l)]!, reads[i]!, timed.moved));
       if (gaps.length > 0) open.push(`neither ${song.scores ? "a note of the tuning file nor" : "a tuning file (none is given) nor"} the voice times ${gaps.join(", ")}. Look first for another tuner's 조교 file that sings it (search the title with UST配布, VSQX, VPR, SVP) and add that voice with #목소리<n>; only when no file has it, measure 시각 <word>=<from>-<to>`);
+      const backdrop = await video(song, file).catch((e: Error) => void open.push(e.message));
       if (open.length > 0) throw new Error(open.join("; "));
       const [noted, told] = (["score", "given"] as const).map((by) => reads.filter((r) => r.by === by).length) as [number, number];
       const odd = reads.flatMap((r) => r.odd ?? []).filter(([ch]) => /\p{Script=Han}/u.test(ch)).map(([ch, ours, sung]) => `${ch}: ${ours}, sung ${sung}`);
@@ -596,7 +605,9 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
       const [first, last] = [cut.lines[0]!.start, Math.max(...cut.lines.map((l) => l.end))];
       const guide = smoothed(guideLine((times.melody ?? []).map(([a, b, pitch]): GuideNote => [a + shift, b + shift, pitch]), first - 0.05, last), timed.slight.map(([a, b]) => [a + shift, b + shift] as const)).map(([a, b, pitch]): GuideNote => [a - cut.start, b - cut.start, pitch]);
       const voiced = cut.lines.length - noted - told;
-      cuts.push({ song, file, odd, guide, timing: `of ${cut.lines.length} lines ${noted} by the tuning file, ${voiced} by the voice, ${told} by the note`, moved: n2(timed.moved), ...cut });
+      const at = cut.start - (backdrop?.later ?? 0);
+      const crop = backdrop && (await barsOff(backdrop.file, at, cut.seconds));
+      cuts.push({ song, file, ...(backdrop ? { behind: { file: backdrop.file, at, ...(crop ? { crop } : {}) } } : {}), odd, guide, timing: `of ${cut.lines.length} lines ${noted} by the tuning file, ${voiced} by the voice, ${told} by the note`, moved: n2(timed.moved), ...cut });
       log(`준비 ${song.title}: ${cut.lines.length}줄 중 ${noted}줄을 조교 파일에, ${voiced}줄을 목소리에, ${told}줄을 노트에 맞춤`);
     } catch (e) {
       wrong.push(`${song.title}: ${(e as Error).message}`);
@@ -631,8 +642,9 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
         for (let next = left.shift(); next !== undefined; next = left.shift()) {
           const [i, c] = next;
           const [head, tail] = [i === 0 ? 0 : lead, i === cuts.length - 1 ? 0 : FADE - lead];
-          const join_ = { from: Math.round(head * FPS), to: Math.round((c.seconds - tail) * FPS), over: DISSOLVE * FPS, ...(i > 0 ? { after: ends[i - 1]!.promise } : {}), ...(tail > 0 ? { last: ends[i]!.resolve } : {}) };
-          await Promise.all([studio.film(clipSheet({ concept: concept.name, song: c.song, index: i, total: cuts.length, start: c.start, seconds: c.seconds, lines: c.lines }), join(work, `${i}.mp4`), join_), sound(c, i)]);
+          const before = cuts[i - 1];
+          const join_ = { ...(c.behind ? { behind: c.behind } : {}), ...(before?.behind ? { behindBefore: { ...before.behind, at: before.behind.at + before.seconds - (FADE - lead) } } : {}), from: Math.round(head * FPS), to: Math.round((c.seconds - tail) * FPS), over: DISSOLVE * FPS, ...(i > 0 ? { after: ends[i - 1]!.promise } : {}), ...(tail > 0 ? { last: ends[i]!.resolve } : {}) };
+          await Promise.all([studio.film(clipSheet({ concept: concept.name, song: c.song, index: i, total: cuts.length, start: c.start, seconds: c.seconds, lines: c.lines, video: c.behind !== undefined }), join(work, `${i}.mp4`), join_), sound(c, i)]);
           log(`${i + 1}/${cuts.length} ${c.song.title}`);
         }
       };
