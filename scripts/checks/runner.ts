@@ -39,7 +39,10 @@ function checkout(): string {
     "scripts/checks/tool.ts": `import { execFile } from "node:child_process"; import { promisify } from "node:util"; import { fileURLToPath } from "node:url"; const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(${url("src/tool.ts")})]); if (!stdout) throw new Error("promisify lost its shape");`,
     "scripts/checks/tree.ts": `import { execFileSync } from "node:child_process"; import { fileURLToPath } from "node:url"; execFileSync("ls", { cwd: fileURLToPath(${url("src")}) });`,
   };
-  for (const [path, text] of Object.entries(files)) put(root, path, text);
+  for (const [path, text] of Object.entries(files)) {
+    put(root, path, text);
+    utimesSync(join(root, path), 1, 1); // one written in the millisecond the run begins may be another text than the one that passed
+  }
   symlinkSync(join(root, "release/node_modules"), join(root, "node_modules"));
   return root;
 }

@@ -9,6 +9,7 @@
 // each, under a number of their own (x.ts?2), so no check sees what another left in them, and what they read is read, and
 // written down, again. Dependencies are loaded once: a check that uses one also gets everything seen loading from it.
 import childProcess from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { registerHooks, stripTypeScriptTypes, syncBuiltinESMExports } from "node:module";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
@@ -27,6 +28,7 @@ function trace(target: string, root: string): void {
   let out = fs.openSync(target, "a");
   const write = fs.writeSync;
   const [exists, stat, read, open, close] = [fs.existsSync, fs.statSync, fs.readFileSync, fs.openSync, fs.closeSync];
+  const [makeDir, writeFile, rename] = [fs.mkdirSync, fs.writeFileSync, fs.renameSync];
   const seen = new Set<string>();
   const note = (kind: InputKind, path: string) => {
     const line = `${JSON.stringify([kind, path])}\n`;
@@ -89,10 +91,29 @@ function trace(target: string, root: string): void {
       if (!/\.ts\?\d+$/.test(url) || !ours(url)) return next(url, context);
       const path = fileURLToPath(url);
       let source = stripped.get(path);
-      if (source === undefined) stripped.set(path, (source = stripTypeScriptTypes(read(path, "utf8"))));
+      if (source === undefined) stripped.set(path, (source = strip(read(path, "utf8"))));
       return { format: "module", source, shortCircuit: true };
     },
   });
+  /**
+   * Stripped sources are kept by content beside what node compiled: node does that only for modules it loads itself, and
+   * stripping was over half the CPU of a process's first check (0.26 of 0.47 s, 2026-12).
+   */
+  const kept = process.env["NODE_COMPILE_CACHE"] === undefined ? undefined : join(process.env["NODE_COMPILE_CACHE"], `stripped-${process.version}`);
+  const strip = (text: string): string => {
+    if (kept === undefined) return stripTypeScriptTypes(text);
+    const file = join(kept, createHash("sha1").update(text).digest("hex"));
+    try {
+      return read(file, "utf8");
+    } catch {
+      // not stripped yet
+    }
+    const source = stripTypeScriptTypes(text);
+    makeDir(kept, { recursive: true });
+    writeFile(`${file}.${process.pid}`, source);
+    rename(`${file}.${process.pid}`, file); // another process never reads half of it
+    return source;
+  };
 
   /** Replaces holder[name] by one that calls before first; its other properties (util.promisify's symbols too) stay. */
   const wrap = (holder: object, name: string, before: (args: unknown[]) => void) => {
