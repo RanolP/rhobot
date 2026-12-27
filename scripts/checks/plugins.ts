@@ -153,7 +153,7 @@ try {
   delete rulesByType["quiet"];
 
   // bd. Regression caught: a steady trickle of events postpones the release forever (maxWaitMs ignored while quietMs keeps resetting).
-  rulesByType["trickle"] = { key: "t", quietMs: 10_000, maxWaitMs: 150 };
+  rulesByType["trickle"] = { key: "t", quietMs: 10_000, maxWaitMs: 1_000 }; // well past the three submits, also on a loaded machine
   const maxRouter = new ScriptedRouter(() => "Null");
   const maxOrch = pipeOrch(join(tmp, "durable-max"), maxRouter);
   maxOrch.start();

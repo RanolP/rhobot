@@ -123,6 +123,11 @@ export class Stress {
     this.#note(stressSignature(`deploy ${stage}: ${what}`), `${check === undefined ? "" : `${check}: `}${what}`, LOST_WORK, outcome.threadId);
   }
 
+  /** Answers slower than their limit (src/observers/latency.ts): a percentile is many slow ones already, so one report is enough to wake. */
+  slow(kind: string, text: string): void {
+    this.#note(`slow: ${kind}`, text, STRESS_LIMIT, undefined);
+  }
+
   #note(signature: string, text: string, weight: number, thread: string | undefined): void {
     // A failing state database logs a failure of its own, which would come straight back here.
     if (this.#noting) return;

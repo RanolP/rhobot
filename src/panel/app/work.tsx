@@ -22,16 +22,16 @@ import { createSlips } from "./work-slips.tsx";
 import { Toolbox } from "./work-tools.tsx";
 
 const KEY = "rhobot.work";
-const [workOpen, setOpen] = createSignal(localStorage.getItem(KEY) === "1");
+/** Until the user opens ("1") or closes ("0") it, the work pane is open where it has room beside the sidebar (on a narrower page, page.ts lays it over the rest). */
+const [workOpen, setOpen] = createSignal(localStorage.getItem(KEY) === "1" || (localStorage.getItem(KEY) === null && matchMedia("(min-width:1001px)").matches));
 export { workOpen };
 /** Opens or closes the work pane; it stays as it was left across reloads. */
 export function showWork(open: boolean) {
-  if (open) localStorage.setItem(KEY, "1");
-  else localStorage.removeItem(KEY);
+  localStorage.setItem(KEY, open ? "1" : "0");
   document.body.classList.toggle("work-open", open);
   setOpen(open);
 }
-document.body.classList.toggle("work-open", localStorage.getItem(KEY) === "1");
+document.body.classList.toggle("work-open", workOpen());
 /** One of the panel's screens asked for from outside the canvas (a link, its own address): the canvas brings it out and looks at it once it can. */
 const [wanted, setWanted] = createSignal<Page | undefined>(undefined);
 export function openApp(page: Page) {
