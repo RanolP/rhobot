@@ -41,6 +41,7 @@ async function run({ file, trace }: Order): Promise<Report> {
   while (held().length > idle && performance.now() < end) await new Promise((next) => setTimeout(next, 1));
   if (failure === undefined && held().length > idle) failure = `still open: ${held().join(", ")}`;
   if (failure === undefined && (process.exitCode ?? 0) !== 0) failure = `exit code ${process.exitCode}`;
+  turnTo("/dev/null"); // its trace is whole now, for the runner to read
   return { passed: failure === undefined, clean: failure === undefined, ms: Math.round(performance.now() - at), ...(failure === undefined ? {} : { why: failure }) };
 }
 

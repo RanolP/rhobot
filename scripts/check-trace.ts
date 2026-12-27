@@ -1,6 +1,6 @@
 // Loaded before a check file (--import) by check-runner.ts: writes down what the check read, so the runner can tell later
-// whether anything it depends on changed. One JSON line [kind, path] per first sight, written at once, so a killed process
-// or a terminated worker thread leaves what it had seen. Workers load this too (they inherit the flags).
+// whether anything it depends on changed. One JSON line [kind, path] per first sight. Workers load this too (they inherit
+// the flags).
 //
 // Seen here: modules resolved, files and folders read through node:fs, programs started. What a program reads by itself is
 // not visible, so a program pointed at the repo (its cwd or an argument) counts as reading what it was pointed at.
@@ -34,12 +34,19 @@ function trace(target: string, root: string): void {
     const line = `${JSON.stringify([kind, path])}\n`;
     if (seen.has(line)) return;
     seen.add(line);
-    write(out, line);
+    say(line);
   };
+  // Written at once, so a thread that is terminated or a process that is killed leaves what it had seen. Only a process that
+  // runs one check after the other writes when it turns from one: killed, it has not passed the check, and nobody asks.
+  let held: string[] | undefined;
+  const say = (line: string) => void (held === undefined ? write(out, line) : held.push(line));
   turnTo = (file) => {
+    if (held !== undefined) write(out, held.join(""));
+    held = [];
     close(out);
     out = open(file, "a");
     seen.clear();
+    reached.clear();
   };
   /** A path given to node:fs, absolute; undefined for a file descriptor or handle. */
   const pathOf = (p: unknown): string | undefined => {
@@ -52,13 +59,17 @@ function trace(target: string, root: string): void {
   /** What each module of a dependency loads, and the other files of dependencies read since the start: once, for all the checks after. */
   const loads = new Map<string, Set<string>>();
   const dependencyFiles = new Set<string>();
+  /** The modules of dependencies this check has reached. */
+  const reached = new Set<string>();
   const noteDependency = (path: string) => {
-    const reached = new Set([path]);
-    for (const file of reached) for (const next of loads.get(file) ?? []) reached.add(next);
-    const lines = [...reached, ...dependencyFiles].map((file) => `${JSON.stringify(["file", file])}\n`).filter((line) => !seen.has(line));
-    if (lines.length === 0) return;
-    for (const line of lines) seen.add(line);
-    write(out, lines.join(""));
+    if (reached.has(path)) return; // with all it loads
+    if (reached.size === 0) for (const file of dependencyFiles) note("file", file);
+    const more = new Set([path]);
+    for (const file of more) {
+      reached.add(file);
+      note("file", file);
+      for (const next of loads.get(file) ?? []) if (!reached.has(next)) more.add(next);
+    }
   };
   const fsNote = (kind: InputKind) => (args: unknown[]) => {
     const path = pathOf(args[0]);
@@ -70,9 +81,21 @@ function trace(target: string, root: string): void {
   const rootUrl = `${pathToFileURL(root).href}/`;
   const ours = (url: string) => url.startsWith(rootUrl) && !url.includes("/node_modules/");
   const stripped = new Map<string, string>();
+  /**
+   * A module that names a file beside it: that file, as node would find it. Node also looks up links and the package's
+   * settings on the way, for each of hundreds of modules; it still does for every other name, and to say what is missing.
+   */
+  const beside = new Set<string>();
+  const besideOf = (specifier: string, context: { parentURL?: string | undefined; conditions: readonly string[] }) => {
+    if (!/^\.\.?\/[^?#%]*\.(m?js|ts)$/.test(specifier) || !context.parentURL?.startsWith("file:") || !context.conditions.includes("import")) return undefined;
+    const url = new URL(specifier, context.parentURL).href;
+    if (!beside.has(url) && !exists(fileURLToPath(url))) return undefined;
+    beside.add(url);
+    return { url, shortCircuit: true };
+  };
   registerHooks({
     resolve(specifier, context, next) {
-      const found = next(specifier, context);
+      const found = besideOf(specifier, context) ?? next(specifier, context);
       if (!found.url.startsWith("file:")) return found;
       const path = fileURLToPath(found.url);
       if (!inDependency(path)) {
