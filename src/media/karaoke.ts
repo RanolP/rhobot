@@ -87,11 +87,11 @@ function lineOf(parts: { text: string; start: number }[], end: number): Line {
   return { start: parts[0]!.start, end: glyphs.at(-1)?.end ?? end, glyphs };
 }
 
-/** lrclib's line times ([mm:ss.xx] text); an empty line ends the one before it. */
+/** lrclib's line times ([mm:ss.xx] text); an empty line ends the one before it. Brackets and commas, which each writer sets otherwise, only take a row's room: a space stands for them. */
 export function parseLrc(lrc: string): Line[] {
   const rows = lrc.split("\n").flatMap((l) => {
     const m = /^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*?)\s*$/.exec(l);
-    return m ? [{ start: Number(m[1]) * 60 + Number(m[2]), text: m[3]! }] : [];
+    return m ? [{ start: Number(m[1]) * 60 + Number(m[2]), text: m[3]!.replace(/[\s\u3000]*[（）()「」『』、。，,"“”][\s\u3000（）()「」『』、。，,"“”]*/g, " ").trim() }] : [];
   });
   return rows.flatMap((r, i) => (r.text === "" ? [] : [lineOf([r], rows[i + 1]?.start ?? r.start + 8)]));
 }
@@ -125,22 +125,28 @@ export function parseLyricsfile(yaml: string): Line[] {
 }
 
 /** The lyrics that fit a track of this length: the song by its own name before what may be a remix with other words, word times before line times, then the closest length. */
-export function pickLyrics(items: LyricsItem[], seconds: number, title?: string): { lines: Line[]; words: boolean; seconds: number } | undefined {
+export function pickLyrics(items: LyricsItem[], seconds: number, title?: string, noted = false): { lines: Line[]; words: boolean; seconds: number } | undefined {
   const off = (i: LyricsItem) => Math.abs((i.duration ?? 0) - seconds);
   const named = (i: LyricsItem) => Number(title !== undefined && i.trackName !== undefined && bareTitle(i.trackName) === bareTitle(title));
   const japanese = (i: LyricsItem) => Number(/[ぁ-ゖァ-ヶ]/.test(i.syncedLyrics ?? i.lyricsfile ?? ""));
   // A backing may have a longer lead or tail than the song: under its own name a few more seconds pass, and the singing tells the shift.
   const close = (i: LyricsItem) => Number(off(i) <= 3);
   const near = items.filter((i) => off(i) <= (named(i) ? 10 : 3)).sort((a, b) => japanese(b) - japanese(a) || named(b) - named(a) || close(b) - close(a) || Number(b.hasWordSync ?? false) - Number(a.hasWordSync ?? false) || off(a) - off(b));
+  const text = (l: Line) => l.glyphs.map((g) => g.ch).join("").replace(/[^\p{L}\p{N}ー]/gu, "");
+  const all = (lines: Line[]) => lines.map(text).join("");
   for (const i of near) {
-    const text = (l: Line) => l.glyphs.map((g) => g.ch).join("").replace(/[\s\u3000]/g, "");
     const written = parseLrc(i.syncedLyrics ?? "");
     const words = i.hasWordSync && i.lyricsfile ? parseLyricsfile(i.lyricsfile) : [];
     // An entry's word times may be of another version than its lines: then the lines are the song.
-    const said = words.map(text).join("");
+    const said = all(words);
     const byWord = written.filter((l) => said.includes(text(l))).length >= 0.6 * written.length ? words : [];
     const lines = byWord.length > 0 ? byWord : written;
-    if (lines.length > 0) return { lines, words: byWord.length > 0, seconds: i.duration! };
+    if (lines.length === 0) continue;
+    // Many write a word that is sung three times once: of the same lyrics the fullest are taken. Word times are worth more than that, unless notes will time the lines.
+    const same = (o: Line[]) => all(o).length <= 1.3 * all(lines).length && lines.filter((l) => all(o).includes(text(l))).length >= 0.8 * lines.length;
+    const fuller = byWord.length > 0 && !noted ? [] : near.filter((o) => named(o) === named(i) && close(o) === close(i)).map((o) => ({ seconds: o.duration!, lines: parseLrc(o.syncedLyrics ?? "") })).filter((o) => all(o.lines).length > all(lines).length && same(o.lines));
+    const fullest = fuller.sort((a, b) => all(b.lines).length - all(a.lines).length)[0];
+    return fullest ? { ...fullest, words: false } : { lines, words: byWord.length > 0, seconds: i.duration! };
   }
   return undefined;
 }
@@ -498,7 +504,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
       const file = await backing(song);
       const length = durationOf(await ffmpeg(await inputOf(file)));
       if (length === undefined) throw new Error("the backing's length could not be read");
-      const found = pickLyrics(await (asked.get(song) ?? lyrics(song)), length, song.title);
+      const found = pickLyrics(await (asked.get(song) ?? lyrics(song)), length, song.title, song.scores !== undefined);
       if (found === undefined) throw new Error(`no timed lyrics for a track of ${Math.round(length)}s`);
       const times = await timing(song, file, length, found.lines);
       const timed = applyTiming(found.lines, times, found.words);

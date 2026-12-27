@@ -36,6 +36,12 @@ try {
   // A remix of the very length has other words: the song's own name goes first, also when the backing is a few seconds longer.
   const remix = [{ trackName: "ひとつ (Other Remix)", duration: 180, syncedLyrics: "[00:01.00] ちがう" }, { trackName: "ひとつ (feat. x)", duration: 176, syncedLyrics: lrc }];
   assert.equal(pickLyrics(remix, 180, "ひとつ")?.seconds, 176);
+  // What is sung again is on the screen again: of the same lyrics those that write it out, not a closer length that writes it once, nor longer ones with a translation.
+  const once = { trackName: "ひとつ", duration: 180, syncedLyrics: "[00:01.00] きみの空はきれい\n[00:04.00] あいのように消える\n[00:08.00] また明日" };
+  const again = { ...once, duration: 181, syncedLyrics: once.syncedLyrics.replace("消える", "（消える、消える）") };
+  const translated = { ...once, syncedLyrics: once.syncedLyrics.replaceAll("\n", " 너의 하늘은 아름다워\n") };
+  const second = pickLyrics([once, again, translated], 180, "ひとつ")!.lines[1]!.glyphs.map((g) => g.ch).join("");
+  assert.equal(second, "あいのように 消える 消える");
   assert.equal(pickLyrics([{ duration: 180, hasWordSync: true, lyricsfile: yaml, syncedLyrics: "[00:01.00] ちがう" }], 180)?.words, false);
   const cut = chorusOf({ from: 4.8, to: 8 }, parseLrc(lrc), 0)!;
   assert.deepEqual([cut.start, cut.lines.map((l) => l.start)], [0, [4, 6]]);
