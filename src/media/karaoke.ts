@@ -11,6 +11,7 @@
  * times; when the singing was heard it is found by itself. 조교 names tuning files (karaoke-score.ts; #목소리4-1.69초 takes one voice, 1.69s earlier than written), whose notes then time the lyrics and say how their kanji are read. 읽기 mends readings the dictionary gets wrong where no tuning file sings them. A song without 반주 is used only when a
  * file named after its video id or title lies in the backing folder.
  * 시각 <word>=<from>-<to>, ... says when a word is sung that neither the tuning file nor the voice times, in seconds of the backing. 보류 <why> leaves a song out.
+ * 보컬 <url> <url> names the singing alone as its author published it (all voices of it), as long as the backing: the lines are then timed by it, not by the short preview.
  * 작곡 <name> is the artist as Koreans write the name; the screen and the description show it, the searches go on by the artist's own.
  * The linked video runs dark and soft behind the words (karaoke-picture.ts), laid on the backing by its sound; where that says nothing sure, 화면 <seconds> is how
  * much later the backing runs than the video, and 화면 없음 leaves a plain ground.
@@ -37,7 +38,7 @@ import { formatOf } from "./measure.ts";
 
 /** A singer of a song with several, and the colour of what they sing alone. */
 export type Part = { name: string; color: string };
-export type Song = { parts?: Part[]; id: string; title: string; korean?: string; artist: string; maker?: string; from: number; to: number; backing?: string; scores?: string[]; lyrics?: number; picture?: number | "none"; shift?: number; readings?: Record<string, string>; given?: Given[]; held?: string; credit?: string };
+export type Song = { parts?: Part[]; id: string; title: string; korean?: string; artist: string; maker?: string; from: number; to: number; backing?: string; scores?: string[]; vocals?: string[]; lyrics?: number; picture?: number | "none"; shift?: number; readings?: Record<string, string>; given?: Given[]; held?: string; credit?: string };
 export type Concept = { name: string; songs: Song[] };
 type LyricsItem = { trackName?: string; duration?: number; hasWordSync?: boolean; syncedLyrics?: string | null; lyricsfile?: string | null };
 
@@ -67,7 +68,7 @@ export function parseSongs(note: string): Concept[] {
       if (word === undefined || !(Number(from) < Number(to))) throw new Error(`${m[3]}: 시각 must be like Oh my God=48.3-49.1, 消える=70-71.2`);
       return [word, Number(from), Number(to)];
     });
-    const [korean, maker, read, scores] = [field("한글"), field("작곡"), field("읽기"), field("조교")?.split(/\s+/)];
+    const [korean, maker, read, scores, vocals] = [field("한글"), field("작곡"), field("읽기"), field("조교")?.split(/\s+/), field("보컬")?.split(/\s+/)];
     const pairs = read?.split(",").map((p) => p.split("=").map((s) => s.trim()));
     if (pairs?.some((p) => p.length !== 2 || !/^[ぁ-ゖァ-ヶー]+$/.test(p[1]!))) throw new Error(`${m[3]}: 읽기 must be like 本気=まじ, 煩い=うるさい`);
     const readings = pairs && (Object.fromEntries(pairs) as Record<string, string>);
@@ -81,7 +82,7 @@ export function parseSongs(note: string): Concept[] {
       if (name === undefined) throw new Error(`${m[3]}: 파트 must be like 린#FFD24A みきとP#6CC4FF`);
       return { name, color: color! };
     });
-    concepts.at(-1)!.songs.push({ ...(parts ? { parts } : {}), id: m[4]!, title: m[3]!, artist: artist!, from: Number(m[1]), to: Number(m[2]), ...(shift === undefined ? {} : { shift }), ...(picture === undefined ? {} : { picture }), ...(given ? { given } : {}), ...(held ? { held } : {}), ...(korean ? { korean } : {}), ...(maker ? { maker } : {}), ...(backing ? { backing } : {}), ...(scores ? { scores } : {}), ...(lyrics ? { lyrics: Number(lyrics) } : {}), ...(readings ? { readings } : {}), ...(credit ? { credit } : {}) });
+    concepts.at(-1)!.songs.push({ ...(parts ? { parts } : {}), id: m[4]!, title: m[3]!, artist: artist!, from: Number(m[1]), to: Number(m[2]), ...(shift === undefined ? {} : { shift }), ...(picture === undefined ? {} : { picture }), ...(given ? { given } : {}), ...(held ? { held } : {}), ...(korean ? { korean } : {}), ...(maker ? { maker } : {}), ...(backing ? { backing } : {}), ...(scores ? { scores } : {}), ...(vocals ? { vocals } : {}), ...(lyrics ? { lyrics: Number(lyrics) } : {}), ...(readings ? { readings } : {}), ...(credit ? { credit } : {}) });
   }
   return concepts.filter((c) => c.songs.length > 0);
 }
@@ -114,11 +115,14 @@ function lineOf(parts: { text: string; start: number }[], end: number): Line {
 /** A reading some write in brackets behind its kanji, 永遠（トワ）, is not sung a second time; a chorus there, 空（ラララ）, is. */
 const unread = (s: string): string => s.replace(/(\p{Script=Han})[（(]([ぁ-ゖァ-ヶー]+)[）)]/gu, (all, kanji: string, kana: string) => (/(.)\1/u.test(kana) ? all : kanji));
 
-/** lrclib's line times ([mm:ss.xx] text); an empty line ends the one before it. Brackets and commas, which each writer sets otherwise, only take a row's room: a space stands for them. */
+/** A line that only names a part of the song, [Chorus] or [Verse 1: Miku], is not sung. */
+const isHeading = (s: string): boolean => /^\s*\[[^\]]*\]\s*$/.test(s);
+
+/** lrclib's line times ([mm:ss.xx] text); an empty line or a heading ends the one before it. Brackets and commas, which each writer sets otherwise, only take a row's room: a space stands for them. */
 export function parseLrc(lrc: string): Line[] {
   const rows = lrc.split("\n").flatMap((l) => {
     const m = /^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*?)\s*$/.exec(l);
-    return m ? [{ start: Number(m[1]) * 60 + Number(m[2]), text: unread(m[3]!).replace(/[\s\u3000]*[（）()「」『』、。，,"“”][\s\u3000（）()「」『』、。，,"“”]*/g, " ").trim() }] : [];
+    return m ? [{ start: Number(m[1]) * 60 + Number(m[2]), text: isHeading(m[3]!) ? "" : unread(m[3]!).replace(/[\s\u3000]*[（）()「」『』、。，,"“”][\s\u3000（）()「」『』、。，,"“”]*/g, " ").trim() }] : [];
   });
   return rows.flatMap((r, i) => (r.text === "" ? [] : [lineOf([r], rows[i + 1]?.start ?? r.start + 8)]));
 }
@@ -148,7 +152,7 @@ export function parseLyricsfile(yaml: string): Line[] {
     else if (raw && (m = /^  - text: (.*)$/.exec(l))) raw.words.push({ text: unquote(m[1]!), start: NaN });
     else if (raw && (m = /^    start_ms: (\d+)/.exec(l)) && raw.words.length > 0) raw.words.at(-1)!.start = Number(m[1]) / 1000;
   }
-  return raws.filter((r) => r.words.length > 0 && r.words.every((w) => Number.isFinite(w.start))).map((r) => lineOf(r.words, Number.isFinite(r.end) ? r.end : r.words.at(-1)!.start + 2));
+  return raws.filter((r) => r.words.length > 0 && !isHeading(r.words.map((w) => w.text).join("")) && r.words.every((w) => Number.isFinite(w.start))).map((r) => lineOf(r.words, Number.isFinite(r.end) ? r.end : r.words.at(-1)!.start + 2));
 }
 
 /** The lyrics that fit a track of this length: the song by its own name before what may be a remix with other words, word times before line times, then the closest length. */
@@ -459,20 +463,38 @@ async function backingFile(song: Song, dir: string): Promise<string> {
   const have = await keptBacking(song, dir);
   if (have !== undefined) return have;
   if (song.backing === undefined) throw new Error("no backing track: give 반주 in the note or put the file in the backing folder");
-  const [address, part = ""] = song.backing.split("#") as [string, string?];
+  return soundFrom(song.backing, "backing", join(dir, song.id));
+}
+
+/** The song's published singing, each voice a file as long as the backing, so that both begin together. */
+async function vocalFiles(song: Song, seconds: number, dir: string): Promise<string[]> {
+  await mkdir(dir, { recursive: true });
+  return Promise.all((song.vocals ?? []).map(async (named, i) => {
+    const name = `${song.id}-${createHash("sha256").update(named).digest("hex").slice(0, 10)}`;
+    const have = (await readdir(dir)).find((f) => f.startsWith(`${name}.`));
+    const file = have ? join(dir, have) : await soundFrom(named, "보컬", join(dir, name));
+    const own = durationOf(await ffmpeg(await inputOf(file)));
+    if (own === undefined || Math.abs(own - seconds) > 0.1) throw new Error(`보컬 ${i + 1} is ${own}s long, the backing ${seconds}s: they do not begin together for sure`);
+    return file;
+  }));
+}
+
+/** Downloads a sound file, or the one of an archive that # names, to path with its format's ending. */
+async function soundFrom(named: string, what: string, to: string): Promise<string> {
+  const [address, part = ""] = named.split("#") as [string, string?];
   const url = new URL(address);
   if (/(^|\.)dropbox\.com$/.test(url.hostname)) url.searchParams.set("dl", "1");
-  let bytes = await download(url.href, "backing", 600_000);
+  let bytes = await download(url.href, what, 600_000);
   if (bytes.subarray(0, 2).toString("latin1") === "PK") {
     const entries = readZip(bytes, "shift_jis");
     const want = decodeURIComponent(part);
     const path = chooseTrack(entries.map((e) => e.path), want);
-    if (path === undefined) throw new Error(`backing: which file? Name one after # in 반주: ${entries.map((e) => e.path).slice(0, 30).join(", ")}`);
+    if (path === undefined) throw new Error(`${what}: which file? Name one after # in its address: ${entries.map((e) => e.path).slice(0, 30).join(", ")}`);
     bytes = Buffer.from(entries.find((e) => e.path === path)!.data);
   }
   const format = formatOf(bytes);
-  if (format === undefined || format === "image") throw new Error("backing: the address gave no sound file (a page or a login?)");
-  const file = join(dir, `${song.id}.${format}`);
+  if (format === undefined || format === "image") throw new Error(`${what}: the address gave no sound file (a page or a login?)`);
+  const file = `${to}.${format}`;
   await writeFile(file, bytes);
   return file;
 }
@@ -552,7 +574,9 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
   const timing = given.timing ?? (async (s: Song, file: string, seconds: number, lines: Line[]) => {
     const voices = await scoresOf(s, join(karaokeDir(), "score"));
     if (s.parts && s.parts.length !== voices.length) throw new Error(`파트 names ${s.parts.length} singers, the tuning files have ${voices.length} voices`);
-    return timeLines(s, file, seconds, lines, s.readings ?? {}, voices, join(karaokeDir(), "timing"), log);
+    // Some seconds more than the chorus: the lines beside it help to place it.
+    const singing = s.vocals && { files: await vocalFiles(s, seconds, join(karaokeDir(), "vocals")), from: Math.max(0, s.from + (s.shift ?? 0) - 12), to: Math.min(seconds, s.to + (s.shift ?? 0) + 12) };
+    return timeLines(s, file, seconds, lines, s.readings ?? {}, voices, join(karaokeDir(), "timing"), log, singing);
   });
   const video = given.video ?? (async (s: Song, file: string) => (s.picture === "none" ? undefined : backdropOf(s.id, file, join(karaokeDir(), "video"), s.picture)));
   const missing = (o.only ?? []).filter((t) => !concept.songs.some((s) => s.title === t));

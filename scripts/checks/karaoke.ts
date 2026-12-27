@@ -50,6 +50,10 @@ try {
   assert.equal(pickLyrics([{ duration: 180, hasWordSync: true, lyricsfile: yaml, syncedLyrics: "[00:01.00] ちがう" }], 180)?.words, false);
   // Word times of a remix that shares three lines of four are not this song's.
   assert.equal(pickLyrics([{ duration: 180, hasWordSync: true, lyricsfile: yaml, syncedLyrics: "[00:01.00] あい\n[00:02.00] うえ\n[00:03.00] いう\n[00:04.00] ちがう" }], 180)?.words, false);
+  // The name of a part of the song is not sung; it ends the line before it.
+  assert.deepEqual(parseLrc("[00:01.00] あい\n[00:01.50] [Chorus]\n[00:09.00] うえ").map((l) => [l.glyphs.map((g) => g.ch).join(""), l.start, l.end <= 1.5]), [["あい", 1, true], ["うえ", 9, false]]);
+  assert.deepEqual(parseLyricsfile("lines:\n- start_ms: 1\n  end_ms: 2\n  words:\n  - text: '[Verse '\n    start_ms: 1000\n  - text: 1]\n    start_ms: 1100\n"), []);
+  assert.deepEqual(parseSongs("## 시험\n- 1-2 [x](https://youtu.be/aaaaaaaaaaa) y | 보컬 https://a.example/1 https://a.example/2")[0]!.songs[0]!.vocals, ["https://a.example/1", "https://a.example/2"]);
   const cut = chorusOf({ from: 4.8, to: 8 }, parseLrc(lrc), 0)!;
   assert.deepEqual([cut.start, cut.lines.map((l) => l.start)], [0, [4, 6]]);
   assert.deepEqual(chorusOf({ from: 4, to: 8 }, parseLrc(lrc), 2)!.lines.map((l) => l.start), [6]);
@@ -94,6 +98,19 @@ try {
   const called = await readLines(parseLrc("[00:01.00] はなさく\n[00:05.00] まいおちる\n[00:09.00] そらのいろ\n[00:13.00] きみとあるく My God\n[00:18.00]"), {}, [...scoreOf(voices.slice(0, 1)), ...foreign]);
   assert.deepEqual(called.lines[3]!.times!.slice(-2).map((t) => t && Math.round(t[0] * 10) / 10), [16, 17]);
   assert.throws(() => scoreOf(voices, "목소리3"), /2 voices/);
+  // Regressions caught: a little word sung on the last note of the one before (look at: ru ke) and a cry of another voice that sets in with a line's last sound had no time;
+  // a line the file leaves out took the next one's notes; an echo was laid on the words it echoes.
+  const sungAt = async (written: string, ...more: [number, string | string[]][][]) => {
+    const three: [number, string][] = [[1, "はなさく"], [5, "まいおちる"], [9, "ゆきのひ"]];
+    const read = await readLines(parseLrc(`[00:01.00] はなさく\n[00:05.00] まいおちる\n[00:09.00] ゆきのひ\n${written}\n[00:19.00]`), {}, scoreOf([track([...three, ...more[0]!]), ...more.slice(1).map((m) => track(m))]));
+    return read.lines.slice(3).map((l) => l.times?.map((t) => t && Math.round(t[0] * 10) / 10));
+  };
+  assert.deepEqual(await sungAt("[00:13.00] Look at me", [[13, ["る", "け", "み"]]]), [[13, 13.5, 14]]);
+  assert.deepEqual((await sungAt("[00:13.00] きみと Ah", [[13, "きみと"]], [[14, "あ"]]))[0]!.at(-1), 14);
+  // The tuner sings あ as お.
+  assert.deepEqual(await sungAt("[00:13.00] またあお", [[13, "またおお"]]), [[13, 13.5, 14, 14.5]]);
+  assert.deepEqual((await sungAt("[00:12.00] そらのうみ\n[00:13.00] そらのはて", [[13, "そらのはて"]])).map((t) => t?.[0]), [undefined, 13]);
+  assert.deepEqual((await sungAt("[00:13.00] うたえば\n[00:14.00] うたえば", [[13, "うたえば"]], [[14, "うたえば"]])).map((t) => t?.[0]), [13, 14]);
 
   // Regression caught: the last sound of a line dropped to another pitch for half a syllable (ほ, ど, お), and the melody sang a syllable that is not there. One as long as the others is played.
   const falling = async (tail: number) => {
