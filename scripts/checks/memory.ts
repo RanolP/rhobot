@@ -1580,11 +1580,31 @@ try {
 
   // Regression caught: a tool gated on a ToolDeps field (deps.X ? ...) never reached Claude sessions because agent-thread.ts did not forward that field.
   {
-    const toolsSrc = readFileSync(join(srcRoot, "src/threads/tools.ts"), "utf8");
+    // Fields that gate nothing (ruleCritic, supersede) were left out the same way and nothing said so: hence the whole object, never a list.
     const threadSrc = readFileSync(join(srcRoot, "src/threads/agent-thread.ts"), "utf8");
-    const gated = [...new Set([...toolsSrc.matchAll(/\bdeps\.(\w+)\s*\?(?!\.)/g)].map((m) => m[1]!))];
-    const missing = gated.filter((k) => !new RegExp(`\\{\\s*${k}:\\s*options\\.|\\{\\s*${k}:\\s*\\{`).test(threadSrc));
-    assert.deepEqual(missing, [], `ToolDeps fields gating tools but not forwarded into toolCatalog deps in src/threads/agent-thread.ts: ${missing.join(", ")}. Fix: add an option to ClaudeAgentSdkOptions, pass it from src/main.ts and forward it in the catalog deps.`);
+    assert.match(threadSrc, /deps: \{\s*\.\.\.options\.deps,/, "claudeAgentSdkBackend must spread options.deps whole into toolCatalog's deps");
+    const mainSrc = readFileSync(join(srcRoot, "src/main.ts"), "utf8");
+    for (const backend of ["claudeAgentSdkBackend", "codexBackend", "geminiAppBackend"]) assert.match(mainSrc, new RegExp(`${backend}\\(\\{[^\\n]*\\bdeps: toolDeps\\b`), `${backend} in src/main.ts must get deps: toolDeps`);
+    assert.match(mainSrc, /const toolDeps = \{[^\n]*\bruleCritic\b[^\n]*\bsupersede: supersedeJudge\b/);
+    // And the catalog built from those deps really asks both reviewers.
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const mem = new OkfMemory(join(tmp, "wired-memory"));
+    mem.write("notes/old-way.md", { type: "note", title: "배포 방법" }, "손으로 배포한다");
+    const asked: string[] = [];
+    const cat = toolCatalog({
+      tools: {} as AgentTools,
+      deps: {
+        memory: mem,
+        ruleCritic: async (edit) => { asked.push(edit.target); return { accept: true, findings: [] }; },
+        supersede: async (_note, older) => { asked.push(...older.map((o) => o.path)); return older.map((o) => ({ path: o.path, why: "replaced" })); },
+      },
+    });
+    await cat.find((t) => t.name === "memory_block_append")!.run({ label: "human", content: "짧게" });
+    await cat.find((t) => t.name === "memory_write")!.run({ path: "notes/new-way.md", type: "note", title: "배포 방법 새로", body: "도구로 배포한다" });
+    await new Promise((r) => setTimeout(r, 20)); // the sweep runs behind the write
+    assert.deepEqual(asked, ["block human", "notes/old-way.md"]);
+    assert.deepEqual(mem.search("배포").map((h) => h.path), ["notes/new-way.md"]);
   }
 
   // Regression caught: web_read opened any address, so an external page could have the agent read a local service
