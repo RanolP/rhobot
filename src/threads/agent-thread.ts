@@ -411,7 +411,7 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   "exit", "handoff", "schedule",
   "memory_write", "memory_block_replace", "recall",
   "agenda_add", "agenda_assess", "agenda_close", "agenda_list",
-  "web_read", "skill_read", "self_check", "self_deploy", "git",
+  "web_read", "web_search", "skill_read", "self_check", "self_deploy", "git",
   // One definition stands for every connected MCP server's tools, so its text must be in sight for them to be found.
   "mcp",
 ]);
@@ -553,19 +553,21 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const worktree = self?.worktreeFor(threadId);
       const deploy = tools.selfDeploy;
       const check = self?.check;
-      const web = options.webSearch !== false && allow("web");
-      // The shared tool set (tools.ts): the groups the agent names, with this host's deps; self-deploy needs the worktree.
       // A Nexus run's every tool result leaves for a third party: a task there reads public pages and nothing else.
       const nexus = agent !== undefined && isNexusModel(agent.model);
+      // Fireworks refuses the built-in WebSearch ("400 Invalid request"): a Nexus run searches through rhobot's web_search.
+      const web = options.webSearch !== false && allow("web") && !nexus;
+      // The shared tool set (tools.ts): the groups the agent names, with this host's deps; self-deploy needs the worktree.
       const catalog = toolCatalog({
         tools,
+        ownSearch: nexus,
         groups: agent?.tools,
         threadId,
         deps: {
           ...options.deps,
           ...(self && worktree && deploy ? { deploy: { worktree, run: deploy, ensure: () => self.ensure(threadId), ...(tools.selfWithdraw ? { withdraw: tools.selfWithdraw } : {}),...(check ? { check: () => check(threadId) } : {}) } } : {}),
         },
-      }).filter((t) => !nexus || (textIsReport === true ? t.name === "web_read" : NEXUS_TOOLS.has(t.name)));
+      }).filter((t) => !nexus || (textIsReport === true ? t.name === "web_read" || t.name === "web_search" : NEXUS_TOOLS.has(t.name)));
       // Core tools in process (always in the prompt); the rest on this run's HTTP route, which the SDK defers behind ToolSearch.
       const core = routes === undefined ? catalog : catalog.filter((t) => CORE_TOOLS.has(t.name));
       const rest = routes === undefined ? [] : catalog.filter((t) => !CORE_TOOLS.has(t.name));

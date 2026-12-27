@@ -1886,6 +1886,14 @@ try {
       await assert.rejects(async () => reader({ guest: true }).run({ url: "https://youtu.be/dQw4w9WgXcQ" }));
     } finally { globalThis.fetch = realFetch; }
     assert.equal(spent, 1, "a guest's video link is read as a page");
+    // Regression caught: a Nexus run had only the built-in WebSearch, which Fireworks refuses, so it could not search at all.
+    const asked: unknown[] = [];
+    const hub = { serverNames: () => ["parallel-search"], listTools: async () => [], callTool: async (name: string, args: unknown) => { asked.push([name, args]); return { content: [{ type: "text", text: "found" }] }; } };
+    const named = (ownSearch: boolean) => toolCatalog({ tools: {} as AgentTools, deps: { hub } as never, groups: ["web"], ownSearch });
+    assert.equal(await named(true).find((t) => t.name === "web_search")?.run({ objective: "o", queries: ["q"] }), "found");
+    assert.deepEqual(asked, [["parallel-search__web_search_preview", { objective: "o", search_queries: ["q"] }]]);
+    assert.equal(named(true).some((t) => t.name === "mcp"), false, "the rest of the hub stays closed");
+    assert.equal(named(false).some((t) => t.name === "web_search"), false);
   }
 
   // Regression caught: web_read and the watcher decoded every page as UTF-8, so EUC-KR and Shift_JIS pages came back as replacement characters.
