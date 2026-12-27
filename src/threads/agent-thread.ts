@@ -30,7 +30,7 @@ import { askPayload, type Requests } from "../requests/requests.ts";
 import type { OkfMemory } from "../memory/okf.ts";
 import { handoffLine } from "../memory/transcript.ts";
 import { selfToolPermission } from "../supervisor/self.ts";
-import { accountSecret, isNexusModel, NEXUS_SECRET, nexusEnv, nexusModelId, sameSnapshot, type AgentSnapshot, type PromptStore, type ResolvedAgent, type ToolGroup } from "../agents/agents.ts";
+import { accountSecret, isNexusModel, NEXUS_SECRET, NEXUS_TASK_PROMPT, NEXUS_TOOLS, nexusEnv, nexusModelId, sameSnapshot, type AgentSnapshot, type PromptStore, type ResolvedAgent, type ToolGroup } from "../agents/agents.ts";
 import { DRIVE_IDLE, DRIVE_PREPARE } from "../drive/drive.ts";
 
 export const BACKEND = "claude-agent-sdk";
@@ -118,7 +118,7 @@ export type AgentTools = {
   /** Validates A2UI v1.0 messages and shows them in the panel at this point of the conversation; returns what the agent should know. */
   showUi(messages: unknown[]): string;
   /** Runs instructions in the background, in a fork of this session or (fresh) a new session without its conversation; nothing is sent to the user, and the final text returns later as a task.done event of this thread. */
-  delegate?(title: string, instructions: string, fresh?: boolean): { id: string };
+  delegate?(title: string, instructions: string, fresh?: boolean, nexus?: boolean): { id: string };
   /** Steering: the user messages that arrived while this turn runs, rendered as text (each taken once); the backend feeds them to the model between tool calls. */
   steer?(): string[];
   /**
@@ -555,6 +555,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const check = self?.check;
       const web = options.webSearch !== false && allow("web");
       // The shared tool set (tools.ts): the groups the agent names, with this host's deps; self-deploy needs the worktree.
+      // A Nexus run's every tool result leaves for a third party: a task there reads public pages and nothing else.
+      const nexus = agent !== undefined && isNexusModel(agent.model);
       const catalog = toolCatalog({
         tools,
         groups: agent?.tools,
@@ -563,7 +565,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           ...options.deps,
           ...(self && worktree && deploy ? { deploy: { worktree, run: deploy, ensure: () => self.ensure(threadId), ...(tools.selfWithdraw ? { withdraw: tools.selfWithdraw } : {}),...(check ? { check: () => check(threadId) } : {}) } } : {}),
         },
-      });
+      }).filter((t) => !nexus || (textIsReport === true ? t.name === "web_read" : NEXUS_TOOLS.has(t.name)));
       // Core tools in process (always in the prompt); the rest on this run's HTTP route, which the SDK defers behind ToolSearch.
       const core = routes === undefined ? catalog : catalog.filter((t) => CORE_TOOLS.has(t.name));
       const rest = routes === undefined ? [] : catalog.filter((t) => !CORE_TOOLS.has(t.name));
@@ -641,7 +643,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       // A guest's session never sees the user's prompt, memory blocks or skills: what it cannot read it cannot repeat.
       const basePrompt = guest ? GUEST_PROMPT : (agent?.systemPrompt ?? readFileSync(livePrompt(options.systemPromptFile), "utf8")) + (workOnly ? WORK_PERSONA : tools.telegram === true ? TELEGRAM_PERSONA : "");
       // A Nexus session's prompt leaves for a third party (Fireworks): it gets no memory blocks, which hold the user's private facts.
-      const fresh = guest || (agent !== undefined && isNexusModel(agent.model)) ? basePrompt : withBlocks(basePrompt, options.deps?.memory);
+      const fresh = guest || nexus ? basePrompt : withBlocks(basePrompt, options.deps?.memory);
       const pin = sessionId === undefined ? undefined : PINNED_PROMPTS.get(sessionId);
       const pinned = pin !== undefined && pin.base === basePrompt ? pin : undefined;
       const systemPrompt = pinned?.prompt ?? fresh;
@@ -784,13 +786,13 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         const refused = refusalLine(threadId, message);
         if (refused !== undefined) console.warn(refused);
         // The usage windows rhobot tracks are the default account's; another account's would read as that plan's.
-        if (message.type === "rate_limit_event" && agent?.account === undefined) options.onRateLimit?.(message.rate_limit_info);
+        if (message.type === "rate_limit_event" && agent?.account === undefined && !nexus) options.onRateLimit?.(message.rate_limit_info);
         // The tool list and MCP status the session starts with: a new thread can only share the cached prefix when these match too.
         if (message.type === "system" && message.subtype === "init") {
           toolsHash = createHash("sha1").update(JSON.stringify([message.tools, message.mcp_servers.map((s) => `${s.name}:${s.status}`)])).digest("hex").slice(0, 12);
         }
         // rate_limit_event carries utilization only near a limit, so poll the /usage data (plan windows with reset times) at most every 10 minutes.
-        if (message.type === "system" && message.subtype === "init" && options.onRateLimit && Date.now() - lastUsagePoll > 600_000) {
+        if (message.type === "system" && message.subtype === "init" && options.onRateLimit && !nexus && Date.now() - lastUsagePoll > 600_000) {
           lastUsagePoll = Date.now();
           const report = options.onRateLimit;
           stream.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }).then(
@@ -1202,6 +1204,14 @@ export type TaskControl = {
 };
 export const TASK_DONE_EVENT = "task.done";
 
+/** The line under a Nexus task's report: which open models answered, how long it took, and the tokens. */
+export function servedBy(stats: RunStats | undefined): string {
+  const calls = new Map<string, number>();
+  for (const c of stats?.calls ?? []) calls.set(c.model, (calls.get(c.model) ?? 0) + 1);
+  const sum = (key: "input" | "cacheRead" | "output") => Object.values(stats?.models ?? {}).reduce((n, m) => n + m[key], 0);
+  return `[nexus] models: ${[...calls].map(([m, n]) => `${m} ×${n}`).join(", ") || "unknown"} · ${Math.round((stats?.durationMs ?? 0) / 1000)}s · tokens in ${sum("input")}, cached ${sum("cacheRead")}, out ${sum("output")}`;
+}
+
 /** The prompt of a background review: memory only, nothing to the user. */
 export const REVIEW_PROMPT = `[background review] This is a background fork of the conversation above; the user never sees it and the thread does not remember it. Look back over the recent turns and save what should outlast this session:
 - In the memory blocks (memory_block_append / memory_block_replace / memory_block_rethink): what every session must know each turn. human: the user's lasting preferences, corrections of how you work, their style and work context. rhobot: environment facts, rules you agreed to, pitfalls and their fixes. Remove lines that turned out wrong or stale; keep each block compact and never duplicate a line already there.
@@ -1301,13 +1311,19 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
         if (run.stats !== undefined) options.onRunStats?.({ threadId, eventType: `task:${eventType}`, ...(agentId === undefined ? {} : { agent: agentId }), stats: run.stats });
         // Stopped at a suspension point (an interrupted run has no text): not done, the next process resumes the session.
         if (entry.asked && run.text === "" && t.suspended !== undefined) t.suspended(threadId, { id, title, sessionId: run.sessionId });
-        else t.done(threadId, { id, title, ok: true, text: run.text, sessionId: run.sessionId, ...(run.backend === undefined ? {} : { backend: run.backend }) });
+        else t.done(threadId, { id, title, ok: true, text: request.agent !== undefined && isNexusModel(request.agent.model) ? `${run.text}\n\n${servedBy(run.stats)}` : run.text, sessionId: run.sessionId, ...(run.backend === undefined ? {} : { backend: run.backend }) });
       })
       .catch((error: unknown) => t.done(threadId, { id, title, ok: false, text: error instanceof Error ? error.message : String(error) }))
       .finally(() => {
         liveTasks.delete(id);
         runningTasks.set(threadId, Math.max(0, (runningTasks.get(threadId) ?? 1) - 1));
       });
+  };
+  /** The Nexus agent for a background task, with the short task prompt; throws when no such agent is defined rather than running elsewhere. */
+  const nexusTaskAgent = (): ResolvedAgent => {
+    const agent = options.agents?.resolve("nexus");
+    if (agent === undefined || !isNexusModel(agent.model)) throw new Error("no nexus agent is defined");
+    return { ...agent, systemPrompt: NEXUS_TASK_PROMPT };
   };
   options.tasks?.control?.({
     suspendAll: async () => {
@@ -1324,7 +1340,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
     resume: ({ id, threadId, title, sessionId, agentId }) => {
       const t = options.tasks;
       if (t === undefined) return;
-      const agent = agentId !== undefined ? options.agents?.resolve(agentId) : undefined;
+      const agent = agentId === undefined ? undefined : agentId === "nexus" ? nexusTaskAgent() : options.agents?.resolve(agentId);
       launch(t, threadId, id, title, "resume", agentId, {
         sessionId,
         prompt: `[background task ${id} resumed: ${title}] rhobot restarted onto a new version while you worked on this task; your work so far is above. Carry on with the same task from where it stopped: check what is already done before redoing anything with side effects (writes, archives, deletes). The same rules hold: do not message the user, do not deploy, do not ask questions, and end with the report as your final response text.`,
@@ -1747,7 +1763,7 @@ export function createAgentThread(backend: AgentBackend, options: { onUsage?: (r
             } } : {}),
             ...(ctx.activity && !idleWake && !retiring ? { activity: (update: { tool?: string | null; progress?: string }) => ctx.activity?.(update) } : {}),
             ...(ctx.interruptible && !idleWake && !retiring ? { interruptible: (interrupt: (() => void) | undefined) => ctx.interruptible?.(interrupt) } : {}),
-            ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string, fresh?: boolean) => delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions, fresh) } : {}),
+            ...(options.tasks && !retiring ? { delegate: (title: string, instructions: string, fresh?: boolean, nexus?: boolean) => nexus === true ? delegate(threadId, undefined, nexusTaskAgent(), event.type, "nexus", title, instructions, true) : delegate(threadId, live?.sessionId, settings, event.type, agentId, title, instructions, fresh) } : {}),
             ...(options.withdrawRequest && !retiring ? {
               withdrawRequest: (id: string, why: string) => options.withdrawRequest!(threadId, id, why),
               openRequests: (all?: boolean) => (options.requests?.all?.() ?? []).filter((r) => (all === true || r.threadId === threadId) && !r.question.startsWith("rhobot self-deploy")).map((r) => ({ id: r.id, kind: r.kind, question: r.question, threadId: r.threadId })),

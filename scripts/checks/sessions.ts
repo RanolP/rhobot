@@ -16,7 +16,7 @@ import { ensureThreadWorktree, forkBeforeWrite, removeThreadWorktree, selfCommit
 import { toolCatalog } from "../../src/threads/tools.ts";
 import { BACKEND, createAgentThread, IDLE_EVENT, IDLE_HANDOFF_PROMPT, IDLE_JUDGE_PROMPT, idleHoldsLine, idleModeFor, REVIEW_PROMPT, type AgentBackend, type AgentTools, type IdleCompaction } from "../../src/threads/agent-thread.ts";
 import { Transcript, eventText } from "../../src/memory/transcript.ts";
-import { AgentCatalog, BUILTIN_MODEL_NOTES, PromptStore, isFrontierModel, modelNote, nexusModelId, parseAgent } from "../../src/agents/agents.ts";
+import { AgentCatalog, BUILTIN_MODEL_NOTES, NEXUS_TASK_PROMPT, NEXUS_TOOLS, PromptStore, isFrontierModel, modelNote, nexusModelId, parseAgent } from "../../src/agents/agents.ts";
 import { tmp, unspecifiedFile, logs, until, router, finish } from "./fixture.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
 import { splitSchedulesLine } from "../../src/threads/agent-thread.ts";
@@ -142,6 +142,38 @@ try {
     assert.deepEqual(dtDone.sort(), ["fresh:report", "plain:report"]);
     assert.deepEqual(dtListed, [[`of ${dtThread.id}`], ["of other"], [dtThread.id]]);
     assert.equal(dtOrch.threads.session(dtThread.id)?.sessionId, "dt-s");
+  }
+
+  // dn. Regression caught: a nexus dispatch forks the thread's session (its private conversation would leave for Fireworks),
+  // runs on the thread's own agent, or carries rhobot's prompt; or its report does not say which model answered.
+  {
+    const dnRuns: { model?: string; prompt?: string; sessionId?: string; fork?: boolean }[] = [];
+    const dnDone: string[] = [];
+    const dnBackend: AgentBackend = {
+      async run({ prompt, sessionId, fork, agent, tools }) {
+        if (prompt.startsWith("[background task")) {
+          dnRuns.push({ ...(agent === undefined ? {} : { model: agent.model, prompt: agent.systemPrompt }), ...(sessionId === undefined ? {} : { sessionId }), ...(fork === undefined ? {} : { fork }) });
+          return { sessionId: "dn-task", text: "report", usage: {}, stats: { costUsd: 0, durationMs: 2000, numTurns: 1, models: {}, calls: [{ model: "glm-5p3", out: 1, think: 0, vis: 1 }] } };
+        }
+        if (sessionId !== undefined) tools.delegate?.("open", "read https://example.com", false, true);
+        return { sessionId: "dn-s", text: "", usage: {} };
+      },
+    };
+    const dnDir = join(tmp, "dispatch-dn");
+    const dnPrompt = join(tmp, "dn-prompt.md");
+    await writeFile(dnPrompt, "private base prompt");
+    const dnAgents = new AgentCatalog({ dir: join(tmp, "agents-dn-none"), nexusReady: () => true });
+    const dnOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(dnBackend, { agents: { resolve: (id: string) => dnAgents.resolve(id, dnPrompt), prompts: new PromptStore(join(dnDir, "prompts")) }, tasks: { max: 3, done: (_threadId, r) => { dnDone.push(r.text); } } }), unspecifiedFile: join(dnDir, "u.jsonl"), dataDir: dnDir, log: (m) => logs.push(m) });
+    dnOrch.start();
+    dnOrch.submit("Console", { type: "stdin", payload: "one" });
+    await dnOrch.idle();
+    const [dnThread] = dnOrch.threads.list();
+    assert.ok(dnThread);
+    dnOrch.submit("Console", { type: "stdin", payload: "two", threadId: dnThread.id });
+    await dnOrch.idle();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(dnRuns, [{ model: "nexus", prompt: NEXUS_TASK_PROMPT }]);
+    assert.match(dnDone[0] ?? "", /^report\n\n\[nexus\] models: glm-5p3 ×1 · 2s/);
   }
 
   // br. Regression caught: the background review runs in the live session instead of a fork, on every turn instead of every
@@ -475,8 +507,9 @@ try {
     assert.equal(nexusModelId("nexus-kimi-k3"), "kimi-k3");
     const env = runEnv({ CLAUDE_CODE_OAUTH_TOKEN: "me" }, "nexus", () => " fw_test\n");
     assert.equal(env.ANTHROPIC_BASE_URL, "https://api.fireworks.ai/inference");
-    assert.equal(env.ANTHROPIC_CUSTOM_HEADERS, "X-Fireworks-Api-Key: fw_test");
-    assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, "me", "the Claude login still travels");
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, "fw_test");
+    assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined, "the Claude login never leaves for Fireworks");
+    assert.deepEqual([...NEXUS_TOOLS].filter((t) => /recall|memory|agenda|schedule|mcp|delegate/.test(t)), [], "no private reader on Nexus");
     assert.throws(() => runEnv({}, "nexus", () => undefined), /no key/);
     assert.equal(runEnv({ A: "1" }, "opus", () => "fw_test").ANTHROPIC_BASE_URL, undefined);
     assert.equal(quotaPool("nexus"), "nexus");
