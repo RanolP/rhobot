@@ -201,11 +201,11 @@ const pin=[];
 function plate(c,w,bot,o={}){bot=bot.map(([u,y])=>[u,y<-.40?-.40+(y+.40)*.72:y]);
  // 끝은 얼굴 쪽으로 쓸린다: 뾰족한 자리를 앞쪽 골로 민다. 한쪽 변은 길게 휘고 다른 변은 짧게 꺾인다
  {const d=(((c+180)%360+360)%360-180)>0?-1:1;bot=bot.map((b,i)=>i&&i<bot.length-1&&b[1]<bot[i-1][1]&&b[1]<bot[i+1][1]?[b[0]+.55*(bot[i+d][0]-b[0]),b[1]]:b)}
- const{lift=0,sw=0,th=.045,nu=bot.length*7-7,nv=26,recv=1,fl=0}=o,bt=u=>{let i=0;while(i<bot.length-2&&u>bot[i+1][0])i++;const[a,b]=[bot[i],bot[i+1]],t=clamp((u-a[0])/(b[0]-a[0]));return lerp(a[1],b[1],a[1]<b[1]?Math.pow(t,1.5):1-Math.pow(1-t,1.5))},mx=Math.max(...bot.map(b=>b[1])),mn=Math.min(...bot.map(b=>b[1]));
+ const{lift=0,sw=0,th=.045,nu=bot.length*7-7,nv=26,recv=0/* 판끼리 스치는 그늘은 얼룩이 된다. 겹침은 선이 보인다 */,see=0,fl=0}=o,bt=u=>{let i=0;while(i<bot.length-2&&u>bot[i+1][0])i++;const[a,b]=[bot[i],bot[i+1]],t=clamp((u-a[0])/(b[0]-a[0]));return lerp(a[1],b[1],a[1]<b[1]?Math.pow(t,1.5):1-Math.pow(1-t,1.5))},mx=Math.max(...bot.map(b=>b[1])),mn=Math.min(...bot.map(b=>b[1]));
  // 분할점이 끝의 뾰족한 자리에 오게 u를 마디로 나눈다
  const U0=u=>{const k=u*(bot.length-1),i=Math.min(bot.length-2,Math.floor(k+1e-9));return lerp(bot[i][0],bot[i+1][0],k-i)};
  const f=s=>(u,v)=>{const x=U0(u),b=bt(x),y=lerp(TOP,b,1.25*v*v/(v+.25)),a=c+x*w+sw*v*v,g=(b-mn)/((mx-mn)||1),e=Math.min(1,(1-Math.abs(x))*4+.12)*Math.min(1,(1-v)*5+.08),L=lift*lerp(.3,1,sm((TOP-y)/.35))+.016*(1-x*x)*sm((TOP-y)/.3)-.018*g*v*v+fl*Math.pow(v,6)*(1-g);const p=he(a,y,L-(s?0:th*e)-(1-e)*.010);if(!s)p[1]-=.012;return hx(p)};
- const m=slab(nu,nv,f(1),f(0),{skin:HS});col(m,hc);add(m,{...HAIR,recv,map:tx(strands(bot))});return f(1)}
+ const m=slab(nu,nv,f(1),f(0),{skin:HS});col(m,hc);add(m,{...HAIR,recv,see,map:tx(strands(bot))});return f(1)}
 // 판에 그리는 결: 끝이 갈라진 자리마다 그늘 쐐기와 속선이 정수리 쪽으로 휘며 가늘어진다
 function strands(bot){return canvas(1024,1024,(c,w,h)=>{c.fillStyle='#fff';c.fillRect(0,0,w,h);const n=bot.length-1;for(let k=1;k<n;k++){const up=bot[k][1]>bot[k-1][1]&&bot[k][1]>bot[k+1][1];if(!up)continue;const X=k/n*w,H=h*[.66,.44,.56][k%3],mid=w/2,top=X+(mid-X)*.10,W=w/n*[.42,.28,.34][k%3],s=X<mid?1:-1;
  c.fillStyle='rgb(206,160,184)';c.beginPath();c.moveTo(X-W*.25,h);c.quadraticCurveTo(X-W*.1,h-H*.5,top,h-H);c.quadraticCurveTo(X+s*W*.9,h-H*.45,X+s*W*.8,h);c.fill();
@@ -227,9 +227,9 @@ plate(121,12,[[-1,-.16],[.3,-.47],[1,-.20]],{lift:.036,sw:9,fl:.05});plate(-118,
 // 옆 앞가닥
 plate(65,15,[[-1,-.10],[-.45,-.43],[.15,-.30],[.55,-.50],[1,-.22]],{lift:.030,sw:-3,fl:.02});plate(-65,15,[[-1,-.22],[-.55,-.50],[-.15,-.30],[.45,-.43],[1,-.10]],{lift:.030,sw:3,fl:.02});
 // 앞머리: 큰 판 셋과 옆으로 잇는 가닥 둘. 가르마는 캐릭터 왼쪽으로 조금
-plate(-36,28,[[-1,-.16],[-.62,-.10],[-.30,.03],[.12,-.09],[.45,.04],[.72,-.05],[1,.06]],{lift:.012,sw:-6,th:.04});
-const pBL=plate(40,27,[[-1,.06],[-.62,-.06],[-.30,.04],[.12,-.10],[.50,.02],[.75,-.12],[1,-.14]],{lift:.014,sw:6,th:.04});
-plate(6,17,[[-1,.06],[-.35,-.095],[.10,.035],[.50,-.06],[1,.07]],{lift:.034,sw:-6,th:.04});
+plate(-36,28,[[-1,-.16],[-.62,-.10],[-.30,.03],[.12,-.09],[.45,.04],[.72,-.05],[1,.06]],{lift:.012,sw:-6,th:.04,see:1});
+const pBL=plate(40,27,[[-1,.06],[-.62,-.06],[-.30,.04],[.12,-.10],[.50,.02],[.75,-.12],[1,-.14]],{lift:.014,sw:6,th:.04,see:1});
+plate(6,17,[[-1,.06],[-.35,-.095],[.10,.035],[.50,-.06],[1,.07]],{lift:.034,sw:-6,th:.04,see:1});
 plate(-57,9,[[-1,-.02],[.0,-.27],[1,.04]],{lift:.040,sw:-5,th:.035});plate(57,9,[[-1,.04],[.0,-.25],[1,-.02]],{lift:.040,sw:5,th:.035});
 // 바보털과 뻗친 가닥
 for(const[p,r]of[[[[.0,.50,-.05],[-.05,.64,-.04],[-.17,.67,-.02],[-.25,.58,.0]],.022],[[[.10,.48,-.10],[.20,.57,-.08],[.29,.52,-.06]],.012]]){const m=tube(p.map(hx),t=>[Math.max(.0002,r*Z*Math.pow(1-t,.7)*(.4+1.6*Math.min(1,t*2.5))),Math.max(.0002,r*.4*Z*(1-t))],{up:[0,.2,1],seg:22,n:8});m.skin=m.p.map(()=>HS);add(col(m,hc),{...HAIR,hair:0})}
