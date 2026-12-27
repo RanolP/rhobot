@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { publishGood, runCommand } from "../../src/supervisor/releases.ts";
-import { tmp, finish } from "./fixture.ts";
+import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
 try {

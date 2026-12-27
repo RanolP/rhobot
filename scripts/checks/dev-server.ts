@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { DEV_PATH, devPage, devProfile, DevServers, forwardDev } from "../../src/code/dev-server.ts";
 import { keepIn } from "../../src/durable/kept.ts";
 import { runCommand } from "../../src/supervisor/releases.ts";
-import { tmp, finish } from "./fixture.ts";
+import { tmp, finish } from "../check-light.ts";
 
 const freePort = (): Promise<number> => new Promise((resolve) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address() as AddressInfo; s.close(() => resolve(port)); }); });
 

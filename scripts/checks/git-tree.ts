@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { gate as deployGate, publishGood, runCommand } from "../../src/supervisor/releases.ts";
 import { contentOffenders, objectOffenders } from "../../src/supervisor/tree-guard.ts";
 import { recordNotice } from "../../src/supervisor/state.ts";
-import { tmp, finish } from "./fixture.ts";
+import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
 try {

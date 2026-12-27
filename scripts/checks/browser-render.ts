@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { CHROME_PATHS } from "../../src/browser/hub.ts";
 import { publicAddress } from "../../src/web/read.ts";
 import { renderPage } from "../../src/web/render.ts";
-import { finish } from "./fixture.ts";
+import { finish } from "../check-light.ts";
 
 let passed = false;
 try {

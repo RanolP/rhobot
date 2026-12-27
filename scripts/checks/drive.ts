@@ -8,7 +8,7 @@ import { toolCatalog } from "../../src/threads/tools.ts";
 import { type AgentTools } from "../../src/threads/agent-thread.ts";
 import { DRIVE_SOURCE, Drive, IDLE_AFTER_MS, IDLE_DAY_MAX_MS, IDLE_QUIET_MAX_MS, digestKey, driveRoute, idlePayload, inQuietHours, type AgendaItem, type Digest } from "../../src/drive/drive.ts";
 import { parseDrive } from "../../src/config/settings.ts";
-import { tmp, logs, until, finish } from "./fixture.ts";
+import { tmp, logs, until, finish } from "../check-light.ts";
 
 let passed = false;
 try {

@@ -9,7 +9,7 @@ import { bounceConflicts, coalesceQueue } from "../../src/supervisor/batch.ts";
 import { DeployReviewLog, unreviewedDeploys } from "../../src/supervisor/review-log.ts";
 import { HeldApprovals } from "../../src/supervisor/held-approvals.ts";
 import { keepIn } from "../../src/durable/kept.ts";
-import { tmp, finish } from "./fixture.ts";
+import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
 try {

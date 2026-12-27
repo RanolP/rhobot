@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { toolCatalog } from "../../src/threads/tools.ts";
 import { type AgentTools } from "../../src/threads/agent-thread.ts";
 import { Drive } from "../../src/drive/drive.ts";
-import { tmp, finish } from "./fixture.ts";
+import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
 try {

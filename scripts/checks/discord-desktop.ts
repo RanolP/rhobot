@@ -1,7 +1,7 @@
 // Checks: the fixed Discord desktop read (parsers and the step flow against a fake CuaDriver). Run alone: node scripts/checks/discord-desktop.ts.
 import assert from "node:assert/strict";
 import { backTo, discordScan, parseMessages, parseOptions, sinceKey } from "../../src/media/discord-desktop.ts";
-import { finish } from "./fixture.ts";
+import { finish } from "../check-light.ts";
 
 let passed = false;
 try {

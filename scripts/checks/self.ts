@@ -12,7 +12,7 @@ import { parseRuleVerdict } from "../../src/memory/rule-critic.ts";
 import { critiqueSharedPromptWrites, gateMemoryWrites, guardSharedPromptWrites } from "../../src/threads/tools.ts";
 import { sharedWriteApprovals } from "../../src/memory/shared-write-approvals.ts";
 import { handoffLine, Transcript } from "../../src/memory/transcript.ts";
-import { tmp, until, finish } from "./fixture.ts";
+import { tmp, until, finish } from "../check-light.ts";
 
 let passed = false;
 try {

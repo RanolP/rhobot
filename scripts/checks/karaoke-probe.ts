@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readScore, type Note } from "../../src/media/karaoke-score.ts";
 import { applyTiming, readLines, releasesOf, type Line } from "../../src/media/karaoke-timing.ts";
 import { parseLrc } from "../../src/media/karaoke.ts";
-import { finish } from "./fixture.ts";
+import { finish } from "../check-light.ts";
 
 let passed = false;
 try {

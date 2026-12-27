@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { unquoteGitPaths } from "../../src/config/paths.ts";
 import { withUnquotedGitPaths } from "../../src/git-env.ts";
 import { runCommand } from "../../src/supervisor/releases.ts";
-import { tmp, finish } from "./fixture.ts";
+import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
 try {

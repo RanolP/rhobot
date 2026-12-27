@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { parsePs, RUN_ENV, SHELLS_ENV, stopLeftovers, taskProcesses, type Proc } from "../../src/code/leftovers.ts";
 import { CodeTasks, taskZdotdir } from "../../src/code/code-tasks.ts";
 import { runCommand } from "../../src/supervisor/releases.ts";
-import { finish } from "./fixture.ts";
+import { finish } from "../check-light.ts";
 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const dir = mkdtempSync(join(tmpdir(), "rhobot-leftovers-"));

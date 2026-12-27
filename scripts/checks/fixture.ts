@@ -1,18 +1,18 @@
-// Shared fixture of the check files: temp dirs, the plugin directory and an orchestrator. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
+// Shared fixture of the check files that need an orchestrator, a plugin directory or its router; one that does not imports
+// ../check-light.ts. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { finish as finishLight, logs, tmp, until } from "../check-light.ts";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
 import { PluginDirectory } from "../../src/plugins/loader.ts";
 import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 
-export const tmp = await mkdtemp(join(tmpdir(), "rhobot-check-"));
+export { logs, readAll, tmp, until } from "../check-light.ts";
 export const pluginDir = join(tmp, "plugins");
 export const unspecifiedFile = join(tmp, "data", "unspecified.jsonl");
-export const logs: string[] = [];
 // Settings fixture: config.ts writes it first; usage.ts and relay.ts rewrite settingsFile themselves.
 export const cfgDir = join(tmp, "cfg");
 export const defaultsDir = join(tmp, "defaults");
@@ -34,17 +34,6 @@ export const handler: ThreadHandler = {
     if (event.type === "user") ctx.emit({ type: "echo", payload: event.payload });
   },
 };
-
-export async function until(condition: () => boolean, what: string): Promise<void> {
-  // 15 s: fs.watch-driven loads (plugins) took over 5 s while another deploy ran on the host (deploy 0e01e263).
-  const deadline = Date.now() + 15_000;
-  while (!condition()) {
-    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-}
-
-export const readAll = async (dir: string) => (await Promise.all((await readdir(dir)).map((f) => readFile(join(dir, f), "utf8")))).join("");
 
 export const routed: Event[] = [];
 export const router = new ScriptedRouter(({ state, criteria }) => {
@@ -128,16 +117,8 @@ export const orchestrator = new Orchestrator({ router, interfaces: () => plugins
 
 }
 
-/** Ends a check file: a passing one must have logged nothing unexpected; the fixture is torn down either way. */
-export async function finish(passed: boolean): Promise<void> {
-  try {
-    if (!passed) return;
-    // Regression caught: a router, plugin, interface or thread-handler failure was swallowed without a log line.
-    logs.splice(0, logs.length, ...logs.filter((m) => !m.includes("dropping re-emitted"))); // expected from the redelivery scenarios k and l
-    assert.deepEqual(logs, []);
-  } finally {
-    await plugins.stop();
-    await orchestrator.stop();
-    await rm(tmp, { recursive: true, force: true });
-  }
-}
+/** Ends a check file as check-light's finish does, and stops the orchestrator and plugins with it. */
+export const finish = (passed: boolean): Promise<void> => finishLight(passed, async () => {
+  await plugins.stop();
+  await orchestrator.stop();
+});

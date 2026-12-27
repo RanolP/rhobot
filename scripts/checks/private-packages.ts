@@ -8,7 +8,7 @@ import { miseCandidates } from "../../src/config/paths.ts";
 import { CodeTasks, type CodeDone } from "../../src/code/code-tasks.ts";
 import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "../../src/code/private-packages.ts";
 import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
-import { finish } from "./fixture.ts";
+import { finish } from "../check-light.ts";
 
 let passed = false;
 const TOKEN ="gho_abcDEF123";

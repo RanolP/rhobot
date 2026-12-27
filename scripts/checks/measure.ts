@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatOf, imageMeasure, voiceMeasure } from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
-import { finish } from "./fixture.ts";
+import { finish } from "../check-light.ts";
 
 let passed = false;
 const dir = mkdtempSync(join(tmpdir(), "check-measure-"));

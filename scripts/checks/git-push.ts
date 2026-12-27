@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { gitPush, gitShow, gitStatus } from "../../src/panel/git.ts";
 import { layoutGraph, stackTags } from "../../src/panel/git-graph.ts";
 import { runCommand } from "../../src/supervisor/releases.ts";
-import { tmp, finish } from "./fixture.ts";
+import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
 try {

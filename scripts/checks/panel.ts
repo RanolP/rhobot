@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startPanel, threadForest, titleOf, topicOf } from "../../src/panel/panel.ts";
-import { tmp, logs, until, finish } from "./fixture.ts";
+import { tmp, logs, until, finish } from "../check-light.ts";
 
 // A split-off channel is named by its fixed topic; the conversation's own title (its first message) stays as the subtitle.
 {

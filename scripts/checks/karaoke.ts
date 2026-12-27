@@ -12,7 +12,7 @@ import { smoothed } from "../../src/media/karaoke-guide.ts";
 import { applyTiming, gapsOf, looseOf, readLines, strayOf, type Glyph, type Line, type Timing } from "../../src/media/karaoke-timing.ts";
 import { imageMeasure }from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
-import { finish } from "./fixture.ts";
+import { finish } from "../check-light.ts";
 
 let passed = false;
 const dir = mkdtempSync(join(tmpdir(), "check-karaoke-"));
