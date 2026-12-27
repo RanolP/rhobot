@@ -48,7 +48,7 @@ export function repeatedWork(rows: ToolCallRow[]) {
 
 const pct = (sorted: number[], p: number) => (sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))]!);
 
-/** Per tool since a time: calls, errors, retriesAfterError (same thread called it again right after it failed), p50/p95/max ms, result size (total and p95/max chars, from rows that recorded it) and the latest error heads; code_run's sandbox usage summed; the slowest calls; the tools whose results fill the context most. */
+/** Per tool since a time: calls, errors, retriesAfterError (same thread called it again right after it failed), p50/p95/max ms, result size (total and p95/max chars, from rows that recorded it) and the latest error heads; code_run's sandbox usage summed; the slowest calls with what they were given and how they failed; the tools whose results fill the context most. */
 export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
   const recent = rows.filter((r) => Date.parse(r.at) >= sinceMs);
   const by = new Map<string, ToolCallRow[]>();
@@ -101,7 +101,7 @@ export function summarizeToolCalls(rows: ToolCallRow[], sinceMs: number) {
     largest,
     sandbox,
     repeats: repeatedWork(recent),
-    slowest: [...recent].sort((a, b) => b.ms - a.ms).slice(0, 10).map((r) => ({ at: r.at, tool: r.tool, threadId: r.threadId, ms: r.ms, ok: r.ok })),
+    slowest: [...recent].sort((a, b) => b.ms - a.ms).slice(0, 10).map((r) => ({ at: r.at, tool: r.tool, threadId: r.threadId, ms: r.ms, ok: r.ok, ...(r.input === undefined ? {} : { input: r.input }), ...(r.error === undefined ? {} : { error: r.error }) })),
   };
 }
 

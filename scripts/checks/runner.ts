@@ -1,6 +1,6 @@
 // Checks: runner (scripts/check-runner.ts picks which check files a change reaches). Run alone: node scripts/checks/runner.ts.
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +36,17 @@ import { FIXTURE, modulesNamed, reaching, readsWholeTree, runOne, selectChecks, 
   assert.ok(selectChecks(files, ["src/c.ts"], graph).why.includes("2/3"));
   assert.deepEqual([...modulesNamed(`from "../../src/x/y.ts"; "src/z.tsx"`)].sort(), ["src/x/y.ts", "src/z.tsx"]);
   assert.equal(readsWholeTree(files.get("three.ts") ?? ""), true);
+  // Regression caught: type-only imports, erased before a file runs, tied nearly every change to every check file. One that
+  // also brings a value in still counts.
+  assert.deepEqual([...modulesNamed(`import type { X } from "../../src/x.ts";\nimport { type Y, y } from "../../src/y.ts";`)], ["src/y.ts"]);
+  const root = mkdtempSync(join(tmpdir(), "rhobot-graph-"));
+  try {
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/a.ts"), `import type { B } from "./b.ts";\nexport type { D } from "./d.ts";\nimport { type C, c } from "./c.ts";\n`);
+    assert.deepEqual(srcGraph(root).get("src/a.ts"), ["src/c.ts"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 // The real tree: the graph sees src's relative imports, and every check file ends through the fixture's finish (its

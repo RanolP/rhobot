@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { KeptMap } from "../../src/durable/kept.ts";
 import { stampOutput } from "../../src/observers/process-log.ts";
 import { Stress, stressSignature, type StressEntry, type StressWake } from "../../src/drive/stress.ts";
+import { refusalLine } from "../../src/threads/agent-thread.ts";
 import { tmp, finish } from "./fixture.ts";
 
 let clock = 0;
@@ -70,6 +71,14 @@ try {
   {
     const asleep = ["10:30", "11:18", "11:24", "11:40", "12:05"].map((t, i) => line(`2026-12-26T${t}:00Z`, `thread ${"abcde"[i]}0000000: handed off, asleep until self_deploy 72dcad5d (deploy.reviewed, deploy.succeeded, deploy.failed)`));
     assert.deepEqual(replay(asleep), []);
+  }
+
+  // Regression caught: the log line of a request the model's safeguards refused was worded so that no refusal ever counted. One
+  // that ended the turn wakes on the second thread, one another model answered on the fourth.
+  {
+    const refusals = (subtype: string) => ["10:00", "10:30", "11:00", "11:30"].map((t, i) => line(`2026-12-26T${t}:00Z`, refusalLine(`${"abcd"[i]}0000000`, { type: "system", subtype, original_model: "claude-a-5-6", fallback_model: "claude-a-5-5", api_refusal_category: "bio" }) ?? ""));
+    assert.deepEqual(replay(refusals("model_refusal_no_fallback")).map((w) => w.at), ["12-26T10:31"]);
+    assert.deepEqual(replay(refusals("model_refusal_fallback")).map((w) => w.at), ["12-26T11:31"]);
   }
 
   // Three weeks of deploys the gate stopped. Regression caught: one flaky wait hit a different check and thread each time, so three

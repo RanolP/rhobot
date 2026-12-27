@@ -11,13 +11,20 @@ import { copyDatabase, STATE_DB } from "../durable/kept.ts";
 
 const run = promisify(execFile);
 
-/** Rebuildable or bulky entries of the data directory that the snapshot skips (backups is the local staging area). */
-export const BACKUP_EXCLUDES = ["releases", "self", "code", "agent-cwd", "codex-cwd", "capture-api-bodies", "relay-deploy", "node_modules", "backups", "sent-files"];
+/**
+ * Rebuildable or bulky entries at the top of the data directory that the snapshot skips (backups is the local staging area,
+ * karaoke the downloaded backing tracks, separated voices and finished videos).
+ */
+export const BACKUP_EXCLUDES = ["releases", "self", "code", "agent-cwd", "codex-cwd", "capture-api-bodies", "relay-deploy", "node_modules", "backups", "sent-files", "karaoke"];
+
+/** wrangler refuses to upload a file over 300 MiB, so a larger snapshot goes up in parts of this size. */
+const R2_PART_BYTES = 250 * 1024 * 1024;
 
 /** The R2 bucket snapshots go to unless RHOBOT_BACKUP_BUCKET names another. */
 export const DEFAULT_BUCKET = "rhobot-backup";
 /** R2 drops snapshots older than this (a bucket lifecycle rule), so the bucket does not grow without end. */
 export const R2_KEEP_DAYS = 14;
+const EXPIRY_RULE = "expire-snapshots";
 
 export type BackupDest = { kind: "dir"; path: string } | { kind: "r2"; bucket: string };
 
@@ -35,19 +42,40 @@ export type BackupState = { at: string; ok: boolean; name?: string; bytes?: numb
 
 const SNAPSHOT = /^rhobot-\d{4}-\d{2}-\d{2}\.tar\.gz$/;
 
-/** The tar arguments for one snapshot of dataDir into file. */
-export const tarArgs = (dataDir: string, file: string): string[] => [
-  "-czf",
-  file,
-  ...BACKUP_EXCLUDES.flatMap((name) => [`--exclude=./${name}`, `--exclude=${name}`]),
+/**
+ * The tar arguments for one snapshot of dataDir into file. The top entries are chosen here, not by --exclude: bsdtar matches
+ * such a pattern at any depth, so a memory folder named like an excluded entry would be left out without a word.
+ */
+const tarArgs = (dataDir: string, file: string): string[] => {
   // The live database is written while tar reads; its .snapshot copy goes in instead.
-  ...["", "-wal", "-shm"].map((part) => `--exclude=./${STATE_DB}${part}`),
-  "--exclude=*.sock",
-  "--exclude=*.tmp",
-  "-C",
-  dataDir,
-  ".",
-];
+  const skipped = new Set([...BACKUP_EXCLUDES, ...["", "-wal", "-shm"].map((part) => `${STATE_DB}${part}`)]);
+  const entries = readdirSync(dataDir).filter((name) => !skipped.has(name) && !/\.(sock|tmp)$/.test(name));
+  return ["-czf", file, "--exclude=node_modules","--exclude=*.sock", "--exclude=*.tmp", "-C", dataDir, ...entries.map((name) => `./${name}`)];
+};
+
+/**
+ * Uploads the snapshot, in parts named <name>.<n>of<total> when it is over partBytes. To restore, join them in order:
+ * `cat rhobot-<day>.tar.gz.*of* | tar -xzf -`.
+ */
+const uploadToR2 = async (wrangler: Wrangler, bucket: string, name: string, file: string, partBytes: number): Promise<void> => {
+  if (statSync(file).size <= partBytes) {
+    await wrangler(r2PutArgs(bucket, name, file), 30 * 60_000);
+    return;
+  }
+  const dir = `${file}.parts`;
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir);
+  try {
+    await run("split", ["-b", String(partBytes), file, join(dir, "part-")], { timeout: 30 * 60_000 });
+    const parts = readdirSync(dir).sort();
+    const width = String(parts.length).length;
+    for (const [i, part] of parts.entries()) {
+      await wrangler(r2PutArgs(bucket, `${name}.${String(i + 1).padStart(width, "0")}of${parts.length}`, join(dir, part)), 30 * 60_000);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
 
 /** Snapshots beyond the newest keep, oldest first. */
 export const prunable = (names: string[], keep: number): string[] => {
@@ -88,10 +116,13 @@ const ensureBucket = async (wrangler: Wrangler, bucket: string): Promise<string 
     if (!/already exists|already own/i.test(`${String(error)} ${(error as { output?: unknown }).output ?? ""}`)) throw error;
   }
   try {
-    await wrangler(["r2", "bucket", "lifecycle", "add", bucket, "expire-snapshots", "rhobot-", "--expire-days", String(R2_KEEP_DAYS), "--force"], 2 * 60_000);
+    // Looked up first: `add` appends without comparing names, so a second add fails like any other error.
+    const rules = await wrangler(["r2", "bucket", "lifecycle", "list", bucket], 2 * 60_000);
+    if (rules.includes(EXPIRY_RULE)) return undefined;
+    await wrangler(["r2", "bucket", "lifecycle", "add", bucket, EXPIRY_RULE, "rhobot-", "--expire-days", String(R2_KEEP_DAYS), "--force"], 2 * 60_000);
     return undefined;
   } catch (error) {
-    return /already exists|duplicate/i.test(`${String(error)} ${(error as { output?: unknown }).output ?? ""}`) ? undefined : `no expiry rule on ${bucket}: ${error instanceof Error ? error.message : String(error)}`;
+    return `expiry rule on ${bucket} not confirmed: ${error instanceof Error ? error.message : String(error)}`;
   }
 };
 
@@ -105,6 +136,8 @@ export const runBackup = async (options: {
   keep: number;
   wrangler?: Wrangler;
   bucketReady?: { done: boolean };
+  /** The largest file sent to R2 in one piece; the check gives a small one. */
+  partBytes?: number;
   now?: Date;
 }): Promise<BackupState & { skipped?: boolean }> => {
   const { dataDir, dest, keep } = options;
@@ -118,17 +151,16 @@ export const runBackup = async (options: {
   const target = join(staging, name);
   try {
     mkdirSync(staging, { recursive: true });
-    if (!existsSync(target)) {
-      const partial = `${target}.partial`;
-      const db = join(dataDir, STATE_DB);
-      if (existsSync(db)) copyDatabase(db, `${db}.snapshot`);
-      try {
-        await run("tar", tarArgs(dataDir, partial), { timeout: 30 * 60_000, maxBuffer: 16 * 1024 * 1024 });
-      } finally {
-        rmSync(`${db}.snapshot`, { force: true });
-      }
-      renameSync(partial, target);
+    // Made anew on a retry too: the file a failed upload left behind may be the reason it failed.
+    const partial = `${target}.partial`;
+    const db = join(dataDir, STATE_DB);
+    if (existsSync(db)) copyDatabase(db, `${db}.snapshot`);
+    try {
+      await run("tar", tarArgs(dataDir, partial), { timeout: 30 * 60_000, maxBuffer: 16 * 1024 * 1024 });
+    } finally {
+      rmSync(`${db}.snapshot`, { force: true });
     }
+    renameSync(partial, target);
     const bytes = statSync(target).size;
     let warning: string | undefined;
     if (dest.kind === "r2") {
@@ -137,7 +169,7 @@ export const runBackup = async (options: {
         warning = await ensureBucket(options.wrangler, dest.bucket);
         if (options.bucketReady !== undefined) options.bucketReady.done = true;
       }
-      await options.wrangler(r2PutArgs(dest.bucket, name, target), 30 * 60_000);
+      await uploadToR2(options.wrangler, dest.bucket, name, target, options.partBytes ?? R2_PART_BYTES);
     }
     // R2 expires its own copies; locally keep a couple for a quick restore, or keep many when the directory is the backup.
     for (const old of prunable(readdirSync(staging), dest.kind === "dir" ? keep : 2)) rmSync(join(staging, old), { force: true });

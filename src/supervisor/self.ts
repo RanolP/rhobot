@@ -261,11 +261,12 @@ export function changedSymbols(diff: string, maxFiles = 15, maxNames = 8): strin
 
 /**
  * The deploy gate's typecheck and check script, run in the thread's worktree as it stands (uncommitted edits included), so
- * the agent can see a failure before asking to deploy. The probe stays with the supervisor: it loads the live wiring.
+ * the agent can see a failure before asking to deploy. Like the gate, it runs only the check files the change against good
+ * can reach. The probe stays with the supervisor: it loads the live wiring.
  */
-export async function selfCheck(run: Runner, node: string, worktree: string): Promise<{ ok: true; stages: string[] } | { ok: false; stage: string; reason: string }> {
+export async function selfCheck(run: Runner, node: string, worktree: string, good: string | undefined): Promise<{ ok: true; stages: string[] } | { ok: false; stage: string; reason: string }> {
   const stages = ["typecheck", "check"];
-  const result = await gate(run, node, worktree, stages);
+  const result = await gate(run, node, worktree, stages, good === undefined ? [] : [good]);
   return result.ok ? { ok: true, stages } : result;
 }
 

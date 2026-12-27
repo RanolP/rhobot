@@ -402,6 +402,16 @@ try {
     lat.record("ls", "out", ev("s2", "message", 305));
     const bySlack = (lat.latency(at(0)) as { byChannel: Record<string, { replySec: { n: number; max?: number } }> }).byChannel;
     assert.deepEqual([bySlack["slack"]?.replySec.n, bySlack["slack"]?.replySec.max, bySlack["telegram"]?.replySec.n], [1, 5, 2]);
+    // Regression caught: a file answer was not a reply and a progress draft was, so the slowest list named answers that were not slow.
+    const kinds = new Transcript(join(tmp, "latency-kinds"));
+    kinds.record("file", "in", ev("f1", "telegram.message", 0));
+    kinds.record("file", "out", ev("f2", "file", 45));
+    kinds.record("file", "out", ev("f3", "message", 6000));
+    kinds.record("draft", "in", ev("p1", "telegram.message", 0));
+    kinds.record("draft", "out", { ...ev("p2", "message", 3), payload: { text: "⏳", progress: {} } } as unknown as Event);
+    kinds.record("draft", "out", ev("p3", "message", 20));
+    const byKind = kinds.latency(at(0)) as { slowest: { threadId: string; replySec: number }[] };
+    assert.deepEqual(byKind.slowest.map((s) => [s.threadId, s.replySec]), [["file", 45], ["draft", 20]]);
     assert.deepEqual(fresh.search({ query: "없는말" }), []);
     assert.deepEqual(fresh.search({ around: hit[0]?.eventId ?? "", radius: 1 }).map((e) => e.text), ["배포 키워드 기억해", "답: 알았어"]);
     assert.deepEqual(fresh.search({ query: "키워드", threadId: "../x" }), []);

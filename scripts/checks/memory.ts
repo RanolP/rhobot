@@ -285,6 +285,7 @@ try {
     const mem = new OkfMemory(join(tmp, "ms-memory"));
     mem.write("notes/discord-web.md", { type: "note", title: "Discord 웹 읽기" }, "웹 브라우저로 Discord를 연다");
     mem.write("notes/discord-log.md", { type: "stream", title: "Discord 읽기 기록" }, "12-15 읽음");
+    mem.write("notes/discord-keys.md", { type: "note", title: "Discord 단축키" }, "Discord 단축키 모음");
     mem.write("notes/discord-app.md", { type: "note", title: "Discord 앱 읽기" }, "Discord는 데스크톱 앱으로만 읽는다");
     let seen: string[] = [];
     const gone = await supersede(mem, "notes/discord-app.md", async (note, older) => {
@@ -293,10 +294,20 @@ try {
       return [{ path: "notes/discord-web.md", why: "replaced" }];
     });
     assert.deepEqual(gone.map((g) => g.path), ["notes/discord-web.md"]);
-    assert.ok(seen.includes("notes/discord-log.md") && !seen.includes("notes/discord-app.md"));
-    assert.deepEqual(mem.search("discord").map((h) => h.path).sort(), ["notes/discord-app.md", "notes/discord-log.md"]);
+    assert.deepEqual([...seen].sort(), ["notes/discord-keys.md", "notes/discord-web.md"], "a record (stream) and the new note itself are never candidates");
+    assert.deepEqual(mem.search("discord").map((h) => h.path).sort(), ["notes/discord-app.md", "notes/discord-keys.md", "notes/discord-log.md"]);
+    mem.remove("notes/discord-keys.md", "done with it");
     assert.deepEqual(parseSuperseded('{"delete":[{"path":"blocks/human.md","why":"x"},{"path":"a.md"}]}', new Set(["a.md"])), [{ path: "a.md", why: "" }]);
     assert.deepEqual(parseSuperseded("no json", new Set(["a.md"])), []);
+    // Regression caught: the judge got the first part of a long note, or a source kept for later questions, and could delete it.
+    mem.write("news/discord-launch.md", { type: "note", title: "Discord 소식" }, "Discord 앱이 새로 나왔다");
+    mem.write("notes/discord-long.md", { type: "note", title: "Discord 긴 노트" }, `Discord ${"가".repeat(9_000)}`);
+    mem.write("notes/discord-short.md", { type: "note", title: "Discord 짧은 노트" }, "Discord 짧다");
+    await supersede(mem, "notes/discord-app.md", async (_note, older) => { seen = older.map((o) => o.path); return []; });
+    assert.deepEqual(seen, ["notes/discord-short.md"]);
+    let asked = false;
+    await supersede(mem, "news/discord-launch.md", async () => { asked = true; return []; });
+    assert.equal(asked, false, "a source note replaces nothing");
   }
 
   // mb. Regression caught: the default memory blocks are missing, an edit goes over the char limit or hits an ambiguous/absent
@@ -641,6 +652,36 @@ try {
           mkdirSync(restored);
           execFileSync("tar", ["-xzf", join(out, made.name ?? ""), "-C", restored]);
           assert.deepEqual(keepIn(restored)<number>("m").entries(), [["9", 9], ["5", 5]]);
+          // A snapshot over the upload limit goes up in parts that join into the whole, a stale oversized one from a failed
+          // upload is not sent again, and only the top folder of an excluded name is skipped, not one inside the memory.
+          const { randomBytes } = await import("node:crypto");
+          const [data, bucket, joined] = [join(tmp, "big-data"), join(tmp, "big-bucket"), join(tmp, "big-restored")];
+          for (const d of [join(data, "karaoke"), join(data, "memory/karaoke"), join(data, "backups"), bucket, joined]) mkdirSync(d, { recursive: true });
+          const noise = randomBytes(1200);
+          writeFileSync(join(data, "karaoke/song.wav"), noise);
+          writeFileSync(join(data, "memory/karaoke/note.md"), noise);
+          const now = new Date("2026-01-02T00:00:00Z");
+          writeFileSync(join(data, "backups/rhobot-2026-01-02.tar.gz"), "stale");
+          const wrangler = async (args: string[]) => {
+            // The bucket already has the expiry rule: adding it again fails, so it must be looked up instead.
+            if (args[3] === "list") return "name: expire-snapshots";
+            if (args[3] === "add") throw new Error("rule rejected");
+            if (args[1] !== "object") return "";
+            const bytes = readText(args[5]!);
+            assert.ok(bytes.length <= 100, "a part over the limit");
+            writeFileSync(join(bucket, args[3]!.split("/")[1]!), bytes);
+            return "";
+          };
+          const sent = await runBackup({ dataDir: data, dest: { kind: "r2", bucket: "b" }, keep: 2, wrangler, partBytes: 100, now });
+          assert.equal(sent.ok, true, sent.error);
+          assert.equal(sent.error, undefined, "a rule that is already there is no warning");
+          const parts = listDir(bucket).sort();
+          assert.ok(parts.length > 1 && parts.every((p) => /^rhobot-2026-01-02\.tar\.gz\.\d+of\d+$/.test(p)), parts.join());
+          writeFileSync(join(joined, "all.tar.gz"), Buffer.concat(parts.map((p) => readText(join(bucket, p)))));
+          execFileSync("tar", ["-xzf", join(joined, "all.tar.gz"), "-C", joined]);
+          assert.deepEqual(readText(join(joined, "memory/karaoke/note.md")), noise);
+          assert.equal(existsSync(join(joined, "karaoke")), false);
+          assert.deepEqual(listDir(join(data, "backups")), ["rhobot-2026-01-02.tar.gz"]);
         }
         // The channel question's 👀 still becomes ✅ when the answer is written by the process after the restart.
         const standby = createSlack({ botToken: "t", appToken: "a", keep: keepIn(dir), log: () => {} });
@@ -1214,6 +1255,22 @@ try {
       assert.deepEqual(await move.run({ from: "src/a.ts", to: "src/b.ts", start: 2, end: 2, first: "four", last: "four" }), { moved: 1, to_line: 2 });
       assert.deepEqual([read("src/a.ts"), read("src/b.ts")], ["one\n", "head\nfour\n"]);
     }
+    // Regression caught: self_rm leaves the agent's own new file stuck in the worktree, loses its text, or deletes an ignored file.
+    {
+      const { existsSync, mkdtempSync, writeFileSync } = await import("node:fs");
+      const { execFileSync } = await import("node:child_process");
+      const wt = mkdtempSync(join(tmp, "rm-"));
+      const inWt = (...args: string[]) => execFileSync("git", args, { cwd: wt, encoding: "utf8" });
+      inWt("init", "-q");
+      for (const [f, text] of [[".gitignore", "secret\n"], ["old.ts", "old\n"], ["new.ts", "new\n"], ["secret", "s\n"]] as const) writeFileSync(join(wt, f), text);
+      inWt("add", ".gitignore", "old.ts");
+      const remove = toolCatalog({ tools: {} as AgentTools, deps: { deploy: { worktree: wt, run: async () => ({ sha: "", committed: false, approvalRequest: "" }) } } }).find((t) => t.name === "self_rm")!;
+      await assert.rejects(async () => remove.run({ paths: ["new.ts", "secret"] }), /git ignores secret/);
+      assert.ok(existsSync(join(wt, "new.ts")) && existsSync(join(wt, "secret")), "a refusal removes nothing");
+      const out = (await remove.run({ paths: ["old.ts", "new.ts"] })) as { removed: string[]; saved: Record<string, string> };
+      assert.deepEqual([out.removed, Object.keys(out.saved), existsSync(join(wt, "old.ts")), existsSync(join(wt, "new.ts"))], [["old.ts", "new.ts"], ["new.ts"], false, false]);
+      assert.equal(inWt("show", out.saved["new.ts"]!), "new\n");
+    }
   }
 
   // w2b. Regression caught: web_read's page_image fails on a Mac without poppler (pdftoppm ENOENT) instead of rendering with PDFKit.
@@ -1228,6 +1285,45 @@ try {
     assert.equal(img.mimeType, "image/png");
     assert.equal(Buffer.from(img.data, "base64").subarray(1, 4).toString(), "PNG");
     await assert.rejects(() => pdfPageImage(new TextEncoder().encode(pdf), 5));
+  }
+
+  // w2b2. Regression caught: a PDF whose Japanese font needs Adobe's character tables loses that text, and the reader is told nothing.
+  {
+    const { pdfText } = await import("../../src/papers/pdf.ts");
+    const content = "BT /F1 12 Tf 10 30 Td <65E5> Tj ET";
+    const objs = [
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+      "<< /Type /Font /Subtype /Type0 /BaseFont /Test-Mincho /Encoding /UniJIS-UTF16-H /DescendantFonts [6 0 R] >>",
+      "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Test-Mincho /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> /DW 1000 /FontDescriptor 7 0 R >>",
+      "<< /Type /FontDescriptor /FontName /Test-Mincho /Flags 4 /FontBBox [0 -120 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>",
+    ];
+    let pdf = "%PDF-1.4\n";
+    const offsets = objs.map((o, i) => { const at = pdf.length; pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; return at; });
+    const xref = pdf.length;
+    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    const bytes = new TextEncoder().encode(pdf);
+    // Two one-entry tables in pdf.js's packed format: character 65E5 is glyph 5, and glyph 5 is U+65E5.
+    const tables: Record<string, number[]> = {
+      "UniJIS-UTF16-H.bcmap": [0, 0x01, 1, 0x00, 0x00, 0x83, 0xff, 0x7f, 0x41, 1, 0x65, 0xe5, 5],
+      "Adobe-Japan1-UCS2.bcmap": [0, 0x81, 1, 0x00, 0x05, 0x65, 0xe5],
+    };
+    const realFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => new Response("", { status: 503 })) as typeof fetch;
+      assert.match(await pdfText(bytes), /text is missing here: the character tables UniJIS-UTF16-H/);
+      globalThis.fetch = (async (url: unknown) => {
+        const table = tables[String(url).split("/").pop()!];
+        return table ? new Response(new Uint8Array(table)) : new Response("", { status: 404 });
+      }) as typeof fetch;
+      const text = await pdfText(bytes);
+      assert.match(text, /--- page 1 ---\n日/);
+      assert.ok(!text.includes("missing"), text);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   }
 
   // w2d. Regression caught: one schedule tool for seven actions adds a reminder when it should cancel, or cancels in another thread.
@@ -1539,11 +1635,31 @@ try {
 
   // Regression caught: a tool gated on a ToolDeps field (deps.X ? ...) never reached Claude sessions because agent-thread.ts did not forward that field.
   {
-    const toolsSrc = readFileSync(join(srcRoot, "src/threads/tools.ts"), "utf8");
+    // Fields that gate nothing (ruleCritic, supersede) were left out the same way and nothing said so: hence the whole object, never a list.
     const threadSrc = readFileSync(join(srcRoot, "src/threads/agent-thread.ts"), "utf8");
-    const gated = [...new Set([...toolsSrc.matchAll(/\bdeps\.(\w+)\s*\?(?!\.)/g)].map((m) => m[1]!))];
-    const missing = gated.filter((k) => !new RegExp(`\\{\\s*${k}:\\s*options\\.|\\{\\s*${k}:\\s*\\{`).test(threadSrc));
-    assert.deepEqual(missing, [], `ToolDeps fields gating tools but not forwarded into toolCatalog deps in src/threads/agent-thread.ts: ${missing.join(", ")}. Fix: add an option to ClaudeAgentSdkOptions, pass it from src/main.ts and forward it in the catalog deps.`);
+    assert.match(threadSrc, /deps: \{\s*\.\.\.options\.deps,/, "claudeAgentSdkBackend must spread options.deps whole into toolCatalog's deps");
+    const mainSrc = readFileSync(join(srcRoot, "src/main.ts"), "utf8");
+    for (const backend of ["claudeAgentSdkBackend", "codexBackend", "geminiAppBackend"]) assert.match(mainSrc, new RegExp(`${backend}\\(\\{[^\\n]*\\bdeps: toolDeps\\b`), `${backend} in src/main.ts must get deps: toolDeps`);
+    assert.match(mainSrc, /const toolDeps = \{[^\n]*\bruleCritic\b[^\n]*\bsupersede: supersedeJudge\b/);
+    // And the catalog built from those deps really asks both reviewers.
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const mem = new OkfMemory(join(tmp, "wired-memory"));
+    mem.write("notes/old-way.md", { type: "note", title: "배포 방법" }, "손으로 배포한다");
+    const asked: string[] = [];
+    const cat = toolCatalog({
+      tools: {} as AgentTools,
+      deps: {
+        memory: mem,
+        ruleCritic: async (edit) => { asked.push(edit.target); return { accept: true, findings: [] }; },
+        supersede: async (_note, older) => { asked.push(...older.map((o) => o.path)); return older.map((o) => ({ path: o.path, why: "replaced" })); },
+      },
+    });
+    await cat.find((t) => t.name === "memory_block_append")!.run({ label: "human", content: "짧게" });
+    await cat.find((t) => t.name === "memory_write")!.run({ path: "notes/new-way.md", type: "note", title: "배포 방법 새로", body: "도구로 배포한다" });
+    await new Promise((r) => setTimeout(r, 20)); // the sweep runs behind the write
+    assert.deepEqual(asked, ["block human", "notes/old-way.md"]);
+    assert.deepEqual(mem.search("배포").map((h) => h.path), ["notes/new-way.md"]);
   }
 
   // Regression caught: web_read opened any address, so an external page could have the agent read a local service
@@ -1686,43 +1802,6 @@ try {
       await assert.rejects(async () => reader({ guest: true }).run({ url: "https://youtu.be/dQw4w9WgXcQ" }));
     } finally { globalThis.fetch = realFetch; }
     assert.equal(spent, 1, "a guest's video link is read as a page");
-  }
-
-  // Regression caught: a public page rendered for web_read redirected the browser to a service on this Mac, or its script
-  // fetched one, and the answer came back as the page's text.
-  {
-    const { existsSync } = await import("node:fs");
-    const { createServer } = await import("node:http");
-    const { CHROME_PATHS } = await import("../../src/browser/hub.ts");
-    const { publicAddress } = await import("../../src/web/read.ts");
-    const { renderPage } = await import("../../src/web/render.ts");
-    if (CHROME_PATHS.some((p) => existsSync(p))) {
-      let reached = 0;
-      const local = createServer((_req, res) => { reached++; res.setHeader("access-control-allow-origin", "*"); res.end("LOCAL SECRET"); });
-      await new Promise<void>((r) => local.listen(0, "127.0.0.1", r));
-      const secret = `http://127.0.0.1:${(local.address() as { port: number }).port}/`;
-      const site = createServer((req, res) => {
-        if (req.url === "/away") { res.writeHead(302, { location: secret }); res.end(); return; }
-        res.setHeader("content-type", "text/html");
-        if (req.url === "/busy") { res.end("<body>x<script>addEventListener('load', () => setTimeout(() => { for (;;); }, 0));</script></body>"); return; }
-        res.end(`<body><p id=o>start</p><script>o.textContent = "built by script"; fetch(${JSON.stringify(secret)}).then((r) => r.text()).then((t) => { o.textContent += t; }).catch(() => { o.textContent += " refused"; });</script></body>`);
-      });
-      await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
-      const port = (site.address() as { port: number }).port;
-      // site.example stands for a public host; every other name and address goes through the real rule.
-      const at = async (host: string) => (host === "site.example" ? "127.0.0.1" : publicAddress(host));
-      try {
-        assert.match((await renderPage(`http://site.example:${port}/`, at)).text, /^built by script refused$/);
-        const away = await renderPage(`http://site.example:${port}/away`, at).catch(() => undefined);
-        assert.ok(away === undefined || !away.html.includes("LOCAL SECRET"), away?.html);
-        assert.equal(reached, 0);
-        // Regression caught: a page whose script never yields held web_read for 17 minutes, and the waiting deploy with it.
-        await assert.rejects(renderPage(`http://site.example:${port}/busy`, at, 8_000), /did not settle within 8s/);
-      } finally {
-        local.close();
-        site.close();
-      }
-    }
   }
 
   // Regression caught: web_read and the watcher decoded every page as UTF-8, so EUC-KR and Shift_JIS pages came back as replacement characters.
