@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
+import { onPath } from "../config/paths.ts";
 import { repoOf } from "../github/reads.ts";
 import { runGh, type GhRunner } from "../sources/github.ts";
 
@@ -9,7 +10,7 @@ export type GitRunner = (args: string[], cwd: string) => Promise<GitResult>;
 
 export const runGit: GitRunner = (args, cwd) =>
   new Promise((done) => {
-    const child = spawn("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(onPath("git"), args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (c: Buffer) => (stdout += c));

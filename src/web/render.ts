@@ -3,10 +3,10 @@
  * hub's: no cookies (the hub's is logged in to the panel), and every connection goes through a proxy that refuses this Mac
  * and its network. Request interception would not do: Chrome follows a redirect without asking it again.
  */
-import { existsSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import type { Duplex } from "node:stream";
+import { openShell, type ShellPage } from "../browser/shell.ts";
 
 export type Rendered = { status: number; finalUrl: string; html: string; text: string };
 
@@ -58,33 +58,61 @@ const SLOTS = 2;
 let busy = 0;
 const waiting: (() => void)[] = [];
 
-/** limitMs: one page's whole time in the browser, so a page that never answers gives its slot back. */
-export async function renderPage(url: string, addressOf: AddressOf, limitMs = 40_000): Promise<Rendered> {
-  const { CHROME_PATHS } = await import("../browser/hub.ts");
-  const executablePath = CHROME_PATHS.find((p) => existsSync(p));
-  if (executablePath === undefined) throw new Error("no Chrome installed");
+/** How long a page may take to be there, and then to fetch what it is built of. */
+const [OPEN_MS, BUILD_MS] = [20_000, 6_000];
+
+/** closed: once it is aborted nobody waits for the answer any more. */
+async function readPage(page: ShellPage, url: string, quietMs: number, closed: AbortSignal): Promise<Rendered> {
+  const open = new Set<string>();
+  let [last, status] = [Date.now(), 0];
+  page.on("Network.requestWillBeSent", (r) => { open.add(r["requestId"]); });
+  for (const over of ["Network.loadingFinished", "Network.loadingFailed"]) page.on(over, (r) => { open.delete(r["requestId"]); last = Date.now(); });
+  page.on("Network.responseReceived", (r) => { if (r["type"] === "Document" && r["frameId"] === page.frame) status = r["response"].status; });
+  await Promise.all([page.send("Network.enable"), page.send("Network.setBypassServiceWorker", { bypass: true })]);
+  const there = new Promise<void>((resolve) => page.on("Page.domContentEventFired", () => resolve()));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`the page did not open within ${OPEN_MS / 1000}s`)), OPEN_MS); });
+  try {
+    const { errorText } = await Promise.race([page.send("Page.navigate", { url }), late]);
+    if (errorText !== undefined) throw new Error(`${errorText} at ${url}`);
+    await Promise.race([there, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+  // Built once nothing has been on the wire for a while.
+  const until = Date.now() + BUILD_MS;
+  while (!closed.aborted && Date.now() < until && (open.size > 0 || Date.now() - last < quietMs)) await new Promise((r) => setTimeout(r, 25));
+  for (let again = 0; ; again++) {
+    try {
+      const got = await page.evaluate(() => ({ finalUrl: location.href, html: (document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "") + document.documentElement.outerHTML, text: document.body?.innerText ?? "" }));
+      return { status, finalUrl: got.finalUrl, html: got.html.slice(0, MAX_CHARS), text: got.text.slice(0, MAX_CHARS) };
+    } catch (e) {
+      // The page went on to another one just then.
+      if (closed.aborted || again === 5) throw e;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+}
+
+/** limitMs: one page's whole time in the browser, so a page that never answers gives its slot back. quietMs: how long nothing may be fetched before the page counts as built. */
+export async function renderPage(url: string, addressOf: AddressOf, { limitMs = 40_000, quietMs = 500 } = {}): Promise<Rendered> {
   // A finishing render hands its slot over, so busy stays as it is for the one that waited.
   if (busy >= SLOTS) await new Promise<void>((go) => waiting.push(go));
   else busy++;
   try {
     const proxy = await startGuardProxy(addressOf);
     try {
-      const { chromium } = await import("playwright-core");
-      const browser = await chromium.launch({ executablePath, headless: true, proxy: { server: proxy.url } });
+      const shell = await openShell({ proxy: proxy.url });
+      const closed = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const read = async (): Promise<Rendered> => {
-          const page = await browser.newPage({ viewport: { width: 1280, height: 1600 }, serviceWorkers: "block", acceptDownloads: false });
-          const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
-          await page.waitForLoadState("networkidle", { timeout: 6_000 }).catch(() => {});
-          const text = await page.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
-          return { status: res?.status() ?? 0, finalUrl: page.url(), html: (await page.content()).slice(0, MAX_CHARS), text: text.slice(0, MAX_CHARS) };
-        };
-        // page.content() takes no timeout and never answers on a page whose scripts keep it busy.
-        return await Promise.race([read(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`the page did not settle within ${limitMs / 1000}s`)), limitMs); })]);
+        // A page whose scripts keep it busy never answers.
+        const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`the page did not settle within ${limitMs / 1000}s`)), limitMs); });
+        return await Promise.race([shell.newPage({ width: 1280, height: 1600 }).then((page) => readPage(page, url, quietMs, closed.signal)), limit]);
       } finally {
+        closed.abort();
         clearTimeout(timer);
-        await browser.close().catch(() => {});
+        await shell.close();
       }
     } finally {
       proxy.close();

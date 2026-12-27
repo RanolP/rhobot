@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { SEPARATOR, type McpOAuthConfig, type McpServers, type Value } from "../mcp/hub.ts";
+import type { McpOAuthConfig, McpServers, Value } from "../mcp/hub.ts";
+import { SEPARATOR } from "../mcp/names.ts";
 import type { FileSource } from "../sources/files.ts";
 import type { WatchSource } from "../sources/watch.ts";
 import type { JiraSource } from "../sources/jira.ts";

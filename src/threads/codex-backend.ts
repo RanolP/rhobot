@@ -7,8 +7,10 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Codex, type ThreadEvent } from "@openai/codex-sdk";
 import { z } from "zod";
-import { BACKEND, CODEX_BACKEND, GEMINI_APP_BACKEND, withBlocks, type AgentBackend, type AgentRun } from "./agent-thread.ts";
-import { toolCatalog, toolResult, type ToolDeps, type ToolRun } from "./tools.ts";
+import { BACKEND, CODEX_BACKEND, GEMINI_APP_BACKEND, type AgentBackend, type AgentRun } from "./agent-thread.ts";
+import { withBlocks } from "./system-prompt.ts";
+import { toolResult } from "./tool-result.ts";
+import { toolCatalog, type ToolDeps, type ToolRun } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
 import { livePrompt } from "../config/prompts.ts";
 

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 
 import { join } from "node:path";
 import { listableParents } from "../../src/code/code-tasks.ts";
 import { miseShimsDir } from "../../src/config/paths.ts";
-import { tmp, finish } from "./fixture.ts";
+import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
 try {

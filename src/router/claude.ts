@@ -1,5 +1,5 @@
-import { query, startup, type Options, type Query, type WarmQuery } from "@anthropic-ai/claude-agent-sdk";
-import { sdkEnv } from "../threads/agent-thread.ts";
+import type { Options, Query, WarmQuery } from "@anthropic-ai/claude-agent-sdk";
+import { sdkEnv } from "../threads/sdk-env.ts";
 import type { ChoiceAnswer, ChoiceRequest, Router } from "./router.ts";
 
 export type ClaudeRouterOptions = {
@@ -48,7 +48,7 @@ function park(key: string, options: Options): void {
       () => {},
     );
   }
-  const spare = startup({ options });
+  const spare = import("@anthropic-ai/claude-agent-sdk").then(({ startup }) => startup({ options }));
   // A spare that fails to start is dropped; the next choice spawns as before and parks again.
   spare.then(
     (w) => parked.add(w),
@@ -94,6 +94,7 @@ export class ClaudeRouter implements Router {
     const labels = Object.keys(criteria);
     const prompt = `state:\n${JSON.stringify(state, null, 2)}\n\ncriteria:\n${JSON.stringify(criteria, null, 2)}\n\nchoice는 다음 중 하나를 그대로: ${labels.join(", ")}`;
     const options = this.#queryOptions();
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
     if (!this.#options.warm) return answer(query({ prompt, options }), labels);
     const key = `${this.#options.model}\0${this.#options.instructions}`;
     const warm = await takeSpare(key);

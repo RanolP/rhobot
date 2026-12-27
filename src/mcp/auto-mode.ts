@@ -1,6 +1,5 @@
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
-import { sdkEnv } from "../threads/agent-thread.ts";
+import { sdkEnv } from "../threads/sdk-env.ts";
 import type { AutoVerdict, ElicitCall, ElicitClassifier } from "./elicit.ts";
 
 /**
@@ -39,6 +38,7 @@ export function parseAutoVerdict(text: string): AutoVerdict | undefined {
 /** Fails closed: an unreadable answer or an error asks the user. */
 export function claudeAutoMode(options: { oauthToken: string; model?: string; onStats?: (stats: RunStats) => void }): ElicitClassifier {
   return async (call) => {
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
     let text = "";
     for await (const message of query({ prompt: autoModePrompt(call), options: { model: options.model ?? "sonnet", tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: sdkEnv(options.oauthToken) } })) {
       if (message.type !== "result") continue;

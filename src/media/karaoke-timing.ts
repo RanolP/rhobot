@@ -14,10 +14,12 @@ import { copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { followPublic } from "../web/read.ts";
-import { formatOf, uvRun, vocalOf } from "./measure.ts";
+import { formatOf } from "./measure.ts";
 import type { GuideNote } from "./karaoke-guide.ts";
 import type { Note } from "./karaoke-score.ts";
+import { uvRun } from "./uv.ts";
 import { ffBinary } from "./video.ts";
+import { vocalOf } from "./vocals.ts";
 
 /** via: [time, share] where a character sung on several notes is part way through. ruby: the reading over this character and the `over - 1` after it. voice: which voice of the tuning files sings it alone. */
 export type Glyph = { ch: string; start: number; end: number; voice?: number; via?: [number, number][]; ruby?: { kana: Glyph[]; over: number } };

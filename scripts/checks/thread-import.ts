@@ -7,7 +7,7 @@ import { placeImported } from "../../src/orchestrator/threads.ts";
 import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { logItems, titleOf } from "../../src/panel/panel.ts";
-import { tmp, finish } from "./fixture.ts";
+import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
 try {

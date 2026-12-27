@@ -1,5 +1,4 @@
 import { JiraError } from "./auth.ts";
-import { annotated } from "./html-edit.ts";
 import type { Json, JiraMcp } from "./mcp.ts";
 
 // Enough to answer "what is this card, who owns it, where does it sit" without the description; the MCP default field set is far wider and mostly noise.
@@ -70,6 +69,7 @@ export class JiraReads {
       if (pointer) throw new JiraError("a pointer narrows the html view only: pass view html");
       return (await this.#mcp.getDescription(key, "markdown")) || `${key} has no description.`;
     }
+    const { annotated } = await import("./html-edit.ts");
     return annotated(await this.#mcp.getDescription(key, "html"), pointer);
   }
 

@@ -6,8 +6,8 @@ import { KeptMap } from "../../src/durable/kept.ts";
 import { stampOutput, tailLog } from "../../src/observers/process-log.ts";
 import { Stress, stressSignature, type StressEntry, type StressWake } from "../../src/drive/stress.ts";
 import { Latency } from "../../src/observers/latency.ts";
-import { refusalLine } from "../../src/threads/agent-thread.ts";
-import { tmp, finish } from "./fixture.ts";
+import { refusalLine } from "../../src/threads/turn-end.ts";
+import { tmp, finish } from "../check-light.ts";
 
 let clock = 0;
 type Step = [at: string, run: (s: Stress) => void];

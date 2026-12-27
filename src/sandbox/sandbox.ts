@@ -1,5 +1,7 @@
 // JS-only sandbox v0 (design/sandbox-v0): code runs in QuickJS inside a worker_thread, with no fs/net/shell,
 // and may only call the host functions in `tools` (JSON in, JSON out). Limits: cpu deadline, memory, stack, calls, bytes, log size.
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
 import type { WorkerIn, WorkerOut } from "./worker.ts";
 
@@ -31,6 +33,14 @@ export type SandboxResult =
   | { ok: true; value: unknown; logs: string[]; usage: SandboxUsage }
   | { ok: false; kind: "cpu" | "time" | "memory" | "calls" | "io" | "error"; error: string; logs: string[]; usage: SandboxUsage };
 export type SandboxUsage = { cpuMs: number; calls: number; ioBytes: number };
+
+/** QuickJS compiled once and shared by the workers: each compiled it for itself, most of what a short run took. */
+let compiled: Promise<WebAssembly.Module> | undefined;
+function quickjs(): Promise<WebAssembly.Module> {
+  const from = createRequire(import.meta.url).resolve("quickjs-emscripten");
+  compiled ??= readFile(createRequire(from).resolve("@jitl/quickjs-wasmfile-release-sync/wasm")).then((bytes) => WebAssembly.compile(bytes));
+  return compiled;
+}
 
 export function runSandbox(code: string, opts: { tools?: Record<string, SandboxTool>; limits?: Partial<SandboxLimits> } = {}): Promise<SandboxResult> {
   const limits = { ...DEFAULT_LIMITS, ...opts.limits };
@@ -84,6 +94,9 @@ export function runSandbox(code: string, opts: { tools?: Record<string, SandboxT
         }
       })();
     });
-    worker.postMessage({ type: "run", code, toolNames: Object.keys(tools), cpuMs: limits.cpuMs, memoryBytes: limits.memoryBytes, stackBytes: limits.stackBytes, logBytes: limits.logBytes } satisfies WorkerIn);
+    void quickjs().then(
+      (wasm) => finished || worker.postMessage({ type: "run", wasm, code, toolNames: Object.keys(tools), cpuMs: limits.cpuMs, memoryBytes: limits.memoryBytes, stackBytes: limits.stackBytes, logBytes: limits.logBytes } satisfies WorkerIn),
+      (error: unknown) => fail("error", String(error)),
+    );
   });
 }

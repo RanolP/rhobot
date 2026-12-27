@@ -44,19 +44,25 @@ export async function filesOf(root: string, entries: readonly string[], stop?: s
   return new Set(Object.keys(result.metafile.inputs));
 }
 
+/** The files either release runs in the web process, and those it runs in the main one. Bundles the sources four times over. */
+export async function unitFiles(oldDir: string, newDir: string): Promise<{ web: Set<string>; main: Set<string> }> {
+  const union = async (entries: readonly string[], stop?: string) => new Set((await Promise.all([...new Set([oldDir, newDir])].map((dir) => filesOf(dir, entries, stop)))).flatMap((files) => [...files]));
+  const [web, main] = await Promise.all([union([WEB_ENTRY, APP_ENTRY]), union([MAIN_ENTRY], FALLBACK_PAGES)]);
+  return { web, main };
+}
+
 /**
  * Which processes a deploy must replace, from the files that differ between two releases: "web" when every one of them is
  * run by the web process alone, by none, or is a prompt the main process picks up without a restart; else "all". Both
  * releases are read, so a removed file counts too. Anything the import graph does not know (package.json, the supervisor's
  * own files) means "all".
  */
-export async function unitsChanged(oldDir: string, newDir: string, changed: readonly string[]): Promise<"web" | "all"> {
+export async function unitsChanged(oldDir: string, newDir: string, changed: readonly string[], files = unitFiles): Promise<"web" | "all"> {
   const rereads = [oldDir, newDir].every((dir) => existsSync(join(dir, PROMPTS_READER)));
   const live = changed.filter((file) => !INERT.test(file) && !(rereads && PROMPT.test(file)));
   if (changed.length === 0) return "all";
   if (![oldDir, newDir].every((dir) => existsSync(join(dir, WEB_ENTRY)))) return "all";
   if (live.length === 0) return "web";
-  const union = async (entries: readonly string[], stop?: string) => new Set((await Promise.all([oldDir, newDir].map((dir) => filesOf(dir, entries, stop)))).flatMap((files) => [...files]));
-  const [web, main] = await Promise.all([union([WEB_ENTRY, APP_ENTRY]), union([MAIN_ENTRY], FALLBACK_PAGES)]);
+  const { web, main } = await files(oldDir, newDir);
   return live.every((file) => web.has(file) && !main.has(file)) ? "web" : "all";
 }
