@@ -1,10 +1,11 @@
 // 우편배달부: 이어진 소체 위에 얼굴·머리카락·세일러·로퍼·가방을 입힌다. 단위 키=1, 앞 +Z, 캐릭터 왼쪽 +X
-function Courier(st,KS=4){
+// turn으로 몇 관절만 다르게 준다(예: {head:[-5,-16,-8]})
+function Courier(st,KS=4,turn0={}){
 const {V,table,tube,ball,hex,lerp,sm,clamp}=M,{hit,shell,slab,patch,box,bar,stitch,merge,col,xf,rigid,put,canvas}=W,D=Math.PI/180,B=Body.build(),BI=Body.BI;
 const tx=c=>st.tex(c);
 const SK={sh:[.94,.77,.80],line:[.60,.32,.38],rim:.05,recv:1,soft:.02,th:.50},NAVY='#4b5379',TEAL='#3fa7b5',PIPE='#f4f6fc',CL={sh:[.655,.64,.74],line:[.12,.12,.21],rim:0,soft:.012},WH={sh:[.86,.87,.945],line:[.24,.25,.38],rim:0,soft:.012},LE={sh:[.60,.50,.55],line:[.20,.09,.13],rim:.16,soft:.05},BR={cast:0,sh:[.62,.48,.42],line:[.30,.17,.12],rim:.35,soft:.03,ow:.6},TE={sh:[.60,.68,.84],line:[.08,.25,.32],rim:.05};
 // ── 자세 ── 오른다리에 무게, 왼손은 편지를 들고 오른손은 가방끈을 쥔다
-let pose={move:[-.006,.012,0],hips:[0,0,-5],spine:[2,0,4],chest:[-4,3,5],upperChest:[0,2,2],neck:[6,0,-2],head:[-5,-3,-6],rightUpperLeg:[0,0,4],rightLowerLeg:[0,0,1],rightFoot:[0,0,0],leftUpperLeg:[-9,12,9],leftLowerLeg:[13,0,0],leftFoot:[-4,8,-4],leftShoulder:[0,0,4],rightShoulder:[0,-6,3]};
+let pose={move:[-.006,.012,0],hips:[0,0,-5],spine:[2,0,4],chest:[-4,3,5],upperChest:[0,2,2],neck:[6,0,-2],head:[-5,-3,-6],rightUpperLeg:[0,0,4],rightLowerLeg:[0,0,1],rightFoot:[0,0,0],leftUpperLeg:[-9,12,9],leftLowerLeg:[13,0,0],leftFoot:[-4,8,-4],leftShoulder:[0,0,4],rightShoulder:[0,-6,3],...turn0};
 // 가방 자리: 끈이 몸을 앞뒤로 감으니 가방의 긴 쪽도 앞뒤로 놓이고, 등판이 골반 옆에 기댄다.
 // 끈은 윗변을 몸 쪽 위로 당기고 무게는 아래로 당기니, 치마의 경사만큼만 기운 채 두 고리가 같은 높이에 온다
 const YAW=74*D,LEAN=14*D,U=1/1860,BC=[-.133,.532,.012],n0=[-Math.sin(YAW),0,Math.cos(YAW)],bw=[Math.cos(YAW),0,Math.sin(YAW)],bn=V.add(V.mul(n0,Math.cos(LEAN)),[0,Math.sin(LEAN),0]),bu=V.add([0,Math.cos(LEAN),0],V.mul(n0,-Math.sin(LEAN))),up=h=>V.mul(bu,h),bg=(x,y,z)=>V.add(BC,V.add(V.mul(bw,x*U),V.add(up((80-y)*U),V.mul(bn,z*U)))),bl=q=>{const d=V.sub(q,BC);return[V.dot(d,bw)/U,80-V.dot(d,bu)/U,V.dot(d,bn)/U]};

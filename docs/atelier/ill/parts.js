@@ -72,5 +72,5 @@ function bag(c){c.save();c.translate(BAG.x,BAG.y);c.rotate(BAG.r);c.scale(-BAG.w
  c.restore()}
 // 가방이 치마와 허벅지에 떨어뜨리는 그늘
 function bagShade(c,col='rgba(120,124,176,.4)'){c.save();c.translate(BAG.x,BAG.y+12);c.rotate(BAG.r);fill(c,shape([[-60,10],[-60,150]],[[-60,150],[20,164],[92,146]],[[92,146],[108,110],[111,70],[100,24],[84,2]],[[84,2],[-60,10]]),col);c.restore()}
-window.Parts={strapBack,strapShadow,strap,bag,bagShade};
+window.Parts={L,BAG,buckle,rivet,stitch,strapBack,strapShadow,strap,bag,bagShade};
 })();
