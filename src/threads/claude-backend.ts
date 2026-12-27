@@ -6,7 +6,7 @@ import { defaultPaths } from "../config/paths.ts";
 import { livePrompt } from "../config/prompts.ts";
 import { serveRunRoutes, type RunRoutes } from "../mcp/run-routes.ts";
 import { selfToolPermission } from "../supervisor/file-permission.ts";
-import { isNexusModel, NEXUS_TOOLS, nexusModelId, type ToolGroup } from "../agents/agents.ts";
+import type { ToolGroup } from "../agents/agents.ts";
 import { CallSampler, firstCallOf, statsOf } from "../observers/usage-ledger.ts";
 import type { RateLimitInfo } from "../observers/budget.ts";
 import { BACKEND, oldest, type AgentBackend, type AgentRun } from "./agent-thread.ts";
@@ -15,7 +15,7 @@ import { toolCatalog, type NeutralTool, type ToolDeps } from "./tools.ts";
 import { GUEST_PROMPT, WORK_PERSONA } from "./guest.ts";
 import { TELEGRAM_PERSONA } from "./persona.ts";
 import { CORE_TOOLS } from "./core-tools.ts";
-import { runEnv, tokenFor } from "./run-env.ts";
+import { tokenFor } from "./run-env.ts";
 import { sdkEnv, transcriptStamp } from "./sdk-env.ts";
 import { withBlocks } from "./system-prompt.ts";
 import { contentBlocks, toolCallsOf, toolUseIds, turnFinished, type ToolCallRecord } from "./tool-calls.ts";
@@ -32,8 +32,6 @@ export type ClaudeAgentSdkOptions = {
   oauthToken: string;
   /** The token of a named Claude account (an agent definition's account); undefined when none is stored. */
   accountToken?: (account: string) => string | undefined;
-  /** The Fireworks key a Nexus agent (isNexusModel) runs with; undefined when none is stored. */
-  nexusKey?: () => string | undefined;
   /**
    * Self-editing: the built-in file tools are offered, limited to the thread's own worktree of rhobot's own source, plus self_deploy.
    * The worktree is created lazily: ensure runs (memoized per thread) before the thread's first file tool. forkBefore / forkAfter
@@ -234,21 +232,17 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const worktree = self?.worktreeFor(threadId);
       const deploy = tools.selfDeploy;
       const check = self?.check;
-      // A Nexus run's every tool result leaves for a third party: a task there reads public pages and nothing else.
-      const nexus = agent !== undefined && isNexusModel(agent.model);
-      // Fireworks refuses the built-in WebSearch ("400 Invalid request"): a Nexus run searches through rhobot's web_search.
-      const web = options.webSearch !== false && allow("web") && !nexus;
+      const web = options.webSearch !== false && allow("web");
       // The shared tool set (tools.ts): the groups the agent names, with this host's deps; self-deploy needs the worktree.
       const catalog = toolCatalog({
         tools,
-        ...(nexus ? { ownSearch: options.webSearch !== false && allow("web"), pageChars: 24_000 } : {}),
         groups: agent?.tools,
         threadId,
         deps: {
           ...options.deps,
           ...(self && worktree && deploy ? { deploy: { worktree, run: deploy, ensure: () => self.ensure(threadId), ...(tools.selfWithdraw ? { withdraw: tools.selfWithdraw } : {}),...(check ? { check: () => check(threadId) } : {}) } } : {}),
         },
-      }).filter((t) => !nexus || (textIsReport === true ? t.name === "web_read" || t.name === "web_search" : NEXUS_TOOLS.has(t.name)));
+      });
       // Core tools in process (always in the prompt); the rest on this run's HTTP route, which the SDK defers behind ToolSearch.
       const core = routes === undefined ? catalog : catalog.filter((t) => CORE_TOOLS.has(t.name));
       const rest = routes === undefined ? [] : catalog.filter((t) => !CORE_TOOLS.has(t.name));
@@ -325,8 +319,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       // reaches the session as an update ahead of the turn's prompt instead, so it still shows on the next turn everywhere.
       // A guest's session never sees the user's prompt, memory blocks or skills: what it cannot read it cannot repeat.
       const basePrompt = guest ? GUEST_PROMPT : (agent?.systemPrompt ?? readFileSync(livePrompt(options.systemPromptFile), "utf8")) + (workOnly ? WORK_PERSONA : tools.telegram === true ? TELEGRAM_PERSONA : "");
-      // A Nexus session's prompt leaves for a third party (Fireworks): it gets no memory blocks, which hold the user's private facts.
-      const fresh = guest || nexus ? basePrompt : withBlocks(basePrompt, options.deps?.memory);
+      const fresh = guest ? basePrompt : withBlocks(basePrompt, options.deps?.memory);
       const pin = sessionId === undefined ? undefined : PINNED_PROMPTS.get(sessionId);
       const pinned = pin !== undefined && pin.base === basePrompt ? pin : undefined;
       const systemPrompt = pinned?.prompt ?? fresh;
@@ -349,7 +342,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           // The config prompt is the same for every thread of an agent: before the boundary it gets cross-session cache scope, so a new thread reads it
           // from the cache instead of writing it again; memory blocks and skills, which edits change, follow the boundary.
           systemPrompt: { type: "custom", prompt: splitPrompt(basePrompt, systemPrompt) },
-          ...(agent === undefined ? {} : { model: isNexusModel(agent.model) ? nexusModelId(agent.model) : agent.model }),
+          ...(agent === undefined ? {} : { model: agent.model }),
           ...(effort === undefined ? {} : { effort }),
           ...(sessionId === undefined ? {} : { resume: sessionId, ...(fork === true ? { forkSession: true } : {}) }),
           mcpServers: { [SERVER]: server, ...Object.fromEntries(domainRoutes.map(({ name, route }) => [name, route.config])) },
@@ -409,7 +402,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
           // Stream events time each model call (TTFT, tok/s) for the usage ledger; the loop below ignores them otherwise.
           includePartialMessages: true,
           cwd: options.cwd,
-          env: runEnv(threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir), agent?.model, options.nexusKey),
+          env: threadEnv(tokenFor(options, agent?.account), defaultPaths().dataDir),
         },
       });
       } catch (error) {
@@ -469,13 +462,13 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         const refused = refusalLine(threadId, message);
         if (refused !== undefined) console.warn(refused);
         // The usage windows rhobot tracks are the default account's; another account's would read as that plan's.
-        if (message.type === "rate_limit_event" && agent?.account === undefined && !nexus) options.onRateLimit?.(message.rate_limit_info);
+        if (message.type === "rate_limit_event" && agent?.account === undefined) options.onRateLimit?.(message.rate_limit_info);
         // The tool list and MCP status the session starts with: a new thread can only share the cached prefix when these match too.
         if (message.type === "system" && message.subtype === "init") {
           toolsHash = createHash("sha1").update(JSON.stringify([message.tools, message.mcp_servers.map((s) => `${s.name}:${s.status}`)])).digest("hex").slice(0, 12);
         }
         // rate_limit_event carries utilization only near a limit, so poll the /usage data (plan windows with reset times) at most every 10 minutes.
-        if (message.type === "system" && message.subtype === "init" && options.onRateLimit && !nexus && Date.now() - lastUsagePoll > 600_000) {
+        if (message.type === "system" && message.subtype === "init" && options.onRateLimit && Date.now() - lastUsagePoll > 600_000) {
           lastUsagePoll = Date.now();
           const report = options.onRateLimit;
           stream.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }).then(

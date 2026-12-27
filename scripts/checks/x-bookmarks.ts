@@ -196,44 +196,22 @@ try {
     const q = (query: string) => localBookmarks(f4, { query }).rows.map((r) => r.id);
     assert.deepEqual([q("zed | bob"), q("zed OR amy"), q("zed b | amy b"), q("zed bob"), q("| |").length], [["1", "3"], ["1", "2"], ["2"], [], 4]);
     assert.deepEqual(inboxBookmarks(f4, { query: "bob | cat" }).rows.map((r) => r.id), ["3", "4"]);
-    // Classifying: rows off X are never sent, a busy answer is retried, one broken row does not lose the rest, and a refusal
-    // that would repeat for every row (bad key, no credit) stops the call instead of coming back as failed rows.
+    // Saved sorting: rows off X are left out, and a row nobody sorted comes back as unsorted under every filter, so a new
+    // bookmark is never missing without a word. A lane that is not ours is an error, not an empty answer.
     const { classifyBookmarks } = await import("../../src/relay/x-bookmarks-classify.ts");
     const f5 = `${dir}/classify.jsonl`;
-    writeFileSync(f5, [{ id: "1", url: "u1", author: "a", text: "one" }, { id: "2", url: "u2", text: "gone", removedAt: "2026-01-01" }, { id: "3", url: "u3", text: "broken" }, { id: "4", url: "u4", text: "later" }].map((b) => JSON.stringify(b)).join("\n") + "\n");
-    const sent: string[] = [];
-    let busy = true;
-    const nexus = (broken: () => Response) => (async (_url: unknown, init: { body: string }) => {
-      const { messages } = JSON.parse(init.body) as { messages: { content: string }[] };
-      const { text } = JSON.parse(messages.at(-1)!.content) as { text: string };
-      sent.push(text);
-      if (busy) { busy = false; return new Response("busy", { status: 503 }); }
-      return text === "broken" ? broken() : reply({ lane: "pl", p: 0.912, adult: 0.034, minor: 0 });
-    }) as unknown as typeof fetch;
-    const reply = (answer: unknown) => Response.json({ model: "open-model", choices: [{ message: { content: JSON.stringify(answer) } }], usage: { total_tokens: 10 } });
-    const run = (broken: () => Response, limit: number) => classifyBookmarks(f5, { limit }, { key: () => "fw_test", fetch: nexus(broken), sleep: async () => {} });
-    const sorted = await run(() => new Response("boom", { status: 500 }), 3);
-    assert.deepEqual(sorted.rows, [{ i: 0, id: "1", author: "a", lane: "pl", p: 0.91, flags: { adult: 0.03, minor: 0 }, text: "one" }]);
-    assert.deepEqual([sorted.failed.map((f) => f.id), sorted.next, sorted.total, sorted.models, sent.includes("gone")], [["3"], 3, 4, { "open-model": 1 }, false]);
-    // A flag left out, or a lane that is not ours, is a failed row: never "not adult" and never a made-up group.
-    for (const answer of [{ lane: "pl", p: 0.9, adult: 0 }, { lane: "x", p: 0.9, adult: 0, minor: 0 }]) {
-      assert.deepEqual((await run(() => reply(answer), 4)).failed.map((f) => f.id), ["3"]);
-    }
-    // Refused midway (usage window spent): the rows before it are kept, and next is the refused row, so none is skipped.
-    const cut = await run(() => new Response("window spent", { status: 429 }), 4);
-    assert.deepEqual([cut.rows.map((r) => r.id), cut.next, cut.failed], [["1"], 2, []]);
-    assert.match(cut.stopped ?? "", /429: window spent/);
-    await assert.rejects(classifyBookmarks(f5, {},{ key: () => "fw_test", fetch: (async () => new Response("no credit", { status: 402 })) as unknown as typeof fetch }), /402: no credit/);
-    await assert.rejects(classifyBookmarks(f5, {},{ key: () => undefined }), /secret_request/);
-    // Answers are saved: a second call over the same rows asks nothing (no key needed), and minAdult only trims what comes back.
+    writeFileSync(f5, [{ id: "1", url: "u1", author: "a", text: "one" }, { id: "2", url: "u2", text: "gone", removedAt: "2026-01-01" }, { id: "3", url: "u3", text: "three" }, { id: "4", url: "u4", text: "new" }].map((b) => JSON.stringify(b)).join("\n") + "\n");
     const saved = `${dir}/sorted.json`;
-    await classifyBookmarks(f5, {}, { key: () => "fw_test", saved, fetch: nexus(() => reply({ lane: "taste", p: 0.9, adult: 0.7, minor: 0 })) });
-    const again = await classifyBookmarks(f5, { minAdult: 0.3 }, { key: () => undefined, saved });
-    assert.deepEqual([again.rows.map((r) => r.id), again.failed, again.tokens], [["3"], [], 0]);
-    // lanes lists one group over the whole copy in one call; a lane that is not ours is an error, not an empty answer.
-    const lane = await classifyBookmarks(f5, { lanes: ["pl"], limit: 5000 }, { key: () => undefined, saved });
-    assert.deepEqual([lane.rows.map((r) => r.id), lane.next], [["1", "4"], undefined]);
-    await assert.rejects(classifyBookmarks(f5, { lanes: ["llm"] }, { key: () => undefined, saved }), /unknown lane llm/);
+    const pl = { lane: "pl", p: 0.91, flags: { adult: 0.03, minor: 0 } };
+    writeFileSync(saved, JSON.stringify({ questions: "x", answers: { 1: pl, 2: pl, 3: { lane: "taste", p: 0.9, flags: { adult: 0.7, minor: 0 } } } }));
+    const first = classifyBookmarks(f5, { limit: 2 }, saved);
+    assert.deepEqual(first, { total: 4, next: 2, rows: [{ i: 0, id: "1", author: "a", ...pl, text: "one" }], unsorted: [] });
+    const cases: [Parameters<typeof classifyBookmarks>[1], string[]][] = [[{}, ["1", "3"]], [{ minAdult: 0.3 }, ["3"]], [{ lanes: ["pl"], limit: 5000 }, ["1"]]];
+    for (const [request, ids] of cases) {
+      const got = classifyBookmarks(f5, request, saved);
+      assert.deepEqual([got.rows.map((r) => r.id), got.unsorted, got.next], [ids, [{ i: 3, id: "4", text: "new" }], undefined]);
+    }
+    assert.throws(() => classifyBookmarks(f5, { lanes: ["llm"] }, saved), /unknown lane llm/);
     await rm(dir, { recursive: true, force: true });
   }
   passed = true;

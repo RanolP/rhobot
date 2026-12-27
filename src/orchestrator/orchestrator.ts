@@ -179,8 +179,6 @@ const describeEvent = (event: Event): string => {
 export function quotaPool(model: string, account?: string): string {
   if (/^gemini-app\b/i.test(model)) return "gemini-app";
   if (/^(gpt|codex|o\d)/i.test(model)) return "openai";
-  // Fireworks Nexus has its own limits; the Claude turns it routes show up as its own refusals, not the claude pool's.
-  if (/^nexus(-|$)/i.test(model)) return "nexus";
   // Each Claude account is its own plan.
   return account === undefined ? "claude" : `claude:${account}`;
 }
