@@ -75,9 +75,10 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> 
   const names = readdirSync(dir).filter((f) => f.endsWith(".ts")).sort();
   const root = join(dir, "..", "..");
   const passes = new Passes(cacheDir, [process.version, ...HARNESS.map((f) => readFileSync(f, "utf8"))].join("\n"));
-  const before = new Checkout(root);
+  const before = new Checkout(root, cacheDir);
   if (existsSync(CACHE_DIR)) for (const old of readdirSync(CACHE_DIR)) if (old.startsWith("compiled") && old !== COMPILED) rmSync(join(CACHE_DIR, old), { recursive: true, force: true });
   const ran = names.filter((name) => passes.find(name, before) === undefined);
+  before.save();
   // The longest begin first, so none of them is still running when the rest are done.
   const took = new Map(ran.map((name) => [name, passes.took(name)]));
   const queue = [...ran].sort((a, b) => (took.get(a) === took.get(b) ? 0 : took.get(b)! - took.get(a)!));
@@ -96,7 +97,7 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> 
     });
     await Promise.all(workers);
     // Read once, after all the runs: a file edited since a run began leaves it open which text passed, so that pass is not kept.
-    const after = new Checkout(root);
+    const after = new Checkout(root, cacheDir);
     for (const { name, trace, at, ms } of good) {
       const inputs = inputsOf(after, trace);
       if (!after.changedAfter(inputs, at)) passes.keep(name, inputs, ms);

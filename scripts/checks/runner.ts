@@ -1,6 +1,6 @@
 // Checks: runner (scripts/check-runner.ts runs again only the check files whose inputs changed). Run alone: node scripts/checks/runner.ts.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Checkout, PASS_LIFE_MS, Passes } from "../check-cache.ts";
@@ -54,6 +54,26 @@ async function rerun(): Promise<void> {
     assert.deepEqual([failed.code, failed.ran], [1, ["imports.ts"]]);
     assert.match(failed.output, /imports\.ts failed[^]*a is below zero/);
     assert.match(failed.summary, /^check: 5\/6 files passed in .*ran 1, 5 read nothing that changed/);
+
+    // Regression caught: a hash kept from an earlier run stood in for a file changed since, its size and its time set back.
+    {
+      const file = join(root, "src/timed.ts");
+      put("src/timed.ts", "one");
+      const long = Date.now() - 60_000;
+      utimesSync(file, long / 1000, long / 1000);
+      const seen = () => {
+        const c = new Checkout(root, cache);
+        const state = c.state("file", "src/timed.ts");
+        c.save();
+        return state;
+      };
+      const one = seen();
+      put("src/timed.ts", "two");
+      utimesSync(file, long / 1000, long / 1000);
+      assert.notEqual(seen(), one);
+      put("src/timed.ts", "one");
+      assert.equal(seen(), one);
+    }
 
     // A pass is good for a week, and only for the runner and node it was made with.
     const checkout = new Checkout(root);

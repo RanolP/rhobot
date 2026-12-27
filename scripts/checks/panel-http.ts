@@ -93,7 +93,9 @@ try {
       // The Status and Journal pages do not wait on the connections (keychain reads, a Jira lookup) only Settings shows.
       const slow = await startPanel({ port: 0, token: "tok", deps: { ...depsOf(p1), jira: () => new Promise<never>(() => {}) }, log: () => {} });
       for (const page of ["status", "journal"]) {
-        const res = await Promise.race([get(slow, `/api/page/${page}`), new Promise<undefined>((r) => setTimeout(r, 1_000))]);
+        // Its timer holds no process open, as one of setTimeout's would after the answer came.
+        const late = AbortSignal.timeout(1_000);
+        const res = await Promise.race([get(slow, `/api/page/${page}`), new Promise<undefined>((r) => late.addEventListener("abort", () => r(undefined)))]);
         assert.equal(res?.status, 200, `/api/page/${page} waited on the Jira status`);
       }
       await slow.close();

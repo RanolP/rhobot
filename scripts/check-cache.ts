@@ -21,15 +21,30 @@ const sha = (data: string | Buffer) => createHash("sha1").update(data).digest("b
 /** Not part of the sources: installs, git's own files, scratch folders and tsc's state. */
 const skipped = (name: string) => name === "node_modules" || name === ".git" || name === ".tsbuildinfo" || name === ".DS_Store" || name.startsWith(".tmp-");
 
+/** A file's hash and the stat it was read under, as git's index keeps them. */
+type Known = [stat: string, hash: string];
+/** A file written this shortly before it was read may be written again under the same stat. */
+const RACY_MS = 2_000;
+
 /** Reads the state of inputs under one checkout; each is read once, so many checks share the work. */
 export class Checkout {
   readonly root: string;
   readonly #modules: string;
   readonly #states = new Map<string, string>();
   readonly #texts = new Map<string, string[]>();
+  /** Where hashes are kept between runs: reading every input again (436 MB with the programs) was most of a run with nothing to do. */
+  readonly #index: string | undefined;
+  readonly #known = new Map<string, Known>();
+  readonly #used = new Map<string, Known>();
 
-  constructor(root: string) {
+  constructor(root: string, cacheDir?: string) {
     this.root = realpathSync(root);
+    this.#index = cacheDir === undefined ? undefined : join(cacheDir, "hashes", `${sha(this.root)}.json`);
+    try {
+      if (this.#index !== undefined) this.#known = new Map(JSON.parse(readFileSync(this.#index, "utf8")) as [string, Known][]);
+    } catch {
+      // none kept yet: every file is read
+    }
     let modules = join(this.root, "node_modules");
     try {
       modules = realpathSync(modules); // a thread's worktree links to the running release's
@@ -72,7 +87,7 @@ export class Checkout {
     try {
       switch (kind) {
         case "file": {
-          return statSync(at).isDirectory() ? "folder" : sha(readFileSync(at));
+          return this.#hash(at);
         }
         case "list": return sha(readdirSync(at).filter((n) => !skipped(n)).sort().join("\n"));
         case "program": {
@@ -86,6 +101,25 @@ export class Checkout {
     } catch {
       return "missing";
     }
+  }
+
+  #hash(at: string): string {
+    const s = statSync(at);
+    if (s.isDirectory()) return "folder";
+    // The change time too: a program can set the other one back, not this.
+    const stat = `${s.ino} ${s.size} ${s.mtimeMs} ${s.ctimeMs}`;
+    const known = this.#known.get(at);
+    const entry: Known = known?.[0] === stat ? known : [stat, sha(readFileSync(at))];
+    if (Date.now() - s.ctimeMs > RACY_MS) this.#used.set(at, entry);
+    return entry[1];
+  }
+
+  /** Keeps the hashes this run used for the next one. */
+  save(): void {
+    if (this.#index === undefined) return;
+    mkdirSync(dirname(this.#index), { recursive: true });
+    writeFileSync(`${this.#index}.${process.pid}`, JSON.stringify([...this.#used]));
+    renameSync(`${this.#index}.${process.pid}`, this.#index);
   }
 
   #all(dir: string): string {
