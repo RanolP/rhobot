@@ -24,6 +24,7 @@ const R2_PART_BYTES = 250 * 1024 * 1024;
 export const DEFAULT_BUCKET = "rhobot-backup";
 /** R2 drops snapshots older than this (a bucket lifecycle rule), so the bucket does not grow without end. */
 export const R2_KEEP_DAYS = 14;
+const EXPIRY_RULE = "expire-snapshots";
 
 export type BackupDest = { kind: "dir"; path: string } | { kind: "r2"; bucket: string };
 
@@ -115,10 +116,13 @@ const ensureBucket = async (wrangler: Wrangler, bucket: string): Promise<string 
     if (!/already exists|already own/i.test(`${String(error)} ${(error as { output?: unknown }).output ?? ""}`)) throw error;
   }
   try {
-    await wrangler(["r2", "bucket", "lifecycle", "add", bucket, "expire-snapshots", "rhobot-", "--expire-days", String(R2_KEEP_DAYS), "--force"], 2 * 60_000);
+    // Looked up first: `add` appends without comparing names, so a second add fails like any other error.
+    const rules = await wrangler(["r2", "bucket", "lifecycle", "list", bucket], 2 * 60_000);
+    if (rules.includes(EXPIRY_RULE)) return undefined;
+    await wrangler(["r2", "bucket", "lifecycle", "add", bucket, EXPIRY_RULE, "rhobot-", "--expire-days", String(R2_KEEP_DAYS), "--force"], 2 * 60_000);
     return undefined;
   } catch (error) {
-    return /already exists|duplicate/i.test(`${String(error)} ${(error as { output?: unknown }).output ?? ""}`) ? undefined : `no expiry rule on ${bucket}: ${error instanceof Error ? error.message : String(error)}`;
+    return `expiry rule on ${bucket} not confirmed: ${error instanceof Error ? error.message : String(error)}`;
   }
 };
 

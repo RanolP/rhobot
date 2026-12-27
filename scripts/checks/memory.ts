@@ -652,6 +652,9 @@ try {
           const now = new Date("2026-01-02T00:00:00Z");
           writeFileSync(join(data, "backups/rhobot-2026-01-02.tar.gz"), "stale");
           const wrangler = async (args: string[]) => {
+            // The bucket already has the expiry rule: adding it again fails, so it must be looked up instead.
+            if (args[3] === "list") return "name: expire-snapshots";
+            if (args[3] === "add") throw new Error("rule rejected");
             if (args[1] !== "object") return "";
             const bytes = readText(args[5]!);
             assert.ok(bytes.length <= 100, "a part over the limit");
@@ -660,6 +663,7 @@ try {
           };
           const sent = await runBackup({ dataDir: data, dest: { kind: "r2", bucket: "b" }, keep: 2, wrangler, partBytes: 100, now });
           assert.equal(sent.ok, true, sent.error);
+          assert.equal(sent.error, undefined, "a rule that is already there is no warning");
           const parts = listDir(bucket).sort();
           assert.ok(parts.length > 1 && parts.every((p) => /^rhobot-2026-01-02\.tar\.gz\.\d+of\d+$/.test(p)), parts.join());
           writeFileSync(join(joined, "all.tar.gz"), Buffer.concat(parts.map((p) => readText(join(bucket, p)))));
