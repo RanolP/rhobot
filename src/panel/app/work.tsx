@@ -18,6 +18,7 @@ import { ASK_ROOM, FORM_ROOM, WorkAsk } from "./work-ask.tsx";
 import { Docs } from "./work-docs.tsx";
 import { FIND_KEY, type Found, WorkFind } from "./work-find.tsx";
 import { Log } from "./work-log.tsx";
+import { createSlips } from "./work-slips.tsx";
 import { Toolbox } from "./work-tools.tsx";
 
 const KEY = "rhobot.work";
@@ -59,6 +60,7 @@ const BARE: Desk = { spots: {} };
 const CHAT = "rhobot.chat";
 const CHAT_ICON = "M4 5h16v11H10l-4 4v-4H4zM8 9h8M8 12h5";
 const MADE_ICON = "M4 5h16v14H4zM4 9.500h16M8 13.500h3M8 16h6";
+const SLIP_ICON = "M5 4h14v10l-5 6H5zM14 20v-6h5M8 8h8M8 12h4";
 const winOf = (app: MadeApp): AppWin => `ui:${app.id}`;
 /** The windows the user keeps in the dock, the same on every desk. */
 const DOCKED = "rhobot.dock";
@@ -501,7 +503,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (loose) save();
   };
   /** Everything that lies on the canvas. */
-  const lying = () => [...wins().filter((a) => out().has(a)).map(rect), ...pages().map(rect), ...(docked() ? [rect("chat")] : [])];
+  const lying = () => [...wins().filter((a) => out().has(a)).map(rect), ...pages().map(rect), ...(docked() ? [rect("chat")] : []), ...slips.rects()];
   /** Moves the view by the user's hand, as far as the desk goes. */
   const push = (c: Cam, smooth: boolean) => aim(onDesk(c, lying(), pane()), smooth);
   /** Takes the canvas where it is seen now, mid-flight included. */
@@ -667,7 +669,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (el?.closest(".win-find")) return;
     talking = el?.closest(".chat-win,.wk-foot") != null;
     const box = el?.closest(".wk-ask") ? draft() : undefined;
-    setWriting(box !== undefined ? draftOf(box) !== "" : el?.matches(":is(.chat-win,.app-body) :is(input,select,textarea)") === true);
+    setWriting(box !== undefined ? draftOf(box) !== "" : el?.matches(":is(.chat-win,.app-body,.slip) :is(input,select,textarea)") === true);
   };
   // What the writing held back (this chat's other desk coming up) happens once it is over.
   let wrote = false;
@@ -764,12 +766,31 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const fingers = new Map<number, Spot>();
   /** was: the window as it was taken, grab: the point of the canvas it was taken at. */
   let held: { win: Win | undefined; edge: string | undefined; from: Spot; moving: boolean; was?: Rect; grab?: Spot } | undefined;
+  /** The pointer last went down on the bare canvas: a double click tells only of the desk, which has the pointer. */
+  let bare = false;
+  const slips = createSlips({
+    chat: () => props.chat,
+    stage: () => desk.parentElement as HTMLElement,
+    spot: (e) => inWorld(at(e)),
+    nameOf: (win) => all().find((w) => w.win === win)?.name ?? "",
+    show: (win) => {
+      if (!all().some((w) => w.win === win)) return false;
+      goTo(win);
+      return true;
+    },
+  });
+  const write = (p: Spot) => {
+    take();
+    slips.write(p);
+  };
   const down = (e: PointerEvent) => {
     if (e.button !== 0) return;
     const t = e.target as Element;
-    // What the chat draws elsewhere on the page (its form, the bar over a selection) still tells its events here.
-    if (!desk.contains(t)) return;
+    bare = false;
+    // What the chat draws elsewhere on the page (its form, the bar over a selection) still tells its events here; a slip moves by itself.
+    if (!desk.contains(t) || t.closest(".slip")) return;
     const win = t.closest<HTMLElement>("[data-win]")?.dataset["win"] as Win | undefined;
+    bare = win === undefined;
     const edge = t.closest<HTMLElement>("[data-edge]")?.dataset["edge"];
     if (win !== undefined) raise(win);
     // Seen from afar a window is picked or moved whole, by any part of it.
@@ -844,6 +865,10 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     push(zoom ? zoomAt(cam, at(e), Math.exp(-Math.max(-30, Math.min(30, e.deltaY)) * 0.01)) : { x: cam.x - e.deltaX, y: cam.y - e.deltaY, k: cam.k }, false);
   };
   const key = (e: KeyboardEvent) => {
+    if (e.target === desk && (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      return slips.undo();
+    }
     if (e.target !== desk || e.metaKey || e.ctrlKey || e.altKey) return;
     const step = ({ ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] } as Record<string, [number, number]>)[e.key];
     if (step) {
@@ -970,6 +995,9 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
         }}
       </For>
       <i class="wk-sep" aria-hidden="true" />
+      <Show when={props.chat !== undefined && !covered()}>
+        <button type="button" title="쪽지 쓰기 (빈 곳을 두 번 눌러도 돼)" aria-label="쪽지 쓰기" onClick={() => write(inWorld({ x: pane().w / 2 - 120, y: pane().h / 3 }))}><Icon d={SLIP_ICON} /><span class="wk-name">쪽지</span></button>
+      </Show>
       <button type="button" title={`다른 창 열기 (${FIND_KEY})`} aria-label="다른 창 열기" onClick={() => find()}><Icon d={APPS.web.icon} /><span class="wk-name">{FIND_KEY}</span></button>
     </div>
   );
@@ -991,6 +1019,10 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
         onPointerUp={up}
         onPointerCancel={up}
         onKeyDown={key}
+        onDblClick={(e) => { if (bare) write(inWorld(at(e))); }}
+        onPaste={(e) => { if (e.target === desk) slips.paste(e, inWorld({ x: pane().w / 2 - 120, y: pane().h / 3 })); }}
+        onDragOver={slips.dragOver}
+        onDrop={slips.drop}
       >
         <div class="wk-world" ref={world}>
           <Show when={ask()}>
@@ -1013,15 +1045,17 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
           </For>
           <For each={stage().w > 0 ? pages() : []}>{pageWindow}</For>
           <Show when={chatHere() && !full()}>{chatWindow()}</Show>
+          {slips.world()}
           <Show when={hand()}>
             {(at) => <svg class="wk-hand" viewBox="0 0 20 24" width="20" height="24" aria-hidden="true" style={{ transform: `translate(${at().x}px,${at().y}px)` }}><path d="M3 2v17l4.500-4 3 7 3.500-1.500-3-6.800H17z" /></svg>}
           </Show>
         </div>
       </div>
+      <Show when={props.chat !== undefined && !covered()}>{slips.shelf()}</Show>
       <Show when={chatHere() && full()}>{chatWindow()}</Show>
       </div>
       {/* The chat's form is put here, beside the desk and not in it: the canvas moves and zooms under it, and typing never drags the canvas. It floats over the canvas, which keeps its size as the form grows; under a chat that covers the canvas it takes its own room. */}
-      <div class={{ "wk-foot": true, under: covered() }} ref={foot}>
+      <div class={{ "wk-foot": true, under: covered(), asked: slips.over() === "form" }} ref={foot}>
         {/* She sits on the form's upper edge, so she goes up with it as it grows. */}
         <Show when={!covered() && (log() !== undefined || sources().length === 0)}>
           <div class="wk-who">

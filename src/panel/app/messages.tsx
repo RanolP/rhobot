@@ -247,7 +247,7 @@ type RowActs = { onUnread?: (item: ItemOf<"msg">) => void };
 
 function Message(props: { item: ItemOf<"msg"> } & RowActs) {
   return (
-    <div class={`msg ${props.item.side}${props.item.reacts.length > 0 ? " reacted" : ""}${props.item.deploy ? " deploy" : ""}`}>
+    <div data-ev={props.item.id} class={`msg ${props.item.side}${props.item.reacts.length > 0 ? " reacted" : ""}${props.item.deploy ? " deploy" : ""}`}>
       <Show
         when={props.item.deploy}
         fallback={

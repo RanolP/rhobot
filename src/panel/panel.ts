@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { createReadStream, createWriteStream, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -39,6 +39,7 @@ import type { GitStatus } from "./git.ts";
 import { firstSentence } from "../sandbox/mcpcli.ts";
 import { placeOf, toolDirs, type ToolFile } from "./tool-fs.ts";
 import type { Layout } from "./desk.ts";
+import { NEW_CHAT, ownImage, SHELF, type Slip, slipOf } from "./slips.ts";
 import { maskSecrets, slip, workEntries, type WorkLog, type WorkSource } from "./work.ts";
 import { xMedia } from "../relay/x-media.ts";
 
@@ -299,8 +300,10 @@ const countCalls = (tools: ReadonlyMap<string, ToolCall[]>): number => {
 };
 /** How many pages one stream follows: more than there are windows to show them in. */
 const PAGES_MAX = 12;
+/** How long a slip that was thrown away is still kept (ms). */
+const SLIP_UNDO = 24 * 60 * 60_000;
 /** The pages /api/stream?page= follows (given once for each): the info pages, and an outside agent's conversation. */
-const PAGE_NAME = /^(?:status|bookmarks|settings|journal|news|followers|projects|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
+const PAGE_NAME = /^(?:status|bookmarks|settings|journal|news|followers|projects|slips|notes\/.{0,300}|amp|amp\/T-[A-Za-z0-9-]{1,80}|cc|cc\/rt_[0-9a-f]{12})$/;
 export type StatusPage = ReturnType<typeof statusPage>;
 export type SettingsPage = Awaited<ReturnType<typeof connections>>;
 
@@ -1133,6 +1136,8 @@ export function dispatchLog(d: Dispatch, calls: ToolCall[]): Log {
  */
 export async function startPanel(options: { port: number; deps: PanelDeps; webBuild?: () => string | undefined; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks; keep?: Keep }): Promise<Panel> {
   const keep = options.keep ?? keepNothing;
+  /** The user's slips on every canvas and the shelf. file: where the picture one was given is kept; the browser is told only its address. gone: when it was thrown away; put again until SLIP_UNDO later, it is back whole. */
+  const slips = keep<Slip & { file?: string; gone?: number }>("canvas-slips", 5_000);
   const token = options.token ?? randomBytes(24).toString("base64url");
   // The agent's own browser is logged in too, so it can open the panel, look at it and judge its own UI.
   browserHub.authorize(COOKIE, token);
@@ -1288,6 +1293,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     if (kind === "news") return stamp(options.deps.whatsNew?.() ?? []);
     if (kind === "followers") return stamp(options.deps.followers?.() ?? []);
     if (kind === "projects") return stamp(projectRows());
+    if (kind === "slips") return stamp(slips.values());
     if (kind === "status") return stamp(statusPage(options.deps));
     if (kind === "journal") return stamp(options.deps.journal(100));
     // The sources' last poll times move every few seconds with nothing else new: they are read along with a real change.
@@ -1693,6 +1699,16 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         const data = pagePath[1] === "settings" ? await connections(options.deps) : pagePath[1] === "status" ? statusPage(options.deps) : { records: options.deps.journal(100).map((r) => JSON.stringify(r)) };
         return void sendPolled(req, res, JSON.stringify(data));
       }
+      if (req.method === "GET" && url.pathname === "/api/slips") {
+        const thread = url.searchParams.get("thread");
+        return void sendPolled(req, res, JSON.stringify({ slips: slips.values().filter((s) => s.gone === undefined && (s.thread === thread || s.thread === SHELF)).map(({ file: _, ...s }) => s) }));
+      }
+      if (req.method === "GET" && url.pathname === "/api/slips/image") {
+        const file = slips.get(url.searchParams.get("id") ?? "")?.file;
+        const type = file === undefined ? undefined : ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" } as Record<string, string>)[file.split(".").pop() ?? ""];
+        if (file === undefined || type === undefined || !existsSync(file)) return void send(res, 404, "text/plain", "no image");
+        return void res.writeHead(200, { "Content-Type": type, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400" }).end(readFileSync(file));
+      }
       if (req.method === "GET" && url.pathname === "/api/browser/tabs") return void sendPolled(req, res, JSON.stringify(browserHub.list()));
       if (req.method === "GET" && url.pathname === "/api/browser/stream") {
         const tab = url.searchParams.get("tab") ?? "";
@@ -1745,10 +1761,10 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         uploads.set(token, line);
         return void send(res, 200, "application/json", JSON.stringify({ token }));
       }
-      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/note", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/ui/edit","/api/deploy/decide", "/api/git/push"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/note", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/ui/edit","/api/deploy/decide", "/api/git/push", "/api/slips"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
-        const body = await readJson(req, url.pathname === "/api/chat/send" ? MAX_UPLOAD : MAX_BODY);
+        const body = await readJson(req, url.pathname === "/api/chat/send" || url.pathname === "/api/slips" ? MAX_UPLOAD : MAX_BODY);
         const ok = (extra: object = {}) => send(res, 200, "application/json", JSON.stringify({ ok: true, ...extra }));
         try {
           if (url.pathname === "/api/jira/login") {
@@ -1792,7 +1808,27 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
             const agent = typeof body["agent"] === "string" && body["agent"] !== "" ? body["agent"] : undefined;
             // A message opened from a to-do carries that note's path, so the thread can read and close it.
             const todo = typeof body["todo"] === "string" && /^todo\/[^\s]+\.md$/.test(body["todo"]) && !body["todo"].includes("..") ? body["todo"] : undefined;
-            return void ok({ threadId: await options.deps.chatSend(to, text, agent, todo) });
+            const threadId = await options.deps.chatSend(to, text, agent, todo);
+            // What was laid out beside the empty chat goes along with it.
+            if (body["newThread"] === true) for (const [id, s] of slips.entries()) if (s.thread === NEW_CHAT) slips.set(id, { ...s, thread: threadId, ...(s.from?.thread === NEW_CHAT ? { from: { ...s.from, thread: threadId } } : {}) });
+            return void ok({ threadId });
+          }
+          if (url.pathname === "/api/slips") {
+            if (typeof body["drop"] === "string") {
+              const s = slips.get(body["drop"]);
+              if (s !== undefined) slips.set(s.id, { ...s, gone: Date.now() });
+              slips.prune((x) => x.gone !== undefined && x.gone < Date.now() - SLIP_UNDO);
+              return void ok();
+            }
+            const put = slipOf(body["put"]);
+            if (put === undefined) return void send(res, 400, "text/plain", "put (a slip) or drop (its id) is required");
+            const { image, ...s } = put;
+            const file = image?.startsWith("data:") ? saveUpload(options.uploadDir ?? join(tmpdir(), "rhobot-uploads"), image) : slips.get(s.id)?.file;
+            const at = file !== undefined ? `/api/slips/image?id=${s.id}` : image !== undefined && ownImage(image) ? image : undefined;
+            if (at === undefined && image !== undefined) return void send(res, 400, "text/plain", "not a picture a slip can hold");
+            const kept: Slip = { ...s, ...(at === undefined ? {} : { image: at }) };
+            slips.set(s.id, { ...kept, ...(file === undefined ? {} : { file }) });
+            return void ok({ slip: kept });
           }
           if (url.pathname === "/api/ui/action") {
             const threadId = body["threadId"];
