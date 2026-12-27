@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { KeptMap } from "../../src/durable/kept.ts";
 import { stampOutput } from "../../src/observers/process-log.ts";
 import { Stress, stressSignature, type StressEntry, type StressWake } from "../../src/drive/stress.ts";
+import { Latency } from "../../src/observers/latency.ts";
 import { refusalLine } from "../../src/threads/agent-thread.ts";
 import { tmp, finish } from "./fixture.ts";
 
@@ -128,6 +129,30 @@ try {
     assert.equal(calls, 1);
   }
   assert.equal(stressSignature("turn of badacced gone at 12:30 in /Users/x/y.ts"), "turn of <id> gone at N:N in <path>");
+
+  // Regression caught: the panel took seconds to answer and only the user noticed.
+  {
+    const told: { kind: string; text: string }[] = [];
+    let now = 0;
+    const l = new Latency({ slow: (kind, text) => told.push({ kind, text }), now: () => now });
+    const answers = (n: number, path: string, ms: number) => { for (let i = 0; i < n; i++) l.answered(path, ms); };
+    answers(200, "/api/sidebar", 30);
+    answers(2, "/api/threads/abc/view", 1700); // 2 of 202: just inside the slowest hundredth
+    answers(50, "/api/inbox/mail", 9000); // another's slowness
+    l.check(100);
+    assert.equal(told.length, 0, "one in a hundred may be slow");
+    answers(1, "/api/threads/abc/view", 1700);
+    l.check(100);
+    assert.match(told.map((t) => t.text).join(), /^panel answers p99 1700ms of 203 .*slowest: \/api\/threads\/abc\/view 1700ms/);
+    l.check(100);
+    answers(60, "/api/work", 3000);
+    now += 3_600_000;
+    l.check(700);
+    assert.deepEqual(told.map((t) => t.kind), ["answers", "held"], "told once, and an hour later the answers no longer count");
+    // One report wakes a turn, and the next only a day later.
+    const slow = (at: string): Step => [at, (s) => s.slow("answers", "panel answers p99 1700ms of 203")];
+    assert.deepEqual(replay([slow("2026-12-27T01:00:00Z"), slow("2026-12-27T03:00:00Z"), slow("2026-12-28T04:00:00Z")]).map((w) => w.at), ["12-27T01:01", "12-28T04:01"]);
+  }
 
   // The process log hands over each whole line without its stamp, and writes it as before.
   {

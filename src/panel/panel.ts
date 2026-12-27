@@ -1136,7 +1136,7 @@ export function dispatchLog(d: Dispatch, calls: ToolCall[]): Log {
  * Starts the panel on 127.0.0.1. Every request needs the cookie that the one-time URL (?token=) sets, except that URL itself.
  * webBuild: the build of the web process that serves the pages (web.ts); undefined while this process serves its own.
  */
-export async function startPanel(options: { port: number; deps: PanelDeps; webBuild?: () => string | undefined; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks; keep?: Keep }): Promise<Panel> {
+export async function startPanel(options: { port: number; deps: PanelDeps; webBuild?: () => string | undefined; token?: string; log?: (message: string) => void; uploadDir?: string; linkPreviews?: LinkPreviewStore; quickReplies?: QuickReplies; feedforward?: Feedforward; readMarks?: ReadMarks; keep?: Keep; /** Told of each answer once it is sent, and how long it took. */ answered?: (path: string, ms: number) => void }): Promise<Panel> {
   const keep = options.keep ?? keepNothing;
   /** The user's slips on every canvas and the shelf. file: where the picture one was given is kept; the browser is told only its address. gone: when it was thrown away; put again until SLIP_UNDO later, it is back whole. */
   const slips = keep<Slip & { file?: string; gone?: number }>("canvas-slips", 5_000);
@@ -1368,6 +1368,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
       // The supervisor's health probe: says only that the process serves requests, so it needs no cookie.
       if (req.method === "GET" && url.pathname === "/healthz") return void send(res, 200, "text/plain", "ok");
       if (!hasPanelCookie(req, token)) return void send(res, 401, "text/plain", "unauthorized");
+      const began = performance.now();
+      if (options.answered) res.on("finish", () => options.answered?.(url.pathname, performance.now() - began));
       if (await servePages(req, res, url.pathname, log)) return;
       if (req.method === "GET" && url.pathname === "/api/sidebar") return void sendPolled(req, res, sidebarJson());
       // The live summary: the sidebar and the browser tabs in full (both small), and for the thread and the page on screen

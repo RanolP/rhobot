@@ -39,6 +39,7 @@ import { recentLogs, stampOutput, tailLog } from "./observers/process-log.ts";
 import { silenceWarnings } from "./observers/quiet-warnings.ts";
 import { AGENDA_DUE, DRIVE_BOUNDARY, DRIVE_IDLE, DRIVE_PREPARE, DRIVE_SOURCE, DRIVE_TICK, Drive, digestKey, driveRoute, idlePayload, inQuietHours } from "./drive/drive.ts";
 import { DRIVE_STRESS, Stress, type StressEntry } from "./drive/stress.ts";
+import { Latency } from "./observers/latency.ts";
 
 unquoteGitPaths();
 
@@ -397,6 +398,7 @@ const activate = async () => {
     may: () => drive.config.enabled && !inQuietHours(drive.config.quietHours, Date.now()) && (budget.percent("five_hour") ?? 0) < 75,
     wake: (wake) => orchestrator.submit(DRIVE_SOURCE, { type: DRIVE_STRESS, payload: { ...wake, ...driveSkills() } }),
   });
+  const latency = new Latency({ slow: (kind, text) => stress.slow(kind, text) });
   recordFeedback = (id, outcome) => { drive.feedback({ id, outcome, threadId: "" }); };
   const driveOrigin = () =>
     telegram && settings.telegram.allowedUserIds[0] !== undefined
@@ -1238,6 +1240,7 @@ const activate = async () => {
   drive.start();
   onLogLine = (line) => stress.line(line);
   stress.start();
+  latency.start();
   relay.start();
   // A deploy that changed relay/ also redeploys the Worker, in the background with the host's wrangler login.
   void relayAutoDeploy({
@@ -1265,6 +1268,7 @@ const activate = async () => {
   const panel = settings.panel.enabled
     ? await startPanel({
         keep,
+        answered: (path, ms) => latency.answered(path, ms),
         webBuild: () => webBuild,
         uploadDir: `${dataDir}/uploads`,
         readMarks: new ReadMarks(`${dataDir}/panel-read.json`, (message) => console.error(message)),
@@ -1527,6 +1531,7 @@ const activate = async () => {
     scheduler.stop();
     drive.stop();
     stress.stop();
+    latency.stop();
     requests.stop();
     codeTasks.stopping();
     await plugins.stop();
@@ -1564,6 +1569,7 @@ const activate = async () => {
     scheduler.stop();
     drive.stop();
     stress.stop();
+    latency.stop();
     settingsWatcher.close();
     fileWatcher.stop();
     watcher.stop();
