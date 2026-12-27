@@ -28,7 +28,8 @@ const nothing: PanelDeps = {
 
 type Options = Omit<Parameters<typeof startPanel>[0], "port" | "token" | "deps" | "log">;
 
-export const openPanel = (deps: Partial<PanelDeps> = {}, options: Options = {}) => startPanel({ port: 0, token: "tok", deps: { ...nothing, ...deps }, log: (m) => logs.push(m), ...options });
+/** webBuild: as if a web process served the pages, else each stream bundles the browser app; panel-app.ts checks that. */
+export const openPanel = (deps: Partial<PanelDeps> = {}, options: Options = {}) => startPanel({ port: 0, token: "tok", webBuild: () => "web", deps: { ...nothing, ...deps }, log: (m) => logs.push(m), ...options });
 
 const signedIn = { Cookie: "rhobot_panel=tok" };
 

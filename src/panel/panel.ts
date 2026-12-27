@@ -1424,6 +1424,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
           last.set(of, body);
           res.write(`event: ${kind}\ndata: ${body}\n\n`);
         };
+        let askedBuild = false;
+        // Bundling the app takes a second of processor time: only when no web process serves the pages, once per stream (a failure is logged once, not every beat).
+        const buildHere = () => {
+          if (!askedBuild) void pagesBuild().then((id) => (ownBuild = id), (error: unknown) => log(`panel: build id failed: ${error instanceof Error ? error.message : String(error)}`));
+          askedBuild = true;
+          return ownBuild;
+        };
         let running = false;
         let beats = 0;
         const tick = async () => {
@@ -1432,7 +1439,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
           try {
             // The build the page should be running: a deploy replaces the process that serves the pages, and a page whose
             // first build differs reloads itself (hot reload without polling).
-            const build = options.webBuild?.() ?? ownBuild;
+            const build = options.webBuild?.() ?? buildHere();
             if (build !== undefined) push("build", JSON.stringify({ id: build }));
             push("sidebar", sidebarJson());
             push("tabs", JSON.stringify(browserHub.list()));
@@ -1450,7 +1457,6 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
             running = false;
           }
         };
-        void pagesBuild().then((id) => (ownBuild = id), (error: unknown) => log(`panel: build id failed: ${error instanceof Error ? error.message : String(error)}`));
         void tick();
         const timer = setInterval(() => void tick(), beatMs);
         // Each page's stamp on a timer of its own: Settings may wait seconds on Jira, which must not hold the sidebar or another page back.

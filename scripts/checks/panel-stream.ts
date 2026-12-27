@@ -48,26 +48,6 @@ try {
       assert.deepEqual([...stamped].sort(), ["settings", "status"]);
       await live.close();
     }
-    // Regression caught: the web process changed its pages and an open panel was never told (this process did not restart), or
-    // it went away and the page kept a build nobody serves.
-    {
-      let build: string | undefined = "one";
-      const live = await openPanel({}, { webBuild: () => build, beatMs: 5 });
-      const r = ((await get(live, "/api/stream")).body as ReadableStream<Uint8Array>).getReader();
-      let text = "";
-      const builds = () => [...text.matchAll(/event: build\ndata: ([^\n]*)\n/g)].map((m) => (JSON.parse(m[1] as string) as { id: string }).id);
-      const reading = (async () => { for (let c = await r.read(); !c.done; c = await r.read()) text += new TextDecoder().decode(c.value); })();
-      await until(() => builds().length === 1, "the web process's build on connect");
-      build = "two";
-      await until(() => builds().length === 2, "the build of a replaced web process");
-      build = undefined;
-      await until(() => builds().length === 3, "this process's own build once no web process runs");
-      assert.deepEqual(builds().slice(0, 2), ["one", "two"]);
-      assert.match(builds()[2] ?? "", /^[0-9a-f]{12}$/);
-      await r.cancel();
-      await reading;
-      await live.close();
-    }
   passed = true;
 } finally {
   await finish(passed);

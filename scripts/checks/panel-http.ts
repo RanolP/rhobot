@@ -64,7 +64,7 @@ try {
     const parked = ["a", "b", "c", "d"].map((x) => p1.submit("check", { type: "mystery", payload: x }));
     await p1.idle();
     assert.equal(p1.inbox().length, 4);
-    const panel1 = await startPanel({ port: 0, token: "tok", deps: depsOf(p1), log: (m) => logs.push(m) });
+    const panel1 = await startPanel({ port: 0, token: "tok", webBuild: () => "web", deps: depsOf(p1), log: (m) => logs.push(m) });
     assert.equal((await get(panel1, "/", false)).status, 401);
     assert.equal((await get(panel1, "/api/state", false)).status, 401);
     assert.equal((await post(panel1, "/api/threads/close", { id: target.id }, false)).status, 401);
