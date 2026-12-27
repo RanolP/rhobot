@@ -875,6 +875,46 @@ try {
           assert.equal(zoomAt(z, { x: 0, y: 0 }, 100).k, 2);
         }
         {
+          // However far and at whatever zoom the canvas is pushed, some of what lies on it stays in sight; until then nothing holds it.
+          const { onDesk } = await import("../../src/panel/desk.ts");
+          const pane = { w: 1000, h: 600 };
+          const rs = [{ x: 0, y: 0, w: 640, h: 500 }, { x: 700, y: 0, w: 400, h: 500 }];
+          for (const k of [0.25, 1, 2]) for (const [x, y] of [[-1e5, 0], [1e5, 0], [0, -1e5], [1e5, 1e5]] as const) {
+            const c = onDesk({ x, y, k }, rs, pane);
+            const [left, up] = [Math.min(1100 * k + c.x, pane.w) - Math.max(c.x, 0), Math.min(500 * k + c.y, pane.h) - Math.max(c.y, 0)];
+            assert.ok(c.k === k && left >= 99 && up >= 99, JSON.stringify({ k, x, y, c }));
+          }
+          const inside = { x: -300, y: 40, k: 1 };
+          assert.equal(onDesk(inside, rs, pane), inside);
+          assert.equal(onDesk(inside, [], pane), inside);
+        }
+        {
+          // Wherever a push ends, a window is in sight: past a short one beside a tall one, between two set diagonally, by a slip far off.
+          const { atRest, onDesk, windowHome } = await import("../../src/panel/desk.ts");
+          const pane = { w: 1400, h: 900 };
+          const desks = [
+            [windowHome("chat", pane), windowHome("ui:x", pane, ["ui:x"])],
+            [{ x: 0, y: 0, w: 400, h: 300 }, { x: 4000, y: 3000, w: 400, h: 300 }],
+            [windowHome("chat", pane), { x: -5000, y: 2000, w: 220, h: 90 }],
+          ];
+          const seen = (c: { x: number; y: number; k: number }, r: { x: number; y: number; w: number; h: number }) =>
+            Math.min(Math.min((r.x + r.w) * c.k + c.x, pane.w) - Math.max(r.x * c.k + c.x, 0), Math.min((r.y + r.h) * c.k + c.y, pane.h) - Math.max(r.y * c.k + c.y, 0));
+          let bare = 0;
+          for (const rs of desks) for (const k of [0.25, 1, 2]) for (let x = -9000; x <= 9000; x += 450) for (let y = -9000; y <= 9000; y += 450) {
+            const pushed = onDesk({ x, y, k }, rs, pane);
+            const c = atRest(pushed, rs, pane);
+            if (!rs.some((r) => seen(pushed, r) > 0)) bare++;
+            assert.ok(c.k === k && rs.some((r) => seen(c, r) >= Math.min(47, r.h * k - 1)), JSON.stringify({ rs, pushed, c }));
+          }
+          assert.ok(bare > 0, "the pushes tried lead over bare canvas");
+          // What shows is left where it is, and past the middle of a gap it is the far one that is nearest.
+          const near = { x: -300, y: -200, k: 1 };
+          assert.equal(atRest(near, desks[1]!, pane), near);
+          assert.equal(atRest(near, [], pane), near);
+          const over = atRest({ x: -2200, y: -1900, k: 1 }, desks[1]!, pane);
+          assert.ok(seen(over, desks[1]![1]!) >= 159, JSON.stringify(over));
+        }
+        {
           // A scroll stays with what it began on: a window the canvas brings under the pointer does not take it over.
           const { scrollOwner } = await import("../../src/panel/desk.ts");
           const owner = scrollOwner<string>();
@@ -1418,6 +1458,33 @@ try {
     const resumed = (await (await post(panel2, "/api/chat/send", { threadId: target.id, text: "again" })).json()) as { threadId: string };
     assert.ok(p2.threads.has(resumed.threadId) && resumed.threadId !== target.id);
     await p2.idle();
+    {
+      // The user's slips: each on its own conversation's canvas, the shelf's beside all of them, an empty chat's gone along with its first message.
+      const slip = (id: string, thread: string, more: object = {}) => ({ id: `slip-${id}-0`, thread, x: 1, y: 2, text: id, at: "2026-12-20T00:00:00.000Z", ...more });
+      const put = async (s: object) => (await post(panel2, "/api/slips", { put: s })).status;
+      const on = async (thread: string) => ((await (await get(panel2, `/api/slips?thread=${thread}`)).json()) as { slips: { text: string; thread: string; image?: string; file?: string }[] }).slips;
+      assert.deepEqual([await put(slip("mine", "th-a")), await put(slip("other", "th-b")), await put(slip("shelf", "")), await put(slip("early", "new"))], [200, 200, 200, 200]);
+      assert.deepEqual((await on("th-a")).map((s) => s.text), ["mine", "shelf"]);
+      // Moved onto another canvas it leaves the first; thrown away it is on none, and put again it is back.
+      await put(slip("shelf", "th-b"));
+      assert.deepEqual([(await on("th-a")).map((s) => s.text), (await on("th-b")).map((s) => s.text)], [["mine"], ["other", "shelf"]]);
+      const picture = { image: `data:image/png;base64,${Buffer.from("png").toString("base64")}` };
+      assert.equal(await put(slip("pic", "th-c", picture)), 200);
+      const [pic] = await on("th-c");
+      assert.ok(pic?.image?.startsWith("/api/slips/image?id=") && pic.file === undefined, JSON.stringify(pic));
+      await post(panel2, "/api/slips", { drop: "slip-pic-0" });
+      assert.deepEqual(await on("th-c"), []);
+      await put(slip("pic", "th-c", { image: pic?.image }));
+      const shown = await get(panel2, (await on("th-c"))[0]?.image ?? "");
+      assert.deepEqual([shown.status, shown.headers.get("content-type"), await shown.text()], [200, "image/png", "png"]);
+      // It shows this panel's pictures only, and a file of the host's is never named by the browser.
+      for (const bad of [slip("x", "th-a", { image: "https://elsewhere.example/a.png" }), slip("x", "th-a", { image: "/api/state" }), slip("x", "../a"), { ...slip("x", "th-a"), x: "1" }]) assert.equal(await put(bad), 400, JSON.stringify(bad));
+      await put(slip("file", "th-d", { file: "/etc/hosts" }));
+      assert.equal((await get(panel2, "/api/slips/image?id=slip-file-0")).status, 404);
+      const begun = (await (await post(panel2, "/api/chat/send", { newThread: true, fresh: true, text: "begin" })).json()) as { threadId: string };
+      assert.deepEqual([(await on("new")).length, (await on(begun.threadId)).map((s) => s.text)], [0, ["early"]]);
+      await p2.idle();
+    }
     await panel2.close();
     assert.deepEqual(new Orchestrator({ router: new ScriptedRouter(() => "Unspecified"), interfaces: () => [], threadHandler: handlerP, unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m) }).inbox().map((p) => p.event.id), [parked[3]?.id]);
   }

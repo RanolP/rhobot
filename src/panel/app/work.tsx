@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type AppWin, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, isApp, isPage, isSheet, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, writeDesk, zoomAt } from "../desk.ts";
+import { type AppWin, atRest, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, isApp, isPage, isSheet, LEGIBLE, onDesk, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
 import { WINDOWS as APPS, WORK_APPS, type WorkApp } from "../windows.ts";
 import { askedFor, callLine, type MadeApp, pickSource, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
@@ -18,6 +18,7 @@ import { ASK_ROOM, FORM_ROOM, WorkAsk } from "./work-ask.tsx";
 import { Docs } from "./work-docs.tsx";
 import { FIND_KEY, type Found, WorkFind } from "./work-find.tsx";
 import { Log } from "./work-log.tsx";
+import { createSlips } from "./work-slips.tsx";
 import { Toolbox } from "./work-tools.tsx";
 
 const KEY = "rhobot.work";
@@ -59,6 +60,7 @@ const BARE: Desk = { spots: {} };
 const CHAT = "rhobot.chat";
 const CHAT_ICON = "M4 5h16v11H10l-4 4v-4H4zM8 9h8M8 12h5";
 const MADE_ICON = "M4 5h16v14H4zM4 9.500h16M8 13.500h3M8 16h6";
+const SLIP_ICON = "M5 4h14v10l-5 6H5zM14 20v-6h5M8 8h8M8 12h4";
 const winOf = (app: MadeApp): AppWin => `ui:${app.id}`;
 /** The windows the user keeps in the dock, the same on every desk. */
 const DOCKED = "rhobot.dock";
@@ -230,6 +232,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   /** The user holds the camera. */
   let loose = false;
   let saving: ReturnType<typeof setTimeout> | undefined;
+  let settling: ReturnType<typeof setTimeout> | undefined;
   let layers: readonly Win[] = [];
   /** The tools' windows as rhobot last arranged them, the one in use first; the desk that was for. */
   const [arranged, setArranged] = createSignal<readonly WorkApp[]>([]);
@@ -317,6 +320,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     setArranged([]);
     clearTimeout(tending);
     tending = undefined;
+    clearTimeout(settling);
     release();
     loose = left?.cam !== undefined;
     setFree(loose);
@@ -500,6 +504,22 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     setGlide(smooth);
     if (loose) save();
   };
+  /** Everything that lies on the canvas. */
+  const lying = () => [...wins().filter((a) => out().has(a)).map(rect), ...pages().map(rect), ...(docked() ? [rect("chat")] : []), ...slips.rects()];
+  /** Moves the view by the user's hand, as far as the desk goes. */
+  const push = (c: Cam, smooth: boolean) => {
+    aim(onDesk(c, lying(), pane()), smooth);
+    settle();
+  };
+  /** Once the hand is off and the view has stopped, it goes to what is nearest if it stopped where nothing is. */
+  const settle = () => {
+    clearTimeout(settling);
+    settling = setTimeout(() => {
+      if (gone || fingers.size > 0) return;
+      const to = atRest(cam, lying(), pane());
+      if (to !== cam) aim(to, true);
+    }, 200);
+  };
   /** Takes the canvas where it is seen now, mid-flight included. */
   const catchCam = () => {
     if (!gliding) return;
@@ -567,7 +587,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const zoomBy = (f: number) => {
     catchCam();
     take();
-    aim(zoomAt(cam, { x: pane().w / 2, y: pane().h / 2 }, f), true);
+    push(zoomAt(cam, { x: pane().w / 2, y: pane().h / 2 }, f), true);
   };
   /** All windows at once; asked again before anything has moved, back to where the view was. */
   const showAll = () => {
@@ -584,7 +604,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     catchCam();
     const was = cam;
     take();
-    aim(fitAll([...wins().filter((a) => out().has(a)).map(rect), ...pages().map(rect), ...(docked() ? [rect("chat")] : [])], pane()), true);
+    aim(fitAll(lying(), pane()), true);
     setBack({ at: cam, cam: was, held, pinned });
   };
   /** On a phone the open chat takes the whole canvas, and there is no room for her over its words. */
@@ -663,7 +683,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (el?.closest(".win-find")) return;
     talking = el?.closest(".chat-win,.wk-foot") != null;
     const box = el?.closest(".wk-ask") ? draft() : undefined;
-    setWriting(box !== undefined ? draftOf(box) !== "" : el?.matches(":is(.chat-win,.app-body) :is(input,select,textarea)") === true);
+    setWriting(box !== undefined ? draftOf(box) !== "" : el?.matches(":is(.chat-win,.app-body,.slip) :is(input,select,textarea)") === true);
   };
   // What the writing held back (this chat's other desk coming up) happens once it is over.
   let wrote = false;
@@ -760,12 +780,31 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const fingers = new Map<number, Spot>();
   /** was: the window as it was taken, grab: the point of the canvas it was taken at. */
   let held: { win: Win | undefined; edge: string | undefined; from: Spot; moving: boolean; was?: Rect; grab?: Spot } | undefined;
+  /** The pointer last went down on the bare canvas: a double click tells only of the desk, which has the pointer. */
+  let bare = false;
+  const slips = createSlips({
+    chat: () => props.chat,
+    stage: () => desk.parentElement as HTMLElement,
+    spot: (e) => inWorld(at(e)),
+    nameOf: (win) => all().find((w) => w.win === win)?.name ?? "",
+    show: (win) => {
+      if (!all().some((w) => w.win === win)) return false;
+      goTo(win);
+      return true;
+    },
+  });
+  const write = (p: Spot) => {
+    take();
+    slips.write(p);
+  };
   const down = (e: PointerEvent) => {
     if (e.button !== 0) return;
     const t = e.target as Element;
-    // What the chat draws elsewhere on the page (its form, the bar over a selection) still tells its events here.
-    if (!desk.contains(t)) return;
+    bare = false;
+    // What the chat draws elsewhere on the page (its form, the bar over a selection) still tells its events here; a slip moves by itself.
+    if (!desk.contains(t) || t.closest(".slip")) return;
     const win = t.closest<HTMLElement>("[data-win]")?.dataset["win"] as Win | undefined;
+    bare = win === undefined;
     const edge = t.closest<HTMLElement>("[data-edge]")?.dataset["edge"];
     if (win !== undefined) raise(win);
     // Seen from afar a window is picked or moved whole, by any part of it.
@@ -792,7 +831,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (other !== undefined) {
       const span = (p: Spot) => Math.max(1, Math.hypot(p.x - other.x, p.y - other.y));
       const z = zoomAt(cam, { x: (was.x + other.x) / 2, y: (was.y + other.y) / 2 }, span(is) / span(was));
-      aim({ x: z.x + (is.x - was.x) / 2, y: z.y + (is.y - was.y) / 2, k: z.k }, false);
+      push({ x: z.x + (is.x - was.x) / 2, y: z.y + (is.y - was.y) / 2, k: z.k }, false);
     } else if (held.win !== undefined) {
       const { win, edge } = held;
       // Taken from hers, a tool's window keeps the size it had there, a small one enough to be read.
@@ -804,14 +843,17 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       const spots = { ...desk.spots, [win]: edge !== undefined ? stretch(r, edge, d) : { ...(isSheet(win) || win === "chat" ? desk.spots[win] : { w: r.w, h: r.h }), x: r.x + d.x, y: r.y + d.y } };
       if (isSheet(win)) lay({ ...desk, spots }, false);
       else setSpots((put = spots));
-    } else aim({ x: cam.x + is.x - was.x, y: cam.y + is.y - was.y, k: cam.k }, false);
+    } else push({ x: cam.x + is.x - was.x, y: cam.y + is.y - was.y, k: cam.k }, false);
   };
   const up = (e: PointerEvent) => {
     if (!fingers.delete(e.pointerId)) return;
     if (held?.moving && isSheet(held.win)) lay(screensOf(laid, props.chat));
     else if (held?.win !== undefined && held.moving) save();
     const clicked = e.type === "pointerup" && held?.moving === false && pickable(held.win) ? held.win : undefined;
-    if (fingers.size === 0) held = undefined;
+    if (fingers.size === 0) {
+      if (held?.moving) settle();
+      held = undefined;
+    }
     if (clicked !== undefined) goTo(clicked);
   };
   /** What scrolls under the pointer in place of the canvas: the live page, a screen, or a window with more than it shows that way. */
@@ -837,15 +879,19 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     e.stopPropagation();
     catchCam();
     take();
-    aim(zoom ? zoomAt(cam, at(e), Math.exp(-Math.max(-30, Math.min(30, e.deltaY)) * 0.01)) : { x: cam.x - e.deltaX, y: cam.y - e.deltaY, k: cam.k }, false);
+    push(zoom ? zoomAt(cam, at(e), Math.exp(-Math.max(-30, Math.min(30, e.deltaY)) * 0.01)) : { x: cam.x - e.deltaX, y: cam.y - e.deltaY, k: cam.k }, false);
   };
   const key = (e: KeyboardEvent) => {
+    if (e.target === desk && (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      return slips.undo();
+    }
     if (e.target !== desk || e.metaKey || e.ctrlKey || e.altKey) return;
     const step = ({ ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] } as Record<string, [number, number]>)[e.key];
     if (step) {
       catchCam();
       take();
-      aim({ x: cam.x + step[0], y: cam.y + step[1], k: cam.k }, true);
+      push({ x: cam.x + step[0], y: cam.y + step[1], k: cam.k }, true);
     } else if (e.key === "+" || e.key === "=") zoomBy(1.25);
     else if (e.key === "-") zoomBy(0.8);
     else if (e.key === "0") showAll();
@@ -966,6 +1012,9 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
         }}
       </For>
       <i class="wk-sep" aria-hidden="true" />
+      <Show when={props.chat !== undefined && !covered()}>
+        <button type="button" title="쪽지 쓰기 (빈 곳을 두 번 눌러도 돼)" aria-label="쪽지 쓰기" onClick={() => write(inWorld({ x: pane().w / 2 - 120, y: pane().h / 3 }))}><Icon d={SLIP_ICON} /><span class="wk-name">쪽지</span></button>
+      </Show>
       <button type="button" title={`다른 창 열기 (${FIND_KEY})`} aria-label="다른 창 열기" onClick={() => find()}><Icon d={APPS.web.icon} /><span class="wk-name">{FIND_KEY}</span></button>
     </div>
   );
@@ -987,6 +1036,10 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
         onPointerUp={up}
         onPointerCancel={up}
         onKeyDown={key}
+        onDblClick={(e) => { if (bare) write(inWorld(at(e))); }}
+        onPaste={(e) => { if (e.target === desk) slips.paste(e, inWorld({ x: pane().w / 2 - 120, y: pane().h / 3 })); }}
+        onDragOver={slips.dragOver}
+        onDrop={slips.drop}
       >
         <div class="wk-world" ref={world}>
           <Show when={ask()}>
@@ -1009,15 +1062,17 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
           </For>
           <For each={stage().w > 0 ? pages() : []}>{pageWindow}</For>
           <Show when={chatHere() && !full()}>{chatWindow()}</Show>
+          {slips.world()}
           <Show when={hand()}>
             {(at) => <svg class="wk-hand" viewBox="0 0 20 24" width="20" height="24" aria-hidden="true" style={{ transform: `translate(${at().x}px,${at().y}px)` }}><path d="M3 2v17l4.500-4 3 7 3.500-1.500-3-6.800H17z" /></svg>}
           </Show>
         </div>
       </div>
+      <Show when={props.chat !== undefined && !covered()}>{slips.shelf()}</Show>
       <Show when={chatHere() && full()}>{chatWindow()}</Show>
       </div>
       {/* The chat's form is put here, beside the desk and not in it: the canvas moves and zooms under it, and typing never drags the canvas. It floats over the canvas, which keeps its size as the form grows; under a chat that covers the canvas it takes its own room. */}
-      <div class={{ "wk-foot": true, under: covered() }} ref={foot}>
+      <div class={{ "wk-foot": true, under: covered(), asked: slips.over() === "form" }} ref={foot}>
         {/* She sits on the form's upper edge, so she goes up with it as it grows. */}
         <Show when={!covered() && (log() !== undefined || sources().length === 0)}>
           <div class="wk-who">

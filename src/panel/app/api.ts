@@ -213,12 +213,12 @@ export const [todoTopic, setTodoTopic] = createSignal<{ path: string; title: str
  * The X bookmark open in the Inbox window (and the part of it dragged over, if any): the composer shows it
  * and each message opens with its link, id and quote, so the thread can read, archive or file it without asking which.
  */
-export type BookmarkTopic = { id: string; url: string; author?: string; text: string; quote?: string; kind?: "mail" | "card" | "note" };
+export type BookmarkTopic = { id: string; url: string; author?: string; text: string; quote?: string; kind?: "mail" | "card" | "note" | "slip" };
 export const [bookmarkTopic, setBookmarkTopic] = createSignal<BookmarkTopic | undefined>(undefined);
 
 /** The first lines of a message sent with a bookmark attached. */
 export const bookmarkLines = (b: BookmarkTopic): string =>
-  [b.kind === "note" ? `↳ 노트: ${b.text} (memory ${b.id})` : b.kind === "card" ? `↳ 카드: ${b.text} (memory ${b.id})` : b.kind === "mail" ? `↳ 메일: ${b.author ?? "?"} — ${b.text} (id ${b.id})` : `↳ X 북마크: @${b.author ?? "?"} ${b.url} (id ${b.id})`,...(b.quote ? b.quote.split("\n").map((l) => `> ${l}`) : [])].join("\n");
+  [b.kind === "slip" ? "↳ 캔버스 쪽지" : b.kind === "note" ? `↳ 노트: ${b.text} (memory ${b.id})` : b.kind === "card" ? `↳ 카드: ${b.text} (memory ${b.id})` : b.kind === "mail" ? `↳ 메일: ${b.author ?? "?"} — ${b.text} (id ${b.id})` : `↳ X 북마크: @${b.author ?? "?"} ${b.url} (id ${b.id})`,...(b.quote ? b.quote.split("\n").map((l) => `> ${l}`) : [])].join("\n");
 
 export function navigate(view: string) {
   if (view === strip(location.pathname)) return;

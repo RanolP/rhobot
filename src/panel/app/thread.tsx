@@ -342,7 +342,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; canv
     setImages(next);
   };
   // Any file is taken (dropped, pasted or picked); the server saves it and the agent gets its path.
-  const attach = (files: FileList | null | undefined) => {
+  const attach = (files: Iterable<File> | null | undefined) => {
     const list = [...(files ?? [])];
     for (const f of list) {
       // Only an image small enough to preview is read in; everything else goes to disk as a raw upload when sent.
@@ -371,7 +371,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; canv
     const text = head ? `${head}\n${typed}` : typed;
     if (topic) setTodoTopic(undefined);
     // The open bookmark stays the context while it is open; the dragged part (all a note ever attaches), and a card asked about, is used once.
-    if (mark?.kind === "card" || mark?.kind === "note") setBookmarkTopic(undefined);
+    if (mark?.kind === "card" || mark?.kind === "note" || mark?.kind === "slip") setBookmarkTopic(undefined);
     else if (mark?.quote) {
       const { quote: _used, ...rest } = mark;
       setBookmarkTopic(rest);
@@ -426,10 +426,14 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; canv
       if (e.key === "Escape") setQuote(undefined);
     };
     const up = () => setTimeout(readSelection, 0);
+    // A picture on the canvas that is asked about (work-slips.tsx).
+    const handed = (e: Event) => void attach([(e as CustomEvent<File>).detail]);
     logEl.addEventListener("mouseup", up);
     document.addEventListener("mousedown", down);
     document.addEventListener("keydown", key);
+    addEventListener("rhobot:attach", handed);
     return () => {
+      removeEventListener("rhobot:attach", handed);
       logEl.removeEventListener("mouseup", up);
       document.removeEventListener("mousedown", down);
       document.removeEventListener("keydown", key);
@@ -528,7 +532,7 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; canv
         {(b) => (
           <p class="topic">
             <span title={b().text}>
-              {b().kind === "note" ? "↳ 노트: " : b().kind === "card" ? "↳ 카드: " : b().kind === "mail" ? `↳ 메일: ${b().author ?? "?"} ` : `↳ X 북마크: @${b().author ?? "?"} `}
+              {b().kind === "slip" ? "↳ 쪽지: " : b().kind === "note" ? "↳ 노트: " : b().kind === "card" ? "↳ 카드: " : b().kind === "mail" ? `↳ 메일: ${b().author ?? "?"} ` : `↳ X 북마크: @${b().author ?? "?"} `}
               {b().quote ? `“${b().quote!.slice(0, 60)}${b().quote!.length > 60 ? "…" : ""}”` : b().text.slice(0, 50)}
             </span>
             <button type="button" aria-label="떼기" title="떼기" onClick={() => setBookmarkTopic(undefined)}>✕</button>
