@@ -3,8 +3,9 @@
  *
  * Written lyrics give at best the start of a line, a few tenths of a second off. So the singing itself is asked: the half-minute preview
  * Apple publishes of the song is found in the backing track by its sound, its voice is taken out, and the reading of each line is aligned to
- * that voice. Lines outside the preview keep their written times, moved by what the aligned ones were off. Results are kept by song.
- * Where the song has a tuning file (karaoke-score.ts), its notes time the lines, and the voice only tells where they lie in the backing.
+ * that voice. Where the song has a tuning file (karaoke-score.ts), its notes time the lines, and the voice only tells where they lie in the backing.
+ * What neither times has only the written line's place: gapsOf names it, and no video is made of it (karaoke.ts) until the note says when it is sung.
+ * Results and what was fetched for them are kept by song, so the same note gives the same video.
  */
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -26,10 +27,11 @@ export type Phrase = [number, Glyph[]];
 type Syllable = [string, number, number, number, number];
 /** A sung line: its glyphs with the time each is sung, and its phrases once it is read. */
 export type Line = { start: number; end: number; glyphs: Glyph[]; phrases?: Phrase[] };
-/** units: [from, to, how many morae] of characters read together. times are theirs [start, end, the start of each mora, null where no note begins with it], by the tuning file (by: "score") or the voice. odd: [characters, our reading, what the tuning file sings]. voices: the voice that sings each unit, null for several. */
-export type Reading = { voices?: (number | null)[];units: [number, number, number][]; phrases: [number, Syllable[]][]; ruby?: [number, number, string][]; times?: ([number, number, (number | null)[]?] | null)[]; score?: number; by?: "score"; odd?: [string, string, string][] };
-/** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. melody: the tuning file's notes in the backing's time. */
-export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: object; melody?: GuideNote[] };
+/** units: [from, to, how many morae] of characters read together. times are theirs [start, end, the start of each mora, null where no note begins with it], by the tuning file (by: "score"), the note (by: "given") or the voice. heard: what the voice says of a line the tuning file times, and how well it fits. odd: [characters, our reading, what the tuning file sings]. voices: the voice that sings each unit, null for several. */
+export type Reading = { voices?: (number | null)[];units: [number, number, number][]; phrases: [number, Syllable[]][]; ruby?: [number, number, string][]; times?: ([number, number, (number | null)[]?] | null)[]; score?: number; heard?: [([number, number] | null)[], number]; by?: "score" | "given"; odd?: [string, string, string][] };
+/** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. melody: the tuning file's notes in the backing's time.
+ * tuned: how the tuning file was laid on the backing. band: [by how much, how far the sounds that set in there stand above a usual shift]; quarters: how far each quarter of the song is off that. */
+export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: { why?: string; by?: string; band?: [number, number]; quarters?: number[] }; melody?: GuideNote[] };
 
 const TEXT_PACKAGES = ["fugashi==1.5.2", "unidic-lite==1.0.8"];
 const VOICE_PACKAGES = [...TEXT_PACKAGES, "numpy==2.2.6", "torch==2.11.0", "torchaudio==2.11.0", "soundfile==0.14.0"];
@@ -88,10 +90,24 @@ export function releasesOf(tracks: readonly Track[], song: { title: string; arti
     .sort((a, b) => off(a) - off(b));
 }
 
-async function previewsOf(song: { title: string; artist: string }, seconds: number): Promise<Track[]> {
-  const res = await fetch(`https://itunes.apple.com/search?country=jp&entity=song&limit=25&term=${encodeURIComponent(`${song.title} ${song.artist}`)}`, { signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`iTunes: HTTP ${res.status}`);
-  return releasesOf(((await res.json()) as { results: Track[] }).results, song, seconds);
+/** A search's answer, kept once it has something in it: catalogues change, and the same note must go on giving the same video. */
+export async function keptAnswer<T>(dir: string, asked: string, ask: () => Promise<T[]>): Promise<T[]> {
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, `${createHash("sha256").update(asked).digest("hex").slice(0, 16)}.json`);
+  if (existsSync(file)) return JSON.parse(await readFile(file, "utf8")) as T[];
+  const got = await ask();
+  if (got.length > 0) await writeFile(file, JSON.stringify(got));
+  return got;
+}
+
+async function previewsOf(song: { title: string; artist: string }, seconds: number, store: string): Promise<Track[]> {
+  const url = `https://itunes.apple.com/search?country=jp&entity=song&limit=25&term=${encodeURIComponent(`${song.title} ${song.artist}`)}`;
+  const found = await keptAnswer(join(store, "releases"), url, async () => {
+    const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new Error(`iTunes: HTTP ${res.status}`);
+    return ((await res.json()) as { results: Track[] }).results;
+  });
+  return releasesOf(found, song, seconds);
 }
 
 /** Times of the lines (given in the backing's time) by the song's published preview; kept in store. */
@@ -102,7 +118,7 @@ export async function timeLines(song: { id: string; title: string; artist: strin
   const kept = join(store, `${song.id}-${key}.json`);
   if (existsSync(kept)) return JSON.parse(await readFile(kept, "utf8")) as Timing;
   let best: Timing | undefined;
-  for (const track of (await previewsOf(song, seconds)).slice(0, 3)) {
+  for (const track of (await previewsOf(song, seconds, store)).slice(0, 3)) {
     const got = await inJob(async (dir) => {
       const { res } = await followPublic(track.previewUrl!, { signal: AbortSignal.timeout(60_000) });
       if (!res.ok) throw new Error(`preview: HTTP ${res.status}`);
@@ -170,8 +186,82 @@ export function syllablesOf(morae: readonly (Glyph & { noted: boolean })[], usua
   return out;
 }
 
+const lettersIn = (line: Line, from: number, to: number) => line.glyphs.slice(from, to).map((g) => g.ch).join("").replace(/[^\p{L}\p{N}ー]/gu, "");
+/** Where in the backing the units from..to (not included) of a line must lie: between their timed neighbours, or about where the line is written. */
+function roomOf(line: Line, read: Reading, from: number, to: number, moved: number): [number, number] {
+  const before = read.times?.slice(0, from).findLast((t) => t !== null);
+  const after = read.times?.slice(to).find((t) => t !== null);
+  return [before ? before[1] - 0.2 : line.start + moved - 3, after ? after[0] + 0.2 : line.end + moved + 3];
+}
+
+/** When the note itself says a word is sung: [the word, from, to] in seconds of the backing. */
+export type Given = [string, number, number];
+
+/** The timing with the note's own times put on words nothing else times, and those of them that found no such word. */
+export function giveTimes(lines: readonly Line[], timing: Timing, given: readonly Given[]): { timing: Timing; unused: Given[] } {
+  const reads = timing.lines.map((r) => ({ ...r, ...(r.times ? { times: [...r.times] } : {}) }));
+  const unused = given.filter(([word, from, to]) => {
+    const wanted = lettersIn({ start: 0, end: 0, glyphs: [...word].map((ch) => ({ ch, start: 0, end: 0 })) }, 0, Infinity);
+    for (const [i, line] of lines.entries()) {
+      const r = reads[i]!;
+      for (let u = 0; u < r.units.length; u++) {
+        let v = u + 1;
+        while (v < r.units.length && lettersIn(line, r.units[u]![0], r.units[v - 1]![1]).length < wanted.length) v++;
+        if (lettersIn(line, r.units[u]![0], r.units[v - 1]![1]) !== wanted || r.units.slice(u, v).some((_, k) => r.times?.[u + k]?.[2]?.some((t) => t !== null))) continue;
+        const [lo, hi] = roomOf(line, r, u, v, timing.moved ?? 0);
+        if (from < lo || to > hi) continue;
+        if (r.times === undefined) [r.times, r.by] = [r.units.map(() => null), "given"];
+        const each = (to - from) / r.units.slice(u, v).reduce((n, x) => n + x[2], 0);
+        for (let w = u, at = from; w < v; w++) {
+          const [start, morae] = [at, r.units[w]![2]];
+          at += each * morae;
+          r.times[w] = [start, at, Array.from({ length: morae }, (_, m) => start + m * each)];
+        }
+        return false;
+      }
+    }
+    return true;
+  });
+  return { timing: { ...timing, lines: reads }, unused };
+}
+
+/**
+ * The words of a line that nothing times, each with the stretch of the backing it must lie in and, where the voice was heard there, what it says.
+ * A sound that goes on in the note before it (っ, ー, a vowel, one lone syllable) is no gap: that note times it.
+ */
+export function gapsOf(line: Line, read: Reading, moved = 0): string[] {
+  const letters = read.phrases.flatMap(([, said]) => said);
+  // Neither っんー nor a bare vowel: a sound that would have a note of its own.
+  const firm = (u: number) => letters.filter(([ch, w]) => w === u && !/[っんー]/.test(ch) && !/^[아이우에오]$/.test(ch)).length;
+  const latin = (u: number) => /[A-Za-z]/.test(lettersIn(line, read.units[u]![0], read.units[u]![1]));
+  const lost = (u: number) => !(latin(u) ? read.times?.[u] : read.times?.[u]?.[2]?.some((t) => t !== null));
+  const out: string[] = [];
+  for (let u = 0; u < read.units.length; u++) {
+    if (!lost(u)) continue;
+    const from = u;
+    while (u + 1 < read.units.length && lost(u + 1)) u++;
+    const run = Array.from({ length: u + 1 - from }, (_, k) => from + k);
+    if (!run.some(latin) && run.reduce((n, w) => n + read.units[w]![2], 0) < 3 && run.reduce((n, w) => n + firm(w), 0) < 2) continue;
+    const [lo, hi] = roomOf(line, read, from, u + 1, moved);
+    const heard = run.map((w) => read.heard?.[0][w]).filter((t) => t != null);
+    out.push(`"${line.glyphs.slice(read.units[from]![0], read.units[u]![1]).map((g) => g.ch).join("")}" (somewhere in ${lo.toFixed(2)}-${hi.toFixed(2)}${heard.length > 0 ? `; the voice, fitting ${read.heard![1]}, says ${heard[0]![0]}-${heard.at(-1)![1]}` : ""})`);
+  }
+  return out;
+}
+
+/** Why it is not known where the tuning file lies in the backing; undefined when the band's own sounds confirm it, over the whole song. */
+export function looseOf(timing: Timing): string | undefined {
+  const t = timing.tuned;
+  if (t === undefined) return undefined;
+  if (t.why !== undefined) return t.why;
+  if (t.band === undefined) return "no published preview was found in the backing, so only the written times say where the tuning file begins";
+  if (t.band[1] < 1) return `the backing's sounds do not set in with the tuning file's notes at ${t.band[0]}s (${t.band[1]}, at least 1 is sure)`;
+  const off = t.quarters?.findIndex((q) => Math.abs(q) > 0.05) ?? -1;
+  return off === -1 ? undefined : `quarter ${off + 1} of the tuning file runs ${t.quarters![off]}s off the rest`;
+}
+
 /** The lines with the times of a timing put on them. */
-export function applyTiming(lines: readonly Line[], timing: Timing, byWord = false): { lines: Line[]; heard: boolean[]; moved: number } {
+export function applyTiming(lines: readonly Line[], timing: Timing): { lines: Line[]; moved: number } {
   const heardAt = timing.lines.map((r) => (r.times?.some((t) => t !== null) ? r.times : undefined));
   const moved = timing.moved ?? 0;
   const out = lines.map((line, i): Line => {
@@ -202,10 +292,6 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
       const lengths = read.flatMap(([, said]) => said.filter((g) => !/[っんー]/.test(g.ch)).map((g) => g.end - g.start)).sort((a, b) => a - b);
       return { start: own[0]!.start, end: own.at(-1)!.end, glyphs: own, phrases: read.map(([from, said]): Phrase => [from, syllablesOf(said, lengths[lengths.length >> 1] ?? 0)]) };
     };
-    if (times === undefined && byWord) {
-      const glyphs = line.glyphs.map((g) => later(g, moved));
-      return { ...read(glyphs, units.map(([from, to]) => [[glyphs[from]!.start, 0], [glyphs[to - 1]!.end, 1]])), start: line.start + moved, end: line.end + moved };
-    }
     const total = units.reduce((n, u) => n + u[2], 0);
     const rate = Math.min(0.45, (line.end - line.start) / total);
     // Where each unit begins and ends: by the voice (a unit without letters of its own shares its neighbours' time), or by its share of the line.
@@ -225,7 +311,7 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
         to = notes ? own[1] : next == null ? from + unit[2] * rate : from + ((next[0] - from) * unit[2]) / share;
       }
       // A rest is not filled. A note says when it ends; a heard character ends a little after its letters do.
-      const [rest, tail] = timing.lines[i]!.by === "score" ? [0.05, 0] : [0.35, 0.15];
+      const [rest, tail] = timing.lines[i]!.by !== undefined ? [0.05, 0] : [0.35, 0.15];
       if (own && to - own[1] > rest) to = Math.max(own[1] + tail, Math.min(to, from + 0.12 * unit[2]));
       spans.push([from, Math.max(from, to)]);
       at = Math.max(from, to);
@@ -244,5 +330,5 @@ export function applyTiming(lines: readonly Line[], timing: Timing, byWord = fal
       return [...points, [to, 1]];
     }));
   });
-  return { lines: out, heard: heardAt.map((t) => t !== undefined), moved };
+  return { lines: out, moved };
 }

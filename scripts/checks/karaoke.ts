@@ -4,10 +4,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled, unnotedOf } from "../../src/media/karaoke.ts";
+import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
 import { whole } from "../../src/media/karaoke-film.ts";
 import { readScore } from "../../src/media/karaoke-score.ts";
-import { readLines, type Glyph, type Line } from "../../src/media/karaoke-timing.ts";
+import { gapsOf, looseOf, readLines, type Glyph, type Line, type Timing } from "../../src/media/karaoke-timing.ts";
 import { imageMeasure }from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
 import { finish } from "./fixture.ts";
@@ -79,15 +79,35 @@ try {
   const scoreOf = (tracks: typeof voices) => readScore(Buffer.from(`${JSON.stringify({ time: { tempo: [{ position: 0, bpm: 120 }] }, library: [], tracks })}\0`));
   const answered = parseLrc("[00:01.00] はなさく\n[00:05.00] まいおちる\n[00:09.00] そらのいろ\n[00:13.00] きみとあるく きえる\n[00:18.00]");
   const [duet, solo] = [await readLines(answered, {}, scoreOf(voices)), await readLines(answered, {}, scoreOf(voices.slice(0, 1)))];
-  assert.deepEqual([unnotedOf(answered[3]!, duet.lines[3]!), unnotedOf(answered[3]!, solo.lines[3]!)], [[], ["きえる"]]);
+  assert.deepEqual([gapsOf(answered[3]!, duet.lines[3]!).length, gapsOf(answered[3]!, solo.lines[3]!).map((g) => /^"(.+?)"/.exec(g)![1])], [0, ["きえる"]]);
   assert.deepEqual(duet.lines[3]!.times!.slice(-3).map((t) => Math.round(t![0] * 10) / 10), [16, 16.5, 17]);
   assert.deepEqual(duet.melody!.filter((n) => n[0] > 15.9).map((n) => n[2]), [60, 61, 62]);
 
   const tone = join(dir, "tone.wav");
   execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", tone]);
   const songs = [{ name: "시험", songs: concepts[0]!.songs.map((s) => ({ ...s, shift: 0 })) }];
-  const got = await makeKaraoke(songs, { concept: "시험", seed: 1 }, { backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: lrc }], timing: async (_s, _f, _n, lines) => ({ ...(await readLines(lines, {})), melody: [[2, 3, 81], [4.2, 4.8, 81], [4.7, 5.4, 81]] }), out: dir });
-  assert.deepEqual([got.songs.length, got.skipped.length], [2, 0]);
+  /** The lines read and heard: every mora takes 0.45s, but for the lines left out. */
+  const heard = async (lines: readonly Line[], deaf: number[] = []): Promise<Timing> => {
+    const read = await readLines(lines, {});
+    return { lines: read.lines.map((r, i) => {
+      let at = lines[i]!.start;
+      return deaf.includes(i) ? r : { ...r, times: r.units.map(([, , n]) => [at, at += n * 0.45, Array.from({ length: n }, (_, m) => at - (n - m) * 0.45)]) };
+    }) };
+  };
+  // What nothing times is an error that names it, for every song at once, and no video; a time in the note mends it, one that fits no such word is an error too.
+  const deaf = { backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: lrc }], timing: async (_s: unknown, _f: string, _n: number, lines: Line[]) => heard(lines, [1]), out: dir };
+  const failed = async (given?: [string, number, number][]) => makeKaraoke([{ name: "시험", songs: songs[0]!.songs.map((s) => ({ ...s, ...(given ? { given } : {}) })) }], { concept: "시험" }, deaf).then(() => "", (e: Error) => e.message);
+  assert.match(await failed(), /2 of 2 songs[^]*ひとつ: .*"かきくけ" \(somewhere in [^]*ふたつ: .*"かきくけ"/);
+  assert.match(await failed([["さし", 6, 7]]), /시각 さし=6-7 fits no word/);
+  await assert.rejects(makeKaraoke(concepts, { concept: "시험", only: ["ふたつ"] }), /ふたつ: no backing track/);
+  assert.deepEqual(parseSongs("## 가\n- 4-9 [あ](https://youtu.be/aaaaaaaaaaa) 作者 | 시각 Oh my God=48.3-49.1, かき=50-51 | 보류 가사 없음")[0]!.songs[0], { id: "aaaaaaaaaaa", title: "あ", artist: "作者", from: 4, to: 9, given: [["Oh my God", 48.3, 49.1], ["かき", 50, 51]], held: "가사 없음" });
+  // A tuning file is placed when the band's sounds confirm it, in every part of the song.
+  const placed = (band: number, quarters: number[]) => looseOf({ lines: [], tuned: { band: [0, band], quarters } }) === undefined;
+  assert.deepEqual([placed(1.3, [0, 0.02, 0, 0]), placed(0.05, []), placed(2, [0, 0, 0.09, 0]), looseOf({ lines: [], tuned: { by: "written times" } }) === undefined], [true, false, false, false]);
+
+  songs[0]!.songs[1]!.given = [["かきくけ", 6, 7.8]];
+  const got = await makeKaraoke(songs, { concept: "시험", seed: 1 }, { ...deaf, timing: async (s, _f, _n, lines) => ({ ...(await heard(lines, s.given ? [1] : [])), melody: [[2, 3, 81], [4.2, 4.8, 81], [4.7, 5.4, 81]] }) });
+  assert.deepEqual([got.songs.length, got.left_out.length, got.songs.map((s) => s.timing).sort()], [2, 0, ["of 2 lines 0 by the tuning file, 1 by the voice, 1 by the note", "of 2 lines 0 by the tuning file, 2 by the voice, 0 by the note"]]);
   assert.ok(readFileSync(got.description, "utf8").includes("© 作者"));
   // The first row is four kana sung from 4s on over 1.8s: at 4.95s its first half is filled and its second is not. The second clip runs on its own clock.
   const share = async (at: number, color: string, x: number, region = { y: 290, width: 220, height: 126 }) => {

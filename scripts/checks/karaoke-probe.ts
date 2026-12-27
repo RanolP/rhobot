@@ -27,7 +27,7 @@ try {
   const two = parseLrc("[00:01.00] あい\n[00:03.00] うえ\n[00:05.00] おか");
   const units: [number, number, number][] = [[0, 1, 1], [1, 2, 1]];
   const heard = applyTiming(two, { moved: 2.6, lines: [{ units, phrases: [], times: [[3.5, 3.6], [5, 5.2]] }, { units, phrases: [], times: [[5.7, 5.8], [5.9, 6]] }, { units, phrases: [] }] });
-  assert.deepEqual([heard.lines[0]!.glyphs.map((g) => g.start), heard.lines[0]!.glyphs[0]!.end < 4, heard.heard], [[3.5, 5], true, [true, true, false]]);
+  assert.deepEqual([heard.lines[0]!.glyphs.map((g) => g.start), heard.lines[0]!.glyphs[0]!.end < 4], [[3.5, 5], true]);
   assert.ok(Math.abs(heard.lines[2]!.start - 7.6) < 1e-6);
   const release = { trackId: 1, trackName: "ひとつ (feat. x)", artistName: "作者 & x", trackTimeMillis: 180_000, previewUrl: "u" };
   assert.deepEqual(releasesOf([{ ...release, trackId: 2, trackName: "ひとつ (Remix)" }, { ...release, trackId: 3, artistName: "他" }, release], { title: "ひとつ", artist: "作者" }, 182).map((t) => t.trackId), [1]);

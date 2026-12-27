@@ -4,7 +4,7 @@ args.json: {lines: [{text, start, end}], readings: {surface: kana}} with the tim
 excerpt), excerpt.wav (the excerpt itself) and backing.wav in the dir, the excerpt is found in the backing and every line it holds is aligned.
 scores in args, the voices of a tuning file as [[start, end, lyric, pitch]], give the times of the lines that fit them; the voice then only says where that file lies.
 result.json: {lines: [{units: [[from, to, morae]], phrases: [[from, syllables in Hangul (spell)]], ruby: [[from, to, kana] over kanji],
-times?: [[start, end, [start or null per mora; by a tuning file only where a note begins]?] per unit], voices?: [which of scores sings it, or null, per unit], score?}], melody?: [[start, end, pitch]], offset?, peak?, moved?}.
+times?: [[start, end, [start or null per mora; by a tuning file only where a note begins]?] per unit], voices?: [which of scores sings it, or null, per unit], score?, heard?: [[[start, end] or null per unit] by the voice, its score] where the tuning file gives times}], melody?: [[start, end, pitch]], offset?, peak?, moved?}.
 A unit is a stretch of characters that share a reading; its times are seconds of the backing.
 """
 import json
@@ -838,6 +838,9 @@ def main():
     if args.get("scores"):
         tuned, result["tuned"], result["melody"] = tune(lines, read, args["scores"], placed, offset, heard)
         for i, (times, score, odd, voices) in tuned.items():
+            if i in placed:
+                # What the voice says stays beside the notes: it may tell when a word without a note is sung.
+                result["lines"][i]["heard"] = [[t and t[:2] for t in placed[i][0]], placed[i][1]]
             placed[i] = (times, score)
             result["lines"][i].update(by="score", odd=odd, voices=voices)
     result["moved"] = round(agreed(lines, placed), 3)
