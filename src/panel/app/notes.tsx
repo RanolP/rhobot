@@ -285,7 +285,8 @@ export function NotesView() {
     startAt(b, at === -1 ? undefined : at + near.length);
   };
   const onUndo = (e: KeyboardEvent) => {
-    if (e.key !== "z" || e.shiftKey || !(e.metaKey || e.ctrlKey) || now || (document.activeElement as HTMLElement | null)?.closest("input,textarea,[contenteditable]")) return;
+    // The canvas's slips take it first, when the keyboard is on them.
+    if (e.defaultPrevented || e.key !== "z" || e.shiftKey || !(e.metaKey || e.ctrlKey) || now || (document.activeElement as HTMLElement | null)?.closest("input,textarea,[contenteditable]")) return;
     const c = undo.pop();
     if (!c) return;
     e.preventDefault();
