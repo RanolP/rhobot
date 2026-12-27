@@ -1,11 +1,19 @@
 // Checks: git-tree. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { gate as deployGate, publishGood, runCommand } from "../../src/supervisor/releases.ts";
 import { contentOffenders, objectOffenders } from "../../src/supervisor/tree-guard.ts";
 import { recordNotice } from "../../src/supervisor/state.ts";
-import { tmp, finish } from "../check-light.ts";
+import { putCommit, rev, setRef, sourceRepo } from "../check-git.ts";
+import { tmp, finish, together } from "../check-light.ts";
+
+const MAIN = "refs/heads/main";
+/** A clone on main and its origin, both at a first, clean commit. */
+function world(name: string) {
+  const repo = join(tmp, name);
+  return { repo, origin: `${repo}.git`, one: sourceRepo(repo, { "a.txt": "1\n" }) };
+}
 
 let passed = false;
 try {
@@ -13,73 +21,49 @@ try {
   // binary got committed past .gitignore and the untrack step, and every push after it was refused). The gate's first stage
   // reads the commit's tree, so nothing of the candidate runs; a blob over 50 MB is refused the same way, and publishing
   // never pushes such a commit.
-  {
-    const dir = await mkdtemp(join(tmp, "tree-guard-"));
-    const repo = join(dir, "repo");
-    const origin = join(dir, "origin.git");
-    const git = (cwd: string, ...args: string[]) => runCommand("git", ["-c", "commit.gpgsign=false", "-c", "user.name=u", "-c", "user.email=u@l", ...args], cwd);
-    await mkdir(join(repo, "web", "node_modules", "pkg"), { recursive: true });
-    await git(dir, "init", "-q", "--bare", "-b", "main", origin);
-    await git(repo, "init", "-q", "-b", "main");
-    await git(repo, "remote", "add", "origin", origin);
-    await writeFile(join(repo, ".gitignore"), "node_modules\n");
-    await writeFile(join(repo, "a.txt"), "1\n");
-    await git(repo, "add", "-A");
-    await git(repo, "commit", "-q", "-m", "clean");
-    const clean = (await git(repo, "rev-parse", "HEAD")).output.trim();
-    assert.deepEqual(await deployGate(runCommand, process.execPath, repo, ["tree"]), { ok: true });
-    await writeFile(join(repo, "web", "node_modules", "pkg", "index.js"), "x\n");
-    await git(repo, "add", "-f", "web/node_modules/pkg/index.js");
-    await git(repo, "commit", "-q", "-m", "oops");
-    const bad = (await git(repo, "rev-parse", "HEAD")).output.trim();
-    const refused = await deployGate(runCommand, process.execPath, repo);
+  const treeGuard = async () => {
+    const { repo, origin, one } = world("tree-guard");
+    const bad = putCommit(repo, "oops", { "a.txt": "1\n", "web/node_modules/pkg/index.js": "x\n" }, one);
+    setRef(repo, MAIN, bad);
+    const [refused, published] = await Promise.all([deployGate(runCommand, process.execPath, repo), publishGood(runCommand, repo, bad)]);
     assert.equal(refused.ok ? "passed" : refused.stage, "tree");
     assert.match(refused.ok ? "" : refused.reason, /web\/node_modules\S* \(node_modules is never committed\)/);
-    const published = await publishGood(runCommand, repo, bad);
     assert.match(published.problems.join("\n"), /not published: .*brings in what may never be committed/);
-    assert.equal((await git(origin, "rev-parse", "--verify", "--quiet", "refs/heads/main")).code === 0 ? "pushed" : "not pushed", "not pushed");
-    assert.equal((await git(repo, "rev-parse", "refs/heads/main")).output.trim(), bad); // the user's own commit stays; only the push is refused
-    assert.notEqual(clean, bad);
-  }
+    assert.deepEqual([rev(origin, MAIN), rev(repo, MAIN)], [one, bad]); // the user's own commit stays; only the push is refused
+  };
 
   // Regression caught: node_modules added in one commit and `git rm --cached` in the next passes a tip-tree check, and the
   // push still carries the blobs (2026-12-07: with a 366 MB blob in history GitHub refuses every push forever). Every object
   // the candidate brings in beyond origin is checked, so the gate refuses the removal commit and nothing is pushed.
-  {
-    const dir = await mkdtemp(join(tmp, "history-guard-"));
-    const repo = join(dir, "repo");
-    const origin = join(dir, "origin.git");
-    const git = (cwd: string, ...args: string[]) => runCommand("git", ["-c", "commit.gpgsign=false", "-c", "user.name=u", "-c", "user.email=u@l", ...args], cwd);
-    await mkdir(join(repo, "web", "node_modules", "p"), { recursive: true });
-    await git(dir, "init", "-q", "--bare", "-b", "main", origin);
-    await git(repo, "init", "-q", "-b", "main");
-    await git(repo, "remote", "add", "origin", origin);
-    await writeFile(join(repo, "a.txt"), "1\n");
-    await git(repo, "add", "-A");
-    await git(repo, "commit", "-q", "-m", "one");
-    const one = (await git(repo, "rev-parse", "HEAD")).output.trim();
-    await git(repo, "switch", "-q", "-c", "work");
-    await writeFile(join(repo, "web", "node_modules", "p", "i.js"), "x\n");
-    await git(repo, "add", "-f", "web");
-    await git(repo, "commit", "-q", "-m", "A adds node_modules");
-    await git(repo, "rm", "-r", "-q", "--cached", "web/node_modules");
-    await git(repo, "commit", "-q", "-m", "B removes it");
-    const b = (await git(repo, "rev-parse", "HEAD")).output.trim();
-    assert.equal((await git(repo, "ls-tree", "-r", "--name-only", b)).output.trim(), "a.txt"); // B's own tree is clean
-    const refused = await deployGate(runCommand, process.execPath, repo, ["tree"], [one]);
+  const historyGuard = async () => {
+    const { repo, origin, one } = world("history-guard");
+    const b = putCommit(repo, "B removes it", { "a.txt": "1\n" }, putCommit(repo, "A adds node_modules", { "a.txt": "1\n", "web/node_modules/p/i.js": "x\n" }, one));
+    setRef(repo, "refs/heads/work", b);
+    setRef(repo, "HEAD", "refs/heads/work");
+    const [refused, published] = await Promise.all([deployGate(runCommand, process.execPath, repo, ["tree"], [one]), publishGood(runCommand, repo, b)]);
     assert.equal(refused.ok ? "passed" : refused.stage, "tree");
     assert.match(refused.ok ? "" : refused.reason, /web\/node_modules \(node_modules is never committed\)/);
     assert.match(refused.ok ? "" : refused.reason, /a removal commit on top is not enough/);
-    const published = await publishGood(runCommand, repo, b);
     assert.match(published.problems.join("\n"), /not published: .*a removal commit on top is not enough/);
-    assert.equal((await git(origin, "rev-parse", "--verify", "--quiet", "refs/heads/main")).code === 0 ? "pushed" : "not pushed", "not pushed");
-    assert.equal((await git(repo, "rev-parse", "refs/heads/main")).output.trim(), one);
-    // Rewritten (A and B squashed away), the same work passes, and history origin already has is not walked again.
-    await git(repo, "reset", "-q", "--soft", one);
-    await writeFile(join(repo, "a.txt"), "2\n");
-    await git(repo, "commit", "-q", "-am", "clean rewrite");
-    assert.deepEqual(await deployGate(runCommand, process.execPath, repo, ["tree"], [one]), { ok: true });
-    assert.deepEqual((await publishGood(runCommand, repo, (await git(repo, "rev-parse", "HEAD")).output.trim())).problems, []);
+    assert.deepEqual([rev(origin, MAIN), rev(repo, MAIN)], [one, one]);
+  };
+
+  // Rewritten (A and B squashed away), the same work passes, and history origin or the good version already has is not walked
+  // again: here that history itself brings node_modules in.
+  const rewritten = async () => {
+    const { repo, origin, one } = world("rewritten");
+    const known = putCommit(repo, "known", { "a.txt": "1\n", "node_modules/x": "x\n" }, one);
+    const clean = putCommit(repo, "clean rewrite", { "a.txt": "2\n" }, known);
+    setRef(repo, "refs/heads/work", clean);
+    setRef(repo, "HEAD", "refs/heads/work");
+    assert.deepEqual(await deployGate(runCommand, process.execPath, repo, ["tree"], [known]), { ok: true });
+    setRef(repo, "refs/remotes/origin/main", known);
+    assert.deepEqual((await publishGood(runCommand, repo, clean)).problems, []);
+    assert.deepEqual([rev(origin, MAIN), rev(repo, MAIN)], [clean, clean]);
+  };
+  await together(treeGuard, historyGuard, rewritten);
+
+  {
     assert.deepEqual(
       objectOffenders(["commit 200 ", "tree 90 ", "blob 52428801 big.bin", "blob 10 small.txt", "tree 40 web/node_modules", "blob 3 web/node_modules/p/i.js", "blob 5 my dir/node_modules"].join("\n")),
       ["big.bin (50.0 MB, over 50 MB)", "web/node_modules (node_modules is never committed)", "my dir/node_modules (node_modules is never committed)"],

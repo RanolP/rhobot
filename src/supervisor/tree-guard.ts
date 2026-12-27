@@ -142,6 +142,7 @@ if (main !== undefined && realpathSync(fileURLToPath(import.meta.url)) === realp
     console.error(message);
     process.exit(2);
   };
+  const patched = gitOut(dir, ["log", "-p", "--no-color", "--no-ext-diff", "--format=commit %H%n%B", rev, "--not", ...known, "--remotes=origin"]);
   // Read whole: an object listing is far past the 20 KB a Runner keeps.
   const list = spawn(onPath("git"), ["-C", dir, "rev-list", "--objects", rev, "--not", ...known, "--remotes=origin"], { stdio: ["ignore", "pipe", "pipe"] });
   const check = spawn(onPath("git"), ["-C", dir, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(rest)"], { stdio: ["pipe", "pipe", "pipe"] });
@@ -158,7 +159,7 @@ if (main !== undefined && realpathSync(fileURLToPath(import.meta.url)) === realp
     const listCode = await listed;
     if (listCode !== 0 || code !== 0) fail(`git rev-list --objects ${rev} exited ${listCode}, cat-file exited ${code}: ${stderr.trim()}`);
     const offenders = objectOffenders(Buffer.concat(chunks).toString("utf8"));
-    const patch = await gitOut(dir, ["log", "-p", "--no-color", "--no-ext-diff", "--format=commit %H%n%B", rev, "--not", ...known, "--remotes=origin"]);
+    const patch = await patched;
     if (patch.code !== 0) fail(`git log -p ${rev} exited ${patch.code}: ${patch.err.trim()}`);
     offenders.push(...contentOffenders(patch.out, privateTerms(defaultPaths().dataDir)));
     for (const line of offenders) console.log(line);

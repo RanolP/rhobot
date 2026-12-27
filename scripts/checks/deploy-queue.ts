@@ -1,6 +1,6 @@
 // Checks: deploy-queue. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { runCommand, WHOLE_DIFF } from "../../src/supervisor/releases.ts";
 import { claudeDeployReviewer } from "../../src/supervisor/reviewer.ts";
@@ -9,6 +9,8 @@ import { bounceConflicts, coalesceQueue } from "../../src/supervisor/batch.ts";
 import { DeployReviewLog, unreviewedDeploys } from "../../src/supervisor/review-log.ts";
 import { HeldApprovals } from "../../src/supervisor/held-approvals.ts";
 import { keepIn } from "../../src/durable/kept.ts";
+import { isAncestor } from "../../src/supervisor/self.ts";
+import { putCommit, sourceRepo } from "../check-git.ts";
 import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
@@ -29,23 +31,11 @@ try {
   {
     const dir = await mkdtemp(join(tmp, "bq-"));
     const repo = join(dir, "repo");
-    await mkdir(repo);
-    const git = (...args: string[]) => runCommand("git", ["-c", "commit.gpgsign=false", "-c", "user.name=u", "-c", "user.email=u@l", ...args], repo);
-    await git("init", "-q", "-b", "main");
-    await writeFile(join(repo, "a.txt"), "one\n");
-    await git("add", "-A");
-    await git("commit", "-q", "-m", "base");
-    const good = (await git("rev-parse", "HEAD")).output.trim();
-    const branch = async (name: string, file: string, text: string) => {
-      await git("checkout", "-q", "-b", name, good);
-      await writeFile(join(repo, file), text);
-      await git("add", "-A");
-      await git("commit", "-q", "-m", name);
-      return (await git("rev-parse", "HEAD")).output.trim();
-    };
-    const x = await branch("x", "x.txt", "x\n");
-    const y = await branch("y", "a.txt", "y\n");
-    const z = await branch("z", "a.txt", "z\n"); // conflicts with y
+    const good = sourceRepo(repo, { "a.txt": "one\n" });
+    const branch = (name: string, file: string, text: string) => putCommit(repo, name, { "a.txt": "one\n", [file]: text }, good);
+    const x = branch("x", "x.txt", "x\n");
+    const y = branch("y", "a.txt", "y\n");
+    const z = branch("z", "a.txt", "z\n"); // conflicts with y
     writeState(dir, { good });
     const tick = () => new Promise((resolve) => setTimeout(resolve, 5)); // queue files sort by their millisecond
     writeDeployRequest(dir, { sha: x, reason: "X", threadId: "T1", id: "rx" });
@@ -58,9 +48,9 @@ try {
     assert.equal(queued.length, 1);
     const batch = queued[0]!;
     assert.ok(batch.id.startsWith("batch-") && batch.reason === "batch: X · Y", JSON.stringify(batch));
-    for (const sha of [good, x, y]) assert.equal((await runCommand("git", ["merge-base", "--is-ancestor", sha, batch.sha], repo)).code, 0);
+    assert.deepEqual(await Promise.all([good, x, y].map((sha) => isAncestor(runCommand, repo, sha, batch.sha))), [true, true, true]);
     // A later approval behind the batch joins it (flattened), keeping the members.
-    const w = await branch("w", "w.txt", "w\n");
+    const w = branch("w", "w.txt", "w\n");
     await tick();
     writeDeployRequest(dir, { sha: w, reason: "W", threadId: "T4", id: "rw" });
     await coalesceQueue(runCommand, repo, dir, (m) => assert.fail(m));
@@ -95,25 +85,12 @@ try {
   {
     const dir = await mkdtemp(join(tmp, "bc-"));
     const repo = join(dir, "repo");
-    await mkdir(repo);
-    const git = async (...args: string[]) => (await runCommand("git", ["-c", "commit.gpgsign=false", "-c", "user.name=u", "-c", "user.email=u@l", ...args], repo)).output.trim();
-    const commit = async (file: string, text: string) => {
-      await writeFile(join(repo, file), text);
-      await git("add", "-A");
-      await git("commit", "-q", "-m", `${file} ${text}`);
-      return git("rev-parse", "HEAD");
-    };
-    await git("init", "-q", "-b", "main");
-    const base = await commit("a.txt", "one\n");
-    await git("checkout", "-q", "-b", "stack");
-    const l1 = await commit("x.txt", "x\n");
-    const l2 = await commit("a.txt", "agent\n");
-    const l3 = await commit("y.txt", "y\n");
-    await git("checkout", "-q", "main");
-    const good = await commit("a.txt", "user\n");
-    await git("checkout", "-q", "stack");
-    await git("merge", "-q", "-X", "ours", "--no-edit", good);
-    const l4 = await git("rev-parse", "HEAD");
+    const base = sourceRepo(repo, { "a.txt": "one\n" });
+    const l1 = putCommit(repo, "l1", { "a.txt": "one\n", "x.txt": "x\n" }, base);
+    const l2 = putCommit(repo, "l2", { "a.txt": "agent\n", "x.txt": "x\n" }, l1);
+    const l3 = putCommit(repo, "l3", { "a.txt": "agent\n", "x.txt": "x\n", "y.txt": "y\n" }, l2);
+    const good = putCommit(repo, "good", { "a.txt": "user\n" }, base);
+    const l4 = putCommit(repo, "l4", { "a.txt": "agent\n", "x.txt": "x\n", "y.txt": "y\n" }, l3, good);
     const layers = (threadId: string, shas: string[]) => shas.forEach((sha, i) => stagePendingDeploy(dir, `${threadId}-${i + 1}`, { sha, reason: `L${i + 1}`, threadId, ...(i === 0 ? {} : { base: shas[i - 1]! }) }));
     layers("T1", [l1, l2, l3]);
     layers("T2", [l1, l2, l3, l4]);

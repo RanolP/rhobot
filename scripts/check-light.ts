@@ -20,6 +20,11 @@ export async function until(condition: () => boolean, what: string): Promise<voi
   }
 }
 
+/** Runs scenarios that share nothing side by side. All are over before the first failure is thrown: one still writing would make the temp folder's removal fail and hide it. */
+export async function together(...scenarios: (() => Promise<void>)[]): Promise<void> {
+  for (const end of await Promise.allSettled(scenarios.map((run) => run()))) if (end.status === "rejected") throw end.reason;
+}
+
 export const readAll = async (dir: string) => (await Promise.all((await readdir(dir)).map((f) => readFile(join(dir, f), "utf8")))).join("");
 
 /** How long a check may live on after its finish: a timer or child nobody closed is waited for by every self_check. */
