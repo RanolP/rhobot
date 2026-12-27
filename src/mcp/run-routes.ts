@@ -18,7 +18,8 @@ export type RunRoutes = {
   close(): Promise<void>;
 };
 
-export async function serveRunRoutes(name: string): Promise<RunRoutes> {
+/** aliveMs: how often a call still running tells its client so. */
+export async function serveRunRoutes(name: string, aliveMs = 60_000): Promise<RunRoutes> {
   const routes = new Map<string, readonly NeutralTool[]>();
   const http = createServer((req: IncomingMessage, res: ServerResponse) => {
     const match = /^\/run\/([0-9a-f]{48})\/mcp$/.exec(req.url ?? "");
@@ -32,10 +33,14 @@ export async function serveRunRoutes(name: string): Promise<RunRoutes> {
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(z.object(t.shape)) as { type: "object"; [key: string]: unknown } })),
     }));
-    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const tool = tools.find((t) => t.name === request.params.name);
       if (tool === undefined) return { isError: true, content: [{ type: "text" as const, text: `unknown tool ${request.params.name}` }] };
-      return toolResult(() => tool.run(request.params.arguments ?? {}));
+      // The client gives up on a call that is silent for five minutes: one that takes longer says that it is still at work.
+      const progressToken = request.params._meta?.progressToken;
+      let progress = 0;
+      const alive = progressToken === undefined ? undefined : setInterval(() => void extra.sendNotification({ method: "notifications/progress", params: { progressToken, progress: ++progress } }).catch(() => {}), aliveMs);
+      return toolResult(() => tool.run(request.params.arguments ?? {})).finally(() => clearInterval(alive));
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => void transport.close().catch(() => {}));

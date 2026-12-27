@@ -88,6 +88,30 @@ try {
   assert.deepEqual(called.lines[3]!.times!.slice(-2).map((t) => t && Math.round(t[0] * 10) / 10), [16, 17]);
   assert.throws(() => scoreOf(voices, "목소리3"), /2 voices/);
 
+  // VOCALOID's older files: 120 and, from the second quarter on, 60 bpm; a part that begins a quarter in; text cut inside a character.
+  const want = [[[0.5, 1.5, "か", 60], [1.5, 2.5, "さ", 62]]];
+  const note4 = (t: number, n: number, y: string) => `<note><t>${t}</t><dur>480</dur><n>${n}</n><v>64</v><y><![CDATA[${y}]]></y><p>k a</p></note>`;
+  assert.deepEqual(readScore(Buffer.from(`<?xml version="1.0"?>\n<vsq4 xmlns="x"><masterTrack><tempo><t>0</t><v>12000</v></tempo><tempo><t>480</t><v>6000</v></tempo></masterTrack><vsTrack><tNo>0</tNo><vsPart><t>480</t><singer><t>0</t></singer>${note4(0, 60, "か")}\n${note4(480, 62, "さ")}</vsPart></vsTrack></vsq4>`)), want);
+  const note3 = '<note><posTick>0</posTick><durTick>480</durTick><noteNum>60</noteNum><velocity>64</velocity><lyric><![CDATA[か]]></lyric></note>';
+  assert.deepEqual(readScore(Buffer.from(`<vsq3 xmlns="x"><masterTrack><tempo><posTick>0</posTick><bpm>12000</bpm></tempo><tempo><posTick>480</posTick><bpm>6000</bpm></tempo></masterTrack><vsTrack><vsTrackNo>0</vsTrackNo><musicalPart><posTick>480</posTick>${note3}</musicalPart></vsTrack></vsq3>`)), [[want[0]![0]]]);
+  const chunk = (events: Buffer[]) => {
+    const body = Buffer.concat(events);
+    const head = Buffer.from("MTrk0000");
+    head.writeUInt32BE(body.length, 4);
+    return Buffer.concat([head, body]);
+  };
+  const meta = (delta: number[], type: number, data: Buffer) => Buffer.concat([Buffer.from([...delta, 0xff, type, data.length]), data]);
+  const [ka, sa] = [Buffer.from([0x82, 0xa9]), Buffer.from([0x82, 0xb3])];
+  const ini = Buffer.concat([Buffer.from("[Common]\nName=v\n[EventList]\n0=ID#0000\n480=ID#0001\n960=ID#0002\n1440=EOS\n[ID#0000]\nType=Singer\n[ID#0001]\nType=Anote\nLength=480\nNote#=60\nLyricHandle=h#0001\n[ID#0002]\nType=Anote\nLength=480\nNote#=62\nLyricHandle=h#0002\n[h#0001]\nL0=\""), ka, Buffer.from("\",\"k a\",1.0,64,0\n[h#0002]\nL0=\""), sa, Buffer.from("\",\"s a\",1.0,64,0\n")]);
+  const cutAt = ini.indexOf(ka) + 1;
+  const texts = [ini.subarray(0, 100), ini.subarray(100, 200), ini.subarray(200, cutAt), ini.subarray(cutAt)].map((piece, i) => meta([0], 1, Buffer.concat([Buffer.from(`DM:000${i}:`), piece])));
+  assert.deepEqual(readScore(Buffer.concat([
+    Buffer.from([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, 2, 1, 0xe0]),
+    chunk([meta([0], 0x51, Buffer.from([0x07, 0xa1, 0x20])), meta([0x83, 0x60], 0x51, Buffer.from([0x0f, 0x42, 0x40])), meta([0], 0x2f, Buffer.alloc(0))]),
+    chunk([...texts, Buffer.from([0, 0xb0, 0x63, 0, 10, 0x62, 0]), meta([0], 0x2f, Buffer.alloc(0))]),
+  ])), want);
+  assert.equal(parseSongs("## 시험\n- 1-2 [x](https://youtu.be/aaaaaaaaaaa) y | 가사 123")[0]!.songs[0]!.lyrics, 123);
+
   const tone = join(dir, "tone.wav");
   execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", tone]);
   const songs = [{ name: "시험", songs: concepts[0]!.songs.map((s) => ({ ...s, shift: 0 })) }];

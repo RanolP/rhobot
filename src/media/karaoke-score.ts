@@ -1,6 +1,6 @@
 /**
  * The notes of a tuning file (조교 파일): what a voice synthesizer was given to sing a song, each note with its time and its kana or romaji.
- * Reads UTAU's UST, OpenUtau's USTX, VOCALOID's VPR and Synthesizer V's SVP, alone or in a zip. karaoke-lyrics.py lays the lyrics on them.
+ * Reads UTAU's UST, OpenUtau's USTX, VOCALOID's VSQ, VSQX and VPR, and Synthesizer V's SVP, alone or in a zip. karaoke-lyrics.py lays the lyrics on them.
  */
 import { readZip } from "../mcp/drive-unzip.ts";
 
@@ -88,6 +88,64 @@ function svp(json: string): Note[][] {
     }));
 }
 
+/** VOCALOID 3 and 4's XML, whose elements 4 gave shorter names. */
+function vsqx(xml: string): Note[][] {
+  const at = clock([...xml.matchAll(/<tempo>\s*<(?:posTick|t)>(\d+)<\/\w+>\s*<(?:bpm|v)>(\d+)</g)].map((m) => ({ tick: Number(m[1]), bpm: Number(m[2]) / 100 })));
+  const field = (block: string, names: string) => new RegExp(`<(?:${names})>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</`).exec(block)?.[1] ?? "";
+  return xml.split("<vsTrack>").slice(1).map((track) => track.split(/<(?:musicalPart|vsPart)>/).slice(1).flatMap((part) => {
+    const from = Number(field(part, "posTick|t"));
+    return [...part.matchAll(/<note\b[^>]*>(.*?)<\/note>/gs)].map(([, n = ""]): Note => {
+      const start = from + Number(field(n, "posTick|t"));
+      return [at(start), at(start + Number(field(n, "durTick|dur"))), field(n, "lyric|y"), Number(field(n, "noteNum|n"))];
+    });
+  }));
+}
+
+/** VOCALOID 2's VSQ: a MIDI file whose tracks hold their notes as INI text, cut into text events of `DM:0000:` and a piece. */
+function vsq(bytes: Buffer): Note[][] {
+  const tempos: { tick: number; bpm: number }[] = [];
+  const texts: string[] = [];
+  for (let p = 8 + bytes.readUInt32BE(4); p + 8 <= bytes.length; ) {
+    const end = Math.min(bytes.length, p + 8 + bytes.readUInt32BE(p + 4));
+    const pieces: Buffer[] = [];
+    let [tick, status] = [0, 0];
+    p += 8;
+    const number = () => {
+      let n = 0;
+      for (let more = true; more && p < end; p++) [n, more] = [n * 128 + (bytes[p]! & 0x7f), bytes[p]! > 0x7f];
+      return n;
+    };
+    while (p < end) {
+      tick += number();
+      if (bytes[p]! > 0x7f) status = bytes[p++]!;
+      if (status < 0xf0) {
+        p += status >= 0xc0 && status < 0xe0 ? 1 : 2;
+        continue;
+      }
+      const type = status === 0xff ? bytes[p++] : undefined;
+      const size = number();
+      const data = bytes.subarray(p, p + size);
+      p += size;
+      if (type === 0x51) tempos.push({ tick, bpm: 60_000_000 / data.readUIntBE(0, 3) });
+      if (type === 0x01) pieces.push(data.subarray(data.indexOf(":", 3) + 1));
+    }
+    p = end;
+    // A piece may end inside a character: they are joined before they are read.
+    texts.push(decode(Buffer.concat(pieces)));
+  }
+  const at = clock(tempos);
+  return texts.map((text) => {
+    const parts = new Map(text.split(/^(?=\[)/m).map((s) => [/^\[(.+?)\]/.exec(s)?.[1] ?? "", s]));
+    return [...(parts.get("EventList") ?? "").matchAll(/^(\d+)=(.+?)\s*$/gm)].flatMap(([, tick, ids]) => ids!.split(",").flatMap((id): Note[] => {
+      const own = parts.get(id) ?? "";
+      const field = (name: string) => new RegExp(`^${name}=(.*?)\\s*$`, "m").exec(own)?.[1] ?? "";
+      if (field("Type") !== "Anote") return [];
+      const lyric = /^L0="?(.*?)"?,/m.exec(parts.get(field("LyricHandle")) ?? "")?.[1] ?? "";
+      return [[at(Number(tick)), at(Number(tick) + Number(field("Length"))), lyric, Number(field("Note#"))]];
+    }));
+  });
+}
+
 /**
  * The notes of every voice in a tuning file. want: part of the file's name, when a zip holds several; then 목소리<n> for its nth voice alone,
  * and with it, as in 목소리4-1.69초, how much later that voice runs than the song's first tuning file does (files by different hands start at different times).
@@ -105,13 +163,14 @@ export function readScore(bytes: Buffer, want = ""): Note[][] {
     const entries = readZip(bytes, "shift_jis");
     const sequence = entries.find((e) => e.path === "Project/sequence.json");
     if (sequence !== undefined) return readScore(Buffer.from(sequence.data));
-    const scores = entries.filter((e) => /\.(ustx?|vpr|svp)$/i.test(e.path) && e.path.includes(want));
+    const scores = entries.filter((e) => /\.(ustx?|vpr|svp|vsqx?)$/i.test(e.path) && e.path.includes(want));
     if (scores.length !== 1) throw new Error(`which tuning file? Name one after # in 조교: ${entries.map((e) => e.path).slice(0, 30).join(", ")}`);
     return readScore(Buffer.from(scores[0]!.data));
   }
-  const text = decode(bytes).replace(/\0+$/, "");
-  const tracks = text.startsWith("{") && text.includes('"blickOffset"') ? svp(text) : text.includes("[#SETTING]") ? ust(text) : /^voice_parts:/m.test(text) ? ustx(text) : text.startsWith("{") && text.includes("masterTrack") ? vpr(text) : undefined;
-  if (tracks === undefined) throw new Error("the tuning file is not UST, USTX, VPR or SVP (a page or a login?)");
+  const midi = bytes.subarray(0, 4).toString("latin1") === "MThd";
+  const text = midi ? "" : decode(bytes).replace(/\0+$/, "");
+  const tracks = midi ? vsq(bytes) : /<vsq[34]\b/.test(text) ? vsqx(text) : text.startsWith("{") && text.includes('"blickOffset"') ? svp(text) : text.includes("[#SETTING]") ? ust(text) : /^voice_parts:/m.test(text) ? ustx(text) : text.startsWith("{") && text.includes("masterTrack") ? vpr(text) : undefined;
+  if (tracks === undefined) throw new Error("the tuning file is not UST, USTX, VSQ, VSQX, VPR or SVP (a page or a login?)");
   const sung = tracks.map((t) => t.filter((n) => n[1] > n[0] && !/^[Rr]?$/.test(n[2])).sort((a, b) => a[0] - b[0])).filter((t) => t.length > 0);
   if (sung.length === 0) throw new Error("the tuning file has no notes");
   return sung;

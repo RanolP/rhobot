@@ -11,6 +11,7 @@
  * times; when the singing was heard it is found by itself. 조교 names tuning files (karaoke-score.ts; #목소리4-1.69초 takes one voice, 1.69s earlier than written), whose notes then time the lyrics and say how their kanji are read. 읽기 mends readings the dictionary gets wrong where no tuning file sings them. A song without 반주 is used only when a
  * file named after its video id or title lies in the backing folder.
  * 시각 <word>=<from>-<to>, ... says when a word is sung that neither the tuning file nor the voice times, in seconds of the backing. 보류 <why> leaves a song out.
+ * 가사 <number> takes one entry of lrclib instead of what a search for the title and the artist finds.
  *
  * Judgement goes into the note; from there on nothing is guessed. The same note, concept, count and seed give the same video, and whatever the note
  * leaves open (a word without a time, a tuning file that cannot be placed) is an error that names it, never a video with a guess in it.
@@ -32,7 +33,7 @@ import { formatOf } from "./measure.ts";
 
 /** A singer of a song with several, and the colour of what they sing alone. */
 export type Part = { name: string; color: string };
-export type Song = { parts?: Part[]; id: string; title: string; korean?: string; artist: string; from: number; to: number; backing?: string; scores?: string[]; shift?: number; readings?: Record<string, string>; given?: Given[]; held?: string; credit?: string };
+export type Song = { parts?: Part[]; id: string; title: string; korean?: string; artist: string; from: number; to: number; backing?: string; scores?: string[]; lyrics?: number; shift?: number; readings?: Record<string, string>; given?: Given[]; held?: string; credit?: string };
 export type Concept = { name: string; songs: Song[] };
 type LyricsItem = { trackName?: string; duration?: number; hasWordSync?: boolean; syncedLyrics?: string | null; lyricsfile?: string | null };
 
@@ -62,12 +63,14 @@ export function parseSongs(note: string): Concept[] {
     const pairs = read?.split(",").map((p) => p.split("=").map((s) => s.trim()));
     if (pairs?.some((p) => p.length !== 2 || !/^[ぁ-ゖァ-ヶー]+$/.test(p[1]!))) throw new Error(`${m[3]}: 읽기 must be like 本気=まじ, 煩い=うるさい`);
     const readings = pairs && (Object.fromEntries(pairs) as Record<string, string>);
+    const lyrics = field("가사");
+    if (lyrics !== undefined && !/^\d+$/.test(lyrics)) throw new Error(`${m[3]}: 가사 must be the number of an lrclib entry`);
     const parts = field("파트")?.split(/\s+/).map((p): Part => {
       const [, name, color] = /^(.+)(#[0-9a-f]{6})$/i.exec(p) ?? [];
       if (name === undefined) throw new Error(`${m[3]}: 파트 must be like 린#FFD24A みきとP#6CC4FF`);
       return { name, color: color! };
     });
-    concepts.at(-1)!.songs.push({ ...(parts ? { parts } : {}), id: m[4]!, title: m[3]!, artist: artist!, from: Number(m[1]), to: Number(m[2]), ...(shift === undefined ? {} : { shift }), ...(given ? { given } : {}), ...(held ? { held } : {}), ...(korean ? { korean } : {}), ...(backing ? { backing } : {}), ...(scores ? { scores } : {}), ...(readings ? { readings } : {}), ...(credit ? { credit } : {}) });
+    concepts.at(-1)!.songs.push({ ...(parts ? { parts } : {}), id: m[4]!, title: m[3]!, artist: artist!, from: Number(m[1]), to: Number(m[2]), ...(shift === undefined ? {} : { shift }), ...(given ? { given } : {}), ...(held ? { held } : {}), ...(korean ? { korean } : {}), ...(backing ? { backing } : {}), ...(scores ? { scores } : {}), ...(lyrics ? { lyrics: Number(lyrics) } : {}), ...(readings ? { readings } : {}), ...(credit ? { credit } : {}) });
   }
   return concepts.filter((c) => c.songs.length > 0);
 }
@@ -408,6 +411,30 @@ async function keptBacking(song: Song, dir: string): Promise<string | undefined>
   return have && join(dir, have);
 }
 
+/** What an address names. A MediaFire page tells its file's address, another one each time. Archives break off now and then, so it is asked three times. */
+async function download(address: string, what: string, ms: number): Promise<Buffer<ArrayBuffer>> {
+  const get = async (url: string) => {
+    const { res } = await followPublic(url, { signal: AbortSignal.timeout(ms), headers: { "user-agent": "Mozilla/5.0 rhobot" } });
+    if (!res.ok) throw new Error(`${what}: HTTP ${res.status}`);
+    if (Number(res.headers.get("content-length") ?? 0) > MAX_BACKING_BYTES) throw new Error(`${what}: the download is over 1 GB`);
+    return Buffer.from(await res.arrayBuffer());
+  };
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const got = await get(address);
+      if (!/(^|\.)mediafire\.com$/.test(new URL(address).hostname)) return got;
+      const page = got.toString();
+      const hidden = /data-scrambled-url="([^"]+)"/.exec(page)?.[1];
+      const file = hidden === undefined ? /href="(https:\/\/download[^"]+)"/.exec(page)?.[1] : Buffer.from(hidden, "base64").toString();
+      if (file === undefined) throw new Error(`${what}: the MediaFire page names no file`);
+      return await get(file);
+    } catch (e) {
+      if (attempt === 3) throw e;
+      await new Promise((r) => setTimeout(r, (/HTTP 429/.test((e as Error).message) ? 30_000 : 2000) * attempt));
+    }
+  }
+}
+
 async function backingFile(song: Song, dir: string): Promise<string> {
   const have = await keptBacking(song, dir);
   if (have !== undefined) return have;
@@ -415,10 +442,7 @@ async function backingFile(song: Song, dir: string): Promise<string> {
   const [address, part = ""] = song.backing.split("#") as [string, string?];
   const url = new URL(address);
   if (/(^|\.)dropbox\.com$/.test(url.hostname)) url.searchParams.set("dl", "1");
-  const { res } = await followPublic(url.href, { signal: AbortSignal.timeout(600_000), headers: { "user-agent": "Mozilla/5.0 rhobot" } });
-  if (!res.ok) throw new Error(`backing: HTTP ${res.status}`);
-  if (Number(res.headers.get("content-length") ?? 0) > MAX_BACKING_BYTES) throw new Error("backing: the download is over 1 GB");
-  let bytes = Buffer.from(await res.arrayBuffer());
+  let bytes = await download(url.href, "backing", 600_000);
   if (bytes.subarray(0, 2).toString("latin1") === "PK") {
     const entries = readZip(bytes, "shift_jis");
     const want = decodeURIComponent(part);
@@ -441,9 +465,7 @@ async function scoresOf(song: Song, dir: string): Promise<Note[][]> {
     const [address, part = ""] = named.split("#") as [string, string?];
     const file = join(dir, `${song.id}-${createHash("sha256").update(address).digest("hex").slice(0, 10)}`);
     const kept = existsSync(file) ? await readFile(file) : undefined;
-    const { res } = kept ? {} : await followPublic(address, { signal: AbortSignal.timeout(60_000), headers: { "user-agent": "Mozilla/5.0 rhobot" } });
-    if (res && !res.ok) throw new Error(`tuning file: HTTP ${res.status}`);
-    const bytes = kept ?? Buffer.from(await res!.arrayBuffer());
+    const bytes = kept ?? (await download(address, "tuning file", 60_000));
     voices.push(...readScore(bytes, decodeURIComponent(part)));
     if (kept === undefined) await writeFile(file, bytes);
   }
@@ -451,15 +473,18 @@ async function scoresOf(song: Song, dir: string): Promise<Note[][]> {
 }
 
 async function lyricsFor(song: Song): Promise<LyricsItem[]> {
+  const dir = join(karaokeDir(), "lyrics");
+  if (song.lyrics !== undefined) return keptAnswer(dir, `get/${song.lyrics}`, () => askLyrics(`get/${song.lyrics}`));
   const q = `${song.title.replace(/【.*?】/g, "")} ${song.artist}`;
-  return keptAnswer(join(karaokeDir(), "lyrics"), q, () => askLyrics(q));
+  return keptAnswer(dir, q, () => askLyrics(`search?q=${encodeURIComponent(q)}`));
 }
 
-async function askLyrics(q: string): Promise<LyricsItem[]> {
+async function askLyrics(asked: string): Promise<LyricsItem[]> {
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(30_000), headers: { "user-agent": "rhobot karaoke" } }).catch(() => undefined);
+    const res = await fetch(`https://lrclib.net/api/${asked}`, { signal: AbortSignal.timeout(30_000), headers: { "user-agent": "rhobot karaoke" } }).catch(() => undefined);
     const got = res?.ok ? ((await res.json().catch(() => undefined)) as unknown) : undefined;
     if (Array.isArray(got)) return got as LyricsItem[];
+    if (typeof got === "object" && got !== null && "syncedLyrics" in got) return [got as LyricsItem];
     if (attempt === 3) throw new Error("lrclib did not answer");
     await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
   }
