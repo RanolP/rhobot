@@ -1,12 +1,12 @@
 /**
  * The notes of a tuning file (조교 파일): what a voice synthesizer was given to sing a song, each note with its time and its kana or romaji.
- * Reads UTAU's UST, OpenUtau's USTX and VOCALOID's VPR, alone or in a zip. karaoke-lyrics.py lays the lyrics on them.
+ * Reads UTAU's UST, OpenUtau's USTX, VOCALOID's VPR and Synthesizer V's SVP, alone or in a zip. karaoke-lyrics.py lays the lyrics on them.
  */
 import { readZip } from "../mcp/drive-unzip.ts";
 
 /** Start and end in seconds of the file's own time, the lyric as written, and the MIDI note number. */
 export type Note = [number, number, string, number];
-/** Ticks in a quarter note, in all three formats. */
+/** Ticks in a quarter note, in all formats but SVP. */
 const QUARTER = 480;
 
 /** Ticks to seconds over the tempo changes. */
@@ -73,19 +73,34 @@ function vpr(json: string): Note[][] {
   return song.tracks.map((t) => (t.parts ?? []).flatMap((p) => (p.notes ?? []).map((n): Note => [at(p.pos + n.pos), at(p.pos + n.pos + n.duration), n.lyric, n.number])));
 }
 
+type SvpGroup = { uuid: string; notes: { onset: number; duration: number; pitch: number; lyrics: string }[] };
+type SvpRef = { groupID: string; blickOffset: number; pitchOffset?: number; isInstrumental?: boolean };
+type Svp = { time: { tempo: { position: number; bpm: number }[] }; library?: SvpGroup[]; tracks: { mainGroup: SvpGroup; mainRef: SvpRef; groups?: SvpRef[] }[] };
+/** Synthesizer V counts in blicks. A track holds its own notes and groups of the library, each laid somewhere. */
+function svp(json: string): Note[][] {
+  const song = JSON.parse(json) as Svp;
+  const ticks = (blicks: number) => (blicks * QUARTER) / 705_600_000;
+  const at = clock(song.time.tempo.map((t) => ({ tick: ticks(t.position), bpm: t.bpm })));
+  return song.tracks.map((t) =>
+    [t.mainRef, ...(t.groups ?? [])].filter((r) => !r.isInstrumental).flatMap((r, i) => {
+      const group = i === 0 ? t.mainGroup : song.library?.find((g) => g.uuid === r.groupID);
+      return (group?.notes ?? []).map((n): Note => [at(ticks(r.blickOffset + n.onset)), at(ticks(r.blickOffset + n.onset + n.duration)), n.lyrics, n.pitch + (r.pitchOffset ?? 0)]);
+    }));
+}
+
 /** The notes of every voice in a tuning file. want: part of the file's name, when a zip holds several. */
 export function readScore(bytes: Buffer, want = ""): Note[][] {
   if (bytes.subarray(0, 2).toString("latin1") === "PK") {
     const entries = readZip(bytes, "shift_jis");
     const sequence = entries.find((e) => e.path === "Project/sequence.json");
     if (sequence !== undefined) return readScore(Buffer.from(sequence.data));
-    const scores = entries.filter((e) => /\.(ustx?|vpr)$/i.test(e.path) && e.path.includes(want));
+    const scores = entries.filter((e) => /\.(ustx?|vpr|svp)$/i.test(e.path) && e.path.includes(want));
     if (scores.length !== 1) throw new Error(`which tuning file? Name one after # in 조교: ${entries.map((e) => e.path).slice(0, 30).join(", ")}`);
     return readScore(Buffer.from(scores[0]!.data));
   }
-  const text = decode(bytes);
-  const tracks = text.includes("[#SETTING]") ? ust(text) : /^voice_parts:/m.test(text) ? ustx(text) : text.startsWith("{") && text.includes("masterTrack") ? vpr(text) : undefined;
-  if (tracks === undefined) throw new Error("the tuning file is not UST, USTX or VPR (a page or a login?)");
+  const text = decode(bytes).replace(/\0+$/, "");
+  const tracks = text.startsWith("{") && text.includes('"blickOffset"') ? svp(text) : text.includes("[#SETTING]") ? ust(text) : /^voice_parts:/m.test(text) ? ustx(text) : text.startsWith("{") && text.includes("masterTrack") ? vpr(text) : undefined;
+  if (tracks === undefined) throw new Error("the tuning file is not UST, USTX, VPR or SVP (a page or a login?)");
   const sung = tracks.map((t) => t.filter((n) => n[1] > n[0] && !/^[Rr]?$/.test(n[2])).sort((a, b) => a[0] - b[0])).filter((t) => t.length > 0);
   if (sung.length === 0) throw new Error("the tuning file has no notes");
   return sung;

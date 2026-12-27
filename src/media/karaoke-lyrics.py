@@ -296,7 +296,8 @@ def note_sounds(lyric):
     while s:
         n = next((n for n in (4, 3, 2, 1) if canon(s[:n]) in ROMAN or s[:n] == "n"), None)
         if n is None:
-            return []
+            # A word on one note may end in a consonant (wad, for world).
+            return out
         out.append(canon(s[:n]))
         s = s[n:]
     return out
@@ -588,7 +589,7 @@ def sing(lines, read, tracks, other=None, known=None):
             at, total = t[0], sum(size[u:v])
             step = max((t[1] - t[0]) / total, 0.1)
             for x in range(u, v):
-                times[x] = [at, at + step * size[x]]
+                times[x] = [at, at + step * size[x], *(t[2:] if x == u else [])]
                 at = times[x][1]
 
     def voices(i, times):
@@ -746,12 +747,22 @@ def later(t, by):
 
 
 def melody(tracks, by, key=0):
-    """The notes to play under the singing, as [start, end, pitch]: those of the voice with the most notes, and of the others where it rests."""
+    """The notes to play under the singing, as [start, end, pitch]: those of the voice with the most notes, and of the others where it rests.
+    What another voice sings mostly in such a rest is played whole, though it sets in while the last note before is still held."""
     out = []
     for notes in sorted(tracks, key=len, reverse=True):
         # Breaths and lone consonants have no pitch.
         own = [n for n in notes if note_sounds(n[2]) or re.search("[aeiou]", n[2]) and not re.search("br|息", n[2])]
-        out += [n for n in own if not any(m[0] < n[1] - 0.03 and n[0] < m[1] - 0.03 for m in out)] if out else own
+        runs = []
+        for n in own:
+            if not runs or n[0] - runs[-1][-1][1] > 0.25:
+                runs.append([])
+            runs[-1].append(n)
+        now = []
+        for run in runs:
+            free = [n for n in run if not any(m[0] < n[1] - 0.03 and n[0] < m[1] - 0.03 for m in out)]
+            now += run if 2 * len(free) > len(run) else free
+        out += now
     return [[round(n[0] + by, 3), round(n[1] + by, 3), n[3] + key] for n in sorted(out, key=lambda n: n[0])]
 
 

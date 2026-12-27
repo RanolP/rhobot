@@ -9,8 +9,8 @@ import { ffBinary } from "./video.ts";
 export const [WIDTH, HEIGHT, FPS] = [1920, 1080, 30];
 /** From `at` on the screen shows, at x and y, what lies on the sheet at x and `sheetY`. Later ones in the list lie over earlier ones. */
 export type Show = { at: number; x: number; y: number; w: number; h: number; sheetX?: number; sheetY: number };
-/** A letter that is filled from its left: points of [when, what share is filled], none before `after`. The sheet has its box as `.done [data-sweep="<its number>"]`, filled; only the band of height h is its own. */
-export type Sweep = { points: [number, number][]; after: number; y: number; h: number; sheetY: number };
+/** A letter that is filled from its left: points of [when, what share is filled], none before `after`. The sheet has its box as `.done [data-sweep="<its number>"]`, filled; only the band of height h is its own. `plainY` is where the same letter lies unfilled. */
+export type Sweep = { points: [number, number][]; after: number; y: number; h: number; sheetY: number; plainY: number };
 export type Sheet = { html: string; height: number; seconds: number; shows: Show[]; sweeps: Sweep[] };
 
 /** The share filled at a time. */
@@ -37,6 +37,21 @@ function copy(from: Picture, to: Picture, x0: number, x1: number, sheetX: number
       plane.copy(to.planes[p]!, (y / d + row) * stride + left, at, at + right - left);
     }
   }
+}
+
+/** Luma of the letters' dark outline, below that of every ground. */
+const OUTLINE = 27;
+/** Whether every letter is whole on the picture. A busy Chrome may leave letters out of a strip of it; a letter and its filled twin have the same outline, unless one of them lies in such a strip. */
+export function whole(stills: Picture, sweeps: readonly Pick<Sweep, "h" | "sheetY" | "plainY">[], edges: readonly [number, number][]): boolean {
+  const luma = stills.planes[0];
+  return sweeps.every((s, k) => {
+    let lost = 0;
+    for (let row = 0; row < s.h; row++) {
+      const [plain, done] = [s.plainY, s.sheetY].map((y) => luma.subarray((y + row) * WIDTH + edges[k]![0], (y + row) * WIDTH + edges[k]![1]).reduce((n, v) => n + Number(v < OUTLINE), 0)) as [number, number];
+      if (Math.min(plain, done) === 0 && Math.max(plain, done) >= 6) lost++;
+    }
+    return lost < 4;
+  });
 }
 
 /** What an FFmpeg run ends with: its output, or its complaint. */
@@ -99,8 +114,12 @@ export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string) 
   };
 
   const film = async (sheet: Sheet, out: string): Promise<void> => {
-    const { stills, edges } = await picture(sheet);
+    let { stills, edges } = await picture(sheet);
     if (sheet.sweeps.some((_, k) => edges[k] === undefined)) throw new Error("a letter to fill is not on the sheet");
+    for (let again = 0; !whole(stills, sheet.sweeps, edges); again++) {
+      if (again === 4) throw new Error("Chrome leaves letters out of the picture");
+      ({ stills, edges } = await picture(sheet));
+    }
     const frame = Buffer.alloc(WIDTH * HEIGHT * 1.5);
     const screen: Picture = { height: HEIGHT, planes: planesOf(frame, HEIGHT) };
     const shows = [...sheet.shows].sort((a, b) => a.at - b.at);

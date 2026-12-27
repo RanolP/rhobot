@@ -4,7 +4,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
+import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled, unnotedOf } from "../../src/media/karaoke.ts";
+import { whole } from "../../src/media/karaoke-film.ts";
+import { readScore } from "../../src/media/karaoke-score.ts";
 import { readLines, type Glyph, type Line } from "../../src/media/karaoke-timing.ts";
 import { imageMeasure }from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
@@ -43,6 +45,8 @@ try {
   const second = pickLyrics([once, again, translated], 180, "ひとつ")!.lines[1]!.glyphs.map((g) => g.ch).join("");
   assert.equal(second, "あいのように 消える 消える");
   assert.equal(pickLyrics([{ duration: 180, hasWordSync: true, lyricsfile: yaml, syncedLyrics: "[00:01.00] ちがう" }], 180)?.words, false);
+  // Word times of a remix that shares three lines of four are not this song's.
+  assert.equal(pickLyrics([{ duration: 180, hasWordSync: true, lyricsfile: yaml, syncedLyrics: "[00:01.00] あい\n[00:02.00] うえ\n[00:03.00] いう\n[00:04.00] ちがう" }], 180)?.words, false);
   const cut = chorusOf({ from: 4.8, to: 8 }, parseLrc(lrc), 0)!;
   assert.deepEqual([cut.start, cut.lines.map((l) => l.start)], [0, [4, 6]]);
   assert.deepEqual(chorusOf({ from: 4, to: 8 }, parseLrc(lrc), 2)!.lines.map((l) => l.start), [6]);
@@ -67,6 +71,17 @@ try {
   assert.equal(chooseTrack(["f/+4/x_offvocal_[Master].wav", "f/x_offvocal_[NoMaster].wav", "f/x_offvocal_[Master].wav"], ""), "f/x_offvocal_[Master].wav");
   assert.equal(chooseTrack(["a.wav", "b.wav"], ""), undefined);
   assert.deepEqual(shuffled([1, 2, 3, 4, 5], 7), shuffled([1, 2, 3, 4, 5], 7));
+
+  // A second voice of the tuning file sings the answer (きえる) while the first still holds its last note: its notes time those words and are played too. Without it they are named.
+  const blicks = (seconds: number) => seconds * 2 * 705_600_000;
+  const track = (sung: [number, string][], blickOffset = 0) => ({ mainRef: { groupID: "m", blickOffset }, mainGroup: { uuid: "m", notes: sung.flatMap(([at, said]) => [...said].map((lyrics, i) => ({ onset: blicks(at + i * 0.5), duration: blicks(i === said.length - 1 ? 1 : 0.5), pitch: 60 + i, lyrics }))) }, groups: [] });
+  const voices = [track([[1, "はなさく"], [5, "まいおちる"], [9, "そらのいろ"], [13, "きみとあるく"]]), track([[0, "きえる"]], blicks(16))];
+  const scoreOf = (tracks: typeof voices) => readScore(Buffer.from(`${JSON.stringify({ time: { tempo: [{ position: 0, bpm: 120 }] }, library: [], tracks })}\0`));
+  const answered = parseLrc("[00:01.00] はなさく\n[00:05.00] まいおちる\n[00:09.00] そらのいろ\n[00:13.00] きみとあるく きえる\n[00:18.00]");
+  const [duet, solo] = [await readLines(answered, {}, scoreOf(voices)), await readLines(answered, {}, scoreOf(voices.slice(0, 1)))];
+  assert.deepEqual([unnotedOf(answered[3]!, duet.lines[3]!), unnotedOf(answered[3]!, solo.lines[3]!)], [[], ["きえる"]]);
+  assert.deepEqual(duet.lines[3]!.times!.slice(-3).map((t) => Math.round(t![0] * 10) / 10), [16, 16.5, 17]);
+  assert.deepEqual(duet.melody!.filter((n) => n[0] > 15.9).map((n) => n[2]), [60, 61, 62]);
 
   const tone = join(dir, "tone.wav");
   execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", tone]);
@@ -109,6 +124,17 @@ try {
   assert.ok(grown.every((n, k) => k === 0 || n >= grown[k - 1]! - 20) && new Set(grown).size > 11 && grown.at(-1)! > 5000, `the kanji's fill: ${grown.join(" ")}`);
   const sung = [spanOf(6.9, [108, 196, 255], 1470), spanOf(6.9, [255, 168, 255], 1470)];
   assert.ok(sung[0]! > 3000 && sung[1]! < 50, `the second singer's colour, and the common one: ${sung.join(" ")}`);
+
+  // A picture that Chrome left letters out of, in a strip through the filled row, is not taken for a whole one. Ground 40, outline 24, letter 200 and, filled, 150.
+  const still = (strip: number) => {
+    const luma = Buffer.alloc(1920 * 280, 40);
+    for (const [top, ink] of [[0, 200], [140, 150]] as const) for (let y = 20; y < 120; y++) {
+      if (top === 140 && y < 20 + strip) continue;
+      for (let x = 100; x < 200; x++) luma[(top + y) * 1920 + x] = x < 110 || x >= 190 || y < 30 || y >= 110 ? 24 : ink;
+    }
+    return whole({ height: 280, planes: [luma, luma, luma] }, [{ h: 140, plainY: 0, sheetY: 140 }], [[90, 210]]);
+  };
+  assert.deepEqual([still(0), still(50)], [true, false]);
 
   // The melody (880 Hz) sounds under the band (440 Hz), but not what the file sings before the first word.
   assert.equal(got.songs[0]!.guide, "2 notes");

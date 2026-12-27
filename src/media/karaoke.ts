@@ -137,9 +137,9 @@ export function pickLyrics(items: LyricsItem[], seconds: number, title?: string,
   for (const i of near) {
     const written = parseLrc(i.syncedLyrics ?? "");
     const words = i.hasWordSync && i.lyricsfile ? parseLyricsfile(i.lyricsfile) : [];
-    // An entry's word times may be of another version than its lines: then the lines are the song.
+    // An entry's word times may be of another version than its lines: then the lines are the song. A remix with other words still shares most of them.
     const said = all(words);
-    const byWord = written.filter((l) => said.includes(text(l))).length >= 0.6 * written.length ? words : [];
+    const byWord = written.filter((l) => said.includes(text(l))).length >= 0.95 * written.length ? words : [];
     const lines = byWord.length > 0 ? byWord : written;
     if (lines.length === 0) continue;
     // Many write a word that is sung three times once: of the same lyrics the fullest are taken. Word times are worth more than that, unless notes will time the lines.
@@ -319,7 +319,7 @@ export function clipSheet(a: { concept: string; song: Pick<Song, "title" | "arti
       const [from, to] = [Math.min(g.start, hide - 0.15), Math.min(g.end, hide - 0.1)];
       const points = [[from, 0], ...(g.via ?? []).filter(([t]) => t > from + 0.01 && t < to - 0.01), [Math.max(from + 0.04, to), 1]] as [number, number][];
       const [from_, to_] = BANDS[kind];
-      const n = sweeps.push({ points, after: show, y: top + from_, h: to_ - from_, sheetY: filledAt + from_ }) - 1;
+      const n = sweeps.push({ points, after: show, y: top + from_, h: to_ - from_, sheetY: filledAt + from_, plainY: filledAt - SLOT_H + from_ }) - 1;
       const part = g.voice === undefined ? undefined : a.song.parts?.[g.voice];
       return `<b${part ? ` style="--part:${part.color}"` : ""} data-sweep="${n}" data-ch="${esc(g.ch)}">${over}${esc(g.ch)}</b>`;
     };
@@ -446,6 +446,20 @@ async function lyricsFor(song: Song): Promise<LyricsItem[]> {
   }
 }
 
+/** The words of a line its tuning file has no note for, of three morae or more (less is a held vowel): another voice may sing them, in another file or track. */
+export function unnotedOf(line: Line, read: Timing["lines"][number]): string[] {
+  const words: { text: string; morae: number }[] = [];
+  let last = -1;
+  for (const [u, [from, to, morae]] of read.units.entries()) {
+    const text = line.glyphs.slice(from, to).map((g) => g.ch).join("");
+    if (read.times?.[u]?.[2]?.some((t) => t !== null) || (/[A-Za-z]/.test(text) && read.times?.[u])) continue;
+    const before = last === u - 1 ? words.pop() : undefined;
+    words.push({ text: (before?.text ?? "") + text, morae: (before?.morae ?? 0) + morae });
+    last = u;
+  }
+  return words.filter((w) => w.morae >= 3).map((w) => w.text);
+}
+
 /** A small seeded generator (mulberry32): the same seed gives the same order. */
 export function shuffled<T>(items: readonly T[], seed: number): T[] {
   let s = seed >>> 0;
@@ -494,7 +508,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
   if (missing.length > 0) throw new Error(`not in "${concept.name}": ${missing.join(", ")}`);
   const order = shuffled(concept.songs.filter((s) => o.only === undefined || o.only.includes(s.title)), seed);
   const skipped: { title: string; why: string }[] = [];
-  const cuts: { song: Song; file: string; timing: string; odd: string[]; guide: GuideNote[]; moved: number; start: number; seconds: number; lines: Line[] }[] = [];
+  const cuts: { song: Song; file: string; timing: string; odd: string[]; unnoted: string[]; guide: GuideNote[]; moved: number; start: number; seconds: number; lines: Line[] }[] = [];
   // The lyrics of the songs likely to be used are asked for together: one by one the waiting adds up.
   const asked = new Map(order.filter((s) => s.backing !== undefined).slice(0, Math.min(o.count ?? 10, 10)).map((s) => [s, lyrics(s)]));
   for (const early of asked.values()) early.catch(() => {});
@@ -516,10 +530,11 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
       const reads = cut.lines.map((l) => times.lines[lines.indexOf(l)]!);
       const noted = reads.filter((r) => r.by === "score").length;
       const odd = reads.flatMap((r) => r.odd ?? []).filter(([ch]) => /\p{Script=Han}/u.test(ch)).map(([ch, ours, sung]) => `${ch}: ${ours}, sung ${sung}`);
+      const unnoted = song.scores ? cut.lines.flatMap((l, i) => unnotedOf(l, reads[i]!)) : [];
       // The melody of the words on the screen only: not the end of the line before them, nor the beginning of the one after.
       const [first, last] = [cut.lines[0]!.start, Math.max(...cut.lines.map((l) => l.end))];
       const guide = guideLine((times.melody ?? []).map(([a, b, pitch]): GuideNote => [a + song.shift, b + song.shift, pitch]), first - 0.05, last).map(([a, b, pitch]): GuideNote => [a - cut.start, b - cut.start, pitch]);
-      cuts.push({ song, file, odd, guide, timing: `of ${cut.lines.length} lines ${noted} by the tuning file, ${heard - noted} by the voice, the rest by ${found.words ? "word" : "line"} times`, moved: n2(timed.moved), ...cut });
+      cuts.push({ song, file, odd, unnoted, guide, timing: `of ${cut.lines.length} lines ${noted} by the tuning file, ${heard - noted} by the voice, the rest by ${found.words ? "word" : "line"} times`, moved: n2(timed.moved), ...cut });
       log(`준비 ${song.title}: ${cut.lines.length}줄 중 ${noted}줄을 조교 파일에, ${heard - noted}줄을 목소리에 맞춤`);
     } catch (e) {
       skipped.push({ title: song.title, why: (e as Error).message });
@@ -562,7 +577,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
     await writeFile(join(out, "description.txt"), descriptionOf(concept.name, songs));
     const seconds = durationOf(await ffmpeg(["-i", video]));
     if (seconds === undefined || Math.abs(seconds - at) > 0.5) throw new Error(`the joined video is ${seconds}s long, not ${n2(at)}s`);
-    return { video, description: join(out, "description.txt"), seconds: n2(at), fps: FPS, seed, songs: cuts.map((c, i) => ({ title: c.song.title, at: n2(songs[i]!.at), timing: c.timing, guide: c.guide.length > 0 ? `${c.guide.length} notes` : "none: no tuning file that fits", moved: c.moved, ...(c.odd.length === 0 ? {} : { odd: c.odd }) })), skipped };
+    return { video, description: join(out, "description.txt"), seconds: n2(at), fps: FPS, seed, songs: cuts.map((c, i) => ({ title: c.song.title, at: n2(songs[i]!.at), timing: c.timing, guide: c.guide.length > 0 ? `${c.guide.length} notes` : "none: no tuning file that fits", moved: c.moved, ...(c.odd.length === 0 ? {} : { odd: c.odd }), ...(c.unnoted.length === 0 ? {} : { unnoted: c.unnoted }) })), skipped };
   } finally {
     await rm(work, { recursive: true, force: true });
   }
