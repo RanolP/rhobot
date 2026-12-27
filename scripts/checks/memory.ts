@@ -134,7 +134,7 @@ try {
   // span, memory_write can overwrite a block (losing its limit), or the blocks do not reach the system prompt.
   {
     const { OkfMemory } = await import("../../src/memory/okf.ts");
-    const { withBlocks } = await import("../../src/threads/agent-thread.ts");
+    const { withBlocks } = await import("../../src/threads/system-prompt.ts");
     const mem = new OkfMemory(join(tmp, "mb-memory"));
     assert.deepEqual(mem.blocks().map((b) => b.label), ["human", "rhobot"]);
     mem.blockAppend("human", "반말, 짧게");
@@ -194,7 +194,7 @@ try {
   // slips through, memory_write can clobber a skill, or the skill index does not reach the system prompt.
   {
     const { OkfMemory } = await import("../../src/memory/okf.ts");
-    const { withBlocks } = await import("../../src/threads/agent-thread.ts");
+    const { withBlocks } = await import("../../src/threads/system-prompt.ts");
     const mem = new OkfMemory(join(tmp, "sk-memory"));
     assert.deepEqual(mem.skills(), []);
     assert.ok(withBlocks("BASE", mem).includes("(아직 스킬 없음)"));

@@ -90,3 +90,31 @@ export function mergedSessionCalls(): (threadId: string, sessions: readonly { id
     return merged;
   }
 }
+/**
+ * Whether the latest turn whose prompt carries marker ran to its end: nothing but the closing assistant text is last in it.
+ * Text the agent writes between tool calls is not an end: taken for one, a turn cut mid-work was silently never resumed.
+ */
+export function turnFinished(messages: readonly { type: string; message: unknown }[], marker: string): boolean {
+  // The latest: each redelivery adds a prompt with the same marker. A tool result that quotes the marker is not a prompt.
+  const start = messages.findLastIndex((m) => m.type === "user" && contentBlocks(m.message).some((b) => b.type === "text" && typeof b.text === "string" && b.text.includes(marker)));
+  if (start < 0) return false;
+  let finished = false;
+  for (const m of messages.slice(start + 1)) {
+    const blocks = contentBlocks(m.message);
+    if (m.type === "user") {
+      if (blocks.some((b) => b.type === "text")) break; // the next prompt
+      finished = false; // tool results: the model still has to answer them
+    } else if (m.type === "assistant") {
+      // One reply may be stored as several entries (text, then its tool call), so stop_reason tells a text before a call apart.
+      const calls = (m.message as { stop_reason?: unknown } | undefined)?.stop_reason === "tool_use" || blocks.some((b) => b.type === "tool_use");
+      if (calls) finished = false;
+      else if (blocks.some((b) => b.type === "text" && typeof b.text === "string" && b.text !== "")) finished = true;
+    }
+  }
+  return finished;
+}
+/** The tool calls a message starts (tool_use) or answers (tool_result), by tool use id. */
+export function toolUseIds(message: unknown, type: "tool_use" | "tool_result"): string[] {
+  const blocks = contentBlocks(message) as { type?: unknown; id?: unknown; tool_use_id?: unknown }[];
+  return blocks.filter((b) => b.type === type).map((b) => (type === "tool_use" ? b.id : b.tool_use_id)).filter((id): id is string => typeof id === "string");
+}

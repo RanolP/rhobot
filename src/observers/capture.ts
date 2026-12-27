@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * A digest of the raw Messages API request dumps (agent-thread.ts threadEnv, OTEL_LOG_RAW_API_BODIES) for
+ * A digest of the raw Messages API request dumps (claude-backend.ts threadEnv, OTEL_LOG_RAW_API_BODIES) for
  * self_review_data's capture section: per request the hash of each tool definition and system block, and where
  * cache_control sits, so the cache prefix of two sessions can be diffed without reading whole prompts.
  */

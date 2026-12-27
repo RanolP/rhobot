@@ -7,6 +7,16 @@ import { finish, tmp } from "../check-light.ts";
 
 let passed = false;
 try {
+  // recall is offered with a thread and searches that thread unless all_threads.
+  {
+    const { Transcript } = await import("../../src/memory/transcript.ts");
+    const transcript = new Transcript(join(tmp, "recall-transcripts"));
+    transcript.record("said", "in", { id: "r1", type: "stdin", source: "Console", payload: "배포 키워드 기억해", createdAt: "2026-01-01T00:00:00.000Z" });
+    const recall = toolCatalog({ tools: {} as AgentTools, deps: { transcript }, threadId: "zz" }).find((t) => t.name === "recall");
+    assert.ok(recall);
+    assert.deepEqual(await recall.run({ query: "배포" }), []);
+    assert.equal((await recall.run({ query: "배포", all_threads: true }) as unknown[]).length, 1);
+  }
   {
     // And the catalog built from those deps really asks both reviewers.
     const { toolCatalog } = await import("../../src/threads/tools.ts");

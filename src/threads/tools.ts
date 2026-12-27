@@ -4,6 +4,7 @@ import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, type Win, WIN_IDS } from "../pan
 import { WINDOWS, WORK_APPS } from "../panel/windows.ts";
 import { projectDue } from "../memory/projects.ts";
 import type { AgentTools } from "./agent-thread.ts";
+import { resultSize, ToolImage, ToolParts } from "./tool-result.ts";
 import { GUEST_TOOLS, improveRequests, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED, workHubTool } from "./guest.ts";
 import { stripInvisible } from "../sources/invisible.ts";
 import { nextCron } from "../scheduler/scheduler.ts";
@@ -88,7 +89,7 @@ async function writeBinary(base64: string, name: string | undefined): Promise<st
 
 /**
  * The rhobot tools, defined once for every backend. A backend only exposes them: the Claude Agent SDK as in-process MCP tools
- * (agent-thread.ts), Codex as a local MCP route per run (codex-backend.ts). Name, description, input schema and behaviour live here.
+ * (claude-backend.ts), Codex as a local MCP route per run (codex-backend.ts). Name, description, input schema and behaviour live here.
  */
 export type NeutralTool = {
   name: string;
@@ -384,25 +385,6 @@ const workShareTool = (memory: OkfMemory | undefined): NeutralTool => def(
   },
 );
 
-/**
- * Size of a tool result as the agent will read it, so the ledger shows which tools fill the context: text in chars, images
- * by count (their base64 is not read as text). Empty when it cannot be measured.
- */
-export const resultSize = (value: unknown): { chars?: number; images?: number } => {
-  if (typeof value === "string") return { chars: value.length };
-  if (value instanceof ToolImage) return { images: 1 };
-  if (value instanceof ToolParts) {
-    const texts = value.parts.flatMap((p) => (p.type === "text" ? [p.text.length] : []));
-    const images = value.parts.length - texts.length;
-    return { ...(texts.length === 0 ? {} : { chars: texts.reduce((a, b) => a + b, 0) }), ...(images === 0 ? {} : { images }) };
-  }
-  try {
-    const chars = JSON.stringify(value)?.length;
-    return chars === undefined ? {} : { chars };
-  } catch {
-    return {};
-  }
-};
 
 /** Records each call of t (observability): time, outcome, result size, the head of an error, and for code_run its sandbox usage. Never changes the result. */
 const timed = (t: NeutralTool, record: NonNullable<NonNullable<ToolDeps["review"]>["calls"]>, threadId: string | undefined): NeutralTool => ({
@@ -896,35 +878,6 @@ function gitTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<un
   });
 }
 
-/** A tool value shown to the model as an image (base64 data), not as JSON text. */
-export class ToolImage {
-  readonly data: string;
-  readonly mimeType: string;
-  constructor(data: string, mimeType: string) {
-    this.data = data;
-    this.mimeType = mimeType;
-  }
-}
-
-/** A tool result of several parts (text and images), as another MCP server returned it. */
-export class ToolParts {
-  readonly parts: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
-  constructor(parts: ToolParts["parts"]) {
-    this.parts = parts;
-  }
-}
-
-/** A tool result: a string is text, a ToolImage is an image, any other value is JSON; a failure is the message (isError), so the agent can correct its call. */
-export async function toolResult(body: () => unknown): Promise<{ isError?: true; content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] }> {
-  try {
-    const value = await body();
-    if (value instanceof ToolImage) return { content: [{ type: "image", data: value.data, mimeType: value.mimeType }] };
-    if (value instanceof ToolParts) return { content: value.parts.length ? value.parts : [{ type: "text", text: "(empty result)" }] };
-    return { content: [{ type: "text" as const, text: typeof value === "string" ? value : (JSON.stringify(value) ?? "") }] };
-  } catch (error) {
-    return { isError: true as const, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] };
-  }
-}
 
 const STR = z.string();
 /**

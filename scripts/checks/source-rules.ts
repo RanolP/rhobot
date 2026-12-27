@@ -20,13 +20,13 @@ try {
   };
   walk(join(srcRoot, "src"));
   // The message is written for the agent that trips it: it says how to fix, not just what differs.
-  const mayRead = ["src/config/paths.ts", "src/threads/agent-thread.ts", "src/threads/sdk-env.ts"];
+  const mayRead = ["src/config/paths.ts", "src/threads/claude-backend.ts", "src/threads/sdk-env.ts"];
   assert.deepEqual(hits.sort(), mayRead, `process.env read outside src/config/paths.ts in ${hits.filter((h) => !mayRead.includes(h)).join(", ") || "(none; an allowed file stopped reading it, update this list)"}. Fix: add a small reader next to backupEnv()/supervisorCoreEnv() in src/config/paths.ts (or a field on resolvePaths()), and pass its value in through the caller's deps instead of reading process.env.`);
 
-  // Regression caught: a tool gated on a ToolDeps field (deps.X ? ...) never reached Claude sessions because agent-thread.ts did not forward that field.
+  // Regression caught: a tool gated on a ToolDeps field (deps.X ? ...) never reached Claude sessions because claude-backend.ts did not forward that field.
   {
     // Fields that gate nothing (ruleCritic, supersede) were left out the same way and nothing said so: hence the whole object, never a list.
-    const threadSrc = readFileSync(join(srcRoot, "src/threads/agent-thread.ts"), "utf8");
+    const threadSrc = readFileSync(join(srcRoot, "src/threads/claude-backend.ts"), "utf8");
     assert.match(threadSrc, /deps: \{\s*\.\.\.options\.deps,/, "claudeAgentSdkBackend must spread options.deps whole into toolCatalog's deps");
     const mainSrc = readFileSync(join(srcRoot, "src/main.ts"), "utf8");
     for (const backend of ["claudeAgentSdkBackend", "codexBackend", "geminiAppBackend"]) assert.match(mainSrc, new RegExp(`${backend}\\(\\{[^\\n]*\\bdeps: toolDeps\\b`), `${backend} in src/main.ts must get deps: toolDeps`);

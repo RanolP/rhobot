@@ -8,6 +8,9 @@ import { join } from "node:path";
 export const tmp = await mkdtemp(join(tmpdir(), "rhobot-check-"));
 export const logs: string[] = [];
 
+// The real one, whatever clock a check puts in its place (node:test mock.timers) for the code it checks.
+const { setTimeout } = globalThis;
+
 export async function until(condition: () => boolean, what: string): Promise<void> {
   // 15 s: fs.watch-driven loads (plugins) took over 5 s while another deploy ran on the host (deploy 0e01e263).
   const deadline = Date.now() + 15_000;

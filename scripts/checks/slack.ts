@@ -17,7 +17,7 @@ try {
       // itself, and only a real mention elsewhere is offered a new channel.
       {
         const { createSlack, isCodeChannel } = await import("../../src/interfaces/slack.ts");
-        const { codeChannelTool } = await import("../../src/threads/agent-thread.ts");
+        const { codeChannelTool } = await import("../../src/threads/code-channel.ts");
         const { isGuestOrigin: guestOrigin } = await import("../../src/threads/guest.ts");
         assert.equal(guestOrigin({ interface: "Slack", address: "code:C9" }), true);
         assert.equal(isCodeChannel({ channel: { properties: { record_channel: { record_type: "agent_channel" } } } }), true);

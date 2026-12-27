@@ -8,7 +8,7 @@ import { defaultPaths } from "../src/config/paths.ts";
 import { loadSettings } from "../src/config/settings.ts";
 import { SECRET_NAMES, keyringStore, secretsFrom, ttyAsk } from "../src/config/secrets.ts";
 import { fileURLToPath } from "node:url";
-import { checkClaudeToken, claudeAgentSdkBackend } from "../src/threads/agent-thread.ts";
+import { checkClaudeToken, claudeAgentSdkBackend } from "../src/threads/claude-backend.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const settings = await loadSettings({ configDir: defaultPaths().configDir, defaultsDir: join(root, "config") });
