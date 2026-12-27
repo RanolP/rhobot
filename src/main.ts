@@ -86,6 +86,7 @@ import { WidgetStore } from "./relay/widgets.ts";
 import { ScrumStore, importScrumOnce } from "./scrum/store.ts";
 import { syncAll } from "./scrum/sync.ts";
 import { submittedReader } from "./scrum/submitted.ts";
+import { addTodo, calendarReader, setTodoWhen, TodoNudger, userTodos } from "./todo/todos.ts";
 import { REMOTE_DONE_EVENT, RemoteTasks } from "./relay/remote.ts";
 import { bookmarkFlow, bookmarkStamp, bookPull, inboxBookmarks, localBookmarks, markRemoved, queueRemoval, removalDue, settleRemoval, startPull, unqueueRemoval } from "./relay/x-bookmarks-import.ts";
 import { GrokBotUsage } from "./relay/grokbot-usage.ts";
@@ -737,7 +738,7 @@ const activate = async () => {
   const mainThreads = (): string[] => [mainThread(), discordThread(), slackThread(), webMainThread()].filter((id): id is string => id !== undefined);
   // The thread handler's backend (every model's side), kept for what the panel reads of sessions.
   let agentBackend: ReturnType<typeof routedBackend> | undefined;
-  statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), todos: { mine: memory.list("todo/").map((c) => ({ title: c.title ?? c.path, ...(c.tags?.includes("someday") ? { someday: true } : {}) })), asks: requests.awaitingUser() }, now: Date.now() });
+  statusText = () => statusBoard({ agenda: drive.agendaOpen(), tasks: [...runningTasks.values()], deploys: readDeployHistory(dataDir, 30), stacks: pendingStacks(dataDir), code: codeTasks.list(), todos: { mine: userTodos(memory), asks: requests.awaitingUser() }, now: Date.now() });
   const orchestrator = new Orchestrator({
     router,
     mainThreads,
@@ -1066,6 +1067,22 @@ const activate = async () => {
   });
   if (settings.panel.enabled) void newsCards.run();
   const cardsTimer = setInterval(() => { if (settings.panel.enabled) void newsCards.run(); }, 10 * 60_000);
+  // A to-do whose time comes near is told once in the main conversation, with no agent turn.
+  const todoNudger = new TodoNudger({
+    todos: () => userTodos(memory),
+    kept: keep("todo-nudges"),
+    say: (text) => {
+      const id = mainThread();
+      return id !== undefined && orchestrator.say(id, { text });
+    },
+  });
+  const nudgeTimer = setInterval(() => {
+    try {
+      todoNudger.run();
+    } catch (error) {
+      console.error(`todo nudge: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }, 60_000);
   // A daily snapshot of the data directory off this machine (the relay's R2 account, or RHOBOT_BACKUP_DIR), so a dead disk is recoverable.
   const relayDir = fileURLToPath(new URL("../relay", import.meta.url));
   const stopBackups = startBackups({
@@ -1311,7 +1328,10 @@ const activate = async () => {
               return { ...r, layers };
             });
           },
-          userTodos: () => memory.list("todo/").map((c) => ({ path: c.path, title: c.title ?? c.path, ...(c.description === undefined ? {} : { description: c.description }), ...(c.tags?.includes("someday") ? { someday: true } : {}) })),
+          userTodos: () => userTodos(memory),
+          calendar: calendarReader((name, args) => hub.callTool(name, args), { log: (m) => console.error(m) }),
+          todoAdd: (title, when) => addTodo(memory, title, when),
+          todoWhen: (path, when) => setTodoWhen(memory, path, when),
           todoDone: (path) => {
             if (!path.startsWith("todo/") || !memory.list("todo/").some((c) => c.path === path)) return false;
             memory.remove(path, "사용자가 패널에서 끝냄");
@@ -1517,6 +1537,7 @@ const activate = async () => {
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
     clearInterval(cardsTimer);
+    clearInterval(nudgeTimer);
     clearInterval(removalTimer);
     newsCards.stop();
     stopBackups();
@@ -1553,6 +1574,7 @@ const activate = async () => {
     clearInterval(quotaTimer);
     clearInterval(classifyTimer);
     clearInterval(cardsTimer);
+    clearInterval(nudgeTimer);
     clearInterval(removalTimer);
     newsCards.stop();
     stopBackups();

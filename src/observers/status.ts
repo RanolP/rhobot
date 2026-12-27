@@ -1,6 +1,7 @@
 import type { AgendaItem } from "../drive/drive.ts";
 import type { DeployRecord } from "../supervisor/state.ts";
 import { kst } from "../scheduler/scheduler.ts";
+import { parseWhen, wall, whenLabel } from "../todo/when.ts";
 
 /**
  * The /status board (Muse's Goals tab, Duet's Tasks): what rhobot is tracking, built from state without a model call, so it
@@ -32,11 +33,15 @@ export type BoardCodeTask = { title: string; repo: string; state: string; starte
  * The panel's 할 일 as the board shows it: the user's own to-dos (memory todo/, someday wishes apart) and the questions
  * threads wait on, so the Telegram menu button shows what is on the user's plate, not only what rhobot is doing.
  */
-export type BoardTodos = { mine: readonly { title: string; someday?: boolean }[]; asks: readonly { question: string }[] };
+export type BoardTodos = { mine: readonly { title: string; someday?: boolean; when?: string }[]; asks: readonly { question: string }[] };
 
 const TODO_SHOWN = 10;
 
-function todoLines(todos: BoardTodos): string[] {
+function todoLines(todos: BoardTodos, at: number): string[] {
+  const timed = (m: BoardTodos["mine"][number]) => {
+    const when = m.when === undefined ? undefined : parseWhen(m.when);
+    return when === undefined ? m.title : `${whenLabel(when, wall(at))} · ${m.title}`;
+  };
   const now = todos.mine.filter((m) => m.someday !== true);
   const someday = todos.mine.filter((m) => m.someday === true);
   const lines: string[] = [];
@@ -46,7 +51,7 @@ function todoLines(todos: BoardTodos): string[] {
     for (const item of items.slice(0, TODO_SHOWN)) lines.push(`• ${esc(clip(item.split("\n")[0] ?? item, 80))}`);
     if (items.length > TODO_SHOWN) lines.push(`<i>외 ${items.length - TODO_SHOWN}개</i>`);
   };
-  section("내가 할 것", now.map((m) => m.title));
+  section("내가 할 것", now.map(timed));
   section("답할 것", todos.asks.map((a) => a.question));
   section("언젠가", someday.map((m) => m.title));
   return lines;
@@ -57,7 +62,7 @@ export function statusBoard(input: { agenda: readonly AgendaItem[]; tasks: reado
   const deploying = input.deploys.filter((d) => d.status === "deploying");
   const coding = (input.code ?? []).filter((c) => c.state === "running");
   const lines: string[] = [`<b>진행 중 ${input.tasks.length + deploying.length + coding.length + (input.busyThreads ?? 0)}개, 너 필요한 거 ${waiting.length}개</b>`];
-  if (input.todos !== undefined) lines.push(...todoLines(input.todos));
+  if (input.todos !== undefined) lines.push(...todoLines(input.todos, input.now));
   if (coding.length > 0) {
     lines.push("", "<b>코딩 중</b>");
     for (const c of coding) {

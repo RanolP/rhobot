@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { inPersonalFolder } from "../threads/guest.ts";
 
-/** The concept fields this memory writes: OKF v0.1 frontmatter (type is the only required field, the rest optional). */
-export type MemoryConcept = { type: string; title?: string; description?: string; tags?: string[]; basis?: MemoryBasis; source?: string };
+/** The concept fields this memory writes: OKF v0.1 frontmatter (type is the only required field, the rest optional). when: a to-do's time (src/todo/when.ts). */
+export type MemoryConcept = { type: string; title?: string; description?: string; tags?: string[]; when?: string; basis?: MemoryBasis; source?: string };
 
 /**
  * How a concept's claim is known (provenance label, after Ask-Forget-Repair arXiv 2611.36401: showing where a memory came
@@ -487,6 +487,7 @@ export class OkfMemory {
     if (concept.title !== undefined) lines.push(`title: ${JSON.stringify(concept.title)}`);
     if (concept.description !== undefined) lines.push(`description: ${JSON.stringify(concept.description)}`);
     if (concept.tags !== undefined) lines.push(`tags: ${JSON.stringify(concept.tags)}`);
+    if (concept.when !== undefined) lines.push(`when: ${JSON.stringify(concept.when)}`);
     if (concept.basis !== undefined) lines.push(`basis: ${JSON.stringify(concept.basis)}`);
     if (concept.source !== undefined) lines.push(`source: ${JSON.stringify(concept.source)}`);
     for (const [key, value] of Object.entries(extra)) lines.push(`${key}: ${JSON.stringify(value)}`);
@@ -973,5 +974,5 @@ function occurrences(text: string, word: string): number {
 /** The frontmatter fields memory_search reports. Values are JSON strings (JSON is valid YAML), so a plain parse suffices. */
 function frontmatter(text: string): MemoryConcept {
   const out = fields(text);
-  return { type: typeof out["type"] === "string" ? out["type"] : "", ...(typeof out["title"] === "string" ? { title: out["title"] } : {}), ...(typeof out["description"] === "string" ? { description: out["description"] } : {}), ...(Array.isArray(out["tags"]) ? { tags: out["tags"] as string[] } : {}), ...(typeof out["basis"] === "string" && (MEMORY_BASES as readonly string[]).includes(out["basis"]) ? { basis: out["basis"] as MemoryBasis } : {}), ...(typeof out["source"] === "string" ? { source: out["source"] } : {}) };
+  return { type: typeof out["type"] === "string" ? out["type"] : "", ...(typeof out["title"] === "string" ? { title: out["title"] } : {}), ...(typeof out["description"] === "string" ? { description: out["description"] } : {}), ...(Array.isArray(out["tags"]) ? { tags: out["tags"] as string[] } : {}), ...(typeof out["when"] === "string" ? { when: out["when"] } : {}), ...(typeof out["basis"] === "string" && (MEMORY_BASES as readonly string[]).includes(out["basis"]) ? { basis: out["basis"] as MemoryBasis } : {}), ...(typeof out["source"] === "string" ? { source: out["source"] } : {}) };
 }

@@ -24,6 +24,8 @@ import type { FollowerDay } from "./followers.ts";
 import type { Project } from "../memory/projects.ts";
 import type { NoteRef } from "./notes.ts";
 import { deployCard, foldDeploys, type Layer } from "./deploy.ts";
+import type { CalendarEvent, Todo } from "../todo/todos.ts";
+import { formatWhen, parseWhen } from "../todo/when.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
 import { COOKIE, hasPanelCookie, pagesBuild, servePages } from "./pages.ts";
 import { browserHub, type BrowserInput } from "../browser/hub.ts";
@@ -115,7 +117,13 @@ export type PanelDeps = {
   /** layers: on a self-deploy approval, its stack up to and including it, bottom first. */
   requests: () => { id: string; threadId?: string; kind: "input" | "decision"; question: string; options?: string[]; layers?: Layer[] }[];
   /** The user's own to-dos (memory notes under todo/, one per item), listed under 할 일 beside what threads ask. */
-  userTodos?: () => { path: string; title: string; description?: string; someday?: boolean }[];
+  userTodos?: () => Todo[];
+  /** The next week of the user's calendar as last read, shown among the to-dos by time. */
+  calendar?: () => CalendarEvent[];
+  /** Writes a to-do (when: its time, src/todo/when.ts); returns its path. */
+  todoAdd?: (title: string, when: string | undefined) => string;
+  /** Gives a to-do another time, or none; false when no such to-do. */
+  todoWhen?: (path: string, when: string | undefined) => boolean;
   /** Marks one of the user's to-dos done (the note leaves memory; history keeps it); false when no such to-do. */
   todoDone?: (path: string) => boolean;
   /** Answers an open request: an input's text, or a decision's option text; false when no open request takes that answer (answered 409). */
@@ -1188,7 +1196,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     const running = dispatches.filter((d) => d.finishedAt === undefined).map((d) => d.id);
     const main = options.deps.mainThread?.() ?? [];
     const mine = options.deps.userTodos?.() ?? [];
-    return JSON.stringify({ ...forest, main, todos, mine, waiting: Object.fromEntries(waiting), unread, busy: [...new Set([...options.deps.busy(), ...running, ...(options.deps.codeTasks?.() ?? []).filter((t) => t.running).map((t) => t.threadId)])] });
+    return JSON.stringify({ ...forest, main, todos, mine, events: options.deps.calendar?.() ?? [], waiting: Object.fromEntries(waiting), unread, busy: [...new Set([...options.deps.busy(), ...running, ...(options.deps.codeTasks?.() ?? []).filter((t) => t.running).map((t) => t.threadId)])] });
   };
   // What a thread's view is drawn from, cheaply: it moves whenever /api/threads/<id>/view would answer differently.
   // Tool calls are read only while a turn runs (they change without the log changing only then).
@@ -1761,12 +1769,24 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         uploads.set(token, line);
         return void send(res, 200, "application/json", JSON.stringify({ token }));
       }
-      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/note", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/ui/edit","/api/deploy/decide", "/api/git/push", "/api/slips"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/jira/login", "/api/jira/site", "/api/mcp/login","/api/gemini-app/login", "/api/gemini-app/complete", "/api/chat/send", "/api/requests/answer", "/api/requests/close", "/api/todos/done", "/api/todos/add", "/api/todos/when", "/api/note", "/api/threads/close", "/api/threads/read", "/api/cards/seen", "/api/ui/action", "/api/ui/edit","/api/deploy/decide", "/api/git/push", "/api/slips"].includes(url.pathname)) {
         // A cross-site form cannot send JSON; the cookie is SameSite=Strict besides.
         if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return void send(res, 415, "text/plain", "send application/json");
         const body = await readJson(req, url.pathname === "/api/chat/send" || url.pathname === "/api/slips" ? MAX_UPLOAD : MAX_BODY);
         const ok = (extra: object = {}) => send(res, 200, "application/json", JSON.stringify({ ok: true, ...extra }));
         try {
+          if (url.pathname === "/api/todos/add" || url.pathname === "/api/todos/when") {
+            const { id: path, title, when: time } = body;
+            const when = typeof time === "string" && time !== "" ? parseWhen(time) : undefined;
+            if (typeof time !== "string" || (time !== "" && when === undefined)) return void send(res, 400, "text/plain", "when is not a time");
+            const stored = when && formatWhen(when);
+            if (url.pathname === "/api/todos/add") {
+              if (typeof title !== "string" || title.trim() === "" || !options.deps.todoAdd) return void send(res, 400, "text/plain", "title is empty");
+              return void ok({ id: options.deps.todoAdd(title.trim(), stored) });
+            }
+            if (typeof path !== "string" || !options.deps.todoWhen?.(path, stored)) return void send(res, 409, "text/plain", "no such to-do");
+            return void ok();
+          }
           if (url.pathname === "/api/jira/login") {
             options.deps.jiraLogin.start(body["force"] === true);
             return void ok();
