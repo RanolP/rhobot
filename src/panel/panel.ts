@@ -142,8 +142,8 @@ export type PanelDeps = {
   endedThreads: () => { id: string; origin: { interface: string }; agent?: string; parent?: string; causeType?: string; channel?: boolean; endedAt: string }[];
   /** Ends an open thread on the user's say (now, or after its running turn); undefined when no open thread has that id (answered 409). */
   closeThread: (threadId: string) => "archived" | "after-turn" | undefined;
-  /** Tool calls of the thread's agent session, keyed by the event whose turn made them. */
-  toolCalls: (threadId: string) => Promise<Map<string, ToolCall[]>>;
+  /** Tool calls of the thread's agent sessions, keyed by the event whose turn made them. since (ms): only what the turns from then on need; older ones may be missing. */
+  toolCalls: (threadId: string, since?: number) => Promise<Map<string, ToolCall[]>>;
   /** Dispatches (파견, delegate_task forks), shown as child threads of the thread that sent them; absent: none. */
   dispatches?: () => readonly Dispatch[];
   /** A finished dispatch's own tool calls (from its fork session). */
@@ -292,6 +292,8 @@ export function statusPage(deps: PanelDeps) {
 }
 /** How many sources the work pane lists when fewer are running. */
 const WORK_SOURCES = 6;
+/** How many of a thread's latest entries its view shows until more are asked for (thread.tsx PAGE). */
+const VIEW_TAIL = 150;
 /** A thread's calls as a number that moves when one is made and again when it comes back. */
 const countCalls = (tools: ReadonlyMap<string, ToolCall[]>): number => {
   let n = 0;
@@ -1190,6 +1192,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     const mine = options.deps.userTodos?.() ?? [];
     return JSON.stringify({ ...forest, main, todos, mine, waiting: Object.fromEntries(waiting), unread, busy: [...new Set([...options.deps.busy(), ...running, ...(options.deps.codeTasks?.() ?? []).filter((t) => t.running).map((t) => t.threadId)])] });
   };
+  /** When the last n entries of a log began (ms): an entry copied in from another thread may be older than those around it. */
+  const startOf = (log: readonly { event: Event }[], n: number): number => log.slice(-n).reduce((min, x) => Math.min(min, Date.parse(x.event.createdAt)), Date.now());
   // What a thread's view is drawn from, cheaply: it moves whenever /api/threads/<id>/view would answer differently.
   // Tool calls are read only while a turn runs (they change without the log changing only then).
   const threadStamp = async (id: string): Promise<string> => {
@@ -1203,7 +1207,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     const busy = options.deps.busy().has(id);
     let calls = "";
     if (busy) {
-      calls = String(countCalls(await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>())));
+      calls = String(countCalls(await options.deps.toolCalls(id, startOf(thread.log, VIEW_TAIL)).catch(() => new Map<string, ToolCall[]>())));
     }
     const lastEvent = thread.log[thread.log.length - 1]?.event.id ?? "";
     const asked = askedHere(thread.log, id);
@@ -1241,8 +1245,9 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     const { heard, said, asks, layout, apps = [] } = talkIn(s.threadId);
     const talk = [heard?.id, said?.id, layout?.id, ...apps.map((a) => `${a.id}@${a.rev}`), ...asks.flatMap((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)])].join();
     if (s.kind === "task") return `${s.running}:${options.deps.codeTaskStamp?.(s.id) ?? ""}:${talk}`;
-    const last = options.deps.conversation(s.id)?.log.at(-1)?.event.id ?? "";
-    return `${s.running}:${last}:${talk}:${s.running ? countCalls(await options.deps.toolCalls(s.id).catch(() => new Map<string, ToolCall[]>())) : ""}`;
+    const log = options.deps.conversation(s.id)?.log ?? [];
+    const last = log.at(-1)?.event.id ?? "";
+    return `${s.running}:${last}:${talk}:${s.running ? countCalls(await options.deps.toolCalls(s.id, startOf(log, VIEW_TAIL)).catch(() => new Map<string, ToolCall[]>())) : ""}`;
   };
   /** Every tool known, in its place in the toolbox. */
   const toolFiles = (): ToolFile[] => {
@@ -1250,10 +1255,12 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     const file = (t: { name: string; description?: string }, cli: boolean): ToolFile => ({ path: placeOf(t.name), about: firstSentence(t.description ?? ""), text: t.description ?? "", ...(cli ? { cli: true } : {}) });
     return box === undefined ? [] : [...box.own.map((t) => file(t, t.cli)), ...box.remote.map((t) => file(t, true))];
   };
-  const workTurns = async (s: WorkSource) => {
+  /** whole: every turn the thread had, else those its latest entries reach. */
+  const workTurns = async (s: WorkSource, whole: boolean) => {
     if (s.kind === "task") return [{ key: "", calls: (await options.deps.codeTaskCalls?.(s.id)) ?? [] }];
-    const events = new Map((options.deps.conversation(s.id)?.log ?? []).filter((x) => x.direction === "in").map(({ event }) => [event.id, event]));
-    return [...(await options.deps.toolCalls(s.id))].map(([ev, calls]) => {
+    const log = options.deps.conversation(s.id)?.log ?? [];
+    const events = new Map(log.filter((x) => x.direction === "in").map(({ event }) => [event.id, event]));
+    return [...(await options.deps.toolCalls(s.id, whole ? undefined : startOf(log, VIEW_TAIL)))].map(([ev, calls]) => {
       const event = events.get(ev);
       const shot = (i: number) => `/api/threads/${encodeURIComponent(s.id)}/shot?ev=${encodeURIComponent(ev)}&i=${i}`;
       if (event === undefined) return { key: ev, calls, shot };
@@ -1444,13 +1451,17 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         const stamp = await workStamp(s);
         // One catalog for every search in the record.
         let files: ToolFile[] | undefined;
-        const shown = workEntries(await workTurns(s), s.running, { tool: shortTool, describe: describeCall, view: resultView, hidden: HIDDEN_TOOLS, tools: () => (files ??= toolFiles()), ...(options.deps.notes ? { place: options.deps.notes.place } : {}) }, Number.isFinite(n) && n > 0 ? Math.floor(n) : 120);
+        const entriesOf = async (whole: boolean) => workEntries(await workTurns(s, whole), s.running, { tool: shortTool, describe: describeCall, view: resultView, hidden: HIDDEN_TOOLS, tools: () => (files ??= toolFiles()), ...(options.deps.notes ? { place: options.deps.notes.place } : {}) }, Number.isFinite(n) && n > 0 ? Math.floor(n) : 120);
+        // The latest turns usually fill the record; when they do not, the older ones are read too.
+        const recent = await entriesOf(false);
+        const shown = recent.more > 0 || s.kind === "task" ? recent : await entriesOf(true);
         const view: WorkLog = { id: s.id, stamp, running: s.running, ...shown, ...talkIn(s.threadId) };
         return void sendPolled(req, res, JSON.stringify(view));
       }
       const shotPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/shot$/.exec(url.pathname);
       if (req.method === "GET" && shotPath) {
-        const calls = (await options.deps.toolCalls(shotPath[1] as string).catch(() => new Map<string, ToolCall[]>())).get(url.searchParams.get("ev") ?? "");
+        const at = options.deps.conversation(shotPath[1] as string)?.log.find((x) => x.event.id === url.searchParams.get("ev"))?.event.createdAt;
+        const calls = (await options.deps.toolCalls(shotPath[1] as string, at === undefined ? undefined : Date.parse(at)).catch(() => new Map<string, ToolCall[]>())).get(url.searchParams.get("ev") ?? "");
         const m = /^data:([^;,]+);base64,(.*)$/s.exec(calls?.[Number(url.searchParams.get("i"))]?.result?.image ?? "");
         if (!m) return void send(res, 404, "text/plain", "no screenshot");
         return void res.writeHead(200, { "Content-Type": m[1] as string, "Cache-Control": "private, max-age=86400" }).end(Buffer.from(m[2] as string, "base64"));
@@ -1500,13 +1511,13 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         const t0 = Date.now();
         const stamp = await threadStamp(id);
         const t1 = Date.now();
-        const raw = await options.deps.toolCalls(id).catch(() => new Map<string, ToolCall[]>());
+        // The page asks for the latest stretch (tail entries); "이전 대화 더 보기" asks again with a bigger tail.
+        const tailParam = Number(url.searchParams.get("tail") ?? VIEW_TAIL);
+        const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
+        const raw = await options.deps.toolCalls(id, tail === undefined ? undefined : startOf(thread.log, tail)).catch(() => new Map<string, ToolCall[]>());
         const t2 = Date.now();
         // Screenshots stay out of the view (each is hundreds of KB of base64): the page fetches them by URL when shown.
         const tools = new Map([...raw].map(([ev, calls]): [string, ToolCall[]] => [ev, calls.map((c, i) => c.result?.image?.startsWith("data:") ? { ...c, result: { ...c.result, image: `/api/threads/${encodeURIComponent(id)}/shot?ev=${encodeURIComponent(ev)}&i=${i}` } } : c)]));
-        // The page asks for the latest stretch (tail entries, default 150); "이전 대화 더 보기" asks again with a bigger tail.
-        const tailParam = Number(url.searchParams.get("tail") ?? "150");
-        const tail = Number.isFinite(tailParam) && tailParam > 0 ? Math.floor(tailParam) : undefined;
         const marked = (thread.open ? options.deps.threads() : options.deps.endedThreads().filter(isTopic)).some((t) => t.id === id && t.origin.interface === "WebChat");
         const readAt = marks.at(id);
         const jobs = await jobsOf(id, tail === undefined ? thread.log : thread.log.slice(-tail));

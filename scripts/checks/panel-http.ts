@@ -1159,6 +1159,21 @@ try {
         const next = await merge("t", [...old, session("live", "2", "now")]);
         assert.deepEqual([reads, next.size, next.get("e3")?.[0]?.name], [["live"], 81, "s3"]);
       }
+      // Regression caught: showing the end of a long thread after a restart read every session it ever ran on.
+      {
+        const { mergedSessionCalls } = await import("../../src/threads/agent-thread.ts");
+        const merge = mergedSessionCalls();
+        const reads: string[] = [];
+        const session = (id: string, stamp: string | undefined) => ({ id, stamp, read: async () => { reads.push(id); return new Map([[id, [{ name: id, input: {} }]]]); } });
+        const all = [session("old", "stat:1000.5:9"), session("edge", "stat:2000:9"), session("now", "stat:3000.25:9"), session("unknown", undefined)];
+        assert.deepEqual([[...(await merge("t", all, 2000)).keys()], reads], [["edge", "now", "unknown"], ["edge", "now", "unknown"]]);
+        reads.length = 0;
+        assert.deepEqual([[...(await merge("t", all)).keys()], reads], [["old", "edge", "now", "unknown"], ["old", "unknown"]], "going further back reads only what was left out");
+        reads.length = 0;
+        await merge("t", all.slice(0, 3), 2000);
+        await merge("t", all.slice(0, 3));
+        assert.deepEqual(reads, [], "what was read stays, whichever stretch is asked for");
+      }
       // A page measurement is "verb object": the verb and its purpose, never the raw script.
       assert.deepEqual(describeCall("mcp__r__browser_eval", { expression: "(() => 1)()", purpose: "카드 너비 재기" }), { icon: "🧮", title: "검사하기", target: "카드 너비 재기" });
       // Regression caught: the steps folded into browser_open/read/act lose their own verb.

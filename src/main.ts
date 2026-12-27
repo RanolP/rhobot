@@ -1403,7 +1403,7 @@ const activate = async () => {
           },
           endedThreads: () => orchestrator.endedThreads(60, TOPIC_LINGER_MS),
           closeThread: (id) => orchestrator.closeThread(id),
-          toolCalls: async (id) => {
+          toolCalls: async (id, since) => {
             // Every session the thread ran on, so turns from before a rollover keep their calls; a later session wins an event both hold.
             // A running turn's session (a new thread's first, or one after a handoff) is recorded only when the turn ends: read it live too.
             const live = agentBackend?.liveSession?.(id);
@@ -1412,7 +1412,7 @@ const activate = async () => {
             return mergedToolCalls(id, all.flatMap((s) => {
               const sessionId = s.sessionId;
               return sessionId === undefined ? [] : [{ id: sessionId, stamp: transcriptStamp(sessionId, agentCwd), read: async () => agentBackend?.toolCalls?.(sessionId, s.backend) }];
-            }));
+            }), since);
           },
           dispatches: () => dispatches.list(),
           mainThread: mainThreads,

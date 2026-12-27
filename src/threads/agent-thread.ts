@@ -936,13 +936,16 @@ export async function sessionToolCalls(sessionId: string, cwd: string, whole = f
  * sessions whose stamp moved. A long-lived thread has more sessions than toolCallCache holds, so going through that cache
  * alone parsed every one of them again at each step of a running turn (seconds each time). A session without a stamp is
  * always read again. Keeps the 16 threads read last.
+ * since (ms): leaves out the sessions last written before it, which hold no turn from then on: after a restart, showing the
+ * end of a long thread took seconds for the sessions of weeks ago.
  */
-export function mergedSessionCalls(): (threadId: string, sessions: readonly { id: string; stamp: string | undefined; read: () => Promise<Map<string, ToolCallRecord[]> | undefined> }[]) => Promise<Map<string, ToolCallRecord[]>> {
+export function mergedSessionCalls(): (threadId: string, sessions: readonly { id: string; stamp: string | undefined; read: () => Promise<Map<string, ToolCallRecord[]> | undefined> }[], since?: number) => Promise<Map<string, ToolCallRecord[]>> {
   type Kept = { key: string | undefined; merged: Map<string, ToolCallRecord[]>; parts: Map<string, { stamp: string; calls: Map<string, ToolCallRecord[]> }> };
   const kept = new Map<string, Kept>();
   // One read per thread at a time: the stream and the page ask together, and the second finds what the first just parsed.
   const reading = new Map<string, Promise<unknown>>();
-  return async (threadId, sessions) => {
+  return async (threadId, all, since) => {
+    const sessions = since === undefined ? all : all.filter((s) => !(Number(/^stat:([\d.]+):/.exec(s.stamp ?? "")?.[1]) < since));
     const run = (reading.get(threadId) ?? Promise.resolve()).then(() => read(threadId, sessions));
     reading.set(threadId, run);
     try {
@@ -956,7 +959,8 @@ export function mergedSessionCalls(): (threadId: string, sessions: readonly { id
     const key = sessions.every((s) => s.stamp !== undefined) ? sessions.map((s) => `${s.id}=${s.stamp}`).join("|") : undefined;
     if (key !== undefined && old?.key === key) return old.merged;
     const merged = new Map<string, ToolCallRecord[]>();
-    const parts: Kept["parts"] = new Map();
+    // Those left out this time stay for a read that goes further back.
+    const parts: Kept["parts"] = new Map(old?.parts);
     for (const s of sessions) {
       const had = old?.parts.get(s.id);
       const calls = had !== undefined && had.stamp === s.stamp ? had.calls : await s.read().catch(() => undefined);
