@@ -1,87 +1,76 @@
-// Checks: runner (scripts/check-runner.ts picks which check files a change reaches). Run alone: node scripts/checks/runner.ts.
+// Checks: runner (scripts/check-runner.ts runs again only the check files whose inputs changed). Run alone: node scripts/checks/runner.ts.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { changedSince, FIXTURE, modulesNamed, reaching, readsWholeTree, runOne, selectChecks, srcGraph } from "../check-runner.ts";
+import { Checkout, PASS_LIFE_MS, Passes } from "../check-cache.ts";
+import { checkAll, FIXTURE, runOne } from "../check-runner.ts";
 
-// Regression caught: a change skipped a check file that reaches it through another module, a change the import graph
-// cannot see (config, package.json, the fixture's modules, a check reading the whole tree) ran only some files, or an
-// unknown base ran nothing.
+// Regression caught: a check file ran again although nothing it reads had changed (one prompt edited, and all of them ran),
+// or did not run although something it reads had: through an import, a data file, a file that was missing, a folder's
+// names, a worker thread, a dependency, or a program pointed at the checkout.
 {
-  const graph = new Map<string, string[]>([
-    ["src/a.ts", ["src/b.ts"]],
-    ["src/b.ts", ["src/c.ts"]],
-    ["src/c.ts", []],
-    ["src/d.ts", []],
-    ["src/fx.ts", []],
-  ]);
-  assert.deepEqual([...reaching(["src/c.ts"], graph)].sort(), ["src/a.ts", "src/b.ts", "src/c.ts"]);
-  const files = new Map([
-    [FIXTURE, `import { X } from "../../src/fx.ts";`],
-    ["one.ts", `import { A } from "../../src/a.ts";`],
-    ["two.ts", `const { D } = await import("../../src/d.ts");`],
-    ["three.ts", `const root = fileURLToPath(new URL("../..", import.meta.url)); readFile(join(root, "src/nothing.ts"));`],
-  ]);
-  const pick = (changed: string[] | undefined) => selectChecks(files, changed, graph).names;
-  const all = ["one.ts", "three.ts", "two.ts"];
-  assert.deepEqual(pick(["src/c.ts"]), ["one.ts", "three.ts"]); // through b and a; three reads the whole tree
-  assert.deepEqual(pick(["src/d.ts"]), ["three.ts", "two.ts"]); // a dynamic import counts
-  assert.deepEqual(pick(["scripts/checks/two.ts"]), ["two.ts"]); // an edited check file runs itself only
-  assert.deepEqual(pick(["src/fx.ts"]), all); // the fixture runs in every file
-  for (const f of ["config/agent-thread.md", "package.json", "scripts/check-runner.ts", `scripts/checks/${FIXTURE}`, "src/panel/app/x.css"]) assert.deepEqual(pick([f, "src/d.ts"]), all, f);
-  assert.deepEqual(pick(undefined), all);
-  assert.deepEqual(pick([]), all);
-  assert.ok(selectChecks(files, ["src/c.ts"], graph).why.includes("2/3"));
-  assert.deepEqual([...modulesNamed(`from "../../src/x/y.ts"; "src/z.tsx"`)].sort(), ["src/x/y.ts", "src/z.tsx"]);
-  assert.equal(readsWholeTree(files.get("three.ts") ?? ""), true);
-  // Regression caught: type-only imports, erased before a file runs, tied nearly every change to every check file. One that
-  // also brings a value in still counts.
-  assert.deepEqual([...modulesNamed(`import type { X } from "../../src/x.ts";\nimport { type Y, y } from "../../src/y.ts";`)], ["src/y.ts"]);
-  const root = mkdtempSync(join(tmpdir(), "rhobot-graph-"));
+  const root = mkdtempSync(join(tmpdir(), "rhobot-passes-"));
+  const cache = join(root, ".tmp-cache");
+  const put = (path: string, text: string) => (mkdirSync(join(root, path, ".."), { recursive: true }), writeFileSync(join(root, path), text));
+  const url = (path: string) => `new URL("../../${path}", import.meta.url)`;
   try {
-    mkdirSync(join(root, "src"));
-    writeFileSync(join(root, "src/a.ts"), `import type { B } from "./b.ts";\nexport type { D } from "./d.ts";\nimport { type C, c } from "./c.ts";\n`);
-    assert.deepEqual(srcGraph(root).get("src/a.ts"), ["src/c.ts"]);
+    put("release/node_modules/dep/index.js", "export const dep = 1;");
+    put("release/node_modules/dep/package.json", `{"name":"dep","type":"module","exports":"./index.js"}`);
+    symlinkSync(join(root, "release/node_modules"), join(root, "node_modules"));
+    put("src/deep.ts", "export const n: number = 1;");
+    put("src/a.ts", `import { n } from "./deep.ts"; export const a = n;`);
+    put("src/unread.ts", "export {};");
+    put("src/worker.ts", `import { parentPort } from "node:worker_threads"; import { w } from "./in-worker.ts"; parentPort?.postMessage(w);`);
+    put("src/in-worker.ts", "export const w = 1;");
+    put("src/tool.ts", `import { t } from "./in-tool.ts"; console.log(t);`);
+    put("src/in-tool.ts", "export const t = 1;");
+    put("config/prompt.md", "hi");
+    put(`scripts/checks/${FIXTURE}`, "export const shared = 1;");
+    put("scripts/checks/imports.ts", `import { a } from "../../src/a.ts"; import "./${FIXTURE}"; if (a < 0) throw new Error("a is below zero");`);
+    put("scripts/checks/prompt.ts", `import { readFile } from "node:fs/promises"; import { existsSync } from "node:fs"; await readFile(${url("config/prompt.md")}, "utf8"); existsSync(${url("config/extra.md")});`);
+    put("scripts/checks/names.ts", `import { readdirSync } from "node:fs"; import { dep } from "dep"; readdirSync(${url("src")}); console.log(dep);`);
+    put("scripts/checks/worker.ts", `import { Worker } from "node:worker_threads"; import { once } from "node:events"; const w = new Worker(${url("src/worker.ts")}); await once(w, "message"); await w.terminate();`);
+    put("scripts/checks/tool.ts", `import { execFile } from "node:child_process"; import { promisify } from "node:util"; import { fileURLToPath } from "node:url"; const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(${url("src/tool.ts")})]); if (!stdout) throw new Error("promisify lost its shape");`);
+    put("scripts/checks/tree.ts", `import { execFileSync } from "node:child_process"; import { fileURLToPath } from "node:url"; execFileSync("ls", { cwd: fileURLToPath(${url("src")}) });`);
+    const ran = async () => (await checkAll(join(root, "scripts/checks"), cache)).ran.map((n) => n.replace(".ts", ""));
+    const all = ["imports", "names", "prompt", "tool", "tree", "worker"];
+    assert.deepEqual(await ran(), all, "nothing kept yet");
+    assert.deepEqual(await ran(), [], "nothing changed");
+    const after = async (path: string, text: string) => (put(path, text), await ran());
+    assert.deepEqual(await after("src/unread.ts", "export const x = 1;"), ["tree"]);
+    assert.deepEqual(await after("src/deep.ts", "export const n: number = 2;"), ["imports", "tree"]);
+    assert.deepEqual(await after("src/deep.ts", "export const n: number = 1;"), [], "back to what had passed");
+    assert.deepEqual(await after(`scripts/checks/${FIXTURE}`, "export const shared = 2;"), ["imports", "tree"]);
+    assert.deepEqual(await after("config/prompt.md", "hello"), ["prompt", "tree"]);
+    assert.deepEqual(await after("config/extra.md", "new"), ["prompt", "tree"], "a file it looked for and missed");
+    assert.deepEqual(await after("src/new.ts", ""), ["names", "tree"], "a new name in a folder it lists");
+    assert.deepEqual(await after("src/in-worker.ts", "export const w = 2;"), ["tree", "worker"]);
+    assert.deepEqual(await after("src/in-tool.ts", "export const t = 2;"), ["tool", "tree"]);
+    assert.deepEqual(await after("release/node_modules/dep/index.js", "export const dep = 2;"), ["names"]);
+    // A failure is told every time, and never kept.
+    assert.deepEqual(await after("src/deep.ts", "export const n: number = -1;"), ["imports", "tree"]);
+    const failed = await checkAll(join(root, "scripts/checks"), cache);
+    assert.deepEqual([failed.code, failed.ran], [1, ["imports.ts"]]);
+    assert.match(failed.output, /imports\.ts failed[^]*a is below zero/);
+    assert.match(failed.summary, /^check: 5\/6 files passed in .*ran 1, 5 read nothing that changed/);
+
+    // A pass is good for a week, and only for the runner and node it was made with.
+    const checkout = new Checkout(root);
+    const kept = (harness: string, now: number) => new Passes(join(root, ".tmp-kept"), harness, () => now).find("prompt.ts", checkout) !== undefined;
+    new Passes(join(root, ".tmp-kept"), "one", () => 1000).keep("prompt.ts", [["file", "scripts/checks/prompt.ts", checkout.state("file", "scripts/checks/prompt.ts")]], 1);
+    assert.deepEqual([kept("one", 2000), kept("two", 2000), kept("one", 1000 + PASS_LIFE_MS)], [true, false, false]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-// The real tree: the graph sees src's relative imports, and every check file ends through the fixture's finish (its
-// leak check on logs and its teardown), so none passes without them.
+// Every check file ends through the fixture's finish (its leak check on logs and its teardown), so none passes without them.
 {
-  const root = fileURLToPath(new URL("../..", import.meta.url));
-  const graph = srcGraph(root);
-  assert.ok(graph.get("src/supervisor/supervisor.ts")?.includes("src/supervisor/releases.ts"), "src import graph reads relative imports");
   const dir = fileURLToPath(new URL(".", import.meta.url));
   for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts") && n !== FIXTURE && n !== "runner.ts")) {
     assert.match(readFileSync(dir + f, "utf8"), /await finish\(passed\)/, `${f} must end with the fixture's finish(passed)`);
-  }
-}
-
-// Regression caught: in a worktree behind the running version, files others had deployed since counted as its own change and
-// pulled in their checks.
-{
-  const root = mkdtempSync(join(tmpdir(), "rhobot-since-"));
-  try {
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8" }).trim();
-    const commit = (file: string) => (writeFileSync(join(root, file), file), git("add", "-A"), git("commit", "-q", "-m", file));
-    git("init", "-q", "-b", "good");
-    commit("base.ts");
-    git("switch", "-q", "-c", "mine");
-    commit("committed.ts");
-    git("switch", "-q", "good");
-    commit("others.ts");
-    git("switch", "-q", "mine");
-    writeFileSync(join(root, "base.ts"), "edited");
-    writeFileSync(join(root, "new.ts"), "untracked");
-    assert.deepEqual(changedSince(root, "good")?.sort(), ["base.ts", "committed.ts", "new.ts"]);
-    assert.equal(changedSince(root, "nowhere"), undefined);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
   }
 }
 

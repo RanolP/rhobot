@@ -1,0 +1,184 @@
+// Which check files already passed on exactly what they would read now. A pass is kept with every input the check was seen to
+// read (check-trace.ts) and that input's state; it stands in for a run only while each of them is still in that state. Inputs
+// are kept relative to the checkout, so a thread's worktree and the release made from it share passes. Failures are never kept.
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, normalize, relative } from "node:path";
+import type { InputKind } from "./check-trace.ts";
+
+/** What a check read, relative to the checkout (absolute for a program outside it), and its state after the run. */
+export type Input = [kind: InputKind, path: string, state: string];
+export type Pass = { harness: string; at: number; ms: number; inputs: Input[] };
+
+export const CACHE_DIR = join(homedir(), "Library", "Caches", "rhobot-check");
+/** What the trace cannot see (the system, the user's own git config) may change too: a pass older than this runs again. */
+export const PASS_LIFE_MS = 7 * 24 * 60 * 60_000;
+/** Kept per check file: threads work on different versions side by side. */
+const KEEP = 8;
+
+const sha = (data: string | Buffer) => createHash("sha1").update(data).digest("base64url");
+/** Not part of the sources: installs, git's own files, scratch folders and tsc's state. */
+const skipped = (name: string) => name === "node_modules" || name === ".git" || name === ".tsbuildinfo" || name === ".DS_Store" || name.startsWith(".tmp-");
+
+/** Reads the state of inputs under one checkout; each is read once, so many checks share the work. */
+export class Checkout {
+  readonly root: string;
+  readonly #modules: string;
+  readonly #states = new Map<string, string>();
+  readonly #texts = new Map<string, string[]>();
+
+  constructor(root: string) {
+    this.root = realpathSync(root);
+    let modules = join(this.root, "node_modules");
+    try {
+      modules = realpathSync(modules); // a thread's worktree links to the running release's
+    } catch {
+      // nothing installed
+    }
+    this.#modules = modules;
+  }
+
+  /** path as kept with a pass; undefined for a file outside the checkout, which no change to it can touch. */
+  portable(kind: InputKind, path: string): string | undefined {
+    const inside = (dir: string) => path === dir || path.startsWith(`${dir}/`);
+    if (inside(this.#modules)) return join("node_modules", relative(this.#modules, path));
+    if (inside(this.root)) return relative(this.root, path).split("/").some((part) => part === ".git" || part.startsWith(".tmp-")) ? undefined : relative(this.root, path) || ".";
+    return kind === "program" ? path : undefined;
+  }
+
+  state(kind: InputKind, path: string): string {
+    const key = `${kind} ${path}`;
+    let state = this.#states.get(key);
+    if (state === undefined) this.#states.set(key, (state = this.#read(kind, path)));
+    return state;
+  }
+
+  /** The newest change among the inputs' files, so a file edited while its check ran is noticed. */
+  changedAfter(inputs: readonly Input[], time: number): boolean {
+    return inputs.some(([kind, path]) => {
+      if (kind !== "file" && kind !== "closure") return false;
+      try {
+        const s = statSync(join(this.root, path));
+        return s.isFile() && s.mtimeMs >= time;
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  #read(kind: InputKind, path: string): string {
+    const at = path.startsWith("/") ? path : join(this.root, path);
+    try {
+      switch (kind) {
+        case "file": {
+          return statSync(at).isDirectory() ? "folder" : sha(readFileSync(at));
+        }
+        case "list": return sha(readdirSync(at).filter((n) => !skipped(n)).sort().join("\n"));
+        case "program": {
+          const s = statSync(at);
+          return path.startsWith("/") ? `${s.size} ${s.mtimeMs}` : `${s.size}`; // a dependency's folder carries its version
+        }
+        case "tree": return this.#all(".");
+        case "src": return sha(`${this.#all("src")} ${this.state("file", "pnpm-lock.yaml")}`);
+        case "closure": return this.#closure(path);
+      }
+    } catch {
+      return "missing";
+    }
+  }
+
+  #all(dir: string): string {
+    const parts: string[] = [];
+    const walk = (rel: string) => {
+      for (const entry of readdirSync(join(this.root, rel), { withFileTypes: true })) {
+        if (skipped(entry.name)) continue;
+        const path = join(rel, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.isFile()) parts.push(`${path} ${this.state("file", path)}`);
+      }
+    };
+    walk(dir);
+    return sha(parts.sort().join("\n"));
+  }
+
+  #closure(entry: string): string {
+    const seen = new Set([normalize(entry)]);
+    for (const file of seen) for (const next of this.#imports(file)) seen.add(next);
+    return sha([...seen].sort().map((f) => `${f} ${this.state("file", f)}`).join("\n"));
+  }
+
+  #imports(file: string): string[] {
+    let found = this.#texts.get(file);
+    if (found === undefined) {
+      let text = "";
+      try {
+        text = /\.tsx?$/.test(file) ? readFileSync(join(this.root, file), "utf8") : "";
+      } catch {
+        // missing: its state says so
+      }
+      found = [...text.matchAll(/(?:from\s+|import\s*\(?\s*|new URL\(\s*)["'](\.{1,2}\/[^"']+)["']/g)].map((m) => normalize(join(dirname(file), m[1] ?? "")));
+      this.#texts.set(file, found);
+    }
+    return found;
+  }
+}
+
+/** The inputs a trace names, in the state they are in now. */
+export function inputsOf(checkout: Checkout, trace: string): Input[] {
+  const inputs: Input[] = [];
+  for (const line of trace.split("\n")) {
+    if (line === "") continue;
+    const [kind, raw] = JSON.parse(line) as [InputKind, string];
+    const path = checkout.portable(kind, raw);
+    if (path !== undefined) inputs.push([kind, path, checkout.state(kind, path)]);
+  }
+  return inputs;
+}
+
+/** The kept passes of the check files, under dir. */
+export class Passes {
+  readonly #dir: string;
+  readonly #harness: string;
+  readonly #now: () => number;
+
+  /** harness: what every run depends on besides its inputs (the runner's own files, node's version). */
+  constructor(dir: string, harness: string, now: () => number = Date.now) {
+    this.#dir = dir;
+    this.#harness = sha(harness);
+    this.#now = now;
+  }
+
+  #entries(name: string): { file: string; time: number }[] {
+    try {
+      const dir = join(this.#dir, name);
+      return readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => ({ file: join(dir, f), time: statSync(join(dir, f)).mtimeMs })).sort((a, b) => b.time - a.time);
+    } catch {
+      return []; // none kept yet, or another run just removed one
+    }
+  }
+
+  /** A pass of this check file on the very inputs the checkout holds now. */
+  find(name: string, checkout: Checkout): Pass | undefined {
+    for (const { file } of this.#entries(name)) {
+      try {
+        const pass = JSON.parse(readFileSync(file, "utf8")) as Pass;
+        if (pass.harness === this.#harness && this.#now() - pass.at < PASS_LIFE_MS && pass.inputs.every(([kind, path, state]) => checkout.state(kind, path) === state)) return pass;
+      } catch {
+        // unreadable or just replaced: as if not kept
+      }
+    }
+    return undefined;
+  }
+
+  keep(name: string, inputs: Input[], ms: number): void {
+    // Every check loads its own file; a trace without inputs is a trace that failed.
+    if (!inputs.some(([kind, path]) => kind === "file" && path.endsWith(name))) return;
+    const dir = join(this.#dir, name);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${sha(JSON.stringify(inputs.map((i) => i.join(" ")).sort()))}.json`);
+    writeFileSync(`${file}.${process.pid}`, JSON.stringify({ harness: this.#harness, at: this.#now(), ms, inputs } satisfies Pass));
+    renameSync(`${file}.${process.pid}`, file);
+    for (const old of this.#entries(name).slice(KEEP)) rmSync(old.file, { force: true });
+  }
+}

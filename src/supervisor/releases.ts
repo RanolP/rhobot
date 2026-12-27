@@ -87,8 +87,8 @@ export async function gate(run: Runner, node: string, dir: string, stages?: read
   const steps: [string, string, string[]][] = [
     ["tree", node, [TREE_GUARD, dir, "HEAD", ...known]],
     ["typecheck", join(dir, "node_modules", ".bin", "tsc"), ["--noEmit", "-p", ".", "--incremental", "--tsBuildInfoFile", TS_BUILD_INFO]],
-    // Against the running good version only the check files the change can reach run (scripts/check-runner.ts).
-    ["check", node, ["scripts/check.ts", ...(known[0] === undefined ? [] : ["--since", known[0]])]],
+    // Only the check files that have not passed yet on what they would read here run (scripts/check-runner.ts).
+    ["check", node, ["scripts/check.ts"]],
     ["probe", node, ["src/main.ts", "--probe"]],
   ];
   const runStep = async ([stage, command, args]: [string, string, string[]]) => {

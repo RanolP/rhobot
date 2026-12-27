@@ -261,8 +261,8 @@ export function changedSymbols(diff: string, maxFiles = 15, maxNames = 8): strin
 
 /**
  * The deploy gate's typecheck and check script, run in the thread's worktree as it stands (uncommitted edits included), so
- * the agent can see a failure before asking to deploy. Like the gate, it runs only the check files the change against good
- * can reach. The probe stays with the supervisor: it loads the live wiring. ran is the check script's closing line: which
+ * the agent can see a failure before asking to deploy. Like the gate, it runs only the check files that have not passed yet
+ * on what they would read now, and the gate then takes these passes. The probe stays with the supervisor: it loads the live wiring. ran is the check script's closing line: which
  * files ran, why those, and each one's time, so a slow run says what was slow.
  */
 export async function selfCheck(run: Runner, node: string, worktree: string, good: string | undefined): Promise<{ ok: true; stages: string[]; ran?: string } | { ok: false; stage: string; reason: string }> {

@@ -1741,7 +1741,7 @@ function telegramTools(telegram: NonNullable<ToolDeps["telegram"]>): NeutralTool
 function selfTools(deploy: NonNullable<ToolDeps["deploy"]>): NeutralTool[] {
   const check = deploy.check;
   return [
-    ...(check ? [def("self_check", `Run the deploy gate's typecheck (tsc --noEmit -p .) and check script (scripts/check.ts, running the files under scripts/checks that your change since the running version can reach) in your worktree as it stands, uncommitted edits included. Returns {ok:true, stages, ran: which check files ran, why, and each one's seconds} or {ok:false, stage, reason} with the log tail. Takes a while; run it before self_deploy and fix what fails.`, {}, () => check())] : []),
+    ...(check ? [def("self_check", `Run the deploy gate's typecheck (tsc --noEmit -p .) and check script (scripts/check.ts, running the files under scripts/checks that have not passed yet on what they would read now) in your worktree as it stands, uncommitted edits included. Returns {ok:true, stages, ran: how many check files ran and each one's seconds} or {ok:false, stage, reason} with the log tail. Takes a while; run it before self_deploy and fix what fails.`, {}, () => check())] : []),
     selfDeployTool(deploy),
     ...(deploy.withdraw ? [selfWithdrawTool(deploy.withdraw)] : []),
     selfRemoveTool(deploy),

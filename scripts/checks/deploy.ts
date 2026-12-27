@@ -557,9 +557,7 @@ try {
     };
     assert.deepEqual(await selfCheck(fake(), "node", "/wt", undefined), { ok: true, stages: ["typecheck", "check"] });
     assert.deepEqual(ran, ["typecheck", "scripts/check.ts"]);
-    // Regression caught: it ran every check file whatever the change, where the gate runs only those the change reaches.
     const failed = await selfCheck(fake("check"), "node", "/wt", "good1");
-    assert.equal(ran.at(-1), "scripts/check.ts --since good1");
     assert.equal(failed.ok ? "" : failed.stage, "check");
     assert.ok(!failed.ok && failed.reason.includes("node broke"));
     // Regression caught: a pass that took minutes did not say which check files ran or how long each took.
@@ -697,11 +695,7 @@ try {
     const tsc = seen.find((a) => a.includes("--noEmit")) ?? [];
     assert.ok(tsc.includes("--incremental") && tsc[tsc.indexOf("--tsBuildInfoFile") + 1] === TS_BUILD_INFO, "typecheck keeps incremental state in the checkout");
     assert.deepEqual(Object.keys(timings).sort(), ["check", "gate", "typecheck"]); // gate: the whole gate's wall time
-    // The check stage gets the running good version as its base (only the check files the change reaches run), none without one.
     assert.deepEqual(seen.find((a) => a[0] === "scripts/check.ts"), ["scripts/check.ts"]);
-    seen.length = 0;
-    await deployGate(run, "node", "/rel", ["check"], ["abc123"]);
-    assert.deepEqual(seen.find((a) => a[0] === "scripts/check.ts"), ["scripts/check.ts", "--since", "abc123"]);
     const dir = await mkdtemp(join(tmp, "bwc2-"));
     const [from, to] = [join(dir, "good"), join(dir, "next")];
     await mkdir(from);
