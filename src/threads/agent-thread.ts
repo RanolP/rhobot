@@ -321,12 +321,13 @@ export function stopDecision(input: { lastText: string | undefined; reached: boo
 }
 
 /** The log line for a request the model's safeguards refused: retried on another model (which then answers in its place), or the turn
- * ended there. Either way the turn otherwise looks ordinary, so the log is the only trace. undefined for any other message. */
+ * ended there. Either way the turn otherwise looks ordinary, so the log is the only trace. Worded for Stress to count: "refused" is a
+ * failure, a line that starts with "turn of" lost its work. undefined for any other message. */
 export function refusalLine(threadId: string, message: { type: string; subtype?: string; original_model?: string; fallback_model?: string; api_refusal_category?: string | null }): string | undefined {
   if (message.type !== "system") return undefined;
   const why = `category ${message.api_refusal_category ?? "unknown"}`;
-  if (message.subtype === "model_refusal_fallback") return `model refusal (thread ${threadId}): ${message.original_model} → ${message.fallback_model}, ${why}`;
-  if (message.subtype === "model_refusal_no_fallback") return `model refusal (thread ${threadId}): ${message.original_model}, no fallback, ${why}`;
+  if (message.subtype === "model_refusal_fallback") return `model refused (thread ${threadId}): ${message.original_model} → ${message.fallback_model}, ${why}`;
+  if (message.subtype === "model_refusal_no_fallback") return `turn of ${threadId} refused by ${message.original_model}, no fallback, ${why}`;
   return undefined;
 }
 
