@@ -285,6 +285,7 @@ try {
     const mem = new OkfMemory(join(tmp, "ms-memory"));
     mem.write("notes/discord-web.md", { type: "note", title: "Discord 웹 읽기" }, "웹 브라우저로 Discord를 연다");
     mem.write("notes/discord-log.md", { type: "stream", title: "Discord 읽기 기록" }, "12-15 읽음");
+    mem.write("notes/discord-keys.md", { type: "note", title: "Discord 단축키" }, "Discord 단축키 모음");
     mem.write("notes/discord-app.md", { type: "note", title: "Discord 앱 읽기" }, "Discord는 데스크톱 앱으로만 읽는다");
     let seen: string[] = [];
     const gone = await supersede(mem, "notes/discord-app.md", async (note, older) => {
@@ -293,10 +294,20 @@ try {
       return [{ path: "notes/discord-web.md", why: "replaced" }];
     });
     assert.deepEqual(gone.map((g) => g.path), ["notes/discord-web.md"]);
-    assert.ok(seen.includes("notes/discord-log.md") && !seen.includes("notes/discord-app.md"));
-    assert.deepEqual(mem.search("discord").map((h) => h.path).sort(), ["notes/discord-app.md", "notes/discord-log.md"]);
+    assert.deepEqual([...seen].sort(), ["notes/discord-keys.md", "notes/discord-web.md"], "a record (stream) and the new note itself are never candidates");
+    assert.deepEqual(mem.search("discord").map((h) => h.path).sort(), ["notes/discord-app.md", "notes/discord-keys.md", "notes/discord-log.md"]);
+    mem.remove("notes/discord-keys.md", "done with it");
     assert.deepEqual(parseSuperseded('{"delete":[{"path":"blocks/human.md","why":"x"},{"path":"a.md"}]}', new Set(["a.md"])), [{ path: "a.md", why: "" }]);
     assert.deepEqual(parseSuperseded("no json", new Set(["a.md"])), []);
+    // Regression caught: the judge got the first part of a long note, or a source kept for later questions, and could delete it.
+    mem.write("news/discord-launch.md", { type: "note", title: "Discord 소식" }, "Discord 앱이 새로 나왔다");
+    mem.write("notes/discord-long.md", { type: "note", title: "Discord 긴 노트" }, `Discord ${"가".repeat(9_000)}`);
+    mem.write("notes/discord-short.md", { type: "note", title: "Discord 짧은 노트" }, "Discord 짧다");
+    await supersede(mem, "notes/discord-app.md", async (_note, older) => { seen = older.map((o) => o.path); return []; });
+    assert.deepEqual(seen, ["notes/discord-short.md"]);
+    let asked = false;
+    await supersede(mem, "news/discord-launch.md", async () => { asked = true; return []; });
+    assert.equal(asked, false, "a source note replaces nothing");
   }
 
   // mb. Regression caught: the default memory blocks are missing, an edit goes over the char limit or hits an ambiguous/absent
@@ -1569,11 +1580,31 @@ try {
 
   // Regression caught: a tool gated on a ToolDeps field (deps.X ? ...) never reached Claude sessions because agent-thread.ts did not forward that field.
   {
-    const toolsSrc = readFileSync(join(srcRoot, "src/threads/tools.ts"), "utf8");
+    // Fields that gate nothing (ruleCritic, supersede) were left out the same way and nothing said so: hence the whole object, never a list.
     const threadSrc = readFileSync(join(srcRoot, "src/threads/agent-thread.ts"), "utf8");
-    const gated = [...new Set([...toolsSrc.matchAll(/\bdeps\.(\w+)\s*\?(?!\.)/g)].map((m) => m[1]!))];
-    const missing = gated.filter((k) => !new RegExp(`\\{\\s*${k}:\\s*options\\.|\\{\\s*${k}:\\s*\\{`).test(threadSrc));
-    assert.deepEqual(missing, [], `ToolDeps fields gating tools but not forwarded into toolCatalog deps in src/threads/agent-thread.ts: ${missing.join(", ")}. Fix: add an option to ClaudeAgentSdkOptions, pass it from src/main.ts and forward it in the catalog deps.`);
+    assert.match(threadSrc, /deps: \{\s*\.\.\.options\.deps,/, "claudeAgentSdkBackend must spread options.deps whole into toolCatalog's deps");
+    const mainSrc = readFileSync(join(srcRoot, "src/main.ts"), "utf8");
+    for (const backend of ["claudeAgentSdkBackend", "codexBackend", "geminiAppBackend"]) assert.match(mainSrc, new RegExp(`${backend}\\(\\{[^\\n]*\\bdeps: toolDeps\\b`), `${backend} in src/main.ts must get deps: toolDeps`);
+    assert.match(mainSrc, /const toolDeps = \{[^\n]*\bruleCritic\b[^\n]*\bsupersede: supersedeJudge\b/);
+    // And the catalog built from those deps really asks both reviewers.
+    const { toolCatalog } = await import("../../src/threads/tools.ts");
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const mem = new OkfMemory(join(tmp, "wired-memory"));
+    mem.write("notes/old-way.md", { type: "note", title: "배포 방법" }, "손으로 배포한다");
+    const asked: string[] = [];
+    const cat = toolCatalog({
+      tools: {} as AgentTools,
+      deps: {
+        memory: mem,
+        ruleCritic: async (edit) => { asked.push(edit.target); return { accept: true, findings: [] }; },
+        supersede: async (_note, older) => { asked.push(...older.map((o) => o.path)); return older.map((o) => ({ path: o.path, why: "replaced" })); },
+      },
+    });
+    await cat.find((t) => t.name === "memory_block_append")!.run({ label: "human", content: "짧게" });
+    await cat.find((t) => t.name === "memory_write")!.run({ path: "notes/new-way.md", type: "note", title: "배포 방법 새로", body: "도구로 배포한다" });
+    await new Promise((r) => setTimeout(r, 20)); // the sweep runs behind the write
+    assert.deepEqual(asked, ["block human", "notes/old-way.md"]);
+    assert.deepEqual(mem.search("배포").map((h) => h.path), ["notes/new-way.md"]);
   }
 
   // Regression caught: web_read opened any address, so an external page could have the agent read a local service

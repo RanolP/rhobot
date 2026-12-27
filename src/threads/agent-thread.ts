@@ -27,14 +27,9 @@ import { OWNER_CHAT } from "../orchestrator/chat.ts";
 import type { DeliveryReceipt } from "../interfaces/interface.ts";
 import type { Rollovers, ThreadRegistry } from "../orchestrator/threads.ts";
 import { askPayload, type Requests } from "../requests/requests.ts";
-import type { JiraReads } from "../jira/cards.ts";
-import type { JiraFlow } from "../jira/flow.ts";
-import type { JiraEdit } from "../jira/edit.ts";
 import type { OkfMemory } from "../memory/okf.ts";
 import { handoffLine } from "../memory/transcript.ts";
 import { selfToolPermission } from "../supervisor/self.ts";
-import type { GithubReads } from "../github/reads.ts";
-import type { GithubGrants } from "../github/grants.ts";
 import { accountSecret, isNexusModel, NEXUS_SECRET, nexusEnv, nexusModelId, sameSnapshot, type AgentSnapshot, type PromptStore, type ResolvedAgent, type ToolGroup } from "../agents/agents.ts";
 import { DRIVE_IDLE, DRIVE_PREPARE } from "../drive/drive.ts";
 
@@ -238,36 +233,8 @@ export type ClaudeAgentSdkOptions = {
   systemPromptFile: string;
   /** Working directory of the agent; the SDK keys stored sessions by it, so it must stay fixed to resume them. */
   cwd: string;
-  /** The host's MCP hub: the mcp tool and drive_unzip are offered only when present. */
-  hub?: ToolDeps["hub"];
-  /** The Gemini app's fetch (ToolDeps["geminiFetch"]): web_read watches YouTube videos only when present. */
-  geminiFetch?: ToolDeps["geminiFetch"];
-  /** The shared memory (src/memory/okf.ts): the memory_* tools, offered to every session when present. */
-  memory?: OkfMemory;
-  /** The conversation archive: the recall tool, offered to every session when present. */
-  transcript?: ToolDeps["transcript"];
-  /** Initiative (src/drive): the agenda_* / initiative_* / drive_status tools, offered to every session when present. */
-  drive?: ToolDeps["drive"];
-  /** Jira (src/jira): the jira_* tools are offered only when present. */
-  jira?: { reads: JiraReads; flow: JiraFlow; edit: JiraEdit };
-  /** The daily scrum board: the scrum tool is offered only when present. */
-  scrum?: ToolDeps["scrum"];
-  /** Read-only GitHub (gh CLI): the github_* tools are offered only when present; reads is built over grants.allowed. */
-  github?: { reads: GithubReads; grants: GithubGrants };
-  /** Telegram sticker reads: the telegram_sticker_* tools are offered only when present. */
-  telegram?: ToolDeps["telegram"]; slack?: ToolDeps["slack"];
-  /** The relay (src/relay): mcp_login and secret_request are offered only when present. */
-  relay?: ToolDeps["relay"];
-  /** Self-review data: self_review_data is offered only when present. */
-  review?: ToolDeps["review"];
-  /** Web page and feed subscriptions: watch_add / watch_list / watch_remove are offered only when present. */
-  watch?: ToolDeps["watch"];
-  /** Route record and replay: route_log / route_show / route_replay are offered only when present. */
-  routing?: ToolDeps["routing"];
-  /** The intent guard: Jira writes pass a classifier outside the model first (src/guard/intent.ts). */
-  intent?: ToolDeps["intent"];
-  /** Code tasks (src/code/code-tasks.ts): the code_* tools are offered only when present. */
-  code?: ToolDeps["code"];
+  /** What the tools reach, the same object every backend gets: passed whole, so a new field cannot be left out here. */
+  deps?: Omit<ToolDeps, "deploy">;
   /** Claude OAuth token from the secret store. */
   oauthToken: string;
   /** The token of a named Claude account (an agent definition's account); undefined when none is stored. */
@@ -593,21 +560,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         groups: agent?.tools,
         threadId,
         deps: {
-          ...(options.memory ? { memory: options.memory } : {}),
-          ...(options.transcript ? { transcript: options.transcript } : {}),
-          ...(options.drive ? { drive: options.drive } : {}),
-          ...(options.relay ? { relay: options.relay } : {}),
-          ...(options.jira ? { jira: options.jira } : {}),
-          ...(options.scrum ? { scrum: options.scrum } : {}),
-          ...(options.github ? { github: options.github } : {}),
-          ...(options.telegram ? { telegram: options.telegram } : {}), ...(options.slack ? { slack: options.slack } : {}),
-          ...(options.review ? { review: options.review } : {}),
-          ...(options.watch ? { watch: options.watch } : {}),
-          ...(options.routing ? { routing: options.routing } : {}),
-          ...(options.intent ? { intent: options.intent } : {}),
-          ...(options.code ? { code: options.code } : {}),
-          ...(options.hub ? { hub: options.hub } : {}),
-          ...(options.geminiFetch ? { geminiFetch: options.geminiFetch } : {}),
+          ...options.deps,
           ...(self && worktree && deploy ? { deploy: { worktree, run: deploy, ensure: () => self.ensure(threadId), ...(tools.selfWithdraw ? { withdraw: tools.selfWithdraw } : {}),...(check ? { check: () => check(threadId) } : {}) } } : {}),
         },
       });
@@ -649,7 +602,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const cost = (id: string, name: string): string | undefined => {
         const at = startedAt.get(id);
         startedAt.delete(id);
-        return at === undefined || guest ? undefined : options.review?.felt?.(name.replace(/^mcp__.+?__/, ""), Date.now() - at);
+        return at === undefined || guest ? undefined : options.deps?.review?.felt?.(name.replace(/^mcp__.+?__/, ""), Date.now() - at);
       };
       const turnHooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
         // Activity: the tool in flight, for the main session's status answers while this turn runs.
@@ -688,7 +641,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       // A guest's session never sees the user's prompt, memory blocks or skills: what it cannot read it cannot repeat.
       const basePrompt = guest ? GUEST_PROMPT : (agent?.systemPrompt ?? readFileSync(livePrompt(options.systemPromptFile), "utf8")) + (workOnly ? WORK_PERSONA : tools.telegram === true ? TELEGRAM_PERSONA : "");
       // A Nexus session's prompt leaves for a third party (Fireworks): it gets no memory blocks, which hold the user's private facts.
-      const fresh = guest || (agent !== undefined && isNexusModel(agent.model)) ? basePrompt : withBlocks(basePrompt, options.memory);
+      const fresh = guest || (agent !== undefined && isNexusModel(agent.model)) ? basePrompt : withBlocks(basePrompt, options.deps?.memory);
       const pin = sessionId === undefined ? undefined : PINNED_PROMPTS.get(sessionId);
       const pinned = pin !== undefined && pin.base === basePrompt ? pin : undefined;
       const systemPrompt = pinned?.prompt ?? fresh;

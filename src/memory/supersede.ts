@@ -10,18 +10,26 @@ export type SupersedeJudge = (note: SupersedeNote, older: SupersedeNote[]) => Pr
 
 /** How many nearest older notes one write is checked against. */
 const CANDIDATES = 6;
+/** The judge sees an older note whole or not at all: from a cut one it cannot tell what deleting would lose. */
+const OLDER_MAX = 8_000;
+/**
+ * Folders kept to be asked about later (sources, topic wikis, records, drafts that agenda items point at): a newer note
+ * never makes these obsolete, and a write there sets no way of working that could replace an old one.
+ */
+const KEPT = /^(archive|news|personal|projects|research|wiki|todo|blocks|skills|rhobot\/(experiments|prepared))\//;
 
 /**
  * Agents only add. Asked to change how something is done, the writer adds the new way (or a "do not" note) and the old note
  * that describes the old way stays, keeps being found and keeps being followed; a delete tool does not fix that, because
  * the writer does not think of calling it. So the writer stays append-only and the memory does the deleting: after each
  * note write, the nearest older notes go to a separate judge, and those the new note contradicts or replaces are removed
- * (kept in history, so it is reversible). Skips blocks and skills (they have their own edit review).
+ * (kept in history, so it is reversible). Only whole notes of type note go: KEPT folders, blocks and skills stay.
  */
 export function supersedePrompt(note: SupersedeNote, older: SupersedeNote[]): string {
   return [
     "An AI agent's long-term memory is a folder of markdown notes. A new note was just written. Decide which of the older notes below it makes wrong or obsolete, so they can be deleted.",
     "Delete an older note only when keeping it would mislead a later reader: it states a fact the new note contradicts (newer information wins), or it describes a way of doing something the new note replaces, or the new note fully covers it.",
+    "Deleting removes the whole note: when only part of it is outdated and the rest still holds and is not in the new note, keep it.",
     "Keep notes that are merely related, add detail the new note lacks, are about another subject, or record history on purpose (logs, ledgers, streams of dated entries). When unsure, keep.",
     'Answer with JSON only: {"delete": [{"path": "...", "why": "one line"}]} (an empty list when nothing should go).',
     "",
@@ -29,7 +37,7 @@ export function supersedePrompt(note: SupersedeNote, older: SupersedeNote[]): st
     note.text.slice(0, 8_000),
     "</new_note>",
     "",
-    ...older.flatMap((o) => [`<older_note path="${o.path}">`, o.text.slice(0, 4_000), "</older_note>", ""]),
+    ...older.flatMap((o) => [`<older_note path="${o.path}">`, o.text, "</older_note>", ""]),
   ].join("\n");
 }
 
@@ -48,7 +56,7 @@ export function parseSuperseded(text: string, allowed: ReadonlySet<string>): Sup
   }
 }
 
-/** The judge on a fast model, no tools, one turn. A judge that fails deletes nothing. */
+/** The judge on a fast model, no tools, one turn. A judge that fails deletes nothing and says so in the log. */
 export function claudeSupersedeJudge(options: { oauthToken: string; model?: string; onStats?: (stats: RunStats) => void }): SupersedeJudge {
   return async (note, older) => {
     if (older.length === 0) return [];
@@ -61,7 +69,8 @@ export function claudeSupersedeJudge(options: { oauthToken: string; model?: stri
         if ("result" in message && typeof message.result === "string") text = message.result;
       }
       return parseSuperseded(text, new Set(older.map((o) => o.path)));
-    } catch {
+    } catch (error) {
+      console.error(`memory: supersede judge failed for ${note.path}: ${error instanceof Error ? error.message : String(error)}`);
       return [];
     }
   };
@@ -77,14 +86,17 @@ function noteWords(path: string, text: string): string {
 
 /** Checks one just-written note against its nearest older notes and deletes the superseded ones. Returns what it deleted. */
 export async function supersede(memory: OkfMemory, path: string, judge: SupersedeJudge): Promise<Superseded[]> {
+  if (KEPT.test(path)) return [];
   const text = memory.read(path);
   const words = noteWords(path, text);
   if (words === "") return [];
-  const older = memory.search(words, CANDIDATES + 1)
-    .map((h) => h.path)
-    .filter((p) => p !== path && !p.startsWith("blocks/") && !p.startsWith("skills/"))
-    .slice(0, CANDIDATES)
-    .map((p) => ({ path: p, text: memory.read(p) }));
+  // Most hits are in KEPT folders, so the nearest deletable ones are picked from a longer list.
+  const older = memory.search(words, 100)
+    .filter((h) => h.path !== path && h.type === "note" && !KEPT.test(h.path))
+    .map((h) => ({ path: h.path, text: memory.read(h.path) }))
+    .filter((o) => o.text.length <= OLDER_MAX)
+    .slice(0, CANDIDATES);
+  if (older.length === 0) return [];
   const gone: Superseded[] = [];
   for (const s of await judge({ path, text }, older)) {
     try {
