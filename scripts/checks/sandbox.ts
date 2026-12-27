@@ -42,10 +42,12 @@ try {
       const never = await runSandbox("await tools.never(); return 1;", { tools: { never: () => new Promise(() => {}) }, limits: { wallMs: 100 } });
       assert.ok(!never.ok && never.kind === "time", JSON.stringify(never));
     })(),
-    // Few large allocations reach the cap at once; many small ones made QuickJS GC near the cap and, on a loaded machine, ran into the time limit.
+    // Regression caught: the memory limit held for one allocation at a time, so a loop filled 2 GB of the host before it
+    // stopped. Few large allocations reach the cap at once; many small ones made QuickJS GC near the cap.
     (async () => {
-      const mem = await runSandbox("const a=[]; while(true) a.push(new Uint8Array(1<<20));", { limits: { memoryBytes: 8 * 1024 * 1024, cpuMs: 20_000 } });
-      assert.ok(!mem.ok && mem.kind !== "cpu", JSON.stringify(mem));
+      const mem = await runSandbox("const a=[]; for (;;) { a.push(new Uint8Array(1<<20)); console.log(a.length); }", { limits: { memoryBytes: 8 * 1024 * 1024, cpuMs: 20_000 } });
+      assert.ok(!mem.ok && mem.kind === "memory", JSON.stringify(mem).slice(0, 500));
+      assert.ok(mem.logs.length >= 4 && mem.logs.length <= 24, `${mem.logs.length} MB held under a limit of 8 MB (and the 16 MB the module starts with)`);
     })(),
     (async () => {
       const many = await runSandbox("for (let i=0;i<10;i++) await tools.n(i); return 1;", { tools: { n: () => 1 }, limits: { maxCalls: 3 } });

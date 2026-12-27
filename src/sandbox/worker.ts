@@ -1,7 +1,11 @@
 // Runs inside a worker_thread: one QuickJS (WASM) VM per run. No fs, net, process or shell exists in the VM;
 // the only way out is the single host bridge `__call(name, json)` that the host answers over the message port.
 import { parentPort } from "node:worker_threads";
-import { getQuickJS, type QuickJSContext } from "quickjs-emscripten";
+import { newQuickJSWASMModule, newVariant, RELEASE_SYNC, type QuickJSContext } from "quickjs-emscripten";
+
+const WASM_PAGE = 64 * 1024;
+/** What the WASM module starts with (16 MB), QuickJS itself included. */
+const BASE_PAGES = 256;
 
 export type WorkerIn =
   | { type: "run"; code: string; toolNames: string[]; cpuMs: number; memoryBytes: number; stackBytes: number; logBytes: number }
@@ -35,7 +39,10 @@ async function run(m: Extract<WorkerIn, { type: "run" }>): Promise<void> {
   const logs: string[] = [];
   let logged = 0;
   const done = (o: WorkerOut) => port.postMessage(o);
-  const QuickJS = await getQuickJS();
+  // setMemoryLimit alone stops only a single allocation over the limit (in WASM QuickJS cannot tell how much it has given
+  // out), so code that kept allocating grew to 2 GB. The memory the module gets has the limit as its end.
+  const wasmMemory = new WebAssembly.Memory({ initial: BASE_PAGES, maximum: BASE_PAGES + Math.ceil(m.memoryBytes / WASM_PAGE) });
+  const QuickJS = await newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmMemory }));
   const rt = QuickJS.newRuntime();
   rt.setMemoryLimit(m.memoryBytes);
   rt.setMaxStackSize(m.stackBytes);
