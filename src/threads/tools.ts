@@ -536,7 +536,7 @@ function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
 
 function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly NeutralTool[] = []): NeutralTool[] {
   const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
-  const seen = deps.memory ? new SeenNotes(deps.memory) : undefined;
+  const seen = deps.memory ? SeenNotes.of(deps.memory, threadId) : undefined;
   return [
     ...coreTools(tools, deps.memory, threadId, deps.code),
     ...visualTools(tools),
@@ -1305,11 +1305,21 @@ function todoWhen(path: string, text: string): string {
 }
 
 /**
- * The version of each note this session last read or wrote. memory_write replaces a whole file, so writing from a version
- * another thread has since changed would silently drop that thread's lines; such a write is refused. A note this session
- * never read is not held back (a routine rewrites its own file without reading it).
+ * The version of each note this thread last read or wrote. memory_write replaces a whole file, so writing from a version
+ * another thread has since changed would silently drop that thread's lines; such a write is refused. A note this thread
+ * never read is not held back (a routine rewrites its own file without reading it). Kept per thread for the life of the
+ * process: the catalog is built anew every turn (Claude) or every tool call (Codex), and a note read last turn counts.
  */
 class SeenNotes {
+  static readonly #threads = new WeakMap<OkfMemory, Map<string, SeenNotes>>();
+  static of(memory: OkfMemory, threadId: string | undefined): SeenNotes {
+    if (threadId === undefined) return new SeenNotes(memory);
+    let threads = SeenNotes.#threads.get(memory);
+    if (threads === undefined) SeenNotes.#threads.set(memory, (threads = new Map()));
+    let seen = threads.get(threadId);
+    if (seen === undefined) threads.set(threadId, (seen = new SeenNotes(memory)));
+    return seen;
+  }
   readonly #memory: OkfMemory;
   readonly #hashes = new Map<string, string>();
   constructor(memory: OkfMemory) {
@@ -1349,7 +1359,7 @@ function memoryTools(memory: OkfMemory,threadId: string | undefined, tainted: ()
   };
   const guarded = guardSharedPromptWrites([
     def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept; to add or change part of a long note (a wiki) use memory_patch instead of rewriting it. Returns the note's uuid, its lasting name: a path changes when the user rearranges the documents, so name a note by uuid in a schedule or an agenda item (every memory path argument takes a uuid too). when (a to-do under todo/ only): its time, exactly as loosely as the user said it, never with an end or a minute they did not give; the user is told once as it comes near. Forms, Asia/Seoul: " + WHEN_FORMAT + ".", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), when: STR.optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, when, basis, source, body }) => {
-      if (seen.stale(path)) throw new Error(`${path} was changed by someone else after this session read it, and writing it whole would drop their change: read it again and write from that version, or change only your part with memory_patch`);
+      if (seen.stale(path)) throw new Error(`${path} was changed by someone else after this thread read it, and writing it whole would drop their change: read it again and write from that version, or change only your part with memory_patch`);
       const saved = memory.write(path, { type,...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(when === undefined ? {} : { when: todoWhen(path, when) }),...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
       seen.saw(saved.path);
       sweep(saved.path);
@@ -1536,7 +1546,7 @@ function recallTool(transcript: ToolDeps["transcript"], threadId: string | undef
   return def(
     "recall",
     "Look things up in what rhobot remembers. source (default conversation): threads = list every thread the host knows (id, origin, agent, auto, lastActivity; find a thread to address or judge); log = the last lines of rhobot's own process log (query: words that must all appear in a line, e.g. \"error\" or a thread id; since, until: ISO times, without them the last day's; limit: lines, default 100, max 500; read it yourself when something failed); memory = the shared memory (OKF bundle): with path (e.g. people/ranolp.md, or the note's uuid) read that concept in full, or, when it is long (tokens), only part of it as whole numbered lines: around: a line number from a hit's lines (radius lines each side, default 5), or query: the lines holding the most of its words (limit, default 10; radius lines beside each, default 0); with a folder path ending in / (e.g. news/2026-12-12/) list every concept under it (path, type, title, description, basis, source, tokens), for a sweep that word search would leave holes in; else search by query (concepts ranked best first: those with all the words, then those with some, rare words and title/description hits weighing more; returns path, type, title, description, edited (last write and its age: check an old claim about something that changes against its live source before acting on it) and tokens, the rough cost of reading that concept in full, so open only the hits worth their size; limit). conversation = the following. " +
-      "Search the full conversation archive:every message and event this thread (or, with all_threads, any thread) received or sent, kept verbatim outside your context. Use it when a detail from before a compaction or handoff is missing (what the user said, a decision, an id, a link). query: words that must all appear (case-insensitive; empty lists the latest entries). since/until: ISO time bounds, any offset (none: the host's time zone); anything else is an error. Hits come newest first as {at, threadId, direction (in: to the thread, out: from it), type, eventId, text, messageIds?, replyTo?}: messageIds are the chat message ids (Telegram message_id; the user's message, or what a sent one got), replyTo the message it answered; a bare id as query finds that message and its replies (e.g. to read what payload.replyTo.messageId points at). around: an eventId from a hit, to read that event whole and the conversation around it (radius entries each side, default 5; long neighbours are cut, radius 0 for the event alone). thread: one other thread's id (from source threads) to read only its conversation, e.g. to judge whether it is over before close_thread.",
+      "Search the full conversation archive:every message and event this thread (or, with all_threads, any thread) received or sent, kept verbatim outside your context. Use it when a detail from before a compaction or handoff is missing (what the user said, a decision, an id, a link). query: words that must all appear (case-insensitive; empty lists the latest entries). since/until: ISO time bounds, any offset (none: the host's time zone); anything else is an error. Hits come newest first as {at, threadId, direction (in: to the thread, out: from it), type, eventId, text, messageIds?, replyTo?}: messageIds are the chat message ids (Telegram message_id; the user's message, or what a sent one got), replyTo the message it answered; a bare number as query lists the message with that id and its replies first (e.g. to read what payload.replyTo.messageId points at), then texts holding it as a number of its own (not as part of a longer one: give the whole number). around: an eventId from a hit, to read that event whole and the conversation around it (radius entries each side, default 5; long neighbours are cut, radius 0 for the event alone). thread: one other thread's id (from source threads) to read only its conversation, e.g. to judge whether it is over before close_thread.",
     { source: z.enum(["conversation", "threads", "log", "memory"]).optional(), path: STR.optional(), query: STR.optional(), all_threads: z.boolean().optional(), thread: STR.optional(), since: STR.optional(), until: STR.optional(), around: STR.optional(), radius: z.number().int().optional(), limit: z.number().int().optional() },
     (a) => {
       if (a.source === "threads") return tools.listThreads();
