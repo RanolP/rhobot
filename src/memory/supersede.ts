@@ -14,9 +14,11 @@ const CANDIDATES = 6;
 const OLDER_MAX = 8_000;
 /**
  * Folders kept to be asked about later (sources, topic wikis, records, drafts that agenda items point at): a newer note
- * never makes these obsolete, and a write there sets no way of working that could replace an old one.
+ * never makes these obsolete, and a write there sets no way of working that could replace an old one. So are the dated
+ * series (a newer measurement does not make last week's wrong), the notes the code itself reads (private/terms.md is the
+ * leak gate's word list, work/scrum/ the board's settings, ops/ switches) and every folder's own page (index.md).
  */
-const KEPT = /^(archive|news|personal|projects|research|wiki|todo|blocks|skills|rhobot\/(experiments|prepared))\//;
+const KEPT = /^(archive|news|ops|personal|private|projects|research|stickers|wiki|todo|blocks|skills|work\/scrum|rhobot\/(experiments|harness-metrics|insights|prepared|prompt-cache|reviews|whats-new))\/|(^|\/)index\.md$/;
 
 /**
  * Agents only add. Asked to change how something is done, the writer adds the new way (or a "do not" note) and the old note

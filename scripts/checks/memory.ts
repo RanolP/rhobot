@@ -305,6 +305,15 @@ try {
     mem.write("notes/discord-short.md", { type: "note", title: "Discord 짧은 노트" }, "Discord 짧다");
     await supersede(mem, "notes/discord-app.md", async (_note, older) => { seen = older.map((o) => o.path); return []; });
     assert.deepEqual(seen, ["notes/discord-short.md"]);
+    // Regression caught: a note the code reads, a dated measurement or a folder's own page was a candidate for deletion.
+    const { TABLES } = await import("../../src/scrum/store.ts");
+    const { PRIVATE_TERMS_NOTE } = await import("../../src/supervisor/tree-guard.ts");
+    for (const path of [PRIVATE_TERMS_NOTE, ...Object.values(TABLES), "rhobot/harness-metrics/2026-01-01.md", "rhobot/notes/index.md"]) {
+      mem.write(path, { type: "note", title: "Discord 앱 읽기" }, "Discord 앱");
+      await supersede(mem, "notes/discord-app.md", async (_note, older) => { seen = older.map((o) => o.path); return []; });
+      assert.deepEqual(seen, ["notes/discord-short.md"], `${path} must never be a candidate`);
+      mem.remove(path, "checked");
+    }
     let asked = false;
     await supersede(mem, "news/discord-launch.md", async () => { asked = true; return []; });
     assert.equal(asked, false, "a source note replaces nothing");
