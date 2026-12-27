@@ -75,7 +75,7 @@ function syncStream() {
 /**
  * Hot reload: the server names the build it serves on every stream connection (a deploy restarts it, the stream
  * reconnects). A build other than the one this page started with reloads the page, but not under the user's typing:
- * while a text field holds a draft the reload waits until focus leaves it.
+ * while a text field holds a draft the reload waits until focus leaves it, and while a video window is open (player.ts) until it closes.
  */
 let bootBuild: string | undefined;
 let reloadPending = false;
@@ -84,7 +84,7 @@ function typing(): boolean {
   return (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && el.value.trim() !== "";
 }
 function tryReload() {
-  if (reloadPending && !typing()) location.reload();
+  if (reloadPending && !typing() && document.querySelector(".film-win") === null) location.reload();
 }
 function onBuild(id: string) {
   bootBuild ??= id;
@@ -92,7 +92,7 @@ function onBuild(id: string) {
   reloadPending = true;
   tryReload();
 }
-addEventListener("focusout", () => setTimeout(tryReload, 0));
+for (const on of ["focusout", "film-closed"]) addEventListener(on, () => setTimeout(tryReload, 0));
 /**
  * A burst of pushes (a running turn stamps the thread many times a second) reaches the listeners once per frame with the
  * latest value of each kind, not once per push: throttled to the paint rate rather than to a guessed delay (Nolan Lawson,

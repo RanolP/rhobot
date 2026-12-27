@@ -329,6 +329,12 @@ try {
     assert.equal(rangeText("2026-12-28", "2027-01-03", "2026-12-22"), "12월 28일(월)~1월 3일(일)");
     assert.equal(rangeText("2026-12-26", "2026-12-26", "2026-12-22"), "12월 26일(토)");
     assert.equal(rangeText("2028-05-01", "2028-05-02", "2026-12-22"), "2028년 5월 1일(월)~2일(화)");
+    // Regression caught: a video cut off by a restart of the host stayed dead, and pressing it again showed nothing at all.
+    const { afterError } = await import("../../src/panel/app/player.ts");
+    assert.deepEqual([afterError(2, 0, 1), afterError(4, 502, 1), afterError(4, 206, 1), afterError(2, 206, 5)], ["wait", "wait", "load", "load"]);
+    assert.match(afterError(4, 404, 1), /없어졌어/);
+    assert.match(afterError(4, 206, 2), /못 여는/);
+    assert.match(afterError(2, 0, 10), /다시 누르면/);
     assert.deepEqual(parseHints("no json", text), []);
     const fake = (async () => new Response(JSON.stringify({ content: [{ type: "text", text: answer }] }))) as unknown as typeof fetch;
     assert.equal((await claudeFeedforward({ oauthToken: "t", fetchImpl: fake })(text, "")).length, 2);
