@@ -299,13 +299,32 @@ export function zoomAt(cam: Cam, at: Spot, factor: number): Cam {
   return { x: at.x - ((at.x - cam.x) * k) / cam.k, y: at.y - ((at.y - cam.y) * k) / cam.k, k };
 }
 
+/** The box around all of rs, of which there is at least one. */
+const around = (rs: readonly Rect[]): Rect => {
+  const x = Math.min(...rs.map((r) => r.x));
+  const y = Math.min(...rs.map((r) => r.y));
+  return { x, y, w: Math.max(...rs.map((r) => r.x + r.w)) - x, h: Math.max(...rs.map((r) => r.y + r.h)) - y };
+};
+
+/** How much of what lies on the desk stays in sight, however far it is pushed. */
+const BRIM = 160;
+/** The camera held back at the desk's edge: a desk ends around what lies on it (rs), so no way of moving the view leads to bare canvas. The same object while it is within. */
+export function onDesk(cam: Cam, rs: readonly Rect[], pane: Size): Cam {
+  if (rs.length === 0 || pane.w <= 0 || pane.h <= 0) return cam;
+  const all = around(rs);
+  const axis = (from: number, len: number, off: number, room: number) => {
+    const keep = Math.min(BRIM, len * cam.k, room);
+    return clamp(off, keep - (from + len) * cam.k, room - keep - from * cam.k);
+  };
+  const x = axis(all.x, all.w, cam.x, pane.w);
+  const y = axis(all.y, all.h, cam.y, pane.h);
+  return x === cam.x && y === cam.y ? cam : { x, y, k: cam.k };
+}
+
 /** The camera that shows all of rs at once, never closer than zoom 1. */
 export function fitAll(rs: readonly Rect[], pane: Size): Cam {
   if (rs.length === 0) return { x: 0, y: 0, k: 1 };
-  const x = Math.min(...rs.map((r) => r.x));
-  const y = Math.min(...rs.map((r) => r.y));
-  const w = Math.max(...rs.map((r) => r.x + r.w)) - x;
-  const h = Math.max(...rs.map((r) => r.y + r.h)) - y;
+  const { x, y, w, h } = around(rs);
   const k = clamp(Math.min((pane.w - 2 * EDGE) / w, (pane.h - 2 * EDGE) / h), ZOOM.min, 1);
   return { x: (pane.w - w * k) / 2 - x * k, y: (pane.h - h * k) / 2 - y * k, k };
 }

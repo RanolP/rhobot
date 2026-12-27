@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type AppWin, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, isApp, isPage, isSheet, LEGIBLE, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, writeDesk, zoomAt } from "../desk.ts";
+import { type AppWin, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, isApp, isPage, isSheet, LEGIBLE, onDesk, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
 import { WINDOWS as APPS, WORK_APPS, type WorkApp } from "../windows.ts";
 import { askedFor, callLine, type MadeApp, pickSource, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
@@ -500,6 +500,10 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     setGlide(smooth);
     if (loose) save();
   };
+  /** Everything that lies on the canvas. */
+  const lying = () => [...wins().filter((a) => out().has(a)).map(rect), ...pages().map(rect), ...(docked() ? [rect("chat")] : [])];
+  /** Moves the view by the user's hand, as far as the desk goes. */
+  const push = (c: Cam, smooth: boolean) => aim(onDesk(c, lying(), pane()), smooth);
   /** Takes the canvas where it is seen now, mid-flight included. */
   const catchCam = () => {
     if (!gliding) return;
@@ -567,7 +571,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   const zoomBy = (f: number) => {
     catchCam();
     take();
-    aim(zoomAt(cam, { x: pane().w / 2, y: pane().h / 2 }, f), true);
+    push(zoomAt(cam, { x: pane().w / 2, y: pane().h / 2 }, f), true);
   };
   /** All windows at once; asked again before anything has moved, back to where the view was. */
   const showAll = () => {
@@ -584,7 +588,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     catchCam();
     const was = cam;
     take();
-    aim(fitAll([...wins().filter((a) => out().has(a)).map(rect), ...pages().map(rect), ...(docked() ? [rect("chat")] : [])], pane()), true);
+    aim(fitAll(lying(), pane()), true);
     setBack({ at: cam, cam: was, held, pinned });
   };
   /** On a phone the open chat takes the whole canvas, and there is no room for her over its words. */
@@ -792,7 +796,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (other !== undefined) {
       const span = (p: Spot) => Math.max(1, Math.hypot(p.x - other.x, p.y - other.y));
       const z = zoomAt(cam, { x: (was.x + other.x) / 2, y: (was.y + other.y) / 2 }, span(is) / span(was));
-      aim({ x: z.x + (is.x - was.x) / 2, y: z.y + (is.y - was.y) / 2, k: z.k }, false);
+      push({ x: z.x + (is.x - was.x) / 2, y: z.y + (is.y - was.y) / 2, k: z.k }, false);
     } else if (held.win !== undefined) {
       const { win, edge } = held;
       // Taken from hers, a tool's window keeps the size it had there, a small one enough to be read.
@@ -804,7 +808,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
       const spots = { ...desk.spots, [win]: edge !== undefined ? stretch(r, edge, d) : { ...(isSheet(win) || win === "chat" ? desk.spots[win] : { w: r.w, h: r.h }), x: r.x + d.x, y: r.y + d.y } };
       if (isSheet(win)) lay({ ...desk, spots }, false);
       else setSpots((put = spots));
-    } else aim({ x: cam.x + is.x - was.x, y: cam.y + is.y - was.y, k: cam.k }, false);
+    } else push({ x: cam.x + is.x - was.x, y: cam.y + is.y - was.y, k: cam.k }, false);
   };
   const up = (e: PointerEvent) => {
     if (!fingers.delete(e.pointerId)) return;
@@ -837,7 +841,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     e.stopPropagation();
     catchCam();
     take();
-    aim(zoom ? zoomAt(cam, at(e), Math.exp(-Math.max(-30, Math.min(30, e.deltaY)) * 0.01)) : { x: cam.x - e.deltaX, y: cam.y - e.deltaY, k: cam.k }, false);
+    push(zoom ? zoomAt(cam, at(e), Math.exp(-Math.max(-30, Math.min(30, e.deltaY)) * 0.01)) : { x: cam.x - e.deltaX, y: cam.y - e.deltaY, k: cam.k }, false);
   };
   const key = (e: KeyboardEvent) => {
     if (e.target !== desk || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -845,7 +849,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (step) {
       catchCam();
       take();
-      aim({ x: cam.x + step[0], y: cam.y + step[1], k: cam.k }, true);
+      push({ x: cam.x + step[0], y: cam.y + step[1], k: cam.k }, true);
     } else if (e.key === "+" || e.key === "=") zoomBy(1.25);
     else if (e.key === "-") zoomBy(0.8);
     else if (e.key === "0") showAll();

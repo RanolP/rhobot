@@ -875,6 +875,20 @@ try {
           assert.equal(zoomAt(z, { x: 0, y: 0 }, 100).k, 2);
         }
         {
+          // However far and at whatever zoom the canvas is pushed, some of what lies on it stays in sight; until then nothing holds it.
+          const { onDesk } = await import("../../src/panel/desk.ts");
+          const pane = { w: 1000, h: 600 };
+          const rs = [{ x: 0, y: 0, w: 640, h: 500 }, { x: 700, y: 0, w: 400, h: 500 }];
+          for (const k of [0.25, 1, 2]) for (const [x, y] of [[-1e5, 0], [1e5, 0], [0, -1e5], [1e5, 1e5]] as const) {
+            const c = onDesk({ x, y, k }, rs, pane);
+            const [left, up] = [Math.min(1100 * k + c.x, pane.w) - Math.max(c.x, 0), Math.min(500 * k + c.y, pane.h) - Math.max(c.y, 0)];
+            assert.ok(c.k === k && left >= 99 && up >= 99, JSON.stringify({ k, x, y, c }));
+          }
+          const inside = { x: -300, y: 40, k: 1 };
+          assert.equal(onDesk(inside, rs, pane), inside);
+          assert.equal(onDesk(inside, [], pane), inside);
+        }
+        {
           // A scroll stays with what it began on: a window the canvas brings under the pointer does not take it over.
           const { scrollOwner } = await import("../../src/panel/desk.ts");
           const owner = scrollOwner<string>();
