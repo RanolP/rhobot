@@ -1,24 +1,39 @@
 // Checks: image_measure and voice_measure against pictures and sounds whose right answer is known. Run alone: node scripts/checks/measure.ts.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
+import { crc32, deflateSync } from "node:zlib";
 import { formatOf, imageMeasure, voiceMeasure } from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
-import { finish } from "../check-light.ts";
+import { finish, together } from "../check-light.ts";
 
 let passed = false;
 const dir = mkdtempSync(join(tmpdir(), "check-measure-"));
 const near = (got: unknown, want: number, within: number, what: string) => assert.ok(typeof got === "number" && Math.abs(got - want) <= within, `${what}: ${String(got)}, expected ${want}±${within}`);
-/** A 400x200 white picture as a binary PPM turned into PNG by FFmpeg. */
+/** A 400x200 white picture as an RGB PNG. */
 const picture = (name: string, paint: (x: number, y: number) => [number, number, number] | undefined) => {
   const [w, h] = [400, 200];
-  const px = Buffer.alloc(w * h * 3, 255);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px.set(paint(x, y) ?? [255, 255, 255], (y * w + x) * 3);
-  writeFileSync(join(dir, `${name}.ppm`), Buffer.concat([Buffer.from(`P6\n${w} ${h}\n255\n`), px]));
+  const px = Buffer.alloc(h * (1 + w * 3), 255); // each row after its filter byte
+  for (let y = 0; y < h; y++) {
+    const row = y * (1 + w * 3);
+    px[row] = 0;
+    for (let x = 0; x < w; x++) px.set(paint(x, y) ?? [255, 255, 255], row + 1 + x * 3);
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const ends = Buffer.alloc(8);
+    ends.writeUInt32BE(data.length, 0);
+    ends.writeUInt32BE(crc32(body), 4);
+    return Buffer.concat([ends.subarray(0, 4), body, ends.subarray(4)]);
+  };
+  const head = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 8, 2, 0, 0, 0]);
+  head.writeUInt32BE(w, 0);
+  head.writeUInt32BE(h, 4);
   const out = join(dir, `${name}.png`);
-  execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-i", join(dir, `${name}.ppm`), "-y", out]);
+  writeFileSync(out, Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), chunk("IDAT", deflateSync(px, { level: 1 })), chunk("IEND", Buffer.alloc(0))]));
   return out;
 };
 /** A 16-bit mono WAV of a harmonic tone whose pitch is hz(t). */
@@ -46,7 +61,7 @@ try {
   await assert.rejects(voiceMeasure({ source: (writeFileSync(join(dir, "x.wav"), "#EXTM3U\n/etc/passwd\n"), join(dir, "x.wav")) }), /Not a picture, video or sound/);
   await assert.rejects(imageMeasure({ source: "http://127.0.0.1:1/a.png", op: "colors" }), /local/);
 
-  await Promise.all([boxesToThePixel(), drawnLine(), crossing(), heldAndGlided()]);
+  await together(boxesToThePixel, drawnLine, crossing, heldAndGlided);
   passed = true;
 } finally {
   rmSync(dir, { recursive: true, force: true });
@@ -100,13 +115,15 @@ async function drawnLine(): Promise<void> {
 /** A square crossing a video, 100 px a second. */
 async function crossing(): Promise<void> {
   const film = join(dir, "film.mp4");
-  execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "color=white:size=400x200:rate=25:duration=2", "-f", "lavfi", "-i", "color=red:size=40x40:rate=25:duration=2", "-filter_complex", "[0][1]overlay=x=100*t:y=80", "-pix_fmt", "yuv420p", film]);
-  const frames = (await imageMeasure({ source: film, op: "motion", at: 0, to: 2 })).result["frames"] as Row[];
+  await promisify(execFile)(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "color=white:size=400x200:rate=25:duration=2", "-f", "lavfi", "-i", "color=red:size=40x40:rate=25:duration=2", "-filter_complex", "[0][1]overlay=x=100*t:y=80", "-pix_fmt", "yuv420p", film]);
+  const [frames] = await Promise.all([
+    imageMeasure({ source: film, op: "motion", at: 0, to: 2 }).then((r) => r.result["frames"] as Row[]),
+    assert.rejects(imageMeasure({ source: film, op: "colors", at: 9 }), /2s long|2\.0\ds long/),
+    assert.rejects(voiceMeasure({ source: film }), /no sound track/),
+  ]);
   const last = frames.filter((f) => f["x"] !== undefined).at(-1)!;
   near(last["x"]! + last["width"]!, 100 * last["at"]! + 40, 8, "right edge of the moving square");
   near(last["y"], 80, 2, "its top");
-  await assert.rejects(imageMeasure({ source: film, op: "colors", at: 9 }), /2s long|2\.0\ds long/);
-  await assert.rejects(voiceMeasure({ source: film }), /no sound track/);
 }
 
 /** A held A3, then a glide of four semitones up and back. */
