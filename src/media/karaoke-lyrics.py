@@ -550,13 +550,15 @@ def sing(lines, read, tracks, other=None, known=None):
                 u += 1
                 continue
             v = next((x for x in range(u, len(units)) if not latin[x]), len(units))
-            lo = max((t[1] for t in times[:u] if t), default=lines[i]["start"] + lag - 1.5) - 0.05
+            begun, lo = max(((t[0], t[1] - 0.05) for t in times[:u] if t), default=(None, lines[i]["start"] + lag - 1.55))
             hi = min((t[0] for t in times[v:] if t), default=lines[i]["end"] + lag + 1.5)
             asked = [(c, w) for w in range(u, v) for c in spelled(units[w][2])]
             hard = sum(c not in "aiueo" for c, _ in asked)
             best = None
             for notes in sung:
-                near = [n for n in notes if lo <= n[0] < hi and not n[3] and n[2] != "q"]
+                # Another voice may come in while the word before is still held.
+                since = lo if begun is None or any(abs(n[0] - begun) < 0.04 for n in notes) else begun + 0.05
+                near = [n for n in notes if since <= n[0] < hi and not n[3] and n[2] != "q"]
                 letters = [(c, j) for j, n in enumerate(near) for c in spelled(n[2])]
                 pairs = lay([(c, c in "aiueo") for c, _ in asked], [(c, False) for c, _ in letters], True, same_letter)
                 got = sum(asked[a][0] not in "aiueo" for a, _ in pairs)

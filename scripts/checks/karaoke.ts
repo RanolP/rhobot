@@ -74,14 +74,19 @@ try {
 
   // A second voice of the tuning file sings the answer (きえる) while the first still holds its last note: its notes time those words and are played too. Without it they are named.
   const blicks = (seconds: number) => seconds * 2 * 705_600_000;
-  const track = (sung: [number, string][], blickOffset = 0) => ({ mainRef: { groupID: "m", blickOffset }, mainGroup: { uuid: "m", notes: sung.flatMap(([at, said]) => [...said].map((lyrics, i) => ({ onset: blicks(at + i * 0.5), duration: blicks(i === said.length - 1 ? 1 : 0.5), pitch: 60 + i, lyrics }))) }, groups: [] });
+  const track = (sung: [number, string | string[]][], blickOffset = 0) => ({ mainRef: { groupID: "m", blickOffset }, mainGroup: { uuid: "m", notes: sung.flatMap(([at, said]) => [...said].map((lyrics, i) => ({ onset: blicks(at + i * 0.5), duration: blicks(i === said.length - 1 ? 1 : 0.5), pitch: 60 + i, lyrics }))) }, groups: [] });
   const voices = [track([[1, "はなさく"], [5, "まいおちる"], [9, "そらのいろ"], [13, "きみとあるく"]]), track([[0, "きえる"]], blicks(16))];
-  const scoreOf = (tracks: typeof voices) => readScore(Buffer.from(`${JSON.stringify({ time: { tempo: [{ position: 0, bpm: 120 }] }, library: [], tracks })}\0`));
+  const scoreOf = (tracks: typeof voices, want?: string) => readScore(Buffer.from(`${JSON.stringify({ time: { tempo: [{ position: 0, bpm: 120 }] }, library: [], tracks })}\0`), want);
   const answered = parseLrc("[00:01.00] はなさく\n[00:05.00] まいおちる\n[00:09.00] そらのいろ\n[00:13.00] きみとあるく きえる\n[00:18.00]");
   const [duet, solo] = [await readLines(answered, {}, scoreOf(voices)), await readLines(answered, {}, scoreOf(voices.slice(0, 1)))];
   assert.deepEqual([gapsOf(answered[3]!, duet.lines[3]!).length, gapsOf(answered[3]!, solo.lines[3]!).map((g) => /^"(.+?)"/.exec(g)![1])], [0, ["きえる"]]);
   assert.deepEqual(duet.lines[3]!.times!.slice(-3).map((t) => Math.round(t![0] * 10) / 10), [16, 16.5, 17]);
   assert.deepEqual(duet.melody!.filter((n) => n[0] > 15.9).map((n) => n[2]), [60, 61, 62]);
+  // One voice of another file, whose clock runs 3s later, says English over the held last note.
+  const foreign = scoreOf([voices[0]!, track([[19, ["ma", "i", "go"]]])], "목소리2-3초");
+  const called = await readLines(parseLrc("[00:01.00] はなさく\n[00:05.00] まいおちる\n[00:09.00] そらのいろ\n[00:13.00] きみとあるく My God\n[00:18.00]"), {}, [...scoreOf(voices.slice(0, 1)), ...foreign]);
+  assert.deepEqual(called.lines[3]!.times!.slice(-2).map((t) => t && Math.round(t[0] * 10) / 10), [16, 17]);
+  assert.throws(() => scoreOf(voices, "목소리3"), /2 voices/);
 
   const tone = join(dir, "tone.wav");
   execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", tone]);

@@ -88,8 +88,19 @@ function svp(json: string): Note[][] {
     }));
 }
 
-/** The notes of every voice in a tuning file. want: part of the file's name, when a zip holds several. */
+/**
+ * The notes of every voice in a tuning file. want: part of the file's name, when a zip holds several; then 목소리<n> for its nth voice alone,
+ * and with it, as in 목소리4-1.69초, how much later that voice runs than the song's first tuning file does (files by different hands start at different times).
+ */
 export function readScore(bytes: Buffer, want = ""): Note[][] {
+  const one = /^(.*)목소리(\d+)(?:([+-]\d+(?:\.\d+)?)초)?$/.exec(want);
+  if (one !== null) {
+    const voices = readScore(bytes, one[1]);
+    const voice = voices[Number(one[2]) - 1];
+    if (voice === undefined) throw new Error(`the tuning file has ${voices.length} voices, not 목소리${one[2]}`);
+    const by = Number(one[3] ?? 0);
+    return [voice.map(([a, b, lyric, pitch]): Note => [a + by, b + by, lyric, pitch])];
+  }
   if (bytes.subarray(0, 2).toString("latin1") === "PK") {
     const entries = readZip(bytes, "shift_jis");
     const sequence = entries.find((e) => e.path === "Project/sequence.json");
