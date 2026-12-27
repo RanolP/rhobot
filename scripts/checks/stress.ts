@@ -1,8 +1,9 @@
 // Checks: stress (failures that build up until rhobot looks). Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { KeptMap } from "../../src/durable/kept.ts";
-import { stampOutput } from "../../src/observers/process-log.ts";
+import { stampOutput, tailLog } from "../../src/observers/process-log.ts";
 import { Stress, stressSignature, type StressEntry, type StressWake } from "../../src/drive/stress.ts";
 import { Latency } from "../../src/observers/latency.ts";
 import { refusalLine } from "../../src/threads/agent-thread.ts";
@@ -172,6 +173,15 @@ try {
     }
     assert.deepEqual(lines, ["a failed", "    at b", "partial", "stamped"]);
     assert.equal(out[0], "1970-01-01T00:00:00.000Z a failed\n1970-01-01T00:00:00.000Z     at b\n");
+  }
+
+  // Regression caught: until was dropped without a word, so asking for yesterday evening gave the latest lines instead.
+  {
+    const file = join(tmp, "process.log");
+    writeFileSync(file, "2026-01-01T10:00:00Z a\n2026-01-01T11:00:00Z b\n    at c\n2026-01-01T12:00:00Z d\n");
+    assert.equal(tailLog(file, { lines: 9, until: "2026-01-01T20:30:00+09:00" }), "2026-01-01T10:00:00Z a\n2026-01-01T11:00:00Z b\n    at c");
+    assert.equal(tailLog(file, { lines: 9, since: "2026-01-01T10:30:00Z", until: "2026-01-01T11:00:00Z" }), "2026-01-01T11:00:00Z b\n    at c");
+    assert.throws(() => tailLog(file, { lines: 9, since: "어제" }), /ISO times/);
   }
 
   passed = true;

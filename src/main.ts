@@ -35,7 +35,7 @@ import { UsageLedger } from "./observers/usage-ledger.ts";
 import { ToolCallLedger } from "./observers/tool-calls.ts";
 import { probeQuota } from "./observers/quota-probe.ts";
 import { dirname } from "node:path";
-import { recentLogs, stampOutput, tailLog } from "./observers/process-log.ts";
+import { type LogQuery, recentLogs, stampOutput, tailLog } from "./observers/process-log.ts";
 import { silenceWarnings } from "./observers/quiet-warnings.ts";
 import { AGENDA_DUE, DRIVE_BOUNDARY, DRIVE_IDLE, DRIVE_PREPARE, DRIVE_SOURCE, DRIVE_TICK, Drive, digestKey, driveRoute, idlePayload, inQuietHours } from "./drive/drive.ts";
 import { DRIVE_STRESS, Stress, type StressEntry } from "./drive/stress.ts";
@@ -622,7 +622,7 @@ const activate = async () => {
     limits: () => budget.snapshot(),
     capture: () => summarizeCapture(`${dataDir}/capture-api-bodies`),
     // Under the supervisor this process runs in <dataDir>/releases/<sha> and its stdout/stderr go to <dataDir>/releases/<sha>.log.
-    ...(supervised ? { logs: (options: { lines: number; query?: string; since?: string }) => tailLog(recentLogs(`${process.cwd()}.log`, dirname(process.cwd())), options) } : {}),
+    ...(supervised ? { logs: (options: LogQuery) => tailLog(recentLogs(`${process.cwd()}.log`, dirname(process.cwd()), options.since), options) } : {}),
   };
   // The router's decision model as a batch classifier: the feedback classifier and the intent guard share it.
   const batchClassify =

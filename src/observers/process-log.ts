@@ -42,15 +42,25 @@ export function stampOutput(now: () => Date = () => new Date(), onLine?: (line: 
   }
 }
 
+export type LogQuery = { lines: number; query?: string; since?: string; until?: string };
+
+function bound(raw: string | undefined, open: number): number {
+  const t = raw === undefined ? open : Date.parse(raw);
+  if (Number.isNaN(t)) throw new Error(`since/until must be ISO times: ${raw}`);
+  return t;
+}
+
 /**
- * The last lines of a log file, optionally only those containing every word of query and stamped at or after since. A line
+ * The last lines of a log file, optionally only those containing every word of query and stamped from since to until. A line
  * without its own ISO stamp (a stack frame, a continued message) takes the stamp of the stamped line before it.
  */
-export function tailLog(file: string | string[], options: { lines: number; query?: string; since?: string }): string {
+export function tailLog(file: string | string[], options: LogQuery): string {
   const files = (Array.isArray(file) ? file : [file]).filter((f) => existsSync(f));
   if (files.length === 0) return `(no log at ${String(file)})`;
   const words = (options.query ?? "").toLowerCase().split(/\s+/).filter((w) => w !== "");
-  const from = options.since === undefined ? undefined : Date.parse(options.since);
+  const from = bound(options.since, -Infinity);
+  const to = bound(options.until, Infinity);
+  const bounded = options.since !== undefined || options.until !== undefined;
   // Several files (the logs of earlier releases too, so a restart does not hide what happened just before it): merged by stamp.
   const kept: { stamp: number; line: string }[] = [];
   for (const f of files) {
@@ -70,7 +80,7 @@ export function tailLog(file: string | string[], options: { lines: number; query
     for (const line of all) {
       const m = STAMP.exec(line);
       if (m?.[1] !== undefined) stamp = Date.parse(m[1]);
-      if (from !== undefined && !Number.isNaN(from) && (stamp === undefined || stamp < from)) continue;
+      if (bounded && (stamp === undefined || stamp < from || stamp > to)) continue;
       if (words.length > 0 && !words.every((w) => line.toLowerCase().includes(w))) continue;
       kept.push({ stamp: stamp ?? 0, line });
     }
@@ -80,8 +90,9 @@ export function tailLog(file: string | string[], options: { lines: number; query
   return out.length === 0 ? "(no matching lines)" : out.join("\n");
 }
 
-/** The running release's log and the other release logs written in the last day, oldest first (the running one last). */
-export function recentLogs(current: string, dir: string, now = Date.now()): string[] {
+/** The running release's log and the other release logs written in the last day, or after an earlier since, oldest first (the running one last). */
+export function recentLogs(current: string, dir: string, since?: string): string[] {
+  const from = Math.min(Date.now() - 24 * 3_600_000, bound(since, Infinity));
   let names: string[];
   try {
     names = readdirSync(dir).filter((n) => n.endsWith(".log"));
@@ -92,7 +103,7 @@ export function recentLogs(current: string, dir: string, now = Date.now()): stri
     .map((n) => join(dir, n))
     .filter((f) => f !== current)
     .map((f) => ({ f, at: statSync(f).mtimeMs }))
-    .filter((x) => now - x.at < 24 * 3_600_000)
+    .filter((x) => x.at > from)
     .sort((a, b) => a.at - b.at)
     .map((x) => x.f);
   return [...others, current];
