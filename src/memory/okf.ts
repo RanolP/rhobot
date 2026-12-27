@@ -44,12 +44,38 @@ export function matchLines(text: string, words: string[], max = 2): { line: numb
     if (hits.length > 0) scored.push({ line: i + 1, text: raw, n: hits.length, at: Math.min(...hits) });
   });
   scored.sort((a, b) => b.n - a.n || a.line - b.line);
-  return scored.slice(0, max).sort((a, b) => a.line - b.line).map(({ line, text: t, at }) => {
-    const chars = [...t.trim()];
-    if (chars.length <= 200) return { line, text: chars.join("") };
-    const start = Math.max(0, Math.min(at - 60, chars.length - 200));
-    return { line, text: (start > 0 ? "…" : "") + chars.slice(start, start + 200).join("") + (start + 200 < chars.length ? "…" : "") };
-  });
+  return scored.slice(0, max).sort((a, b) => a.line - b.line).map(({ line, text: t, at }) => ({ line, text: cut(t, at) }));
+}
+
+/** text cut to about 200 chars around the position at. */
+function cut(text: string, at: number): string {
+  const chars = [...text.trim()];
+  if (chars.length <= 200) return chars.join("");
+  const start = Math.max(0, Math.min(at - 60, chars.length - 200));
+  return (start > 0 ? "…" : "") + chars.slice(start, start + 200).join("") + (start + 200 < chars.length ? "…" : "");
+}
+
+/**
+ * What a hit shows of its concept. The lines come from the body when it holds a query word: the title and description are
+ * in the hit already, and showing them again took two of five lines. A long source or description is cut around its first
+ * query word: some list every origin of a wiki in thousands of chars.
+ */
+function shown(text: string, words: string[]): MemoryConcept & Pick<MemoryHit, "lines"> {
+  const front = frontmatter(text);
+  const near = (value: string) => {
+    const lower = value.toLowerCase();
+    const hits = words.map((w) => lower.indexOf(w)).filter((at) => at !== -1);
+    return cut(value, hits.length === 0 ? 0 : Math.min(...hits));
+  };
+  const end = text.startsWith("---") ? text.indexOf("\n---", 3) : -1;
+  const headLines = end === -1 ? 0 : text.slice(0, end + 1).split("\n").length;
+  const inBody = matchLines(text.split("\n").slice(headLines).join("\n"), words).map((l) => ({ ...l, line: l.line + headLines }));
+  return {
+    ...front,
+    ...(front.description === undefined ? {} : { description: near(front.description) }),
+    ...(front.source === undefined ? {} : { source: near(front.source) }),
+    lines: inBody.length > 0 ? inBody : matchLines(text, words),
+  };
 }
 
 /**
@@ -240,7 +266,10 @@ export class OkfMemory {
     // write time, so other rankers can re-order the same candidates offline.
     if (track) this.#access({ kind: "search", query, ...track, hits: top.map(({ doc, covered, score }) => ({ path: doc.path, covered, score: Math.round(score * 1000) / 1000, ...(typeof fields(doc.text)["timestamp"] === "string" ? { ts: fields(doc.text)["timestamp"] } : {}) })) });
     const now = new Date();
-    return top.map(({ doc, covered }) => ({ path: doc.path, ...frontmatter(doc.text), ...editedAge(doc.text, now), tokens: doc.tokens, matched: `${covered}/${words.length}`, lines: matchLines(doc.text, words) }));
+    return top.map(({ doc, covered }) => {
+      const { lines, ...front } = shown(doc.text, words);
+      return { path: doc.path, ...front, ...editedAge(doc.text, now), tokens: doc.tokens, matched: `${covered}/${words.length}`, lines };
+    });
   }
 
   /**

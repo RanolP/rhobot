@@ -388,6 +388,15 @@ try {
     assert.equal(near?.matched, "1/2", "a near match says it is one");
     assert.deepEqual(near?.lines.map((l) => l.text), ["mentions zebra once"]);
     assert.ok((near?.lines[0]?.line ?? 0) > 1, "line numbers count the frontmatter");
+    // A hit shows body lines, not its title and description again, and only the part of a long source that matched.
+    mem.write("rank/long-source.md", { type: "note", title: "okapi notes", description: "okapi", source: `${"a".repeat(3000)} okapi-origin ${"b".repeat(3000)}` }, "first\nthe okapi sleeps");
+    const okapi = mem.search("okapi")[0];
+    assert.deepEqual(okapi?.lines.map((l) => l.text), ["the okapi sleeps"]);
+    assert.equal(mem.read("rank/long-source.md").split("\n")[(okapi?.lines[0]?.line ?? 0) - 1], "the okapi sleeps", "the line number is the file's");
+    assert.match(okapi?.source ?? "", /^….*okapi-origin.*…$/);
+    assert.ok((okapi?.source ?? "").length < 210);
+    mem.write("rank/head-only.md", { type: "note", title: "tapir" }, "nothing here");
+    assert.match(mem.search("tapir")[0]?.lines[0]?.text ?? "", /tapir/, "a match only in the frontmatter is still shown");
     // A hit and a folder row say how old the note is, in Seoul calendar days.
     const { editedAge } = await import("../../src/memory/okf.ts");
     mem.write("rank/old.md", { type: "note" }, "yak", new Date(Date.now() - 7 * 86_400_000));
