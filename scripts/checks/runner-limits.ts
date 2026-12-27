@@ -19,8 +19,10 @@ async function leaking(): Promise<void> {
   mkdirSync(dir);
   writeFileSync(join(dir, "leak.ts"), `console.log("asserted"); setTimeout(() => {}, 20_000);`);
   writeFileSync(join(dir, "fine.ts"), `console.log("asserted");`);
-  const [leak, fine] = await Promise.all([runOne(dir, "leak.ts", 600), runOne(dir, "fine.ts")]);
-  assert.ok(leak.code === 1 && leak.ms < 10_000 && /asserted[\s\S]*still running after 0.6s/.test(leak.output), JSON.stringify(leak));
+  // On a busy machine node may not have begun to run the file within the first limit.
+  const stopped = async () => { const o = await runOne(dir, "leak.ts", 500); return o.output.includes("asserted") ? o : runOne(dir, "leak.ts", 5000); };
+  const [leak, fine] = await Promise.all([stopped(), runOne(dir, "fine.ts")]);
+  assert.ok(leak.code === 1 && leak.ms < 10_000 && /asserted[\s\S]*still running after (0\.5|5)s/.test(leak.output), JSON.stringify(leak));
   assert.equal(fine.code, 0, fine.output);
 }
 
@@ -32,9 +34,8 @@ async function slow(): Promise<void> {
   const only = (name: string, budget: number, text: string) => {
     const dir = join(tmp, name, "scripts/checks");
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "../check-budget.json"), JSON.stringify({ [`${name}.ts`]: budget }));
     writeFileSync(join(dir, `${name}.ts`), text);
-    return () => checkAll(dir, join(tmp, name, ".tmp-cache"));
+    return () => checkAll(dir, join(tmp, name, ".tmp-cache"), budget);
   };
   await together(
     async () => {

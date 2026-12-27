@@ -1,9 +1,0 @@
-{
-  "browser-render.ts": 10000,
-  "karaoke-backdrop.ts": 13000,
-  "karaoke-place.ts": 4500,
-  "karaoke-probe.ts": 4000,
-  "karaoke-video.ts": 17000,
-  "measure.ts": 1200,
-  "vocals.ts": 26000
-}

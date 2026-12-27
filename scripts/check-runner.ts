@@ -24,10 +24,7 @@ type Outcome = { name: string; code: number; ms: number; output: string };
 /** The slowest file takes half a minute; one still alive after this holds a timer, socket or child open, and the gate with it. */
 const FILE_LIMIT_MS = 90_000;
 
-/**
- * How long a check file may take on its own: a second, or what check-budget.json gives the ones that were slower when the
- * limit came. An entry there only goes down, and goes away under a second: a check that got slower is made faster, or split.
- */
+/** How long a check file may take on its own. None has more: a check that got slower is made faster, or split. */
 const BUDGET_MS = 1_000;
 /** What starting node takes on this Mac when nothing else runs; what it takes now says how much slower everything is. */
 const NODE_START_MS = 35;
@@ -42,12 +39,6 @@ function slowness(): number {
     return performance.now() - at;
   });
   return Math.min(4, Math.max(1, Math.min(...starts) / NODE_START_MS));
-}
-
-function budgets(dir: string): (name: string) => number {
-  const file = join(dir, "..", "check-budget.json");
-  const slower = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, number>) : {};
-  return (name) => slower[name] ?? BUDGET_MS;
 }
 
 /**
@@ -95,8 +86,8 @@ export function runOne(dir: string, name: string, limitMs = FILE_LIMIT_MS, trace
 
 export type Run = { code: number; ran: string[]; output: string; summary: string };
 
-/** Runs the check files of dir (<checkout>/scripts/checks) that have not passed yet on what they would read now. */
-export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> {
+/** Runs the check files of dir (<checkout>/scripts/checks) that have not passed yet on what they would read now. budget: the ms each may take. */
+export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGET_MS): Promise<Run> {
   const started = Date.now();
   const names = readdirSync(dir).filter((f) => f.endsWith(".ts")).sort();
   const root = join(dir, "..", "..");
@@ -123,17 +114,16 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> 
     });
     await Promise.all(workers);
     // Too slow is a failure like any other, but a busy machine is not the check's fault: such a file runs again with no other
-    // check beside it, once more if that came close, and is measured against how slow the machine is then.
-    const budget = budgets(dir);
-    const late = outcomes.filter((o) => o.code === 0 && o.ms > budget(o.name) * (ran.length > workers.length ? CROWD : 1));
+    // check beside it, up to three times more if that came close, and is measured against how slow the machine is then.
+    const late = outcomes.filter((o) => o.code === 0 && o.ms > budget * (ran.length > workers.length ? CROWD : 1));
     const slow = late.length === 0 ? 1 : slowness();
+    const allowed = budget * slow;
     for (const o of late) {
-      const allowed = budget(o.name) * slow;
-      for (let tries = 0; tries < 2 && o.code === 0 && o.ms > allowed && (tries === 0 || o.ms < 1.5 * allowed); tries++) {
+      for (let tries = 0; tries < 4 && o.code === 0 && o.ms > allowed && (tries === 0 || o.ms < 1.5 * allowed); tries++) {
         const again = await runOne(dir, o.name, FILE_LIMIT_MS, { file: join(traces, `${o.name}.again`), root: before.root });
         Object.assign(o, { ...again, ms: Math.min(o.ms, again.ms) });
       }
-      if (o.code === 0 && o.ms > allowed) Object.assign(o, { code: 1, output: `too slow: ${o.ms} ms on its own, ${budget(o.name)} allowed (the machine is at ${slow.toFixed(1)}x its idle time). Make it faster or split it by subject; scripts/check-budget.json only goes down.` });
+      if (o.code === 0 && o.ms > allowed) Object.assign(o, { code: 1, output: `too slow: ${o.ms} ms on its own, ${budget} allowed (the machine is at ${slow.toFixed(1)}x its idle time). Make it faster or split it by subject.` });
     }
     // Read once, after all the runs: a file edited since a run began leaves it open which text passed, so that pass is not kept.
     const after = new Checkout(root, cacheDir);
