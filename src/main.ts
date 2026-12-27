@@ -1462,7 +1462,7 @@ const activate = async () => {
             if (d?.sessionId === undefined) return [];
             return (await agentBackend?.toolCalls?.(d.sessionId, d.backend))?.get(id) ?? [];
           },
-          codeTasks: () => codeTasks.list().map((t) => ({ id: t.id, threadId: t.threadId, title: t.title, startedAt: t.startedAt, running: t.state === "running" })),
+          codeTasks: () => codeTasks.list().map((t) => ({ id: t.id, threadId: t.threadId, title: t.title, startedAt: t.startedAt, running: t.state === "running", ...(t.progress === undefined ? {} : { progress: t.progress }) })),
           devPort: (key) => devServers.port(key),
           codeTaskStamp: (id) => {
             const t = codeTasks.get(id);

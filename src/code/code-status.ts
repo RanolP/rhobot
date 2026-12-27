@@ -19,7 +19,7 @@ export function codeStatus(tasks: readonly Omit<CodeTask, "dir">[], id?: string)
     id: t.id, threadId: t.threadId, repo: t.repo, title: t.title, state: t.state, base: t.base, branch: t.branch, startedAt: t.startedAt,
     finishedAt: t.finishedAt, kind: t.kind, of: t.of, pr: t.pr, costUsd: t.costUsd, rounds: t.rounds, goalMet: t.goalMet,
     ...(t.state === "done" ? {} : { goalCheck: t.goalCheck?.slice(0, REASON_CHARS) }),
-    ...(t.state === "running" ? { activity: t.activity } : {}),
+    ...(t.state === "running" ? { progress: t.progress, activity: t.activity } : {}),
   }));
   return shown.length === tasks.length ? rows : [...rows, { olderDone: tasks.length - shown.length }];
 }

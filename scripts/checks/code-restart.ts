@@ -15,7 +15,8 @@ try {
   const prompts: { prompt: string; resume?: string }[] = [];
   let release: () => void = () => undefined;
   let steered: string | undefined;
-  const coder: Coder = async ({ prompt, resume, onSession, onActivity, steer }) => {
+  const coder: Coder = async ({ prompt, resume, onSession, onActivity, onProgress, steer }) => {
+    onProgress("하나 / 둘 / 셋");
     prompts.push({ prompt, ...(resume === undefined ? {} : { resume }) });
     onSession("sess-1");
     onActivity("Bash npm test");
@@ -35,6 +36,8 @@ try {
       // code_status rows stay short however long the goals and reports of finished tasks are; id gives one whole.
       const long = "g".repeat(50_000);
       const live = tasks.list("t1")[0]!;
+      assert.equal(live.progress?.text, "하나 / 둘 / 셋");
+      assert.ok(JSON.stringify(codeStatus([live])).includes("하나 / 둘 / 셋"), "a listing says how far a running task is");
       const statusOf = [live, { ...live, id: "ct_old", state: "done" as const, goal: long, followUp: long, goalCheck: long, report: long }, { ...live, id: "ct_bad", state: "failed" as const, goal: long, goalCheck: long }];
       const rows = JSON.stringify(codeStatus(statusOf));
       assert.ok(rows.length < 3_000 && rows.includes("npm test") && rows.includes("ct_old") && rows.includes("ggg"), `${rows.length}`);
