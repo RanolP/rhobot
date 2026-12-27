@@ -346,6 +346,14 @@ try {
       assert.deepEqual(foldSurfaces(new ThreadRegistry(join(dir, "threads"), () => {}).ui(maker)).find((s) => s.id === "plan")?.dataModel, after.apps?.[0]?.dataModel);
       say({ version: "1.0", deleteSurface: { surfaceId: "plan" } });
       assert.deepEqual((await work()).apps, []);
+      // Regression caught: the agent says a part is there while it stands below what the window shows.
+      const html = (height?: number) => [{ id: "roll", component: "Html", html: "<p>x</p>", ...(height === undefined ? {} : { height }) }];
+      assert.match(say({ version: "1.0", createSurface: { surfaceId: "tall", components: html(1200) } }), /"roll" is 1200px high.*below the fold/);
+      assert.match(say({ version: "1.0", updateComponents: { surfaceId: "tall", components: html(1300) } }), /1300px high/);
+      for (const quiet of [{ updateDataModel: { surfaceId: "tall", value: { a: 1 } } }, { updateComponents: { surfaceId: "tall", components: [] } }, { updateComponents: { surfaceId: "tall", components: html(400) } }, { updateComponents: { surfaceId: "tall", components: html() } }]) {
+        assert.doesNotMatch(say({ version: "1.0", ...quiet }), /below the fold/);
+      }
+      say({ version: "1.0", deleteSurface: { surfaceId: "tall" } });
       await app.close();
     }
     // The browser's side of it, on a bare stand-in for the DOM. Regression caught: a value set but not sent yet is undone by an
