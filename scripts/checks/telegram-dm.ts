@@ -2,10 +2,25 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { mock } from "node:test";
 import { createDiscordDm } from "../../src/interfaces/discord-dm.ts";
 import { createTelegramDm, telegramStickers } from "../../src/interfaces/telegram-dm.ts";
 import { ToolImage, toolResult } from "../../src/threads/tool-result.ts";
-import { finish, logs, tmp } from "../check-light.ts";
+import { finish, logs, tmp, until } from "../check-light.ts";
+
+/** Runs a send whose first request fails, moving the clock over the half second before the second. */
+async function pastRetryWait<T>(send: () => T | Promise<T>,failed: () => boolean): Promise<T> {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const sent = send();
+    await until(failed, "the first request");
+    await new Promise((r) => setImmediate(r));
+    mock.timers.tick(500);
+    return await sent;
+  } finally {
+    mock.timers.reset();
+  }
+}
 
 let passed = false;
 try {
@@ -139,7 +154,7 @@ try {
     }
     return new Response(JSON.stringify({ ok: true, result: { message_id: 77 } }));
   }) as typeof fetch });
-  assert.deepEqual((await dropTg.iface.deliver({ id: "f3", type: "file", source: "AgentThread", payload: { content: "x", fileName: "x.txt" }, createdAt: "" }, { attempt: 1, address: 9 }) as { messageIds?: number[] } | undefined)?.messageIds, [77]);
+  assert.deepEqual((await pastRetryWait(() => dropTg.iface.deliver({ id: "f3", type: "file", source: "AgentThread", payload: { content: "x", fileName: "x.txt" }, createdAt: "" }, { attempt: 1, address: 9 }), () => dropped > 0) as { messageIds?: number[] } | undefined)?.messageIds, [77]);
   assert.equal(dropped, 2);
   // Discord's sends keep the same promise.
   {
@@ -151,7 +166,7 @@ try {
       return new Response(JSON.stringify({ id: "1" }));
     }) as typeof fetch;
     try {
-      await createDiscordDm({ token: "T", log: (m) => logs.push(m) }).iface.deliver(ev({ text: "hi" }), { attempt: 1, address: "123" });
+      await pastRetryWait(() => createDiscordDm({ token: "T", log: (m) => logs.push(m) }).iface.deliver(ev({ text: "hi" }), { attempt: 1, address: "123" }), () => tries > 0);
     } finally {
       globalThis.fetch = realFetch;
     }

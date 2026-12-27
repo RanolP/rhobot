@@ -1,5 +1,6 @@
 // Checks: the bot in a Slack channel's live talk. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
+import { mock } from "node:test";
 import { finish } from "../check-light.ts";
 
 let passed = false;
@@ -31,7 +32,16 @@ try {
           send() {}
           close() {}
         } as unknown as typeof WebSocket;
-        const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+        // The clock moves only here, 10 ms at a time, and whatever that set off is over before it moves on (every reply above is at once).
+        mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+        const settled = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+        const wait = async (ms: number) => {
+          await settled();
+          for (let at = 0; at < ms; at += 10) {
+            mock.timers.tick(10);
+            await settled();
+          }
+        };
         const maps = new Map<string, InstanceType<typeof KeptMap>>();
         const keep = ((name: string) => maps.get(name) ?? maps.set(name, new KeptMap(name)).get(name)) as never;
         type Got = { messageId: string; text: string; threadTs: string; addressed?: boolean; threadContext?: { text: string; new?: boolean }[] };
@@ -86,6 +96,7 @@ try {
           assert.deepEqual(got.map((g) => g.messageId), ["10.0"]);
         } finally {
           slack.stop();
+          mock.timers.reset();
           globalThis.fetch = realFetch;
           globalThis.WebSocket = realSocket;
         }

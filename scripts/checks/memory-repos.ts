@@ -1,9 +1,9 @@
 // Checks: notes and GitHub: linked memory folders (real git), issues drafted in a note, notes and playlists taken in.
 // Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync as listDir, readFileSync as readText, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync as listDir, readFileSync as readText, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { finish, tmp } from "../check-light.ts";
+import { finish, tmp, together } from "../check-light.ts";
 
 let passed = false;
 try {
@@ -152,30 +152,37 @@ try {
     await creating.run({ action: "create", repo: "me/code" });
     assert.deepEqual(made, [["repo", "create", "me/code", "--private", "--add-readme"]]);
     assert.ok(!existsSync(join(mem.root, "projects")));
-    const { runGit } = await import("../../src/memory/repos.ts");
-    const linked = join(mem.root, "projects/code");
-    mkdirSync(linked, { recursive: true });
-    const git = async (...a: string[]) => assert.equal((await runGit(["-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t", ...a], linked)).code, 0, a.join(" "));
-    const remote = join(tmp, "code.git");
-    await git("init", "-q", "--bare", remote);
-    await git("init", "-q", "-b", "main");
-    await git("remote", "add", "origin", remote);
-    writeFileSync(join(linked, "n.md"), "x");
-    await git("add", "-A");
-    await git("commit", "-q", "-m", "a");
-    await assert.rejects(new MemoryRepos(mem.root).unlink("projects/code"), /1 commit\(s\) that are not on the remote/);
-    assert.ok(existsSync(join(linked, ".git")));
-    // Pushed once, then gone from the remote: the clone's own origin/main still says it is there.
-    await git("push", "-q", "origin", "main");
-    await git("--git-dir", remote, "update-ref", "-d", "refs/heads/main");
-    await assert.rejects(new MemoryRepos(mem.root).unlink("projects/code"), /1 commit\(s\) that are not on the remote/);
-    await git("push", "-q", "origin", "main");
-    await git("remote", "set-url", "origin", `${remote}-gone`);
-    await assert.rejects(new MemoryRepos(mem.root).unlink("projects/code"), /git fetch/);
-    assert.ok(existsSync(join(linked, ".git")));
-    await git("remote", "set-url", "origin", remote);
-    await new MemoryRepos(mem.root).unlink("projects/code");
-    assert.deepEqual(listDir(linked), ["n.md"]);
+    const { bareRepo, cloneRepo, commitAll, git, setRef } = await import("../check-git.ts");
+    /** A folder linked to a remote of its own, with a commit the remote lacks. */
+    const link = (name: string) => {
+      const [linked, remote] = [join(mem.root, "projects", name), join(tmp, `${name}.git`)];
+      cloneRepo(remote, linked, bareRepo(remote, {}));
+      const sha = commitAll(linked, "a", { "n.md": "x" });
+      return { linked, remote, sha, unlink: () => new MemoryRepos(mem.root).unlink(`projects/${name}`) };
+    };
+    await together(
+      async () => {
+        const { linked, unlink } = link("ahead");
+        await assert.rejects(unlink(), /1 commit\(s\) that are not on the remote/);
+        assert.ok(existsSync(join(linked, ".git")));
+        await git(["push", "-q", "origin", "main"], linked);
+        await unlink();
+        assert.deepEqual(listDir(linked), ["n.md"]);
+      },
+      async () => {
+        // Pushed once, then gone from the remote: the clone's own origin/main still says it is there.
+        const { linked, remote, sha, unlink } = link("gone");
+        setRef(linked, "refs/remotes/origin/main", sha);
+        rmSync(join(remote, "refs/heads/main"));
+        await assert.rejects(unlink(), /2 commit\(s\) that are not on the remote/);
+      },
+      async () => {
+        const { linked, remote, unlink } = link("away");
+        rmSync(remote, { recursive: true });
+        await assert.rejects(unlink(), /git fetch/);
+        assert.ok(existsSync(join(linked, ".git")));
+      },
+    );
     // The first line of git status keeps its empty index column: " M" (unstaged) must not read as "M" (staged).
     const unstaged = new MemoryRepos(mem.root, { git: async (a) => ({ code: 0, stdout: a[0] === "status" ? " M a.md\n M b.md\n" : "0\n", stderr: "" }) });
     assert.equal(await unstaged.status("personal/taste"), " M a.md\n M b.md\nunpushed commits: 0");
