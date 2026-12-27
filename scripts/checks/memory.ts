@@ -277,6 +277,40 @@ try {
     assert.throws(() => mem.remove("blocks/human.md", "x"), /memory block/);
   }
 
+  // sc. Regression caught: every search read every note again, holding the one thread; or, with what was read kept, a search
+  // answered with a note's old text after it changed (here by another program, at the same size and modification time) or was removed.
+  {
+    const { OkfMemory } = await import("../../src/memory/okf.ts");
+    const fs = await import("node:fs");
+    const { syncBuiltinESMExports } = await import("node:module");
+    const mem = new OkfMemory(join(tmp, "sc-memory"));
+    mem.write("notes/one.md", { type: "note" }, "apple");
+    mem.write("notes/two.md", { type: "note" }, "grape");
+    await mem.warm();
+    const real = fs.default.readFileSync;
+    let reads = 0;
+    fs.default.readFileSync = ((...a: Parameters<typeof real>) => { reads++; return real(...a); }) as typeof real;
+    syncBuiltinESMExports();
+    try {
+      assert.deepEqual(mem.search("apple").map((h) => h.path), ["notes/one.md"]);
+      assert.equal(reads, 0, "unchanged notes are not read again");
+      const file = join(tmp, "sc-memory", "notes", "one.md");
+      const { atime, mtime } = fs.statSync(file);
+      await new Promise((r) => setTimeout(r, 20));
+      fs.writeFileSync(file, real(file, "utf8").replace("apple", "melon"));
+      fs.utimesSync(file, atime, mtime);
+      reads = 0;
+      assert.deepEqual(mem.search("apple"), []);
+      assert.deepEqual(mem.search("melon").map((h) => h.path), ["notes/one.md"]);
+      assert.equal(reads, 1, "only the changed note is read again");
+    } finally {
+      fs.default.readFileSync = real;
+      syncBuiltinESMExports();
+    }
+    mem.remove("notes/one.md", "done");
+    assert.deepEqual(mem.search("melon"), []);
+  }
+
   // ms. Notes only accumulated: a note describing the old way kept being found after a new one replaced it. supersede()
   // hands the nearest older notes to the judge and deletes what it names, never the new note, a block or a non-candidate.
   {
