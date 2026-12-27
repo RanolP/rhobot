@@ -15,6 +15,19 @@ export function guideLine(notes: readonly GuideNote[], from: number, to: number)
   return own.map((n, i): GuideNote => [n[0], Math.min(n[1], own[i + 1]?.[0] ?? to), n[2]]).filter((n) => n[1] - n[0] >= 0.03);
 }
 
+/** A turn of the voice shorter than a syllable (slight: from and to) is no note of its own, or a word sounds a syllable too long: it and the note before it are one, at the pitch of the longer. */
+export function smoothed(line: readonly GuideNote[], slight: readonly (readonly [number, number])[]): GuideNote[] {
+  const out: { note: GuideNote; longest: number }[] = [];
+  for (const n of line) {
+    const [last, lasts] = [out.at(-1), n[1] - n[0]];
+    if (last && n[0] - last.note[1] < 0.05 && slight.some(([a, b]) => n[0] > a - 0.01 && n[0] < b - 0.01)) {
+      last.note = [last.note[0], n[1], lasts > last.longest ? n[2] : last.note[2]];
+      last.longest = Math.max(last.longest, lasts);
+    } else out.push({ note: n, longest: lasts });
+  }
+  return out.map((x) => x.note);
+}
+
 /** The notes (seconds of the clip) as a stereo WAV of the clip's length. */
 export function guideWav(notes: readonly GuideNote[], seconds: number): Buffer {
   const total = Math.round(seconds * RATE);

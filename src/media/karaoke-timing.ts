@@ -164,6 +164,9 @@ const vowelOf = (ch: string) => {
   return ({ 2: 0, 3: 1, 6: 4, 7: 5, 9: 0, 12: 8, 14: 4, 15: 5, 16: 20, 17: 13 } as Record<number, number>)[v] ?? v;
 };
 
+/** Whether a note is long enough to be heard as a syllable. usual: how long a syllable of the line lasts. */
+const isFull = (seconds: number, usual: number) => seconds >= 0.12 && seconds >= 0.7 * usual;
+
 /**
  * A phrase's morae as Korean syllables. ん closes the syllable before it when both share a beat (산), and is a syllable of its own when the melody gives it
  * a note about as long as the others (자은고쿠나); ー likewise is the vowel again (테에제) or a dash. っ has no sound and always closes. noted: a note begins with it.
@@ -176,7 +179,7 @@ export function syllablesOf(morae: readonly (Glyph & { noted: boolean; tied?: bo
   const half = (via: Glyph["via"], from: number) => (via ?? []).map(([t, share]): [number, number] => [t, from + share / 2]);
   /** Two sounds in one syllable, filled half by each. */
   const joined = (last: Glyph, g: Glyph, ch: string): Glyph => ({ ...last, ch, end: g.end, via: [...half(last.via, 0), [last.end, 0.5], ...(g.start > last.end ? [[g.start, 0.5] as [number, number]] : []), ...half(g.via, 0.5)] });
-  const full = (seconds: number) => seconds >= 0.12 && seconds >= 0.7 * usual;
+  const full = (seconds: number) => isFull(seconds, usual);
   for (const [i, { noted, tied, on, ...g }] of morae.entries()) {
     const last = out.at(-1);
     const again = isOpen(g.ch) && !tied ? (on ?? []).filter(([from, to]) => full(to - from) && from - g.start >= 0.5 * usual) : [];
@@ -295,8 +298,9 @@ export function strayOf(timing: Timing, shift: number): string | undefined {
   return `밀기 ${shift} puts the tuning file's notes where nothing sets in in the backing; near it they fit at 밀기 ${near.join(", ")}. Measure again which of these the singing says, against the notes of the 조교 file this line names`;
 }
 
-/** The lines with the times of a timing put on them. */
-export function applyTiming(lines: readonly Line[], timing: Timing): { lines: Line[]; moved: number } {
+/** The lines with the times of a timing put on them. slight: where a sound turns to another pitch for less than a syllable, in the timing's seconds. */
+export function applyTiming(lines: readonly Line[], timing: Timing): { lines: Line[]; moved: number; slight: [number, number][] } {
+  const slight: [number, number][] = [];
   const heardAt = timing.lines.map((r) => (r.times?.some((t) => t !== null) ? r.times : undefined));
   const moved = timing.moved ?? 0;
   const out = lines.map((line, i): Line => {
@@ -332,7 +336,9 @@ export function applyTiming(lines: readonly Line[], timing: Timing): { lines: Li
       const read = phrases.map(([from, said]) => [from, said.map((s, k) => ({ ...letter(s), on: onOf(s), noted: noted(s), tied: timing.lines[i]!.by === "score" && times?.[s[1]] != null && !noted(s) && (s[0] === "우" || said[k - 1]?.[1] === s[1]) }))] as const);
       // A note that holds two morae is one syllable's length, not two short ones.
       const lengths = read.flatMap(([, said]) => said.flatMap((g, k) => (/[っんー]/.test(g.ch) || g.tied ? [] : [(said.slice(k + 1).findLast((_, n, rest) => rest.slice(0, n + 1).every((x) => x.tied && !/[っんー]/.test(x.ch))) ?? g).end - g.start]))).sort((a, b) => a - b);
-      return { start: own[0]!.start, end: own.at(-1)!.end, glyphs: own, phrases: read.map(([from, said]): Phrase => [from, syllablesOf(said, lengths[lengths.length >> 1] ?? 0)]) };
+      const usual = lengths[lengths.length >> 1] ?? 0;
+      slight.push(...read.flatMap(([, said]) => said.flatMap((g) => g.on.filter(([a, b]) => !isFull(b - a, usual)))));
+      return { start: own[0]!.start, end: own.at(-1)!.end, glyphs: own, phrases: read.map(([from, said]): Phrase => [from, syllablesOf(said, usual)]) };
     };
     const total = units.reduce((n, u) => n + u[2], 0);
     const rate = Math.min(0.45, (line.end - line.start) / total);
@@ -372,5 +378,5 @@ export function applyTiming(lines: readonly Line[], timing: Timing): { lines: Li
       return [...points, [to, 1]];
     }));
   });
-  return { lines: out, moved };
+  return { lines: out, moved, slight };
 }

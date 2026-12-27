@@ -13,6 +13,9 @@ export type Show = { at: number; x: number; y: number; w: number; h: number; she
 export type Sweep = { points: [number, number][]; after: number; y: number; h: number; sheetY: number; plainY: number };
 export type Sheet = { html: string; height: number; seconds: number; shows: Show[]; sweeps: Sweep[] };
 
+/** Which frames of a clip are made, from..to (not included). after: the picture the clip before ends with, over which this one's first `over` frames come up. last: is given this one's own. */
+export type Join = { from: number; to: number; over: number; after?: Promise<Buffer>; last?: (frame: Buffer) => void };
+
 /** The share filled at a time. */
 export function filled(points: readonly [number, number][], t: number): number {
   const n = points.findIndex((p) => p[0] > t);
@@ -68,7 +71,7 @@ const ended = (p: ChildProcess): Promise<Buffer> =>
 const SHOT = 5400;
 
 /** Opens Chrome for a few clips; close it when they are filmed. */
-export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string) => Promise<void>; close: () => Promise<void> }> {
+export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string, join: Join) => Promise<void>; close: () => Promise<void> }> {
   const ffmpeg = ffBinary("ffmpeg");
   if (ffmpeg === undefined) throw new Error("FFmpeg is not installed");
   const { CHROME_PATHS } = await import("../browser/hub.ts");
@@ -113,37 +116,57 @@ export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string) 
     }
   };
 
-  const film = async (sheet: Sheet, out: string): Promise<void> => {
+  const film = async (sheet: Sheet, out: string, join: Join): Promise<void> => {
     let { stills, edges } = await picture(sheet);
     if (sheet.sweeps.some((_, k) => edges[k] === undefined)) throw new Error("a letter to fill is not on the sheet");
     for (let again = 0; !whole(stills, sheet.sweeps, edges); again++) {
       if (again === 4) throw new Error("Chrome leaves letters out of the picture");
       ({ stills, edges } = await picture(sheet));
     }
-    const frame = Buffer.alloc(WIDTH * HEIGHT * 1.5);
-    const screen: Picture = { height: HEIGHT, planes: planesOf(frame, HEIGHT) };
-    const shows = [...sheet.shows].sort((a, b) => a.at - b.at);
-    const letters = sheet.sweeps.map((s, k) => ({ ...s, reached: edges[k]![0], left: edges[k]![0], right: edges[k]![1] }));
+    /** The clip from its beginning: a frame, and what brings it on to a time. */
+    const play = () => {
+      const frame = Buffer.alloc(WIDTH * HEIGHT * 1.5);
+      const screen: Picture = { height: HEIGHT, planes: planesOf(frame, HEIGHT) };
+      const shows = [...sheet.shows].sort((a, b) => a.at - b.at);
+      const letters = sheet.sweeps.map((s, k) => ({ ...s, reached: edges[k]![0], left: edges[k]![0], right: edges[k]![1] }));
+      const to = (n: number) => {
+        const t = n / FPS;
+        while (shows[0] !== undefined && shows[0].at <= t + 1e-6) {
+          const { x, y, w, h, sheetX = x, sheetY } = shows.shift()!;
+          copy(stills, screen, x, x + w, sheetX, sheetY, y, h);
+        }
+        for (const s of letters) {
+          if (s.reached >= s.right || t < s.after || t < s.points[0]![0]) continue;
+          const until = Math.round(s.left + filled(s.points, t) * (s.right - s.left));
+          if (until <= s.reached) continue;
+          copy(stills, screen, s.reached, until, s.reached, s.sheetY, s.y, s.h);
+          s.reached = until;
+        }
+      };
+      return { frame, to };
+    };
+    if (join.last) {
+      // The next clip waits for this picture: it is made ahead of the film.
+      const ahead = play();
+      for (let n = 0; n < join.to; n++) ahead.to(n);
+      join.last(ahead.frame);
+    }
+    const before = await join.after;
+    const { frame, to } = play();
+    const mixed = Buffer.alloc(before ? frame.length : 0);
     const colour = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
     const encode = spawn(ffmpeg, ["-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", `${WIDTH}x${HEIGHT}`, "-r", String(FPS), "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "17", ...colour, "-video_track_timescale", "15360", "-y", out], { stdio: ["pipe", "ignore", "pipe"] });
     const done = ended(encode);
     done.catch(() => {});
     encode.stdin.on("error", () => {});
-    for (let n = 0; n < Math.round(sheet.seconds * FPS); n++) {
-      const t = n / FPS;
-      while (shows[0] !== undefined && shows[0].at <= t + 1e-6) {
-        const { x, y, w, h, sheetX = x, sheetY } = shows.shift()!;
-        copy(stills, screen, x, x + w, sheetX, sheetY, y, h);
-      }
-      for (const s of letters) {
-        if (s.reached >= s.right || t < s.after || t < s.points[0]![0]) continue;
-        const to = Math.round(s.left + filled(s.points, t) * (s.right - s.left));
-        if (to <= s.reached) continue;
-        copy(stills, screen, s.reached, to, s.reached, s.sheetY, s.y, s.h);
-        s.reached = to;
-      }
+    for (let n = 0; n < join.to; n++) {
+      to(n);
+      if (n < join.from) continue;
+      const share = (n - join.from + 1) / (join.over + 1);
+      const fading = before !== undefined && share < 1;
+      if (fading) for (let i = 0; i < mixed.length; i++) mixed[i] = before[i]! + (frame[i]! - before[i]!) * share;
       // The frame is changed in place, so FFmpeg must have taken it before the next one is made.
-      const failed = await new Promise<Error | null | undefined>((r) => encode.stdin.write(frame, r));
+      const failed = await new Promise<Error | null | undefined>((r) => encode.stdin.write(fading ? mixed : frame, r));
       if (failed) break;
     }
     encode.stdin.end();

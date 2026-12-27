@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { chooseTrack, chorusOf, makeKaraoke, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
 import { whole } from "../../src/media/karaoke-film.ts";
 import { readScore } from "../../src/media/karaoke-score.ts";
-import { gapsOf, looseOf, readLines, strayOf, type Glyph, type Line, type Timing } from "../../src/media/karaoke-timing.ts";
+import { smoothed } from "../../src/media/karaoke-guide.ts";
+import { applyTiming, gapsOf, looseOf, readLines, strayOf, type Glyph, type Line, type Timing } from "../../src/media/karaoke-timing.ts";
 import { imageMeasure }from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
 import { finish } from "./fixture.ts";
@@ -93,6 +94,17 @@ try {
   assert.deepEqual(called.lines[3]!.times!.slice(-2).map((t) => t && Math.round(t[0] * 10) / 10), [16, 17]);
   assert.throws(() => scoreOf(voices, "목소리3"), /2 voices/);
 
+  // Regression caught: the last sound of a line dropped to another pitch for half a syllable (ほ, ど, お), and the melody sang a syllable that is not there. One as long as the others is played.
+  const falling = async (tail: number) => {
+    const file = `bpm: 120\ntempos:\n- position: 0\n  bpm: 120\ntracks:\nvoice_parts:\n- duration: 960\n  track_no: 0\n  position: 0\n  notes:\n${[[960, 480, 60, "は"], [1440, 480, 62, "な"], [1920, 480, 64, "さ"], [2400, 480, 65, "く"], [4800, 480, 60, "ま"], [5280, 480, 62, "い"], [5760, 480, 64, "お"], [6240, 480, 65, "ち"], [8640, 480, 60, "か"], [9120, 480, 62, "わ"], [9600, 480, 79, "ほ"], [10080, 480, 78, "ど"], [10560, tail, 76, "お"]].map(([p, d, n, y]) => `  - position: ${p}\n    duration: ${d}\n    tone: ${n}\n    lyric: ${y}\n`).join("")}`;
+    const read = parseLrc("[00:01.00] はなさく\n[00:05.00] まいおち\n[00:09.00] かわほど\n[00:14.00]");
+    const timing = await readLines(read, {}, readScore(Buffer.from(file)));
+    return smoothed(timing.melody!, applyTiming(read, timing).slight).slice(8).map((n) => [n[2], Math.round((n[1] - n[0]) * 100) / 100]);
+  };
+  assert.deepEqual(await falling(240), [[60, 0.5], [62, 0.5], [79, 0.5], [78, 0.75]]);
+  assert.deepEqual((await falling(480)).slice(2), [[79, 0.5], [78, 0.5], [76, 0.5]]);
+  assert.equal(parseSongs("## 시험\n- 1-2 [x](https://youtu.be/aaaaaaaaaaa) 黒うさ | 작곡 흑토끼P")[0]!.songs[0]!.maker, "흑토끼P");
+
   // OpenUtau on Windows ends its lines with CRLF: the tempo is the one listed, not the 120 every file begins with.
   const openUtau = "bpm: 120\nresolution: 480\ntempos:\n- position: 0\n  bpm: 240\ntracks:\n- singer: x\nvoice_parts:\n- duration: 960\n  track_no: 0\n  position: 480\n  notes:\n  - position: 0\n    duration: 480\n    tone: 60\n    lyric: か\n";
   for (const text of [openUtau, openUtau.replaceAll("\n", "\r\n")]) assert.deepEqual(readScore(Buffer.from(text)), [[[0.25, 0.5, "か", 60]]]);
@@ -169,6 +181,16 @@ try {
     const [whole, beside] = [await share(from + 4.95, "#FFFFFF", 522, read), await share(from + 4.95, "#FFA8FF", 262, read)];
     assert.ok(whole > 0.08 && beside < 0.02, `the word's Hangul at ${from}: in the middle ${whole}, at its left edge ${beside}`);
   }
+  // Songs run into each other: where one takes over from the other the sound does not fall away, and its picture lies half over the last one's.
+  const joint = got.songs[1]!.at;
+  const level = (at: number) => Number(/mean_volume: (-?[\d.]+)/.exec(spawnSync(ffBinary("ffmpeg")!, ["-ss", String(at), "-t", "0.2", "-i", got.video, "-vn", "-af", "volumedetect", "-f", "null", "-"], { encoding: "utf8" }).stderr)?.[1]);
+  const levels = [level(joint - 1), ...[0.2, 0.6, 1, 1.4, 1.8].map((s) => level(joint + s))];
+  assert.ok(Math.min(...levels.slice(1)) > levels[0]! - 2, `the sound over the change: ${levels.join(" ")}`);
+  const pixels = (at: number) => spawnSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-ss", String(at), "-i", got.video, "-frames:v", "1", "-vf", "scale=192:108", "-pix_fmt", "gray", "-f", "rawvideo", "-"], { maxBuffer: 1e8 }).stdout;
+  const [ended, halfway, begun] = [pixels(joint + 0.4), pixels(joint + 1.1), pixels(joint + 1.7)];
+  const apart = (a: Buffer, b: Buffer) => a.reduce((n, v, k) => n + Math.abs(v - b[k]!), 0) / a.length;
+  assert.ok(apart(ended, begun) > 5 && [ended, begun].every((x) => Math.abs(apart(halfway, x) / apart(ended, begun) - 0.5) < 0.15), `the picture halfway is ${apart(halfway, ended)} and ${apart(halfway, begun)} off its ends, which are ${apart(ended, begun)} apart`);
+
   // A kanji sung on several notes, some long and some short, is filled a little further every tenth of a second, never back; what a singer of two sings alone has that singer's colour.
   const parts = [{ name: "가", color: "#FFD24A" }, { name: "나", color: "#6CC4FF" }];
   const two = await makeKaraoke([{ name: "둘", songs: [{ ...songs[0]!.songs[0]!, parts }] }], { concept: "둘", seed: 1 }, {
