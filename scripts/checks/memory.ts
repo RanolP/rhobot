@@ -285,6 +285,7 @@ try {
     const mem = new OkfMemory(join(tmp, "ms-memory"));
     mem.write("notes/discord-web.md", { type: "note", title: "Discord 웹 읽기" }, "웹 브라우저로 Discord를 연다");
     mem.write("notes/discord-log.md", { type: "stream", title: "Discord 읽기 기록" }, "12-15 읽음");
+    mem.write("notes/discord-keys.md", { type: "note", title: "Discord 단축키" }, "Discord 단축키 모음");
     mem.write("notes/discord-app.md", { type: "note", title: "Discord 앱 읽기" }, "Discord는 데스크톱 앱으로만 읽는다");
     let seen: string[] = [];
     const gone = await supersede(mem, "notes/discord-app.md", async (note, older) => {
@@ -293,10 +294,20 @@ try {
       return [{ path: "notes/discord-web.md", why: "replaced" }];
     });
     assert.deepEqual(gone.map((g) => g.path), ["notes/discord-web.md"]);
-    assert.ok(seen.includes("notes/discord-log.md") && !seen.includes("notes/discord-app.md"));
-    assert.deepEqual(mem.search("discord").map((h) => h.path).sort(), ["notes/discord-app.md", "notes/discord-log.md"]);
+    assert.deepEqual([...seen].sort(), ["notes/discord-keys.md", "notes/discord-web.md"], "a record (stream) and the new note itself are never candidates");
+    assert.deepEqual(mem.search("discord").map((h) => h.path).sort(), ["notes/discord-app.md", "notes/discord-keys.md", "notes/discord-log.md"]);
+    mem.remove("notes/discord-keys.md", "done with it");
     assert.deepEqual(parseSuperseded('{"delete":[{"path":"blocks/human.md","why":"x"},{"path":"a.md"}]}', new Set(["a.md"])), [{ path: "a.md", why: "" }]);
     assert.deepEqual(parseSuperseded("no json", new Set(["a.md"])), []);
+    // Regression caught: the judge got the first part of a long note, or a source kept for later questions, and could delete it.
+    mem.write("news/discord-launch.md", { type: "note", title: "Discord 소식" }, "Discord 앱이 새로 나왔다");
+    mem.write("notes/discord-long.md", { type: "note", title: "Discord 긴 노트" }, `Discord ${"가".repeat(9_000)}`);
+    mem.write("notes/discord-short.md", { type: "note", title: "Discord 짧은 노트" }, "Discord 짧다");
+    await supersede(mem, "notes/discord-app.md", async (_note, older) => { seen = older.map((o) => o.path); return []; });
+    assert.deepEqual(seen, ["notes/discord-short.md"]);
+    let asked = false;
+    await supersede(mem, "news/discord-launch.md", async () => { asked = true; return []; });
+    assert.equal(asked, false, "a source note replaces nothing");
   }
 
   // mb. Regression caught: the default memory blocks are missing, an edit goes over the char limit or hits an ambiguous/absent
