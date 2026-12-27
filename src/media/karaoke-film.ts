@@ -20,7 +20,7 @@ export type Join = { from: number; to: number; over: number; after?: Promise<Buf
 export type Behind = { file: string; at: number; crop?: string };
 
 /** The video made a ground for letters: so small that its own writing and lines go soft, and dark. */
-const GROUND = `fps=${FPS},scale=480:270:force_original_aspect_ratio=increase:out_color_matrix=bt709:out_range=tv,crop=480:270,format=yuv420p,lutyuv=y=16+(val-16)*0.42:u=128+(val-128)*0.65:v=128+(val-128)*0.65,scale=${WIDTH}:${HEIGHT}:flags=fast_bilinear,setsar=1`;
+const GROUND = `scale=480:270:force_original_aspect_ratio=increase:out_color_matrix=bt709:out_range=tv,crop=480:270,format=yuv420p,lutyuv=y=16+(val-16)*0.42:u=128+(val-128)*0.65:v=128+(val-128)*0.65,scale=${WIDTH}:${HEIGHT}:flags=fast_bilinear,setsar=1`;
 
 /** The share filled at a time. */
 export function filled(points: readonly [number, number][], t: number): number {
@@ -94,8 +94,8 @@ const ended = (p: ChildProcess): Promise<Buffer> =>
 /** The sheet is pictured in screens of this height: Chrome draws no picture of more than 16,384 pixels. */
 const SHOT = 5400;
 
-/** Opens Chrome for a few clips; close it when they are filmed. */
-export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string, join: Join) => Promise<void>; close: () => Promise<void> }> {
+/** Opens Chrome for a few clips; close it when they are filmed. fps: fewer than FPS make a rough film, for a check that looks at single frames. */
+export async function openStudio(fps: number = FPS): Promise<{ film: (sheet: Sheet, out: string, join: Join) => Promise<void>; close: () => Promise<void> }> {
   const ffmpeg = ffBinary("ffmpeg");
   if (ffmpeg === undefined) throw new Error("FFmpeg is not installed");
   const { CHROME_PATHS } = await import("../browser/hub.ts");
@@ -110,6 +110,8 @@ export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string, 
     try {
       const page = await context.newPage();
       const shots = Math.ceil(sheet.height / SHOT);
+      // FFmpeg takes them as one stream, so all are of one height: a short sheet's only one is no higher than it.
+      const tall = shots === 1 ? Math.ceil(sheet.height / 2) * 2 : SHOT;
       await page.setContent(sheet.html);
       const edges = await page.evaluate(async (height) => {
         document.body.style.height = `${height}px`;
@@ -130,14 +132,14 @@ export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string, 
       await chrome.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
       for (let k = 0; k < shots; k++) {
         await page.evaluate((y) => new Promise((r) => { window.scrollTo(0, y); requestAnimationFrame(() => requestAnimationFrame(r)); }), k * SHOT);
-        decode.stdin.write(Buffer.from((await chrome.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: true, clip: { x: 0, y: k * SHOT, width: WIDTH, height: SHOT, scale: 1 } })).data, "base64"));
+        decode.stdin.write(Buffer.from((await chrome.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: true, clip: { x: 0, y: k * tall, width: WIDTH, height: tall, scale: 1 } })).data, "base64"));
       }
       decode.stdin.end();
       const bytes = await raw;
-      const one = WIDTH * SHOT * 2.5;
+      const one = WIDTH * tall * 2.5;
       if (bytes.length !== one * shots) throw new Error(`the sheet's picture is ${bytes.length} bytes, not ${one * shots}`);
-      const parts = Array.from({ length: shots }, (_, k) => planesOf(bytes.subarray(k * one, (k + 1) * one), SHOT));
-      return { stills: { height: shots * SHOT, planes: [0, 1, 2, 3].map((p) => Buffer.concat(parts.map((x) => x[p]!))) as Picture["planes"] }, edges };
+      const parts = Array.from({ length: shots }, (_, k) => planesOf(bytes.subarray(k * one, (k + 1) * one), tall));
+      return { stills: { height: shots * tall, planes: [0, 1, 2, 3].map((p) => Buffer.concat(parts.map((x) => x[p]!))) as Picture["planes"] }, edges };
     } finally {
       await context.close().catch(() => {});
     }
@@ -157,7 +159,7 @@ export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string, 
       const shows = [...sheet.shows].sort((a, b) => a.at - b.at);
       const letters = sheet.sweeps.map((s, k) => ({ ...s, reached: edges[k]![0], left: edges[k]![0], right: edges[k]![1] }));
       const to = (n: number) => {
-        const t = n / FPS;
+        const t = n / fps;
         while (shows[0] !== undefined && shows[0].at <= t + 1e-6) {
           const { x, y, w, h, sheetX = x, sheetY } = shows.shift()!;
           copy(stills, screen, x, x + w, sheetX, sheetY, y, h);
@@ -183,11 +185,11 @@ export async function openStudio(): Promise<{ film: (sheet: Sheet, out: string, 
     const mixed = Buffer.alloc(before ? frame.length : 0);
     const colour = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
     // Under the letters: this clip's video, coming up over the one before's as the letters do. Where there is none it is black.
-    const under = [...(before ? [{ of: join.behindBefore, from: 0, frames: join.over + 1 }] : []), { of: join.behind, from: join.from / FPS, frames: join.to - join.from }];
-    const inputs = under.flatMap(({ of, from, frames }) => (of ? ["-ss", String(Math.max(0, of.at + from)), "-t", String(frames / FPS + 1), "-an", ...videoInput(of.file)] : ["-f", "lavfi", "-i", `color=black:s=${WIDTH}x${HEIGHT}:r=${FPS}`]));
-    const grounds = under.map(({ of, from, frames }, i) => `[${i + 1}:v]${of ? `${of.crop ? `${of.crop},` : ""}${GROUND},tpad=start_duration=${Math.max(0, -of.at - from)}:stop=-1:stop_mode=clone,` : ""}trim=end_frame=${frames},settb=1/${FPS},setpts=N,format=yuv420p[g${i}]`);
-    const graph = [...grounds, ...(before ? [`[g0][g1]xfade=duration=${join.over / FPS}:offset=0[g]`] : []), `[${before ? "g" : "g0"}][0:v]overlay=format=yuv420:eof_action=pass,format=yuv420p[out]`].join(";");
-    const encode = spawn(ffmpeg, ["-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuva420p", "-s", `${WIDTH}x${HEIGHT}`, "-r", String(FPS), "-i", "-", ...inputs, "-filter_complex", graph, "-map", "[out]", "-frames:v", String(join.to - join.from), "-r", String(FPS), "-c:v", "libx264", "-preset", "superfast", "-crf", "23", ...colour, "-video_track_timescale", "15360", "-y", out], { stdio: ["pipe", "ignore", "pipe"] });
+    const under = [...(before ? [{ of: join.behindBefore, from: 0, frames: join.over + 1 }] : []), { of: join.behind, from: join.from / fps, frames: join.to - join.from }];
+    const inputs = under.flatMap(({ of, from, frames }) => (of ? ["-ss", String(Math.max(0, of.at + from)), "-t", String(frames / fps + 1), "-an", ...videoInput(of.file)] : ["-f", "lavfi", "-i", `color=black:s=${WIDTH}x${HEIGHT}:r=${fps}`]));
+    const grounds = under.map(({ of, from, frames }, i) => `[${i + 1}:v]${of ? `${of.crop ? `${of.crop},` : ""}fps=${fps},${GROUND},tpad=start_duration=${Math.max(0, -of.at - from)}:stop=-1:stop_mode=clone,` : ""}trim=end_frame=${frames},settb=1/${fps},setpts=N,format=yuv420p[g${i}]`);
+    const graph = [...grounds, ...(before ? [`[g0][g1]xfade=duration=${join.over / fps}:offset=0[g]`] : []), `[${before ? "g" : "g0"}][0:v]overlay=format=yuv420:eof_action=pass,format=yuv420p[out]`].join(";");
+    const encode = spawn(ffmpeg, ["-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuva420p", "-s", `${WIDTH}x${HEIGHT}`, "-r", String(fps), "-i", "-", ...inputs, "-filter_complex", graph, "-map", "[out]", "-frames:v", String(join.to - join.from), "-r", String(fps), "-c:v", "libx264", "-preset", "superfast", "-crf", "23", ...colour, "-video_track_timescale", "15360", "-y", out], { stdio: ["pipe", "ignore", "pipe"] });
     const done = ended(encode);
     done.catch(() => {});
     encode.stdin.on("error", () => {});

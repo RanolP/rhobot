@@ -106,7 +106,8 @@ function alike(x: Float32Array, y: Float32Array, lag: number): number {
   let best = 0;
   for (let l = lag - WAVE / 40; l <= lag + WAVE / 40; l++) {
     let [xy, xx, yy] = [0, 0, 0];
-    for (let i = Math.max(0, -l), to = Math.min(x.length, y.length - l); i < to; i++) {
+    // Every third sample: the bass was cut at 160 Hz, so hardly anything of it lies between them.
+    for (let i = Math.max(0, -l), to = Math.min(x.length, y.length - l); i < to; i += 3) {
       const [p, q] = [x[i]!, y[i + l]!];
       xy += p * q;
       xx += p * p;

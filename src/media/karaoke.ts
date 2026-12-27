@@ -538,7 +538,8 @@ export function descriptionOf(concept: string, songs: readonly { song: Song; at:
   ].join("\n");
 }
 
-export type KaraokeOptions = { concept: string; count?: number; seed?: number; only?: string[]; log?: (line: string) => void };
+/** fps: a check asks for fewer than FPS; tenths of a second must stay whole frames. */
+export type KaraokeOptions = { concept: string; count?: number; seed?: number; only?: string[]; fps?: number; log?: (line: string) => void };
 /** Where the songs' sound and lyrics come from and the video goes; the check gives its own. */
 export type KaraokeSources = { backing: (song: Song) => Promise<string>; lyrics: (song: Song) => Promise<LyricsItem[]>; timing: (song: Song, backing: string, seconds: number, lines: Line[]) => Promise<Timing>; video: (song: Song, backing: string) => Promise<Backdrop | undefined>; out: string };
 
@@ -546,7 +547,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
   const concept = concepts.find((c) => c.name === o.concept);
   if (concept === undefined) throw new Error(`no concept "${o.concept}": ${concepts.map((c) => c.name).join(", ")}`);
   const log = o.log ?? (() => {});
-  const seed = o.seed ?? 1;
+  const [seed, fps] = [o.seed ?? 1, o.fps ?? FPS];
   const backing = given.backing ?? ((s: Song) => backingFile(s, join(karaokeDir(), "backing")));
   const lyrics = given.lyrics ?? lyricsFor;
   const timing = given.timing ?? (async (s: Song, file: string, seconds: number, lines: Line[]) => {
@@ -629,7 +630,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
       const mix = `[0:a]atrim=0:${c.seconds},loudnorm=I=-14:TP=-1.5,aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${c.seconds}[band];[band][1:a]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.84:level=0,afade=t=in:d=${i === 0 ? 0.4 : `${FADE}:curve=qsin`},afade=t=out:st=${n2(c.seconds - FADE)}:d=${FADE}${i === cuts.length - 1 ? "" : ":curve=qsin"},atrim=0:${c.seconds}[out]`;
       made(wav, await ffmpeg(["-ss", String(c.start), ...(await inputOf(c.file)), ...(await inputOf(guide)), "-filter_complex", mix, "-map", "[out]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", wav]));
     };
-    const studio = await openStudio();
+    const studio = await openStudio(fps);
     try {
       const left = [...cuts.entries()];
       /** The picture each clip ends with, for the one after it. */
@@ -643,7 +644,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
           const [i, c] = next;
           const [head, tail] = [i === 0 ? 0 : lead, i === cuts.length - 1 ? 0 : FADE - lead];
           const before = cuts[i - 1];
-          const join_ = { ...(c.behind ? { behind: c.behind } : {}), ...(before?.behind ? { behindBefore: { ...before.behind, at: before.behind.at + before.seconds - (FADE - lead) } } : {}), from: Math.round(head * FPS), to: Math.round((c.seconds - tail) * FPS), over: DISSOLVE * FPS, ...(i > 0 ? { after: ends[i - 1]!.promise } : {}), ...(tail > 0 ? { last: ends[i]!.resolve } : {}) };
+          const join_ = { ...(c.behind ? { behind: c.behind } : {}), ...(before?.behind ? { behindBefore: { ...before.behind, at: before.behind.at + before.seconds - (FADE - lead) } } : {}), from: Math.round(head * fps), to: Math.round((c.seconds - tail) * fps), over: DISSOLVE * fps, ...(i > 0 ? { after: ends[i - 1]!.promise } : {}), ...(tail > 0 ? { last: ends[i]!.resolve } : {}) };
           await Promise.all([studio.film(clipSheet({ concept: concept.name, song: c.song, index: i, total: cuts.length, start: c.start, seconds: c.seconds, lines: c.lines, video: c.behind !== undefined }), join(work, `${i}.mp4`), join_), sound(c, i)]);
           log(`${i + 1}/${cuts.length} ${c.song.title}`);
         }
@@ -663,7 +664,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
     await writeFile(join(out, "description.txt"), descriptionOf(concept.name, songs));
     const seconds = durationOf(await ffmpeg(["-i", video]));
     if (seconds === undefined || Math.abs(seconds - at) > 0.5) throw new Error(`the joined video is ${seconds}s long, not ${n2(at)}s`);
-    return { video, description: join(out, "description.txt"), seconds: n2(at), fps: FPS, seed, songs: cuts.map((c, i) => ({ title: c.song.title, at: songs[i]!.at, ...(c.song.maker === undefined && /[ぁ-ヶ\p{Script=Han}]/u.test(c.song.artist) ? { unnamed: `${c.song.artist} is shown in Japanese: give 작곡` } : {}), timing: c.timing, guide: c.guide.length > 0 ? `${c.guide.length} notes` : "none: no tuning file that fits", moved: c.moved, ...(c.beside.length === 0 ? {} : { beside: c.beside }), ...(c.odd.length === 0 ? {} : { odd: c.odd }) })), left_out };
+    return { video, description: join(out, "description.txt"), seconds: n2(at), fps, seed, songs: cuts.map((c, i) => ({ title: c.song.title, at: songs[i]!.at, ...(c.song.maker === undefined && /[ぁ-ヶ\p{Script=Han}]/u.test(c.song.artist) ? { unnamed: `${c.song.artist} is shown in Japanese: give 작곡` } : {}), timing: c.timing, guide: c.guide.length > 0 ? `${c.guide.length} notes` : "none: no tuning file that fits", moved: c.moved, ...(c.beside.length === 0 ? {} : { beside: c.beside }), ...(c.odd.length === 0 ? {} : { odd: c.odd }) })), left_out };
   } finally {
     await rm(work, { recursive: true, force: true });
   }
