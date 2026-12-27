@@ -306,19 +306,28 @@ const around = (rs: readonly Rect[]): Rect => {
   return { x, y, w: Math.max(...rs.map((r) => r.x + r.w)) - x, h: Math.max(...rs.map((r) => r.y + r.h)) - y };
 };
 
-/** How much of what lies on the desk stays in sight, however far it is pushed. */
+/** How much of the desk stays in sight, however far it is pushed. */
 const BRIM = 160;
-/** The camera held back at the desk's edge: a desk ends around what lies on it (rs), so no way of moving the view leads to bare canvas. The same object while it is within. */
-export function onDesk(cam: Cam, rs: readonly Rect[], pane: Size): Cam {
-  if (rs.length === 0 || pane.w <= 0 || pane.h <= 0) return cam;
-  const all = around(rs);
+/** A window showing less than this at the pane's edge is as good as gone. */
+const SLIVER = 48;
+/** The camera moved only as far as it takes to have some of r in sight, keep pixels each way (all of what is smaller); the same object while it is. */
+function holdOn(cam: Cam, r: Rect, pane: Size, keep: number): Cam {
   const axis = (from: number, len: number, off: number, room: number) => {
-    const keep = Math.min(BRIM, len * cam.k, room);
-    return clamp(off, keep - (from + len) * cam.k, room - keep - from * cam.k);
+    const some = Math.min(keep, len * cam.k, room);
+    return clamp(off, some - (from + len) * cam.k, room - some - from * cam.k);
   };
-  const x = axis(all.x, all.w, cam.x, pane.w);
-  const y = axis(all.y, all.h, cam.y, pane.h);
-  return x === cam.x && y === cam.y ? cam : { x, y, k: cam.k };
+  const x = axis(r.x, r.w, cam.x, pane.w);
+  const y = axis(r.y, r.h, cam.y, pane.h);
+  // Less than a pixel is rounding.
+  return Math.abs(x - cam.x) < 1 && Math.abs(y - cam.y) < 1 ? cam : { x, y, k: cam.k };
+}
+/** The camera held back at the desk's edge, the box around what lies on it (rs), while the user pushes it. Between windows far apart it may cross bare canvas; atRest says where it stops. */
+export const onDesk = (cam: Cam, rs: readonly Rect[], pane: Size): Cam => (rs.length === 0 || pane.w <= 0 || pane.h <= 0 ? cam : holdOn(cam, around(rs), pane, BRIM));
+/** Where a pushed camera comes to rest: where it is while anything is in sight, else at whatever is nearest. So the way over to a far window is free, but no push ends on bare canvas. */
+export function atRest(cam: Cam, rs: readonly Rect[], pane: Size): Cam {
+  if (rs.length === 0 || pane.w <= 0 || pane.h <= 0 || rs.some((r) => holdOn(cam, r, pane, SLIVER) === cam)) return cam;
+  const far = (c: Cam) => Math.hypot(c.x - cam.x, c.y - cam.y);
+  return rs.map((r) => holdOn(cam, r, pane, BRIM)).reduce((a, b) => (far(b) < far(a) ? b : a));
 }
 
 /** The camera that shows all of rs at once, never closer than zoom 1. */

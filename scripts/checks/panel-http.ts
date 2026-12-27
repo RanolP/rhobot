@@ -889,6 +889,32 @@ try {
           assert.equal(onDesk(inside, [], pane), inside);
         }
         {
+          // Wherever a push ends, a window is in sight: past a short one beside a tall one, between two set diagonally, by a slip far off.
+          const { atRest, onDesk, windowHome } = await import("../../src/panel/desk.ts");
+          const pane = { w: 1400, h: 900 };
+          const desks = [
+            [windowHome("chat", pane), windowHome("ui:x", pane, ["ui:x"])],
+            [{ x: 0, y: 0, w: 400, h: 300 }, { x: 4000, y: 3000, w: 400, h: 300 }],
+            [windowHome("chat", pane), { x: -5000, y: 2000, w: 220, h: 90 }],
+          ];
+          const seen = (c: { x: number; y: number; k: number }, r: { x: number; y: number; w: number; h: number }) =>
+            Math.min(Math.min((r.x + r.w) * c.k + c.x, pane.w) - Math.max(r.x * c.k + c.x, 0), Math.min((r.y + r.h) * c.k + c.y, pane.h) - Math.max(r.y * c.k + c.y, 0));
+          let bare = 0;
+          for (const rs of desks) for (const k of [0.25, 1, 2]) for (let x = -9000; x <= 9000; x += 450) for (let y = -9000; y <= 9000; y += 450) {
+            const pushed = onDesk({ x, y, k }, rs, pane);
+            const c = atRest(pushed, rs, pane);
+            if (!rs.some((r) => seen(pushed, r) > 0)) bare++;
+            assert.ok(c.k === k && rs.some((r) => seen(c, r) >= Math.min(47, r.h * k - 1)), JSON.stringify({ rs, pushed, c }));
+          }
+          assert.ok(bare > 0, "the pushes tried lead over bare canvas");
+          // What shows is left where it is, and past the middle of a gap it is the far one that is nearest.
+          const near = { x: -300, y: -200, k: 1 };
+          assert.equal(atRest(near, desks[1]!, pane), near);
+          assert.equal(atRest(near, [], pane), near);
+          const over = atRest({ x: -2200, y: -1900, k: 1 }, desks[1]!, pane);
+          assert.ok(seen(over, desks[1]![1]!) >= 159, JSON.stringify(over));
+        }
+        {
           // A scroll stays with what it began on: a window the canvas brings under the pointer does not take it over.
           const { scrollOwner } = await import("../../src/panel/desk.ts");
           const owner = scrollOwner<string>();

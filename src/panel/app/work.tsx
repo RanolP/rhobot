@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type AppWin, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, isApp, isPage, isSheet, LEGIBLE, onDesk, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, writeDesk, zoomAt } from "../desk.ts";
+import { type AppWin, atRest, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, isApp, isPage, isSheet, LEGIBLE, onDesk, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
 import { WINDOWS as APPS, WORK_APPS, type WorkApp } from "../windows.ts";
 import { askedFor, callLine, type MadeApp, pickSource, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
@@ -232,6 +232,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   /** The user holds the camera. */
   let loose = false;
   let saving: ReturnType<typeof setTimeout> | undefined;
+  let settling: ReturnType<typeof setTimeout> | undefined;
   let layers: readonly Win[] = [];
   /** The tools' windows as rhobot last arranged them, the one in use first; the desk that was for. */
   const [arranged, setArranged] = createSignal<readonly WorkApp[]>([]);
@@ -319,6 +320,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     setArranged([]);
     clearTimeout(tending);
     tending = undefined;
+    clearTimeout(settling);
     release();
     loose = left?.cam !== undefined;
     setFree(loose);
@@ -505,7 +507,19 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
   /** Everything that lies on the canvas. */
   const lying = () => [...wins().filter((a) => out().has(a)).map(rect), ...pages().map(rect), ...(docked() ? [rect("chat")] : []), ...slips.rects()];
   /** Moves the view by the user's hand, as far as the desk goes. */
-  const push = (c: Cam, smooth: boolean) => aim(onDesk(c, lying(), pane()), smooth);
+  const push = (c: Cam, smooth: boolean) => {
+    aim(onDesk(c, lying(), pane()), smooth);
+    settle();
+  };
+  /** Once the hand is off and the view has stopped, it goes to what is nearest if it stopped where nothing is. */
+  const settle = () => {
+    clearTimeout(settling);
+    settling = setTimeout(() => {
+      if (gone || fingers.size > 0) return;
+      const to = atRest(cam, lying(), pane());
+      if (to !== cam) aim(to, true);
+    }, 200);
+  };
   /** Takes the canvas where it is seen now, mid-flight included. */
   const catchCam = () => {
     if (!gliding) return;
@@ -836,7 +850,10 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     if (held?.moving && isSheet(held.win)) lay(screensOf(laid, props.chat));
     else if (held?.win !== undefined && held.moving) save();
     const clicked = e.type === "pointerup" && held?.moving === false && pickable(held.win) ? held.win : undefined;
-    if (fingers.size === 0) held = undefined;
+    if (fingers.size === 0) {
+      if (held?.moving) settle();
+      held = undefined;
+    }
     if (clicked !== undefined) goTo(clicked);
   };
   /** What scrolls under the pointer in place of the canvas: the live page, a screen, or a window with more than it shows that way. */
