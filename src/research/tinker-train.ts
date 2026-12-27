@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { defaultPaths, miseExec, miseShim, userCliEnv } from "../config/paths.ts";
 import { TINKER_FREE_MODEL } from "./tinker.ts";
 
-export type LabelRow = { title: string; feed?: string; label: number; split: "train" | "test"; source?: string; reason?: string; synthetic?: boolean; link?: string };
+export type LabelRow = { title: string; feed?: string; label: number; split: "train" | "test"; source?: string; reason?: string; line?: string; synthetic?: boolean; link?: string };
 
 /**
  * The rows of ```jsonl fences in dataset notes. defaults fill omitted fields (the notes say e.g. source=teacher, split=train); a row without a title or an
