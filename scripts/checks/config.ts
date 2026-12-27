@@ -65,6 +65,13 @@ try {
   const second = await loadSettings({ configDir: cfgDir, defaultsDir });
   assert.equal(second.router.model, "haiku-custom");
   assert.equal(await readFile(settingsFile, "utf8"), edited);
+  // ai. Regression caught: settings without a telegram section fail to load or turn the telegram interface on.
+  await writeFile(settingsFile, JSON.stringify({ router: { backend: "claude", model: "haiku" }, prompts: { routing: "prompts/routing-prompt.md", agentThread: "prompts/agent-thread.md" } }));
+  assert.deepEqual((await loadSettings({ configDir: cfgDir, defaultsDir })).telegram, { enabled: false, allowedUserIds: [] });
+  // Regression caught: the panel setting is missing from the defaults (enabled on 7333) or accepts a port that cannot listen.
+  assert.deepEqual((await loadSettings({ configDir: cfgDir, defaultsDir })).panel, { enabled: true, port: 7333 });
+  await writeFile(settingsFile, JSON.stringify({ router: { backend: "claude", model: "haiku" }, prompts: { routing: "prompts/routing-prompt.md", agentThread: "prompts/agent-thread.md" }, panel: { port: 70000 } }));
+  await assert.rejects(loadSettings({ configDir: cfgDir, defaultsDir }), /panel\.port/);
   await writeFile(settingsFile, JSON.stringify({ router: { backend: "jev", baseUrl: "u" }, prompts: {} }));
   await assert.rejects(loadSettings({ configDir: cfgDir, defaultsDir }), (e: Error) => e.message.includes(settingsFile) && e.message.includes("router.model"));
 
