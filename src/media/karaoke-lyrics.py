@@ -566,6 +566,32 @@ def sing(lines, read, tracks):
     return out, lag
 
 
+# Words songs often sing otherwise than the dictionary reads them. One is taken only for a line whose notes sing it (resung).
+SUNG = {
+    "良い": ["いい"], "生命": ["いのち"], "永遠": ["とわ"], "身体": ["からだ"], "理由": ["わけ"], "本気": ["まじ"], "運命": ["さだめ"], "宇宙": ["そら"],
+    "瞬間": ["とき"], "時間": ["とき"], "季節": ["とき"], "未来": ["あす", "さき"], "明日": ["あした", "あす"], "他人": ["ひと"], "女": ["ひと"], "故郷": ["ふるさと"],
+    "地球": ["ほし"], "惑星": ["ほし"], "太陽": ["ひ"], "私": ["あたし", "わたくし"], "何": ["なに", "なん"], "行く": ["ゆく", "いく"], "寂しい": ["さみしい"],
+    "煩い": ["うるさい"], "日本": ["にっぽん", "にほん"], "家": ["うち", "いえ"], "側": ["そば"], "後": ["あと"], "他": ["ほか"], "歪": ["ひずみ", "いびつ"],
+}
+
+
+def resung(tagger, lines, read, readings, tracks):
+    """The lines read again with the words of SUNG that fit the notes better. What the caller's readings say stands."""
+    asked = [(w, k) for w, kanas in SUNG.items() if not any(w in r or r in w for r in readings) and any(w in l["text"] for l in lines) for k in kanas]
+    if not asked:
+        return read
+    read, own = list(read), [dict(readings) for _ in lines]
+    now = sing(lines, read, tracks)[0]
+    for word, kana in asked:
+        tried = [read_line(tagger, l["text"], {**o, word: kana}) if word in l["text"] else r for l, o, r in zip(lines, own, read)]
+        got = sing(lines, tried, tracks)[0]
+        for i, l in enumerate(lines):
+            if word in l["text"] and i in got and got[i][1] > (now[i][1] if i in now else 0):
+                read[i], now[i] = tried[i], got[i]
+                own[i][word] = kana
+    return read
+
+
 def attacks(x, rate):
     """When sounds set in: (times, how much louder each band has become), every 5 ms."""
     import numpy as np
@@ -667,7 +693,9 @@ def main():
     tagger = fugashi.Tagger()
     lines = args["lines"]
     read = [read_line(tagger, l["text"], args["readings"]) for l in lines]
-    kanji = lambda s: re.search(r"[\u3400-\u9fff々〆]", s)  # noqa: E731
+    if args.get("scores"):
+        read = resung(tagger, lines, read, args["readings"], args["scores"])
+    kanji =lambda s: re.search(r"[\u3400-\u9fff々〆]", s)  # noqa: E731
     result = {"lines": [{"units": [[a, b, weight(k)] for a, b, k in units], "phrases": p, "ruby": [[a, b, hira(k)] for a, b, k in units if kanji(l["text"][a:b]) and is_kana(k[0])]} for l, (units, p) in zip(lines, read)]}
     placed, offset, heard = {}, None, None
     if (JOB / "vocals.wav").exists():
