@@ -72,5 +72,12 @@ function bag(c){c.save();c.translate(BAG.x,BAG.y);c.rotate(BAG.r);c.scale(-BAG.w
  c.restore()}
 // 가방이 치마와 허벅지에 떨어뜨리는 그늘
 function bagShade(c,col='rgba(120,124,176,.4)'){c.save();c.translate(BAG.x,BAG.y+12);c.rotate(BAG.r);fill(c,shape([[-60,10],[-60,150]],[[-60,150],[20,164],[92,146]],[[92,146],[108,110],[111,70],[100,24],[84,2]],[[84,2],[-60,10]]),col);c.restore()}
-window.Parts={L,BAG,buckle,rivet,stitch,strapBack,strapShadow,strap,bag,bagShade};
+// 항공 봉투. 왼쪽 위가 원점인 246×158. 정면과 돌린 그림이 함께 쓴다
+function letter(c,w=2.2){const WL='#3b3f5c',R=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]],line=(p,w,col,o={})=>ink(c,p,w,{col,a:1,b:1,...o});part(c,R(0,0,246,158),'#fdfdff',WL,()=>{
+  for(let i=-1;i<18;i++){const k=i%2?'#e2646f':'#4a6fc0',x=i*15;[0,149].forEach(y=>fill(c,[[x+4,y],[x+12,y],[x+8,y+9],[x,y+9]],k))}for(let i=0;i<11;i++){const k=i%2?'#4a6fc0':'#e2646f',y=i*15;[0,237].forEach(x=>fill(c,[[x,y+4],[x+9,y],[x+9,y+8],[x,y+12]],k))}
+  fill(c,R(9,9,228,140),'#fdfdff');
+  [[70,96,96],[70,110,72]].forEach(([x,y,l])=>line([[x,y],[x+l,y]],2.2,'#8f9cc4'));
+  mul(c,R(199,22,30,36),'#bfc3df');fill(c,R(196,19,30,36),'#fff');fill(c,R(199,22,24,30),'#3fa7b5');fill(c,[[203,41],[219,29],[213,46],[210,40]],'#fff');line([[196,19],[226,19],[226,55],[196,55],[196,19]],1,WL,{raw:true});
+  c.strokeStyle='#7d8bb8';c.lineWidth=2;[15,10].forEach(r=>{c.beginPath();c.arc(174,38,r,0,7);c.stroke()});[30,38,46].forEach(y=>line([[189,y],[197,y-3],[205,y],[213,y+3]],1.6,'#7d8bb8'))},w)}
+window.Parts={L,BAG,letter,buckle,rivet,stitch,strapBack,strapShadow,strap,bag,bagShade};
 })();
