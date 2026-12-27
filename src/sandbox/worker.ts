@@ -8,7 +8,7 @@ const WASM_PAGE = 64 * 1024;
 const BASE_PAGES = 256;
 
 export type WorkerIn =
-  | { type: "run"; code: string; toolNames: string[]; cpuMs: number; memoryBytes: number; stackBytes: number; logBytes: number }
+  | { type: "run"; wasm: WebAssembly.Module; code: string; toolNames: string[]; cpuMs: number; memoryBytes: number; stackBytes: number; logBytes: number }
   | { type: "result"; id: number; ok: boolean; json: string };
 export type WorkerOut =
   | { type: "call"; id: number; name: string; json: string; cpuMs: number }
@@ -42,7 +42,7 @@ async function run(m: Extract<WorkerIn, { type: "run" }>): Promise<void> {
   // setMemoryLimit alone stops only a single allocation over the limit (in WASM QuickJS cannot tell how much it has given
   // out), so code that kept allocating grew to 2 GB. The memory the module gets has the limit as its end.
   const wasmMemory = new WebAssembly.Memory({ initial: BASE_PAGES, maximum: BASE_PAGES + Math.ceil(m.memoryBytes / WASM_PAGE) });
-  const QuickJS = await newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmMemory }));
+  const QuickJS = await newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmModule: m.wasm, wasmMemory }));
   const rt = QuickJS.newRuntime();
   rt.setMemoryLimit(m.memoryBytes);
   rt.setMaxStackSize(m.stackBytes);
