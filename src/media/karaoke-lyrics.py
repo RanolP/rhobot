@@ -96,8 +96,15 @@ def read_line(tagger, text, readings):
     before = ("", "")
     for i, part in enumerate(parts):
         words = [(part, readings.get(part), "名詞", "", "")] if i % 2 == 1 else []
+        look = text
         if i % 2 == 0 and part:
-            for w in tagger(part):
+            nodes = tagger(part)
+            # Old-style lines write endings and particles in katakana (聞コエナイヨ), which the dictionary knows only in hiragana.
+            if kanji(part) and re.search("[ァ-ヶ]", part) and not re.search("[ぁ-ゖ]", text):
+                plain = tagger(hira(part))
+                if any(kanji(w.surface) and is_kana(w.surface[-1]) for w in plain):
+                    nodes, look = plain, hira(text)
+            for w in nodes:
                 pos, sub = feature(w, "pos1") or "", feature(w, "pos2") or ""
                 kana = feature(w, "kana") or feature(w, "pron")
                 if pos == "助詞" and w.surface in ("は", "へ"):
@@ -110,7 +117,7 @@ def read_line(tagger, text, readings):
                     kana = "わたし"
                 words.append((w.surface, kana, pos, sub, feature(w, "lemma") or ""))
         for surface, kana, pos, sub, lemma in words:
-            found = text.find(surface, at)
+            found = look.find(surface, at)
             spaced = found > at
             at = found + len(surface)
             if not any(is_sung(c) for c in surface):

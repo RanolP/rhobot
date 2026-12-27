@@ -136,8 +136,10 @@ try {
   await assert.rejects(makeKaraoke(concepts, { concept: "시험", only: ["ふたつ"] }), /ふたつ: no backing track/);
   assert.deepEqual(parseSongs("## 가\n- 4-9 [あ](https://youtu.be/aaaaaaaaaaa) 作者 | 시각 Oh my God=48.3-49.1, かき=50-51 | 보류 가사 없음")[0]!.songs[0], { id: "aaaaaaaaaaa", title: "あ", artist: "作者", from: 4, to: 9, given: [["Oh my God", 48.3, 49.1], ["かき", 50, 51]], held: "가사 없음" });
   // A tuning file is placed when the band's sounds confirm it, in every part of the song.
-  const placed = (band: number, quarters: number[]) => looseOf({ lines: [], tuned: { band: [0, band], quarters } }) === undefined;
-  assert.deepEqual([placed(1.3, [0, 0.02, 0, 0]), placed(0.05, []), placed(2, [0, 0, 0.09, 0]), looseOf({ lines: [], tuned: { by: "written times" } }) === undefined], [true, false, false, false]);
+  const placed = (band: number, quarters: number[], pairs: [number, number, number] = [60, 55, 0]) => looseOf({ lines: [], tuned: { pairs, band: [0, band], quarters } }) === undefined;
+  // Regression caught: a preview with hardly any singing left the file a beat off, and the band's beat alone was taken for a proof.
+  assert.equal(placed(2.7, [0, 0, 0, 0], [6, 3, 0]), false);
+  assert.deepEqual([placed(1.3, [0, 0.02, 0, 0]),placed(0.05, []), placed(2, [0, 0, 0.09, 0]), looseOf({ lines: [], tuned: { by: "written times" } }) === undefined], [true, false, false, false]);
 
   songs[0]!.songs[1]!.given = [["かきくけ", 6, 7.8]];
   const got = await makeKaraoke(songs, { concept: "시험", seed: 1 }, { ...deaf, timing: async (s, _f, _n, lines) => ({ ...(await heard(lines, s.given ? [1] : [])), melody: [[2, 3, 81], [4.2, 4.8, 81], [4.7, 5.4, 81]] }) });

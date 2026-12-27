@@ -30,8 +30,8 @@ export type Line = { start: number; end: number; glyphs: Glyph[]; phrases?: Phra
 /** units: [from, to, how many morae] of characters read together. times are theirs [start, end, the start of each mora, null where no note begins with it], by the tuning file (by: "score"), the note (by: "given") or the voice. heard: what the voice says of a line the tuning file times, and how well it fits. odd: [characters, our reading, what the tuning file sings]. voices: the voice that sings each unit, null for several. */
 export type Reading = { voices?: (number | null)[];units: [number, number, number][]; phrases: [number, Syllable[]][]; ruby?: [number, number, string][]; times?: ([number, number, (number | null)[]?] | null)[]; score?: number; heard?: [([number, number] | null)[], number]; by?: "score" | "given"; odd?: [string, string, string][] };
 /** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. melody: the tuning file's notes in the backing's time.
- * tuned: how the tuning file was laid on the backing. band: [by how much, how far the sounds that set in there stand above a usual shift]; quarters: how far each quarter of the song is off that. */
-export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: { why?: string; by?: string; band?: [number, number]; quarters?: number[] }; melody?: GuideNote[] };
+ * tuned: how the tuning file was laid on the backing. pairs: how many units the voice was asked for, how many of them agree on one shift, and that shift. band: [by how much, how far the sounds that set in there stand above a usual shift]; quarters: how far each quarter of the song is off that. */
+export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: { why?: string; by?: string; pairs?: [number, number, number]; band?: [number, number]; quarters?: number[] }; melody?: GuideNote[] };
 
 const TEXT_PACKAGES = ["fugashi==1.5.2", "unidic-lite==1.0.8"];
 const VOICE_PACKAGES = [...TEXT_PACKAGES, "numpy==2.2.6", "torch==2.11.0", "torchaudio==2.11.0", "soundfile==0.14.0"];
@@ -167,12 +167,23 @@ const vowelOf = (ch: string) => {
 /**
  * A phrase's morae as Korean syllables. ん closes the syllable before it when both share a beat (산), and is a syllable of its own when the melody gives it
  * a note about as long as the others (자은고쿠나); ー likewise is the vowel again (테에제) or a dash. っ has no sound and always closes. noted: a note begins with it.
+ * tied: the tuning file has no note for it: the second half of a long vowel is then written only where its note leaves time to hold it (쇼모힌, not 쇼우모우힌).
  * usual: how long a syllable of the line lasts.
  */
-export function syllablesOf(morae: readonly (Glyph & { noted: boolean })[], usual: number): Glyph[] {
+export function syllablesOf(morae: readonly (Glyph & { noted: boolean; tied?: boolean })[], usual: number): Glyph[] {
   const out: Glyph[] = [];
-  for (const [i, { noted, ...g }] of morae.entries()) {
+  const half = (via: Glyph["via"], from: number) => (via ?? []).map(([t, share]): [number, number] => [t, from + share / 2]);
+  /** Two sounds in one syllable, filled half by each. */
+  const joined = (last: Glyph, g: Glyph, ch: string): Glyph => ({ ...last, ch, end: g.end, via: [...half(last.via, 0), [last.end, 0.5], ...(g.start > last.end ? [[g.start, 0.5] as [number, number]] : []), ...half(g.via, 0.5)] });
+  for (const [i, { noted, tied, ...g }] of morae.entries()) {
     const last = out.at(-1);
+    if (tied && last !== undefined && isOpen(last.ch) && /^[아이우에오]$/.test(g.ch) && g.end - last.start < 1.5 * usual) {
+      const [v, w] = [vowelOf(last.ch), vowelOf(g.ch)];
+      if (v === w || (v === 8 && w === 13) || (v === 5 && w === 20)) {
+        out[out.length - 1] = joined(last, g, last.ch);
+        continue;
+      }
+    }
     const lasts = g.end - g.start;
     const own = noted && last !== undefined && lasts >= 0.12 && lasts >= 0.7 * usual && last.end - last.start >= 0.5 * usual;
     // Before a vowel, y or w it is said as ㅇ: 싱와.
@@ -181,8 +192,7 @@ export function syllablesOf(morae: readonly (Glyph & { noted: boolean })[], usua
     else if (g.ch !== "ん" && g.ch !== "っ") out.push(g);
     else if (last !== undefined && isOpen(last.ch) && !(g.ch === "ん" && own)) {
       const close = g.ch === "っ" ? 19 : soft ? 21 : 4;
-      const half = (via: Glyph["via"], from: number) => (via ?? []).map(([t, share]): [number, number] => [t, from + share / 2]);
-      out[out.length - 1] = { ...last, ch: String.fromCharCode(last.ch.charCodeAt(0) + close), end: g.end, via: [...half(last.via, 0), [last.end, 0.5], ...(g.start > last.end ? [[g.start, 0.5] as [number, number]] : []), ...half(g.via, 0.5)] };
+      out[out.length - 1] = joined(last, g, String.fromCharCode(last.ch.charCodeAt(0) + close));
     } else if (g.ch === "ん") out.push({ ...g, ch: own && !soft ? "은" : "응" });
   }
   return out;
@@ -251,12 +261,15 @@ export function gapsOf(line: Line, read: Reading, moved = 0): string[] {
   return out;
 }
 
-/** Why it is not known where the tuning file lies in the backing; undefined when the band's own sounds confirm it, over the whole song. */
+/** Why it is not known where the tuning file lies in the backing; undefined when the voice says it and the band's own sounds confirm it, over the whole song. The band alone does not: it fits as well a beat off. */
 export function looseOf(timing: Timing): string | undefined {
   const t = timing.tuned;
   if (t === undefined) return undefined;
   if (t.why !== undefined) return t.why;
   if (t.band === undefined) return "no published preview was found in the backing, so only the written times say where the tuning file begins";
+  // As in tune() of karaoke-lyrics.py: with fewer, the written lines were followed.
+  const [of, agree] = t.pairs ?? [0, 0];
+  if (agree < 10 || agree < 0.4 * of) return `the preview holds too little singing to say it (${agree} of ${of} units agree), so it was laid by the written times, perhaps a beat off`;
   if (t.band[1] < 1) return `the backing's sounds do not set in with the tuning file's notes at ${t.band[0]}s (${t.band[1]}, at least 1 is sure)`;
   const off = t.quarters?.findIndex((q) => Math.abs(q) > 0.05) ?? -1;
   return off === -1 ? undefined : `quarter ${off + 1} of the tuning file runs ${t.quarters![off]}s off the rest`;
@@ -290,8 +303,9 @@ export function applyTiming(lines: readonly Line[], timing: Timing): { lines: Li
         own[from] = { ...own[from]!, ruby: { over: to - from, kana: cells.map((ch, k) => letter([ch, u, k / cells.length, u, (k + 1) / cells.length])) } };
       }
       const noted = ([, u, from]: Syllable) => timing.lines[i]!.by === "score" && times?.[u]?.[2]?.[Math.round(from * units[u]![2])] != null;
-      const read = phrases.map(([from, said]) => [from, said.map((s) => ({ ...letter(s), noted: noted(s) }))] as const);
-      const lengths = read.flatMap(([, said]) => said.filter((g) => !/[っんー]/.test(g.ch)).map((g) => g.end - g.start)).sort((a, b) => a - b);
+      const read = phrases.map(([from, said]) => [from, said.map((s, k) => ({ ...letter(s), noted: noted(s), tied: timing.lines[i]!.by === "score" && times?.[s[1]] != null && !noted(s) && (s[0] === "우" || said[k - 1]?.[1] === s[1]) }))] as const);
+      // A note that holds two morae is one syllable's length, not two short ones.
+      const lengths = read.flatMap(([, said]) => said.flatMap((g, k) => (/[っんー]/.test(g.ch) || g.tied ? [] : [(said.slice(k + 1).findLast((_, n, rest) => rest.slice(0, n + 1).every((x) => x.tied && !/[っんー]/.test(x.ch))) ?? g).end - g.start]))).sort((a, b) => a - b);
       return { start: own[0]!.start, end: own.at(-1)!.end, glyphs: own, phrases: read.map(([from, said]): Phrase => [from, syllablesOf(said, lengths[lengths.length >> 1] ?? 0)]) };
     };
     const total = units.reduce((n, u) => n + u[2], 0);

@@ -64,7 +64,16 @@ try {
   // The notes come first, before the dictionary and the readings given: any kanji is read as they sing it, also one no list knows (刃金 as つるぎ), two read apart may be one word to them (何時), and a sound they only leave out, hold or bend (bu as mu) stays as read.
   const good = parseLrc("[00:01.00] 天気は良いのに\n[00:04.00] 永遠に空を見るの\n[00:07.00] 良い夜の雨\n[00:10.00] 君の刃金を見る\n[00:13.00] 僕の見る宇宙\n[00:16.00] 遠い東京の空\n[00:19.00] 何時か無頼の夢");
   const goodNotes = ["te n ki wa i i no ni", "to wa ni so ra o mi ru no", "yo i yo ru no a me", "ki mi no tsu ru gi o mi ru", "bo ku no mi ru ho shi", "to o i to kyo no so ra", "i tsu ka mu ra i no yu me"].flatMap((l, i) => l.split(" ").map((s, k): Note => [11 + 3 * i + 0.2 * k, 11.2 + 3 * i + 0.2 * k, s, 60]));
-  assert.deepEqual(applyTiming(good, await readLines(good, { 永遠: "えいえん" }, [goodNotes])).lines.map(hangulOf), ["테은키와 이이노니", "토와니 소라오 미루노", "요이 요루노 아메", "키미노 츠루기오 미루", "보쿠노 미루 호시", "토오이 토우쿄우노 소라", "이츠카 부라이노 유메"]);
+  assert.deepEqual(applyTiming(good, await readLines(good, { 永遠: "えいえん" }, [goodNotes])).lines.map(hangulOf), ["테은키와 이이노니", "토와니 소라오 미루노", "요이 요루노 아메", "키미노 츠루기오 미루", "보쿠노 미루 호시", "토오이 토쿄노 소라", "이츠카 부라이노 유메"]);
+  // The second half of a long vowel without a note is written only where its note is long enough to hold it.
+  const long = parseLrc("[00:01.00] 消耗品なんて\n[00:04.00] 僕の空\n[00:07.00] 消耗品なんて");
+  const longNotes = ([["sho", 0.2], ["mo", 0.2], ["hi", 0.2], ["n", 0.1], ["na", 0.2], ["n", 0.1], ["te", 0.2]] as [string, number][]);
+  const sungFrom = (at: number, notes: [string, number][]) => { let t = at; return notes.map(([l, n]): Note => [t, (t += n), l, 60]); };
+  const held = [...sungFrom(11, longNotes), ...sungFrom(14, [["bo", 0.2], ["ku", 0.2], ["no", 0.2], ["so", 0.2], ["ra", 0.2]]), ...sungFrom(17, longNotes.map(([l, n]) => [l, l === "sho" || l === "mo" ? 0.5 : n]))];
+  assert.deepEqual(applyTiming(long, await readLines(long, {}, [held])).lines.map(hangulOf), ["쇼모힌난테", "보쿠노 소라", "쇼우모우힌난테"]);
+  // Endings and particles in katakana are read as the hiragana they stand for; a loanword beside kanji stays one.
+  const old = ["歌モ聞コエナイヨ", "東京シンデレラ"];
+  assert.deepEqual(applyTiming(old.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), { lines: await readOf(old) }).lines.map(hangulOf), ["우타모 키코에나이요", "토우쿄우 신데레라"]);
   // A word cut short on one note stays there: its long mark does not take a note seconds later. Latin words go on the notes that spell them.
   const roll = parseLrc("[00:01.00] 僕の空\n[00:03.00] ロックンロール\n[00:04.00] かき鳴らす\n[00:06.00] don't stop, don't stop!\n[00:08.00] 夜の雨");
   const one = (notes: [string, number][]) => notes.map(([l, at], i): Note => [at, Math.min(at + 0.3, notes[i + 1]?.[1] ?? 99), l, 60]);
