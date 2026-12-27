@@ -77,7 +77,7 @@ const DECLARED = {
     name: "맡긴 일", icon: "M12 4v5M12 9H6v5M12 9h6v5M4 14h4v5H4zM16 14h4v5h-4zM10 2.500h4v3h-4z", color: "#ff9ec4", view: "log",
     tools: {
       "thread/delegate_task": ["조사 맡김", ["title"]], "thread/split_thread": ["따로 떼어 냄", ["title"]], "thread/thread_import": ["가져옴", ["thread"]], "thread/remote_task": ["클라우드에 맡김", ["title"]], "thread/*": null,
-      "code/task": ["코딩 맡김", ["title"], ["repo"]], "code/send": ["이어 시킴", ["id"]], "code/status": ["진행 보기", ["id"]], "code/review": ["리뷰 맡김", ["id", "repo", "pr"]], "code/ship": ["PR 올리기", ["title", "id"]], "code/stop": ["멈춤", ["id"]], "code/*": null,
+      "code/task": ["코딩 맡김", ["title"], ["repo"]], "code/send": ["이어 시킴", ["id"]], "code/status": ["진행 보기", ["id"]], "code/review": ["리뷰 맡김", ["id", "repo", "pr"]], "code/ship": ["PR 올리기", ["title", "id"]], "code/serve": ["개발 서버", ["id"], ["command"]], "code/stop": ["멈춤", ["id"]], "code/*": null,
     },
   },
   tools: { name: "도구함", icon: "M3 9h18v10H3zM9 9V5h6v4M3 13h18", color: "#ffab6b", view: "toolbox", tools: {} },

@@ -231,6 +231,13 @@ export class CodeTasks {
     return this.#tasks.get(id);
   }
 
+  /** The folders a dev server of the task works in (dev-server.ts); undefined once the worktree is gone. */
+  async place(id: string): Promise<{ repo: string; dir: string; gitDir: string; cacheDir: string } | undefined> {
+    const task = this.#tasks.get(id);
+    if (task === undefined || !existsSync(task.dir)) return undefined;
+    return { repo: task.repo, dir: task.dir, gitDir: await this.#gitDir(task.dir), cacheDir: await this.#cacheDir(task) };
+  }
+
   /** The local clone of repo, made on first use and fetched every time; returns its path and the base branch (the remote default when absent). */
   async #prepare(repo: string, base: string | undefined): Promise<{ clone: string; base: string }> {
     const clone = join(this.#o.dir, "repos", repo.replace("/", "__"));
