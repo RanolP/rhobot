@@ -1,7 +1,8 @@
 // 우편배달부 전신. 키 1 = 1860px, 바닥 y=2080. 무릎 .315, 가랑이 .52, 어깨폭 .18, 목 .036(노트 anatomy-deformation의 6.5등신 표)
 // 옷의 채색 규칙: 면마다 바탕 한 색과 옅은 세로 그라데이션, 그 위에 K.form(돌아 들어가는 면)·K.cast(떨어지는 그늘)·fold(당기는 점에서 시작하는 접힘)만 한 단계로 곱한다
-(function(){
-const {shape,path,fill,ink,ribbon,grad,Layer,spl,mv,inClip,mul,form,cast}=K,W=1400,H=2200,RS=1.5,P=window.Parts,out=document.getElementById('cv').getContext('2d'),mk=()=>{const l=new Layer(W*RS,H*RS);l.c.scale(RS,RS);return l},put=l=>{out.save();out.setTransform(1,0,0,1,0,0);out.drawImage(l.cv,0,0);out.restore()};out.scale(RS,RS);
+// pose를 주면 부위마다 레이어를 크게 그린 뒤 그 자세로 휘어 얹는다(ill/pose.js)
+window.Post=(out,pose=null)=>{
+const {shape,path,fill,ink,ribbon,grad,Layer,spl,mv,inClip,mul,form,cast}=K,W=1400,H=2200,OS=1.5,RS=pose?2.4:OS,P=window.Parts,mk=()=>{const l=new Layer(W*RS,H*RS);l.c.scale(RS,RS);return l},put=(l,n)=>{const cv=pose&&n?pose.warp(l.cv,n,W*OS,H*OS):l.cv;out.save();out.setTransform(1,0,0,1,0,0);out.drawImage(cv,0,0);out.restore();return cv};out.save();out.setTransform(OS,0,0,OS,0,0);K.RS=RS;P.look=pose?pose.look:{};
 const GUIDE=!!window.GUIDE,Y=v=>2080-1860*v;
 const dot=(c,x,y,rx,ry,s,r=0)=>{c.fillStyle=s;c.beginPath();c.ellipse(x,y,rx,ry,r,0,7);c.fill()};
 const soft=(c,b,a,fn)=>{c.save();c.globalAlpha=a;c.filter=`blur(${b}px)`;fn();c.restore()};
@@ -14,10 +15,10 @@ const SK='#fff3eb',SS='#f0c8c4',SM='#f0cbc8',SL='#8a4a56';
 const NV='#4b5379',NVt='#565f88',NVb='#424a6e',NM='#a7a3bd',NM2='#8480a2';// 남색 천: 바탕, 위, 아래, 곱하는 그늘 둘
 const WT='#fcfcff',WM='#dcdef0',WM2='#bfc3df',WL='#3b3f5c',TL='#3fa7b5',TM='#a9b4d0',TN='#1c3f55',PIPE='#f4f6fc';
 const cloth=(c,y0,y1)=>grad(c,[0,y0],[0,y1],[NVt,NV,NVb]);
-{const c=out;c.fillStyle='#e6f1fa';c.fillRect(0,0,W,H);soft(c,22,.45,()=>{dot(c,730,2112,140,15,'#8fa8cf');dot(c,1000,2060,120,12,'#8fa8cf')});soft(c,6,.7,()=>{dot(c,692,2128,62,8,'#5c6a9c');dot(c,884,2044,28,5,'#5c6a9c');dot(c,990,2065,52,6,'#5c6a9c')})}
-const body=mk(),back=mk(),face=mk(),hair=mk(),eyes=mk(),front=mk(),col=mk();
-P.strapBack(back.c);P.hairBack(back.c);
-const c=body.c;
+{const c=out;c.fillStyle='#e6f1fa';c.fillRect(0,0,W,H);const g=pose?pose.glow:[[730,2112,140,15],[1000,2060,120,12]],f=pose?pose.floor:[[692,2128,62,8],[884,2044,28,5],[990,2065,52,6]];soft(c,22,.45,()=>g.forEach(q=>dot(c,...q,'#8fa8cf')));soft(c,6,.7,()=>f.forEach(q=>dot(c,...q,'#5c6a9c')))}
+const back=mk(),hairB=mk(),legFar=mk(),legNear=mk(),body=mk(),strap=mk(),bag=mk(),armR=mk(),front=mk(),col=mk(),fist=mk(),face=mk(),hair=mk(),eyes=mk();
+P.strapBack(back.c);P.hairBack(hairB.c);
+let c=body.c;
 // ---------- 옷의 윤곽을 먼저 다 정한다. 가리는 것이 정해져야 그늘이 정해진다
 const n=9,sx=[0,.075,.175,.29,.41,.535,.66,.78,.895,1],wx=i=>584+sx[i]*220,wy=i=>872+sx[i]*18,hx=i=>470+sx[i]*402,hy=i=>1132+sx[i]*34+Math.sin(sx[i]*Math.PI)*24;
 const edge=(i,o=0)=>[[wx(i),wy(i)],[wx(i)+(hx(i)-wx(i))*(i<3?.36:i>6?.34:.3),946+i],[wx(i)+(hx(i)-wx(i))*(.68+(i%2?.015:-.015))+(i<2?-6:i>n-2?6:0),1040+i],[hx(i)+o,hy(i)]];
@@ -46,8 +47,13 @@ function leg(p,far){part(c,p,SK,SL,()=>{
   [[46,5.5,PIPE],[57,5.5,TL]].forEach(([d,w,k])=>ink(c,off(d),w,{raw:true,col:k,a:1,b:1}));
   form(c,s,-13,0,NM);
   const an=far?[[[930,1948],[908,1954],[890,1950]],[[868,1920],[884,1932],[902,1932]]]:[[[702,1976],[684,1984],[664,1980]],[[640,1944],[656,1954],[676,1952]]];an.forEach(f=>fold(c,f,7,NM))})}
-leg(legF,true);leg(legS,false);
-Shoes.loaferSide(c,907,1964);Shoes.loaferFront(c,683,1998);
+c=legFar.c;leg(legF,true);Shoes.loaferSide(c,907,1964);
+// 뒤로 든 종아리는 허벅지에 빛이 가려 한 단계 가라앉는다
+if(pose){inClip(c,legF,()=>mul(c,shape([[660,1496],[740,1530],[812,1544],[880,1518]],[[880,1518],[880,1566],[858,1566]],[[858,1566],[812,1582],[764,1562]],[[764,1562],[660,1562]],[[660,1562],[660,1496]]),SM));legFar.atop(c=>fill(c,[...spl([[700,1534],[764,1562],[812,1582],[858,1566],[920,1530]]),[1200,1530],[1200,2150],[660,2150]],'rgba(40,30,72,.2)'))}
+c=legNear.c;leg(legS,false);Shoes.loaferFront(c,683,1998);
+// 살에 지는 그늘은 살색 계열로, 치마 그늘과 겹쳐도 더 어두워지지 않게
+{c.save();const u=new Path2D();u.rect(0,0,W,H);u.addPath(path(skirt));c.clip(path(legS));c.clip(u,'evenodd');c.globalCompositeOperation='darken';P.bagShade(c,'#f0c1b8');c.restore()}
+c=body.c;
 // ---------- 치마: 외주름 아홉. 엉덩이까지는 박아 눌렀고 그 아래에서 벌어진다. 겹친 단이 오른쪽 판에 그늘을 떨군다
 part(c,skirt,WT,WL,()=>{
  for(let i=0;i<n;i++)inClip(c,[...spl(edge(i)),...spl([...edge(i+1,i+1===n?6:0)].reverse())],()=>[[38,7,NV],[25,7,NV],[13,3,TL]].forEach(([d,w,k])=>ink(c,[[hx(i)-9,hy(i)+(i?6:0)-d],[(hx(i)+hx(i+1))/2,(hy(i)+hy(i+1))/2+4-d],[hx(i+1)+9,hy(i+1)-1-d]],w,{col:k,a:1,b:1})));
@@ -74,10 +80,9 @@ line(c,[[814,700],[806,780],[806,850],[814,912]],1.1);line(c,[[600,720],[606,800
  part(c,[[-17,-13],[5,-13],[5,6],[-17,6]],PIPE,LN,()=>fill(c,[[-14,-10],[2,-10],[2,8],[-14,8]],TL),1.2);part(c,[[11,-17],[16,-17],[16,6],[11,6]],'#d9b56e',LN,null,1.2);
  fill(c,mv(pk,3,5),'rgba(28,28,56,.45)');part(c,pk,'#4b5379',LN,()=>{ink(c,[[-30,5],[30,5]],3,{col:PIPE,a:1,b:1});ink(c,[[-30,11],[30,11]],2,{col:TL,a:1,b:1});mul(c,[[8,-2],[40,-2],[40,70],[-4,70]],NM);line(c,[[-24,16],[-24,44],[-18,50],[0,57],[18,50],[24,44],[24,16]],.9,'#2f3555',{a:1,b:1})},1.4);c.restore()}
 // 가방끈: 천을 누르고, 누른 자리 양쪽에서 접힌다
-// 살에 지는 그늘은 살색 계열로, 치마 그늘과 겹쳐도 더 어두워지지 않게
-{c.save();const u=new Path2D();u.rect(0,0,W,H);u.addPath(path(skirt));c.clip(path(legS));c.clip(u,'evenodd');c.globalCompositeOperation='darken';P.bagShade(c,'#f0c1b8');c.restore();inClip(c,skirt,()=>P.bagShade(c));inClip(c,top,()=>P.bagShade(c))}inClip(c,top,()=>{P.strapShadow(c);[[[676,744],[640,738],[612,744]],[[700,744],[734,752],[764,748]],[[628,850],[660,862],[690,858]],[[590,846],[572,834],[558,836]]].forEach(f=>fold(c,f,9,NM))});
+inClip(c,skirt,()=>P.bagShade(c));inClip(c,top,()=>P.bagShade(c));inClip(c,top,()=>{P.strapShadow(c);[[[676,744],[640,738],[612,744]],[[700,744],[734,752],[764,748]],[[628,850],[660,862],[690,858]],[[590,846],[572,834],[558,836]]].forEach(f=>fold(c,f,9,NM))});
 inClip(c,skirt,()=>P.strapShadow(c));
-P.strap(c);
+P.strap(strap.c);
 // ---------- 앞가슴 천, 세일러 깃, 리본
 {const c=col.c,dk=shape([[640,604],[694,618],[750,602]],[[750,602],[694,700],[640,604]]);part(c,dk,WT,WL,()=>{ink(c,[[630,611],[694,626],[760,609]],2.6,{col:TL,a:1,b:1});mul(c,shape([[700,600],[706,650],[694,700]],[[694,700],[780,700],[780,590],[700,600]]),WM)});
  // 깃 줄은 가장자리와 나란하다
@@ -93,7 +98,8 @@ P.strap(c);
   mul(c,i?shape([[778,600],[770,630],[776,670]],[[776,670],[800,670],[800,600],[778,600]]):shape([[612,600],[604,630],[614,672]],[[614,672],[590,672],[590,600],[612,600]]),'#8fa0c4')}));
  loops.forEach((_,i)=>{const k=i?1:-1;line(c,[[694+k*13,633],[694+k*34,624],[694+k*52,622]],1.2,TN);line(c,[[694+k*13,641],[694+k*32,648],[694+k*46,656]],1.2,TN);line(c,i?[[780,602],[771,630],[776,666]]:[[609,602],[603,630],[612,667]],1.1,TN,{b:.7})});
  part(c,shape([[680,623],[694,619],[708,623]],[[708,623],[711,638],[706,652]],[[706,652],[694,655],[682,652]],[[682,652],[677,638],[680,623]]),'#4db4c0',TN,()=>{mul(c,shape([[698,618],[702,638],[696,656]],[[696,656],[720,656],[720,616],[698,618]]),TM)});line(c,[[688,622],[690,638],[687,652]],1.1,TN,{b:.7});c.restore()}
-P.bag(c);
+P.bag(bag.c);
+c=armR.c;
 // ---------- 두 팔: 관절 한계를 지킨 3D 자세(UNDER)를 밑그림으로 소매와 손을 그린다. 편지만 3D로 찍은 것을 쓴다
 const ell=(x,y,a,b,r,t0=0,t1=7,n=40)=>Array.from({length:n+1},(_,i)=>{const t=t0+(Math.min(t1,Math.PI*2)-t0)*i/n,u=Math.cos(t)*a,v=Math.sin(t)*b;return[x+u*Math.cos(r)-v*Math.sin(r),y+u*Math.sin(r)+v*Math.cos(r)]});
 {const cf=shape([[588,686],[552,680],[504,682]],[[504,682],[494,740],[502,805]],[[502,805],[550,805],[590,796]],[[590,796],[574,742],[588,686]]);
@@ -120,12 +126,12 @@ const ell=(x,y,a,b,r,t0=0,t1=7,n=40)=>Array.from({length:n+1},(_,i)=>{const t=t0
   cast(c,slL,cr,14,NM2);cast(c,slL,cf,12,NM)});
  line(c,[[916,736],[926,756],[946,770]],1.5,LN,{a:1});line(c,[[914,738],[904,730],[892,714]],1.2);
  part(c,o,'#b4b8d6',WL,()=>fill(c,ell(992,657,43,17,.16),'#5a5f86'));
- c.save();const cp=new Path2D();cp.addPath(path(o));cp.addPath(path([[700,300],[1400,300],[1400,660],[1039,660],[942,644],[700,644]]));c.clip(cp);Hands2D.pinch(c,960,520,()=>{c.save();c.setTransform(1,0,0,1,0,0);c.drawImage(UNDER.letter,0,0);c.restore()});c.restore();
+ c.save();const cp=new Path2D();cp.addPath(path(o));cp.addPath(path([[700,300],[1400,300],[1400,660],[1039,660],[942,644],[700,644]]));c.clip(cp);Hands2D.pinch(c,960,520,()=>{c.save();c.setTransform(RS/OS,0,0,RS/OS,0,0);c.drawImage(UNDER.letter,0,0);c.restore()});c.restore();
  part(c,cf,WT,WL,()=>{[[693,3.4],[684,2]].forEach(([y,w])=>ink(c,[[926,y-9],[976,y+18],[1046,y+17]],w,{col:NV,a:1,b:1}));mul(c,shape([[1016,650],[1012,694],[1020,740]],[[1020,740],[1060,740],[1060,650],[1016,650]]),WM2);fold(c,[[966,676],[962,694],[968,716]],8,WM)})}
-{const c=col.c;c.save();c.beginPath();c.rect(612,690,160,150);c.clip();Hands2D.fist(c,560,700);c.restore()}// 들어 올린 끈을 쥔 주먹은 리본 꼬리보다 앞이다
+{const c=fist.c;c.save();c.beginPath();c.rect(612,690,160,150);c.clip();Hands2D.fist(c,560,700);c.restore()}// 들어 올린 끈을 쥔 주먹은 리본 꼬리보다 앞이다
 // ---------- 머리, 헤일로, 합치기
 P.face(face.c);P.eyes(eyes.c);P.hair(hair);
-[back,body,front,col,face,eyes,hair].forEach(put);out.save();out.globalAlpha=.34;{const t=new Layer(W*RS,H*RS);t.c.drawImage(eyes.cv,0,0);t.c.globalCompositeOperation='destination-in';t.c.drawImage(hair.cv,0,0);put(t)}out.restore();
-{const c=out;c.save();c.translate(690,152);c.rotate(-.11);c.scale(.74,.22);const halo=(bl,al,col)=>{c.save();c.filter=bl?`blur(${bl}px)`:'none';c.globalAlpha=al;c.strokeStyle=col;c.lineCap='round';[[150,13],[116,6]].forEach(([r,w])=>{c.lineWidth=w;c.beginPath();c.arc(0,0,r,.35,Math.PI*2-.35);c.stroke()});for(let j=-2;j<=2;j++){c.lineWidth=9;c.beginPath();for(let i=0;i<=40;i++){const x=96+i*3.6,y=j*26+Math.sin(i/40*Math.PI*4)*9;i?c.lineTo(x,y):c.moveTo(x,y)}c.stroke()}c.restore()};halo(10,.8,'#58d6ff');halo(0,1,'#38bfe6');c.restore()}
+[[back,'back'],[hairB,'hairB'],[legFar,'legF'],[legNear,'legS'],[body,'body'],[strap,'strap'],[bag,'bag'],[armR,'armR'],[front,'armL'],[col,'col'],[fist,'armR'],[face,'face']].forEach(q=>put(...q));{const e=put(eyes,'eyes'),h=put(hair,'hair'),t=new Layer(W*OS,H*OS);t.c.drawImage(e,0,0);t.c.globalCompositeOperation='destination-in';t.c.drawImage(h,0,0);out.save();out.globalAlpha=.34;put(t);out.restore()}
+{const c=out;c.save();if(pose){const[x,y]=pose.chin;c.translate(x+pose.head[0],y+pose.head[1]);c.rotate(pose.turn);c.translate(-x,-y)}c.translate(690,152);c.rotate(-.11);c.scale(.74,.22);const halo=(bl,al,col)=>{c.save();c.filter=bl?`blur(${bl}px)`:'none';c.globalAlpha=al;c.strokeStyle=col;c.lineCap='round';[[150,13],[116,6]].forEach(([r,w])=>{c.lineWidth=w;c.beginPath();c.arc(0,0,r,.35,Math.PI*2-.35);c.stroke()});for(let j=-2;j<=2;j++){c.lineWidth=9;c.beginPath();for(let i=0;i<=40;i++){const x=96+i*3.6,y=j*26+Math.sin(i/40*Math.PI*4)*9;i?c.lineTo(x,y):c.moveTo(x,y)}c.stroke()}c.restore()};halo(10,.8,'#58d6ff');halo(0,1,'#38bfe6');c.restore()}
 if(GUIDE){const c=out;c.font='22px monospace';[[1,'crown'],[.846,'chin'],[.812,'sternum'],[.735,'rib'],[.66,'waist'],[.575,'ASIS'],[.52,'crotch'],[.315,'knee'],[.05,'ankle'],[0,'sole']].forEach(([v,n])=>{c.fillStyle='rgba(230,0,60,.6)';c.fillRect(0,Y(v),W,1.5);c.fillText(n+' '+v,10,Y(v)-6)});c.fillRect(694,570,1.5,1510)}
-})();
+out.restore()};

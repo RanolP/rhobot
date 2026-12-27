@@ -1,7 +1,7 @@
 <!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}#root{position:relative;width:2100px;height:3300px;overflow:hidden}canvas{position:absolute;left:0;top:0}#err{position:absolute;left:20px;top:20px;font:26px monospace;color:#a00}</style>
 <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script></head><body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="2" data-width="2100" data-height="3300">
-<canvas id="cv" class="clip" data-start="0" data-duration="2" data-track-index="0" width="2100" height="3300"></canvas><div id="err"></div></div>
+<div id="root" data-composition-id="main" data-start="0" data-duration="3" data-width="2100" data-height="3300">
+<canvas id="cv" class="clip" data-start="0" data-duration="3" data-track-index="0" width="2100" height="3300"></canvas><div id="err"></div></div>
 <script>addEventListener('error',e=>{document.getElementById('err').textContent+=e.message+' '+(e.filename||'').split('/').pop()+':'+e.lineno+' '})</script>
 <script src="m3d/ink.js"></script><script src="m3d/eyeba.js"></script><script src="m3d/mold.js"></script><script src="m3d/body.js"></script><script src="m3d/wear.js"></script><script src="m3d/hand.js"></script><script src="m3d/courier.js"></script>
 <script>
@@ -11,8 +11,8 @@ window.UNDER=(()=>{const cv=document.createElement('canvas');cv.width=2100;cv.he
  const px=q=>[Math.round(694+q[0]*1860),Math.round(2080-q[1]*1860)];
  return{full:snap(all),letter:snap([C.letter]),px:Object.fromEntries(['rightUpperArm','rightLowerArm','rightHand','leftUpperArm','leftLowerArm','leftHand'].map(b=>[b,px(C.joint(b))]).concat([['grip',px(C.grip)]]))}})();
 </script>
-<script src="ill/parts.js"></script><script src="ill/head.js"></script><script src="ill/hands2d.js"></script><script src="ill/shoes.js"></script><script>window.GUIDE=false</script><script src="ill/post.js"></script>
-<script>const o={v:0},tl=gsap.timeline({paused:true});const base=document.createElement('canvas');base.width=2100;base.height=3300;const cx=document.getElementById('cv').getContext('2d');cx.setTransform(1,0,0,1,0,0);base.getContext('2d').drawImage(cx.canvas,0,0);
-const draw=t=>{cx.globalAlpha=1;cx.drawImage(base,0,0);document.getElementById('err').textContent=t>1?JSON.stringify(UNDER.px):'';if(t>1){cx.globalAlpha=.6;cx.drawImage(UNDER.full,0,0);cx.globalAlpha=1}};
-tl.to(o,{v:2,duration:2,ease:'none',onUpdate:()=>draw(o.v)});window.__timelines=window.__timelines||{};window.__timelines.main=tl;</script>
+<script src="ill/parts.js"></script><script src="ill/head.js"></script><script src="ill/hands2d.js"></script><script src="ill/shoes.js"></script><script>window.GUIDE=false</script><script src="ill/post.js"></script><script src="ill/pose.js"></script>
+<script>const o={v:0},tl=gsap.timeline({paused:true}),cx=document.getElementById('cv').getContext('2d'),made={},page=k=>{if(!made[k]){const b=made[k]=document.createElement('canvas');b.width=2100;b.height=3300;Post(b.getContext('2d'),k?null:Pose)}return made[k]};
+const draw=t=>{const i=Math.min(2,Math.floor(t+1e-3));cx.globalAlpha=1;cx.drawImage(page(i?1:0),0,0);if(i===2){cx.globalAlpha=.6;cx.drawImage(UNDER.full,0,0);cx.globalAlpha=1}};draw(0);
+tl.to(o,{v:3,duration:3,ease:'none',onUpdate:()=>draw(o.v)});window.__timelines=window.__timelines||{};window.__timelines.main=tl;</script>
 </body></html>
