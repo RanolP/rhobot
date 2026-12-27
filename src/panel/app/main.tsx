@@ -3,6 +3,7 @@ import { createEffect, createMemo, Match, Show, Switch } from "solid-js";
 import { isPage, type Page } from "../desk.ts";
 import { getJson, navigate, replaceView, route, VIEW, viewOf } from "./api.ts";
 import { PAGES } from "./apps.tsx";
+import { DrawerEdge } from "./drawer.tsx";
 import { InfoView } from "./info.tsx";
 import { installPlayer } from "./player.ts";
 import { channelOf, listed, mainView, Sidebar, widgetOf } from "./sidebar.tsx";
@@ -91,6 +92,7 @@ function App() {
   return (
     <>
       <Sidebar />
+      <DrawerEdge />
       <Show when={onCanvas() === undefined}>
       <Switch fallback={<ThreadView />}>
         <Match when={screen()}>
