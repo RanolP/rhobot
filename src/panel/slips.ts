@@ -51,6 +51,11 @@ export function stepBack(steps: readonly SlipStep[], here: string): { step: Slip
   }
   return undefined;
 }
+/** Without the slips that were on a new chat's canvas: they have gone to the thread it started, and what was done to them before would fetch them back out of it. */
+export function begun(steps: readonly SlipStep[]): readonly SlipStep[] {
+  const gone = new Set(steps.flatMap(({ was, is }) => [was, is]).filter((s) => s?.thread === NEW_CHAT).map((s) => s?.id));
+  return steps.filter((x) => !gone.has((x.is ?? x.was)?.id));
+}
 
 /** A slip as it is quoted in a message: where it is from, its words, its link. */
 export const slipQuote = (s: Slip): string => [`${s.from === undefined ? "" : `[${s.from.name}] `}${s.text}`, s.link !== undefined && s.link !== s.text ? s.link : ""].filter((l) => l !== "").join("\n");

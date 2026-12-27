@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { type JSX, Portal } from "@solidjs/web";
 import type { Rect, Spot, Win } from "../desk.ts";
-import { NEW_CHAT, ownImage, SHELF, type Slip, type SlipFrom, slipQuote, SLIP_STEPS, type SlipStep, SLIP_TEXT, stepBack } from "../slips.ts";
+import { begun, NEW_CHAT, ownImage, SHELF, type Slip, type SlipFrom, slipQuote, SLIP_STEPS, type SlipStep, SLIP_TEXT, stepBack } from "../slips.ts";
 import { bookmarkTopic, getJson, live, navigate, onPage, post, setBookmarkTopic } from "./api.ts";
 
 /** A slip's width on the canvas (page.ts .slip). */
@@ -116,7 +116,11 @@ export function createSlips(on: { chat: () => string | undefined; stage: () => H
     change(step, () => { steps = steps.filter((x) => x !== step); });
   };
   const save = (is: Slip, was?: Slip) => does(was === undefined ? { is } : { was, is });
-  const remove = (was: Slip) => does({ was });
+  const remove = (was: Slip) => {
+    does({ was });
+    // The focus would go with it, and the canvas no longer hear the key that brings it back.
+    on.stage().querySelector<HTMLElement>(".wk-desk")?.focus({ preventScroll: true });
+  };
   /** Takes back the last thing done to a slip here; false when there is none. */
   const undo = (): boolean => {
     const chat = here();
@@ -276,9 +280,9 @@ export function createSlips(on: { chat: () => string | undefined; stage: () => H
     const away = (e: Event) => { if (!(e.target as Element | null)?.closest?.(".slip-out")) setMarked(undefined); };
     const esc = (e: KeyboardEvent) => {
       if (e.key === "Escape") setMarked(undefined);
-      // A slip thrown away takes the focus with it, to the body. What is written in, and the windows, have an undo of their own.
+      // Only on the canvas and its slips: what is written in, and the windows, have an undo of their own.
       const t = e.target as Element;
-      if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || busy || t.matches("textarea") || !(t === document.body || t.matches(".wk-desk") || t.closest(".slip"))) return;
+      if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || busy || t.matches("textarea") || !(t.matches(".wk-desk") || t.closest(".slip"))) return;
       if (undo()) e.preventDefault();
     };
     floor.addEventListener("dragstart", began);
@@ -299,8 +303,7 @@ export function createSlips(on: { chat: () => string | undefined; stage: () => H
   });
   createEffect(on.chat, () => {
     edit(undefined);
-    // The slips of a new chat have gone to the thread it started: "new" is now another one's.
-    if (here() !== NEW_CHAT) steps = steps.filter((x) => x.was?.thread !== NEW_CHAT && x.is?.thread !== NEW_CHAT);
+    if (here() !== NEW_CHAT) steps = begun(steps);
     set(all.filter((s) => s.thread === SHELF));
     kick?.();
   });
@@ -421,7 +424,9 @@ function Writing(props: { value: string; done: (text: string) => void }) {
       onBlur={(e) => props.done(e.currentTarget.value)}
       onKeyDown={(e) => {
         if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) e.currentTarget.blur();
+        if (e.key !== "Escape" && !(e.key === "Enter" && (e.metaKey || e.ctrlKey))) return;
+        // Leaves the field, which is then done, and stays on the slip.
+        e.currentTarget.closest<HTMLElement>(".slip")?.focus({ preventScroll: true });
       }}
     />
   );
