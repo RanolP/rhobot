@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { OkfMemory } from "../../src/memory/okf.ts";
 import { addTodo, calendarReader, parseEvents, setTodoWhen, TodoNudger, userTodos } from "../../src/todo/todos.ts";
-import { formatWhen, isPast, nudgeAt, parseWhen, readWhen, stretches, toTomorrow, wall, whenLabel } from "../../src/todo/when.ts";
+import { formatWhen, isNow, isPast, nudgeAt, parseWhen, readWhen, stretches, toTomorrow, wall, whenLabel } from "../../src/todo/when.ts";
 import { finish, tmp } from "./fixture.ts";
 
 let passed = false;
@@ -56,6 +56,10 @@ try {
   assert.deepEqual(stretches(of("2026-12-28T15:00/..")), [{ from: at("2026-12-28T15:00"), to: at("2026-12-29T00:00"), kind: "open" }]);
   assert.equal(isPast(of("2026-12-27T13:00/.."), now), false, "no known end: not over an hour later");
   assert.equal(isPast(of("../2026-12-27T13:59"), now), true);
+  // Regression caught: what can be done now is not in front, or a bare day, a later hour or another day's limit is.
+  const current = ["2026-12-27T14:30~", "2026-12-27T13:00/..", "../2026-12-27T19:00", "../2026-12-28T00:00", "2026-12-27T15:00~3h"];
+  const notYet = ["2026-12-27", "2026-12-27/2026-12-29", "2026-12-27T15:00", "../2026-12-28T19:00", "../2026-12-27T13:59", "2026-12-26T20:00/.."];
+  assert.deepEqual([...current, ...notYet].filter((t) => isNow(of(t), now)), current);
   assert.equal(formatWhen(toTomorrow(of("2026-12-25T15:00~/2026-12-25T17:00"), now)), "2026-12-28T15:00~/2026-12-28T17:00");
   assert.equal(nudgeAt(of("2026-12-28T15:00~")), at("2026-12-28T14:30"));
   assert.equal(nudgeAt(of("../2026-12-28T19:00")), at("2026-12-28T17:00"));

@@ -4,7 +4,7 @@ import { groupAsks } from "../deploy.ts";
 import { emptyLine } from "../format.ts";
 import type { Req } from "../log-types.ts";
 import { type AskGroup, Asked } from "./asks.tsx";
-import { formatWhen, isPast, parseWhen, readWhen, stretches, toTomorrow, wall, whenLabel, whenOrder } from "../../todo/when.ts";
+import { formatWhen, isNow, isPast, parseWhen, readWhen, stretches, toTomorrow, wall, whenLabel, whenOrder } from "../../todo/when.ts";
 
 /** One of the user's own to-dos (a memory note under todo/). when: src/todo/when.ts. */
 export type Mine = { path: string; title: string; description?: string; someday?: boolean; when?: string };
@@ -67,6 +67,18 @@ export function TodoView() {
     const all: Row[] = [...(data()?.events ?? []).map((event) => ({ key: `${event.when} ${event.title}`, at: at(event.when), event })), ...now().map((todo) => ({ key: todo.path, at: at(todo.when), todo }))];
     return all.sort((a, b) => (a.at === b.at ? 0 : a.at - b.at));
   });
+  // What its time has come for stands in front by itself, so the rest can be forgotten until then.
+  const current = (r: Row) => {
+    const w = parseWhen(r.todo?.when ?? r.event?.when ?? "");
+    return w !== undefined && isNow(w, wall(clock()));
+  };
+  const front = createMemo(() => rows().filter(current));
+  const rest = createMemo(() => rows().filter((r) => !current(r)));
+  const list = (some: () => Row[]) => (
+    <For each={some()} keyed={(r: Row) => r.key}>
+      {(r) => <Show when={r().todo} fallback={<EventItem event={r().event as Timed} now={clock()} />}>{(m) => <MineItem todo={m()} now={clock()} />}</Show>}
+    </For>
+  );
   const asks = createMemo(() => groupAsks(data()?.todos ?? []));
   createEffect(() => (data() === undefined ? undefined : `내가 할 것 ${now().length}개 · 답 기다리는 질문 ${asks().length}개`), (line) => tellLine("todo", line));
   return (
@@ -78,9 +90,13 @@ export function TodoView() {
           </h2>
           <AddTodo now={clock()} />
           <Show when={rows().length > 0} fallback={<p class="meta">{none()}</p>}>
-            <For each={rows()} keyed={(r: Row) => r.key}>
-              {(r) => <Show when={r().todo} fallback={<EventItem event={r().event as Timed} now={clock()} />}>{(m) => <MineItem todo={m()} now={clock()} />}</Show>}
-            </For>
+            <Show when={front().length > 0}>
+              <div class="todo-now" role="group" aria-label="지금">
+                <h3>지금</h3>
+                {list(front)}
+              </div>
+            </Show>
+            {list(rest)}
           </Show>
         </section>
         <section class="column todos">
@@ -249,6 +265,7 @@ function MineItem(props: { todo: Mine; now: number }) {
           <Show when={props.todo.description}>{(d) => <span class="meta">{d()}</span>}</Show>
         </button>
         <Show when={!props.todo.someday && !props.todo.when}><WhenOf todo={props.todo} now={props.now} /></Show>
+        <Show when={!props.todo.someday && !props.todo.when}><button type="button" class="quiet" title="지금 할 일로 앞에 놓기" onClick={() => void move(formatWhen({ from: { at: wall(Date.now()) } }))}>지금</button></Show>
         <Show when={later()}>{(w) => <button type="button" class="quiet" onClick={() => void move(w())}>내일로</button>}</Show>
         <button type="button" class="quiet" onClick={done}>했어</button>
       </div>

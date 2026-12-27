@@ -74,6 +74,13 @@ export function isPast(w: When, now: number): boolean {
   return now >= (w.from && !w.to ? midnight(w.from.at) + DAY + 4 * 60 : endOf(w.to as Edge));
 }
 
+/** Whether it can be going on at this minute; a limit counts on its own day. A bare day has no hour, so it is never "now". */
+export function isNow(w: When, now: number): boolean {
+  const first = "at" in w ? w.at : (w.from ?? w.to);
+  if (first.day || isPast(w, now)) return false;
+  return now >= ("at" in w || w.from ? startOf(first) : midnight(first.at - 1));
+}
+
 /**
  * What to draw: sure (it is then), maybe (it may be then) and open (it goes on, nobody knows how long). Lighter for bounds
  * that are only possible and a fade for no bound at all: the readings with the fewest errors in Gschwandtner et al.,
