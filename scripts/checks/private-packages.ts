@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { miseCandidates } from "../../src/config/paths.ts";
 import { CodeTasks, type CodeDone } from "../../src/code/code-tasks.ts";
 import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "../../src/code/private-packages.ts";
 import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
@@ -42,6 +43,9 @@ assert.equal(usesPrivatePackages("other/web", npmrc), false, "only the repo owne
 assert.equal(usesPrivatePackages("acme/web", "@acme:registry=https://npm.pkg.github.com.evil.example/\n"), false);
 assert.equal(usesPrivatePackages("acme/web", ""), false);
 assert.deepEqual(pinnedPackages("acme/web", lockfile), pinned);
+
+// A background service's PATH lacks nix-darwin's per-user profile, where mise may be the only copy.
+assert.ok(miseCandidates().includes(`/etc/profiles/per-user/${userInfo().username}/bin/mise`), "mise is looked for in the per-user nix profile");
 
 const root = await mkdtemp(join(tmpdir(), "rhobot-private-"));
 try {

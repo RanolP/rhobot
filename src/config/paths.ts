@@ -61,22 +61,21 @@ export function packageBinPath(): string {
 
 /** mise, the user's tool manager: a CLI rhobot needs (uv, python, …) comes from mise before any other install. */
 export function miseBin(): string | undefined {
+  return miseCandidates().find((p) => existsSync(p));
+}
+
+/** Where mise may be: its own installers' places, then every directory of packageBinPath (nix-darwin's per-user profile among them). */
+export function miseCandidates(): string[] {
   const home = homedir();
-  const pathDirs = (process.env["PATH"] ?? "").split(":").filter(Boolean).map((d) => join(d, "mise"));
   const candidates = [
     process.env["MISE_EXE"],
     join(home, ".local", "bin", "mise"),
-    "/opt/homebrew/bin/mise",
-    "/usr/local/bin/mise",
     join(home, ".local", "share", "mise", "bin", "mise"),
     join(home, ".cargo", "bin", "mise"),
-    join(home, ".nix-profile", "bin", "mise"),
-    "/run/current-system/sw/bin/mise",
     "/opt/local/bin/mise",
-    ...pathDirs,
+    ...packageBinPath().split(":").filter(Boolean).map((d) => join(d, "mise")),
   ];
-  for (const p of candidates) if (p && existsSync(p)) return p;
-  return undefined;
+  return candidates.filter((p) => p !== undefined);
 }
 
 /** mise's shims directory: each shim runs the version the current directory's mise.toml pins. */
