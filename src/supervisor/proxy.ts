@@ -52,6 +52,8 @@ export async function startProxy(options: ProxyOptions): Promise<Proxy> {
     // The panel rejects any Host but its own address, so the client's Host is replaced.
     const upstream = httpRequest({ host, port, method: req.method, path: req.url, headers: { ...req.headers, host: `${host}:${port}` } }, (up) => {
       res.writeHead(up.statusCode ?? 502, up.headers);
+      // An answer cut short (the child replaced by a deploy) is cut for the browser too: pipe alone would leave it open for good.
+      up.on("error", () => res.destroy());
       up.pipe(res);
     });
     upstream.on("error", () => {
