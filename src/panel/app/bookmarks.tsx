@@ -174,6 +174,7 @@ export function BookmarksView() {
   const [busy, setBusy] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
   let gen = 0;
+  let side: HTMLElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const [tab, setTab] = createSignal<"x" | "mail">(localStorage.getItem("inbox-tab") === "mail" ? "mail" : "x");
   const [mails, setMails] = createSignal<Mail[] | "failed" | "none" | undefined>();
@@ -206,6 +207,8 @@ export function BookmarksView() {
     if (!reset && (busy() || (info() !== undefined && rows().length >= info()!.matched))) return;
     const mine = reset ? ++gen : gen;
     const offset = reset ? 0 : rows().length;
+    // Another list starts at its top; left deep down, it would also load page after page to fill up to there.
+    if (reset && side !== undefined) side.scrollTop = 0;
     setBusy(true);
     const page = await getJson<Page>(`/api/bookmarks?offset=${offset}&q=${encodeURIComponent(query())}&sort=${encodeURIComponent(sort())}`);
     if (mine !== gen) return;
@@ -234,8 +237,9 @@ export function BookmarksView() {
   );
   let unfollow: (() => void) | undefined;
   onCleanup(() => unfollow?.());
+  // The first list, and another for each sort picked: an effect, since in the select's handler sort() still reads the one before.
+  createEffect(sort, () => void load(true));
   onSettled(() => {
-    void load(true);
     if (tab() === "mail") void loadMail();
     unfollow = onPage("bookmarks", () => void renew());
   });
@@ -259,7 +263,7 @@ export function BookmarksView() {
   return (
     <div class="xb">
       <Show when={tab() === "x"} fallback={<MailPane mails={mails()} list={mailList()} cur={curMail()} open={openMail} reload={() => void loadMail()} pick={pick} />}>
-      <section class="xb-side" onScroll={onScroll}>
+      <section class="xb-side" ref={(el: HTMLElement) => { side = el; }} onScroll={onScroll}>
         <header>
           <Tabs tab={tab()} pick={pick} />
           <p class="meta">
@@ -283,7 +287,6 @@ export function BookmarksView() {
               onChange={(e) => {
                 setSort(e.currentTarget.value);
                 localStorage.setItem("xb-sort", e.currentTarget.value);
-                void load(true);
               }}
             >
               <option value="saved">북마크한 순</option>
