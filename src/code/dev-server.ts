@@ -235,7 +235,9 @@ const devScript = (base: string): string =>
 
 /** A page of the server as the panel passes it on. */
 export function devPage(html: string, base: string): string {
-  const rebased = html.replace(/(\s(?:src|href|action)=)(["'])\/(?!\/)/gi, (_, name: string, quote: string) => `${name}${quote}${base}`);
+  const rebased = html.replace(/(\s(?:src|href|action)=)(["'])\/(?!\/)/gi, (_, name: string, quote: string) => `${name}${quote}${base}`)
+    // Fonts and pictures named in its styles, and in a script's new FontFace(name, 'url("/x")').
+    .replace(/\burl\((["']?)\/(?!\/)/g, (_, quote: string) => `url(${quote}${base}`);
   const at = /<head[^>]*>/i.exec(rebased) ?? /<!doctype[^>]*>/i.exec(rebased);
   const cut = at === null ? 0 : at.index + at[0].length;
   return rebased.slice(0, cut) + devScript(base) + rebased.slice(cut);

@@ -19,6 +19,9 @@ try {
   // The page asks its own root; here that is the panel's.
   const page = devPage('<!doctype html><html><head><title>x</title></head><body><img src="/a.png"><a href="//other/x">o</a></body></html>', "/api/dev/k/");
   assert.ok(page.includes('src="/api/dev/k/a.png"') && page.includes('href="//other/x"') && page.indexOf("<script>") < page.indexOf("<title>"), page);
+  // Regression caught: the fonts a page loads by script were asked of the panel, which has none.
+  const fonts = devPage('<style>a{background:url(/b.png)}</style><script>new FontFace("x", `url("/f.woff2")`); "url(//other/x)"</script>', "/api/dev/k/");
+  assert.ok(fonts.includes("url(/api/dev/k/b.png)") && fonts.includes('url("/api/dev/k/f.woff2")') && fonts.includes("url(//other/x)"), fonts);
   assert.equal(DEV_PATH.exec(`/api/dev/${"a".repeat(32)}/api/list`)?.[2], "/api/list");
   assert.equal(DEV_PATH.exec("/api/dev/short/api/list"), null);
 
