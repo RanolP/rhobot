@@ -1,15 +1,18 @@
-// Runs the check files under scripts/checks one process each, in parallel, so the deploy gate waits for the slowest file
-// instead of the sum of all of them. Every file there is a check; what checks share is one folder up (check-light.ts, check-git.ts, check-panel.ts).
+// Runs the check files under scripts/checks in a few processes side by side, each taking one file after another
+// (check-worker.ts); one that does not pass there runs again in a process of its own, and that run counts. Every file there
+// is a check; what checks share is one folder up (check-light.ts, check-git.ts, check-panel.ts).
 //
 // A file that already passed on exactly what it would read now does not run again: check-trace.ts writes down what a run
 // reads, check-cache.ts keeps the passes. Nothing is guessed from imports or from which folder changed, and self_check, the
 // deploy gate and other threads' worktrees share the passes. Only a pass is kept; a failure always runs again.
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { availableParallelism, setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Worker as Thread } from "node:worker_threads";
 import { CACHE_DIR, Checkout, inputsOf, Passes } from "./check-cache.ts";
+import type { Order, Report } from "./check-worker.ts";
 
 /**
  * Check files at once on a machine with cores: all but two. The gate runs the probe and typecheck beside the check, on a
@@ -26,19 +29,23 @@ const FILE_LIMIT_MS = 90_000;
 
 /** How long a check file may take on its own. None has more: a check that got slower is made faster, or split. */
 const BUDGET_MS = 1_000;
-/** What starting node takes on this Mac when nothing else runs; what it takes now says how much slower everything is. */
-const NODE_START_MS = 35;
 /** Checks that ran beside many others take two to three times as long; only a file past that is timed again on its own. */
 const CROWD = 3;
 
-/** How many times slower than idle the machine is, at most 4. */
-function slowness(): number {
-  const starts = [0, 0, 0].map(() => {
-    const at = performance.now();
-    spawnSync(process.execPath, ["-e", "0"], { stdio: "ignore" });
-    return performance.now() - at;
-  });
-  return Math.min(4, Math.max(1, Math.min(...starts) / NODE_START_MS));
+/** Works for a moment, and says which share of it the machine gave. */
+const SPIN = `const at = performance.now(), before = process.threadCpuUsage();
+  while (performance.now() - at < 60);
+  const { user, system } = process.threadCpuUsage(before);
+  require("node:worker_threads").parentPort.postMessage((user + system) / 1000 / (performance.now() - at));`;
+
+/**
+ * How many times slower than idle the machine is, at most 4: with one thread working per core, how long each waits for one.
+ * Regression caught: timing the start of one node said 1.0 with 25 processes waiting, since a single short one finds a core
+ * soon; a check of several processes does not, and was called too slow.
+ */
+async function slowness(): Promise<number> {
+  const shares = await Promise.all(Array.from({ length: availableParallelism() }, () => new Promise<number>((resolve, reject) => new Thread(SPIN, { eval: true }).once("message", resolve).once("error", reject))));
+  return Math.min(4, Math.max(1, shares.length / shares.reduce((a, b) => a + b)));
 }
 
 /**
@@ -52,8 +59,15 @@ const SET = Number(process.env["GIT_CONFIG_COUNT"] ?? 0) || 0;
 const GIT_UNSYNCED = { GIT_CONFIG_COUNT: String(SET + 1), [`GIT_CONFIG_KEY_${SET}`]: "core.fsync", [`GIT_CONFIG_VALUE_${SET}`]: "none" };
 
 const TRACE = fileURLToPath(new URL("./check-trace.ts", import.meta.url));
+const WORKER = fileURLToPath(new URL("./check-worker.ts", import.meta.url));
 /** What decides how a check runs, whatever it reads. */
-const HARNESS = ["./check-trace.ts", "./check-cache.ts", "./check-runner.ts"].map((f) => fileURLToPath(new URL(f, import.meta.url)));
+const HARNESS = ["./check-trace.ts", "./check-cache.ts", "./check-runner.ts", "./check-worker.ts"].map((f) => fileURLToPath(new URL(f, import.meta.url)));
+
+/** How a traced check runs: away from the checkout, so a program started without a folder of its own is not taken to read all of it. */
+const environment = (trace: string, root: string) => ({
+  cwd: tmpdir(),
+  env: { ...process.env, ...GIT_UNSYNCED, NODE_COMPILE_CACHE: join(CACHE_DIR, COMPILED), RHOBOT_CHECK_TRACE: trace, RHOBOT_CHECK_ROOT: root },
+});
 
 /** trace: where to write what the file reads, and the checkout it belongs to. */
 export function runOne(dir: string, name: string, limitMs = FILE_LIMIT_MS, trace?: { file: string; root: string }): Promise<Outcome> {
@@ -73,8 +87,7 @@ export function runOne(dir: string, name: string, limitMs = FILE_LIMIT_MS, trace
     const flags = trace === undefined ? process.execArgv : [...process.execArgv, "--import", pathToFileURL(TRACE).href];
     const child = spawn(process.execPath, [...flags, join(dir, name)], {
       stdio: ["ignore", "pipe", "pipe"],
-      // Away from the checkout, so a program started without a folder of its own is not taken to read all of it.
-      ...(trace === undefined ? {} : { cwd: tmpdir(), env: { ...process.env, ...GIT_UNSYNCED, NODE_COMPILE_CACHE: join(CACHE_DIR, COMPILED), RHOBOT_CHECK_TRACE: trace.file, RHOBOT_CHECK_ROOT: trace.root } }),
+      ...(trace === undefined ? {} : environment(trace.file, trace.root)),
     });
     let output = "";
     child.stdout.on("data", (d: Buffer) => (output += d.toString()));
@@ -84,53 +97,127 @@ export function runOne(dir: string, name: string, limitMs = FILE_LIMIT_MS, trace
   });
 }
 
+/** A check that takes this long among others is stopped there and tried on its own. */
+const SHARED_LIMIT_MS = 15_000;
+
+/** A process that runs check files one after the other (check-worker.ts). */
+class Worker {
+  readonly #child: ChildProcess;
+  #ended = false;
+
+  constructor(root: string) {
+    this.#child = spawn(process.execPath, [...process.execArgv, "--import", pathToFileURL(TRACE).href, WORKER], {
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      ...environment("/dev/null", root),
+    });
+    this.#child.once("exit", () => (this.#ended = true));
+    this.#child.on("error", () => (this.#ended = true));
+  }
+
+  run(order: Order): Promise<Report> {
+    const at = Date.now();
+    return new Promise((resolve) => {
+      const child = this.#child;
+      const done = (report: Report) => {
+        clearTimeout(limit);
+        child.off("message", done).off("exit", ended);
+        if (!report.clean) this.end();
+        resolve(report);
+      };
+      const ended = (code: number | null, signal: string | null) => done({ passed: false, clean: false, ms: Date.now() - at, why: `the process ended: ${signal ?? code}` });
+      const limit = setTimeout(() => done({ passed: false, clean: false, ms: Date.now() - at, why: `still running after ${SHARED_LIMIT_MS / 1000}s` }), SHARED_LIMIT_MS);
+      child.on("message", done).on("exit", ended);
+      if (this.#ended) ended(child.exitCode, child.signalCode);
+      else child.send(order, (error) => error !== null && done({ passed: false, clean: false, ms: 0, why: String(error) }));
+    });
+  }
+
+  get ended(): boolean {
+    return this.#ended;
+  }
+
+  end(): void {
+    this.#ended = true;
+    this.#child.kill("SIGKILL");
+  }
+
+  /** Lets it write what node compiled for the next runs before it goes. */
+  leave(): void {
+    if (this.#child.connected) this.#child.disconnect();
+    this.#child.unref();
+  }
+}
+
 export type Run = { code: number; ran: string[]; output: string; summary: string };
 
-/** Runs the check files of dir (<checkout>/scripts/checks) that have not passed yet on what they would read now. budget: the ms each may take. */
-export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGET_MS): Promise<Run> {
-  const started = Date.now();
+/** All the check files of dir, and those that have not passed yet on what they would read now (ran: checkAll runs these). */
+export function toRun(dir: string, cacheDir = CACHE_DIR): { names: string[]; passes: Passes; before: Checkout; ran: string[] } {
   const names = readdirSync(dir).filter((f) => f.endsWith(".ts")).sort();
-  const root = join(dir, "..", "..");
   const passes = new Passes(cacheDir, [process.version, ...HARNESS.map((f) => readFileSync(f, "utf8"))].join("\n"));
-  const before = new Checkout(root, cacheDir);
-  if (existsSync(CACHE_DIR)) for (const old of readdirSync(CACHE_DIR)) if (old.startsWith("compiled") && old !== COMPILED) rmSync(join(CACHE_DIR, old), { recursive: true, force: true });
+  const before = new Checkout(join(dir, "..", ".."), cacheDir);
   const ran = names.filter((name) => passes.find(name, before) === undefined);
   before.save();
+  return { names, passes, before, ran };
+}
+
+/**
+ * Runs the check files of dir (<checkout>/scripts/checks) that have not passed yet on what they would read now. budget: the
+ * ms each may take; processes: how many run them, each taking the next file when it is done with one.
+ */
+export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGET_MS, processes = checkConcurrency(availableParallelism())): Promise<Run> {
+  const started = Date.now();
+  const root = join(dir, "..", "..");
+  if (existsSync(CACHE_DIR)) for (const old of readdirSync(CACHE_DIR)) if (old.startsWith("compiled") && old !== COMPILED) rmSync(join(CACHE_DIR, old), { recursive: true, force: true });
+  const { names, passes, before, ran } = toRun(dir, cacheDir);
   // The longest begin first, so none of them is still running when the rest are done.
   const took = new Map(ran.map((name) => [name, passes.took(name)]));
   const queue = [...ran].sort((a, b) => (took.get(a) === took.get(b) ? 0 : took.get(b)! - took.get(a)!));
   const outcomes: Outcome[] = [];
   const traces = mkdtempSync(join(tmpdir(), "rhobot-trace-"));
-  const good: { name: string; trace: string; at: number; ms: number }[] = [];
+  /** Passed on their own only. */
+  const alone: string[] = [];
+  const good: { name: string; trace: string; ms: number }[] = [];
   try {
-    const workers = Array.from({ length: Math.min(checkConcurrency(availableParallelism()), queue.length) }, async () => {
+    const workers = Array.from({ length: Math.min(processes, queue.length) }, async () => {
+      let worker = new Worker(before.root);
       for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
-        const at = Date.now();
         const file = join(traces, name);
-        const outcome = await runOne(dir, name, FILE_LIMIT_MS, { file, root: before.root });
+        if (worker.ended) worker = new Worker(before.root);
+        const report = await worker.run({ file: join(before.root, "scripts/checks", name), trace: file });
+        let outcome: Outcome = { name, code: 0, ms: report.ms, output: "" };
+        if (!report.passed) {
+          // Its own fault or that of what ran before it in the process: a run on its own tells.
+          rmSync(file, { force: true });
+          outcome = await runOne(dir, name, FILE_LIMIT_MS, { file, root: before.root });
+          if (outcome.code === 0) alone.push(`${name.replace(/\.ts$/, "")} (${report.why?.split("\n", 3).join(" ").slice(0, 300)})`);
+        }
         outcomes.push(outcome);
-        if (outcome.code === 0) good.push({ name, trace: readFileSync(file, "utf8"), at, ms: outcome.ms });
+        if (outcome.code === 0) good.push({ name, trace: readFileSync(file, "utf8"), ms: outcome.ms });
       }
+      worker.leave();
     });
     await Promise.all(workers);
     // Too slow is a failure like any other, but a busy machine is not the check's fault: such a file runs again with no other
     // check beside it, up to three times more if that came close, and is measured against how slow the machine is then.
     const late = outcomes.filter((o) => o.code === 0 && o.ms > budget * (ran.length > workers.length ? CROWD : 1));
-    const slow = late.length === 0 ? 1 : slowness();
-    const allowed = budget * slow;
     for (const o of late) {
+      let slow = 1;
+      let allowed = budget;
       for (let tries = 0; tries < 4 && o.code === 0 && o.ms > allowed && (tries === 0 || o.ms < 1.5 * allowed); tries++) {
+        slow = await slowness();
+        allowed = budget * slow;
         const again = await runOne(dir, o.name, FILE_LIMIT_MS, { file: join(traces, `${o.name}.again`), root: before.root });
         Object.assign(o, { ...again, ms: Math.min(o.ms, again.ms) });
       }
       if (o.code === 0 && o.ms > allowed) Object.assign(o, { code: 1, output: `too slow: ${o.ms} ms on its own, ${budget} allowed (the machine is at ${slow.toFixed(1)}x its idle time). Make it faster or split it by subject.` });
     }
-    // Read once, after all the runs: a file edited since a run began leaves it open which text passed, so that pass is not kept.
+    // Read once, after all the runs: a file edited since they began (a process keeps the text it loaded for the checks after)
+    // leaves it open which text passed, so that pass is not kept.
     const after = new Checkout(root, cacheDir);
-    for (const { name, trace, at, ms } of good) {
+    for (const { name, trace, ms } of good) {
       if (outcomes.some((o) => o.name === name && o.code !== 0)) continue; // found too slow since
       const inputs = inputsOf(after, trace);
-      if (!after.changedAfter(inputs, at)) passes.keep(name, inputs, ms);
+      if (!after.changedAfter(inputs, started)) passes.keep(name, inputs, ms);
     }
   } finally {
     rmSync(traces, { recursive: true, force: true });
@@ -143,7 +230,7 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGE
     code: failed.length > 0 ? 1 : 0,
     ran,
     output: failed.map((o) => `\ncheck: ${o.name} failed (exit ${o.code})\n${o.output.trimEnd()}`).join("\n"),
-    summary: `check: ${names.length - failed.length}/${names.length} files passed in ${((Date.now() - started) / 1000).toFixed(1)}s (ran ${ran.length}${same > 0 ? `, ${same} read nothing that changed since they passed` : ""}${times ? `; ${times}` : ""})`,
+    summary: `check: ${names.length - failed.length}/${names.length} files passed in ${((Date.now() - started) / 1000).toFixed(1)}s (ran ${ran.length}${same > 0 ? `, ${same} read nothing that changed since they passed` : ""}${times ? `; ${times}` : ""}${alone.length > 0 ? `; passed only on their own: ${alone.join(", ")}` : ""})`,
   };
 }
 

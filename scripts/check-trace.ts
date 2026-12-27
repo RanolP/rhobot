@@ -4,23 +4,29 @@
 //
 // Seen here: modules resolved, files and folders read through node:fs, programs started. What a program reads by itself is
 // not visible, so a program pointed at the repo (its cwd or an argument) counts as reading what it was pointed at.
+//
+// A process may run several checks, one after the other (check-worker.ts). The checkout's modules are then loaded anew for
+// each, under a number of their own (x.ts?2), so no check sees what another left in them, and what they read is read, and
+// written down, again. Dependencies are loaded once: a check that uses one also gets everything seen loading from it.
 import childProcess from "node:child_process";
 import fs from "node:fs";
-import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { registerHooks, stripTypeScriptTypes, syncBuiltinESMExports } from "node:module";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** file: its content (or that it is missing); list: a folder's names; closure: a module and all it imports; tree: every file of the repo; src: every file under src; program: an executable. */
 export type InputKind = "file" | "list" | "closure" | "tree" | "src" | "program";
 
 const target = process.env["RHOBOT_CHECK_TRACE"];
 const root = process.env["RHOBOT_CHECK_ROOT"];
+/** Turns to another check: what is seen from now on goes to its file. */
+export let turnTo: (file: string) => void = () => {};
 if (target !== undefined && root !== undefined) trace(target, root);
 
 function trace(target: string, root: string): void {
-  const out = fs.openSync(target, "a");
+  let out = fs.openSync(target, "a");
   const write = fs.writeSync;
-  const [exists, stat] = [fs.existsSync, fs.statSync];
+  const [exists, stat, read, open, close] = [fs.existsSync, fs.statSync, fs.readFileSync, fs.openSync, fs.closeSync];
   const seen = new Set<string>();
   const note = (kind: InputKind, path: string) => {
     const line = `${JSON.stringify([kind, path])}\n`;
@@ -28,22 +34,63 @@ function trace(target: string, root: string): void {
     seen.add(line);
     write(out, line);
   };
+  turnTo = (file) => {
+    close(out);
+    out = open(file, "a");
+    seen.clear();
+  };
   /** A path given to node:fs, absolute; undefined for a file descriptor or handle. */
   const pathOf = (p: unknown): string | undefined => {
     if (p instanceof URL) return p.protocol === "file:" ? fileURLToPath(p) : undefined;
     if (Buffer.isBuffer(p)) return resolve(p.toString());
     return typeof p === "string" ? resolve(p) : undefined;
   };
+  const within = (path: string) => path === root || path.startsWith(`${root}/`);
+  const inDependency = (path: string) => path.includes("/node_modules/");
+  /** What each module of a dependency loads, and the other files of dependencies read since the start: once, for all the checks after. */
+  const loads = new Map<string, Set<string>>();
+  const dependencyFiles = new Set<string>();
+  const noteDependency = (path: string) => {
+    const reached = new Set([path]);
+    for (const file of reached) for (const next of loads.get(file) ?? []) reached.add(next);
+    const lines = [...reached, ...dependencyFiles].map((file) => `${JSON.stringify(["file", file])}\n`).filter((line) => !seen.has(line));
+    if (lines.length === 0) return;
+    for (const line of lines) seen.add(line);
+    write(out, lines.join(""));
+  };
   const fsNote = (kind: InputKind) => (args: unknown[]) => {
     const path = pathOf(args[0]);
-    if (path !== undefined) note(kind, path);
+    if (path === undefined) return;
+    note(kind, path);
+    if (kind === "file" && inDependency(path) && !/\.[cm]?js$/.test(path)) dependencyFiles.add(path);
   };
 
+  const rootUrl = `${pathToFileURL(root).href}/`;
+  const ours = (url: string) => url.startsWith(rootUrl) && !url.includes("/node_modules/");
+  const stripped = new Map<string, string>();
   registerHooks({
     resolve(specifier, context, next) {
       const found = next(specifier, context);
-      if (found.url.startsWith("file:")) note("file", fileURLToPath(found.url));
+      if (!found.url.startsWith("file:")) return found;
+      const path = fileURLToPath(found.url);
+      if (!inDependency(path)) {
+        note("file", path);
+        // Under the number of the module that asks for it; a check in a process of its own has none.
+        const number = /\?\d+$/.exec(context.parentURL ?? "")?.[0];
+        return number === undefined || found.url.includes("?") || !ours(found.url) ? found : { ...found, url: found.url + number };
+      }
+      const parent = context.parentURL?.startsWith("file:") ? fileURLToPath(context.parentURL) : undefined;
+      if (parent !== undefined && inDependency(parent)) (loads.get(parent) ?? loads.set(parent, new Set()).get(parent)!).add(path);
+      noteDependency(path);
       return found;
+    },
+    // A module loaded under several numbers is stripped of its types once.
+    load(url, context, next) {
+      if (!/\.ts\?\d+$/.test(url) || !ours(url)) return next(url, context);
+      const path = fileURLToPath(url);
+      let source = stripped.get(path);
+      if (source === undefined) stripped.set(path, (source = stripTypeScriptTypes(read(path, "utf8"))));
+      return { format: "module", source, shortCircuit: true };
     },
   });
 
@@ -73,7 +120,6 @@ function trace(target: string, root: string): void {
     const path = pathOf(args[0]);
     if (path !== undefined && within(path)) note("tree", root);
   };
-  const within = (path: string) => path === root || path.startsWith(`${root}/`);
   for (const name of ["cp", "cpSync"]) wrap(fs, name, walks);
   wrap(fs.promises, "cp", walks);
   for (const holder of [fs, fs.promises]) for (const name of ["glob", "globSync"]) wrap(holder, name, () => note("tree", root));

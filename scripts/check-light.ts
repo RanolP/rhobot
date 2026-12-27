@@ -41,7 +41,8 @@ export async function finish(passed: boolean, stop?: () => Promise<void>): Promi
     await stop?.();
     await rm(tmp, { recursive: true, force: true });
     // Regression caught: a 5 s limit left running after its race was won held a check that was over (agents, 2026-12).
-    setTimeout(() => {
+    // One of several checks in a process (its modules carry a number) is not over with it: check-worker.ts looks then.
+    if (!import.meta.url.includes("?")) setTimeout(() => {
       console.error(`still open ${LINGER_MS / 1000}s after finish, close it or unref it: ${process.getActiveResourcesInfo().join(", ")}`);
       process.exit(1);
     }, LINGER_MS).unref();

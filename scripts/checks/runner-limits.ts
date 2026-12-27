@@ -1,6 +1,6 @@
 // Checks: how long a check file may take (scripts/check-runner.ts). Run alone: node scripts/checks/runner-limits.ts.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { finish, tmp, together } from "../check-light.ts";
 import { checkAll, runOne } from "../check-runner.ts";
@@ -35,11 +35,12 @@ async function slow(): Promise<void> {
     const dir = join(tmp, name, "scripts/checks");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${name}.ts`), text);
+    utimesSync(join(dir, `${name}.ts`), 1, 1); // a file written while the checks run leaves it open which text passed
     return () => checkAll(dir, join(tmp, name, ".tmp-cache"), budget);
   };
   await together(
     async () => {
-      const run = only("always", 1, "export {};");
+      const run = only("always", 1, "await new Promise((r) => setTimeout(r, 20));");
       const first = await run();
       assert.equal(first.code, 1);
       assert.match(first.output, /^\ncheck: always\.ts failed[^]*too slow: \d+ ms on its own, 1 allowed/);
