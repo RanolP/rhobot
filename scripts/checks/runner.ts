@@ -1,10 +1,11 @@
 // Checks: runner (scripts/check-runner.ts picks which check files a change reaches). Run alone: node scripts/checks/runner.ts.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FIXTURE, modulesNamed, reaching, readsWholeTree, runOne, selectChecks, srcGraph } from "../check-runner.ts";
+import { changedSince, FIXTURE, modulesNamed, reaching, readsWholeTree, runOne, selectChecks, srcGraph } from "../check-runner.ts";
 
 // Regression caught: a change skipped a check file that reaches it through another module, a change the import graph
 // cannot see (config, package.json, the fixture's modules, a check reading the whole tree) ran only some files, or an
@@ -58,6 +59,29 @@ import { FIXTURE, modulesNamed, reaching, readsWholeTree, runOne, selectChecks, 
   const dir = fileURLToPath(new URL(".", import.meta.url));
   for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts") && n !== FIXTURE && n !== "runner.ts")) {
     assert.match(readFileSync(dir + f, "utf8"), /await finish\(passed\)/, `${f} must end with the fixture's finish(passed)`);
+  }
+}
+
+// Regression caught: in a worktree behind the running version, files others had deployed since counted as its own change and
+// pulled in their checks.
+{
+  const root = mkdtempSync(join(tmpdir(), "rhobot-since-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8" }).trim();
+    const commit = (file: string) => (writeFileSync(join(root, file), file), git("add", "-A"), git("commit", "-q", "-m", file));
+    git("init", "-q", "-b", "good");
+    commit("base.ts");
+    git("switch", "-q", "-c", "mine");
+    commit("committed.ts");
+    git("switch", "-q", "good");
+    commit("others.ts");
+    git("switch", "-q", "mine");
+    writeFileSync(join(root, "base.ts"), "edited");
+    writeFileSync(join(root, "new.ts"), "untracked");
+    assert.deepEqual(changedSince(root, "good")?.sort(), ["base.ts", "committed.ts", "new.ts"]);
+    assert.equal(changedSince(root, "nowhere"), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }
 

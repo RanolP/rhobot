@@ -83,11 +83,14 @@ export function selectChecks(files: ReadonlyMap<string, string>, changed: readon
   return { names, why: `${changed.length} changed file(s) reach ${names.length}/${all.length} check files` };
 }
 
-/** Files that differ from rev in root's checkout (committed, staged, unstaged or untracked); undefined when git cannot tell. */
+/**
+ * Files root's checkout changed since it left rev (committed, staged, unstaged or untracked); undefined when git cannot tell.
+ * From the merge base: in a worktree behind rev, what others deployed meanwhile is not its change.
+ */
 export function changedSince(root: string, rev: string): string[] | undefined {
   try {
     const git = (args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n").filter(Boolean);
-    return [...new Set([...git(["diff", "--name-only", rev]), ...git(["ls-files", "--others", "--exclude-standard"])])];
+    return [...new Set([...git(["diff", "--name-only", "--merge-base", rev]), ...git(["ls-files", "--others", "--exclude-standard"])])];
   } catch {
     return undefined;
   }

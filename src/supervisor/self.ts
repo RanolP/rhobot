@@ -262,12 +262,19 @@ export function changedSymbols(diff: string, maxFiles = 15, maxNames = 8): strin
 /**
  * The deploy gate's typecheck and check script, run in the thread's worktree as it stands (uncommitted edits included), so
  * the agent can see a failure before asking to deploy. Like the gate, it runs only the check files the change against good
- * can reach. The probe stays with the supervisor: it loads the live wiring.
+ * can reach. The probe stays with the supervisor: it loads the live wiring. ran is the check script's closing line: which
+ * files ran, why those, and each one's time, so a slow run says what was slow.
  */
-export async function selfCheck(run: Runner, node: string, worktree: string, good: string | undefined): Promise<{ ok: true; stages: string[] } | { ok: false; stage: string; reason: string }> {
+export async function selfCheck(run: Runner, node: string, worktree: string, good: string | undefined): Promise<{ ok: true; stages: string[]; ran?: string } | { ok: false; stage: string; reason: string }> {
   const stages = ["typecheck", "check"];
-  const result = await gate(run, node, worktree, stages, good === undefined ? [] : [good]);
-  return result.ok ? { ok: true, stages } : result;
+  let ran: string | undefined;
+  const noting: Runner = async (command, args, cwd) => {
+    const result = await run(command, args, cwd);
+    if (args[0] === "scripts/check.ts") ran = /^check: \d+\/\d+ files passed.*$/m.exec(result.output)?.[0];
+    return result;
+  };
+  const result = await gate(noting, node, worktree, stages, good === undefined ? [] : [good]);
+  return result.ok ? { ok: true, stages, ...(ran === undefined ? {} : { ran }) } : result;
 }
 
 /**

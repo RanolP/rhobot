@@ -544,6 +544,10 @@ try {
     assert.equal(ran.at(-1), "scripts/check.ts --since good1");
     assert.equal(failed.ok ? "" : failed.stage, "check");
     assert.ok(!failed.ok && failed.reason.includes("node broke"));
+    // Regression caught: a pass that took minutes did not say which check files ran or how long each took.
+    const line = "check: 2/2 files passed in 9.0s (1 changed file(s) reach 2/30 check files; a 8.0s, b 1.0s)";
+    const passed = await selfCheck(async (_command, args) => ({ code: 0, output: args[0] === "scripts/check.ts" ? `noise\n${line}\n` : "" }), "node", "/wt", "good1");
+    assert.equal(passed.ok ? passed.ran : "", line);
   }
 
   // bwc4. mcpcli (code_run's command line over its read tools): ls and search list one line per tool, --help shows the
