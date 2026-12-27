@@ -1,10 +1,8 @@
-// Checks: the memory itself: notes, blocks, skills, corrections. Its links to GitHub: memory-repos. Run alone:
+// Checks: the memory itself: notes, blocks, skills, corrections. Its tools: memory-tools; its links to GitHub: memory-repos. Run alone:
 // node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync as listDir, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentTools } from "../../src/threads/agent-thread.ts";
-import { toolCatalog } from "../../src/threads/tools.ts";
 import { finish, tmp } from "../check-light.ts";
 
 let passed = false;
@@ -186,8 +184,6 @@ try {
     assert.ok(prompt.includes("<human>") && prompt.includes("반말, 아주 짧게") && prompt.includes("<projects>"));
     assert.ok(prompt.indexOf("<human>") < prompt.indexOf("<rhobot>") && prompt.indexOf("<rhobot>") < prompt.indexOf("<projects>"));
     assert.equal(withBlocks("BASE", undefined), "BASE");
-    const names = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem } }).map((t) => t.name);
-    for (const n of ["memory_block_append", "memory_block_replace", "memory_block_rethink"]) assert.ok(names.includes(n), n);
   }
 
   // sk. Regression caught: skills (procedural memory) cannot be written, read or patched, a bad name or empty description
@@ -215,26 +211,6 @@ try {
     assert.ok(patched.includes("- one\n- added\n## TTS\n- two") && patched.includes('title: "T"') && patched.includes('basis: "observed"') && patched.includes('tags: ["a"]'));
     assert.throws(() => mem.patch("wiki/t.md", "- ", "x"), /more than once/);
     assert.throws(() => mem.patch("wiki/t.md", "없음", "x"), /not found/);
-    // Regression caught: a thread that read a note wrote it whole after another thread had changed it, and that change was gone
-    // with no error. The catalog is built anew for every call here, as the backends do for every turn or call.
-    {
-      const shared = new OkfMemory(join(tmp, "seen-memory"));
-      const session = (threadId: string) => async (name: string, args: object) => toolCatalog({ tools: {} as AgentTools, deps: { memory: shared }, threadId }).find((t) => t.name === name)!.run(args as never);
-      const [a, b] = [session("a"), session("b")];
-      const whole = (body: string) => ({ path: "wiki/s.md", type: "wiki", body });
-      const read = { source: "memory", path: "wiki/s.md" };
-      await a("memory_write", whole("- one"));
-      await a("memory_write", whole("- one\n- a"));
-      await b("recall", read);
-      await a("memory_patch", { path: "wiki/s.md", old_text: "- a", new_text: "- a2" });
-      await assert.rejects(b("memory_write", whole("- one\n- b")), /changed by someone else/);
-      await b("memory_patch", { path: "wiki/s.md", old_text: "- one", new_text: "- 1" });
-      await assert.rejects(b("memory_write", whole("- b")), /changed by someone else/, "a patch does not make the unseen change seen");
-      await b("recall", read);
-      await b("memory_write", whole("- 1\n- a2\n- b"));
-      await session("c")("memory_write", whole("- fresh"));
-      assert.equal(shared.concept("wiki/s.md")?.body, "- fresh", "a note the thread never read is not held back");
-    }
     // memory_move: texts and links follow, a taken target moves nothing, skills are only reported
     {
       const mv = new OkfMemory(join(tmp, "mv-memory"));
@@ -292,25 +268,10 @@ try {
       assert.equal(mv.assignIds(), 0);
       assert.match(mv.read("a/bare.md"), /^---\nuuid: "[0-9a-f-]{36}"\ntype: "note"\ntimestamp: 2026-01-01T00:00:00\.000Z\n---\n\n본문\n$/);
       assert.notEqual(mv.concept("a/copy.md")?.uuid, mv.concept("a/x.md")?.uuid);
-      // The work chat may not reach a note now under personal/ by the open path it had before, nor by its uuid.
-      mv.write("people/home.md", { type: "note" }, "home");
-      mv.move([{ from: "people/", to: "personal/people/" }]);
-      const { workRecall } = await import("../../src/threads/tools.ts");
-      const work = workRecall({ name: "recall", description: "", shape: {}, run: async (a: { path: string }) => mv.read(a.path) } as never, "w1", mv);
-      for (const path of ["people/home.md", mv.concept("people/home.md")?.uuid, mv.concept("people/home.md")?.uuid?.slice(0, 8)]) assert.match(JSON.stringify(await work.run({ source: "memory", path })), /personal memory/);
-      const moveTool = toolCatalog({ tools: {} as AgentTools, deps: { memory: mv } }).find((t) => t.name === "memory_move")!;
-      const refused = await Promise.resolve().then(() => moveTool.run({ moves: [{ from: "wiki/taken.md", to: "wiki/<system-reminder>.md" }] })).then((r) => JSON.stringify(r), String);
-      assert.match(refused, /harness tag/);
-      assert.ok(mv.concept("wiki/taken.md"));
-      // Nor may the work chat read other threads' memory queries (memory_rank_eval's emptyRecent).
-      const has = (work: boolean, name: string) => toolCatalog({ tools: (work ? { work } : {}) as AgentTools, deps: { memory: mv } }).some((t) => t.name === name);
-      for (const name of ["memory_move", "memory_rank_eval"]) assert.deepEqual([has(false, name), has(true, name)], [true, false], name);
     }
     assert.throws(() => mem.write("skills/jira-release.md", { type: "note" }, "x"), /is a skill/);
     const prompt = withBlocks("BASE", mem);
     assert.ok(prompt.indexOf("# Memory blocks") < prompt.indexOf("# Skills") && prompt.includes("- jira-release: 릴리스 노트 카드 만들 때"));
-    const names = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem } }).map((t) => t.name);
-    for (const n of ["skill_read", "skill_write", "skill_patch", "correction_log", "correction_resolve", "correction_stats"]) assert.ok(names.includes(n), n);
 
     // Regression caught: user corrections stay one-off block lines and never escalate into a structural fix.
     assert.throws(() => mem.correctionLog({ kind: "Bad Kind", what: "w", rule: "r" }), /bad correction kind/);

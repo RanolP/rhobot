@@ -190,6 +190,23 @@ try {
     const names = toolCatalog({ tools: {} as AgentTools, deps: { drive: {} as never }, threadId: "t9" }).map((t) => t.name);
     for (const n of ["agenda_add", "agenda_assess", "agenda_list", "agenda_close", "initiative_gate", "initiative_log", "initiative_feedback", "drive_status"]) assert.ok(names.includes(n), n);
   }
+  // react's message id: its JSON schema is a plain string so the tool client never parses a Discord snowflake into an
+  // unsafe integer; Telegram ids still arrive as numbers.
+  {
+    const { z } = await import("zod");
+    const reacted: unknown[] = [];
+    const tools = { react: async (id: unknown) => void reacted.push(id) } as unknown as AgentTools;
+    const react = toolCatalog({ tools, deps: {} }).find((t) => t.name === "react");
+    assert.ok(react, "react is offered");
+    for (const io of ["input", "output"] as const) {
+      const json = z.toJSONSchema(z.object(react.shape), { io }) as { properties: Record<string, { type?: string }> };
+      assert.equal(json.properties["message_id"]?.type, "string", `react message_id is a plain string in ${io} schema`);
+    }
+    await react.run({ message_id: "1583130391517077524", emoji: "👌" });
+    await react.run({ message_id: "4521", emoji: "👌" });
+    await react.run({ message_id: 4521, emoji: "👌" });
+    assert.deepEqual(reacted, ["1583130391517077524", 4521, 4521]);
+  }
   passed = true;
 } finally {
   await finish(passed);
