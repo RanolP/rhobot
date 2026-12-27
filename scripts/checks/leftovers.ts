@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePs, RUN_ENV, SHELLS_ENV, stopLeftovers, taskProcesses, type Proc } from "../../src/code/leftovers.ts";
 import { CodeTasks, taskZdotdir } from "../../src/code/code-tasks.ts";
-import { runCommand } from "../../src/supervisor/releases.ts";
+import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
 import { finish, together } from "../check-light.ts";
 import { fakeClone, fakeGit } from "../check-git.ts";
 
@@ -14,7 +14,11 @@ const alive = (pid: number): boolean => { try { process.kill(pid, 0); return tru
 const dir = mkdtempSync(join(tmpdir(), "rhobot-leftovers-"));
 const strays: number[] = [];
 const ZDOTDIR = taskZdotdir(join(dir, "zdotdir"), "/nowhere"); // written once, before the shells that read it start together
-/** A shell command run as a code task's: zsh in its own process group, inside a sandbox, ended before this returns. Prints the pids it leaves. */
+/**
+ * A shell command run as a code task's: zsh in its own process group, inside a sandbox, ended before this returns. Prints the
+ * pids it leaves. It leaves only what ends by itself: a check killed halfway cleans up nothing, and two `yes` left that way
+ * took half a core until somebody looked (a limit on their CPU time, ulimit -t, did not stop them).
+ */
 const shell = (command: string, env: Record<string, string>): Promise<number[]> =>
   new Promise((resolve, reject) => {
     const child = spawn("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/bin/zsh", "-c", command], { env: { PATH: "/usr/bin:/bin", ZDOTDIR, ...env }, stdio: ["ignore", "pipe", "inherit"], detached: true });
@@ -23,6 +27,9 @@ const shell = (command: string, env: Record<string, string>): Promise<number[]> 
     child.on("error", reject);
     child.on("close", () => { const pids = out.trim().split(/\s+/).map(Number); strays.push(...pids); resolve(pids); });
   });
+
+/** Lists what the shells left and this process, instead of the hundreds of processes of the machine (0.1 s each time). */
+const ours: Runner = (command, args, ...rest) => runCommand(command, args.flatMap((arg) => (arg === "-A" ? ["-p", [process.pid, ...strays].join(",")] : [arg])), ...rest);
 
 let passed = false;
 try {
@@ -37,23 +44,26 @@ try {
 
 /**
  * Regression caught: a reviewer's `yes &` kept running on the user's machine after the review ended. ps hides the environment
- * of yes and sleep, so only the shell's note finds them; node made its own group, so only its environment does.
+ * of the system's programs (sleep here), so only the shell's note finds them; node made its own group, so only its environment does.
  */
 async function stopsItsOwn(): Promise<void> {
   const since = Date.now() / 1000;
   const shellsFile = join(dir, "ct_a");
   const env = { [RUN_ENV]: "ct_a", [SHELLS_ENV]: shellsFile };
-  const [[yes = 0, stubborn = 0], [node = 0], [other = 0]] = await Promise.all([
-    shell("yes >/dev/null 2>&1 & echo $!; (trap '' TERM; exec sleep 60) >/dev/null 2>&1 & echo $!", env),
+  const [[plain = 0, stubborn = 0], [node = 0], [other = 0]] = await Promise.all([
+    shell("sleep 60 >/dev/null 2>&1 & echo $!; (trap '' TERM; exec sleep 60) >/dev/null 2>&1 & echo $!", env),
     shell(`'${process.execPath}' -e 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" }); c.unref(); console.log(c.pid)'`, { ...env, [SHELLS_ENV]: "" }),
     shell("sleep 60 >/dev/null 2>&1 & echo $!", { [RUN_ENV]: "ct_b", [SHELLS_ENV]: join(dir, "ct_b") }),
   ]);
-  assert.deepEqual([yes, stubborn, node, other].map(alive), [true, true, true, true], "each is left running by its shell");
-  const stopped = await stopLeftovers({ run: runCommand, id: "ct_a", shellsFile, since, graceMs: 100 });
-  assert.deepEqual(stopped.sort(), ["node", "sleep", "yes"]);
-  assert.deepEqual([yes, stubborn, node, other].map(alive), [false, false, false, true], "another task's process stays");
+  assert.deepEqual([plain, stubborn, node, other].map(alive), [true, true, true, true], "each is left running by its shell");
+  // Found among all the processes of the machine; looked for again among ours only.
+  let all = true;
+  const run: Runner = (...asked) => { const runs = all ? runCommand : ours; all = false; return runs(...asked); };
+  const stopped = await stopLeftovers({ run, id: "ct_a", shellsFile, since, graceMs: 100 });
+  assert.deepEqual(stopped.sort(), ["node", "sleep", "sleep"]);
+  assert.deepEqual([plain, stubborn, node, other].map(alive), [false, false, false, true], "another task's process stays");
   assert.equal(existsSync(shellsFile), false, "the notes go with the processes");
-  assert.deepEqual(await stopLeftovers({ run: runCommand, id: "ct_a", shellsFile, since }), []);
+  assert.deepEqual(await stopLeftovers({ run: ours, id: "ct_a", shellsFile, since }), []);
 }
 
 /** The task itself: what a run leaves is stopped before its code.done, also when the run fails. */
@@ -61,8 +71,8 @@ async function endsWithTheRun(): Promise<void> {
   let left = 0;
   const done = new Promise<boolean>((resolve) => {
     const tasks = new CodeTasks({
-      dir: join(dir, "code"), run: (command, ...rest) => (command === "/bin/ps" ? runCommand : fakeGit)(command, ...rest), clone: fakeClone,
-      coder: async ({ shellsFile: file, id }) => { [left = 0] = await shell("yes >/dev/null 2>&1 & echo $!", { [RUN_ENV]: id, [SHELLS_ENV]: file }); assert.ok(alive(left) && readFileSync(file, "utf8") !== ""); throw new Error("cut off"); },
+      dir: join(dir, "code"), run: (command, ...rest) => (command === "/bin/ps" ? ours : fakeGit)(command, ...rest), clone: fakeClone,
+      coder: async ({ shellsFile: file, id }) => { [left = 0] = await shell("sleep 60 >/dev/null 2>&1 & echo $!", { [RUN_ENV]: id, [SHELLS_ENV]: file }); assert.ok(alive(left) && readFileSync(file, "utf8") !== ""); throw new Error("cut off"); },
       onDone: () => resolve(alive(left)),
     });
     void tasks.start("t1", { repo: "acme/web", title: "x", instructions: "y" });
