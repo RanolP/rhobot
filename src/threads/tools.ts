@@ -536,13 +536,14 @@ function codeRunTool(catalog: readonly NeutralTool[]): NeutralTool {
 
 function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly NeutralTool[] = []): NeutralTool[] {
   const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
+  const seen = deps.memory ? new SeenNotes(deps.memory) : undefined;
   return [
     ...coreTools(tools, deps.memory, threadId, deps.code),
     ...visualTools(tools),
-    ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic, () => threadId !== undefined && deps.transcript?.incomingTypes !== undefined && [...deps.transcript.incomingTypes(threadId)].some((t) => USER_CONVERSATION_TYPES.has(t)), deps.supersede) : []),
+    ...(deps.memory ? memoryTools(deps.memory, threadId, () => (threadId === undefined || deps.transcript?.incomingTypes === undefined ? [] : untrustedInputs(deps.transcript.incomingTypes(threadId))), (question, options) => tools.requestDecision(question, options).id, deps.ruleCritic, () => threadId !== undefined && deps.transcript?.incomingTypes !== undefined && [...deps.transcript.incomingTypes(threadId)].some((t) => USER_CONVERSATION_TYPES.has(t)), deps.supersede, seen) : []),
     ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root), deps.memory), youtubePlaylistTool(deps.memory, youtubePlaylists())] : []),
     ...(allow("github") && deps.memory && deps.github ? [memoryImportTool(deps.memory, deps.github.reads)] : []),
-    ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs)] : []),
+    ...(deps.transcript || deps.memory || deps.review?.logs ? [recallTool(deps.transcript, threadId, tools, deps.memory, deps.review?.logs, seen)] : []),
     ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
     ...(deps.relay?.mcpConfirm ? [mcpConfirmTool(deps.relay.mcpConfirm, tools)] : []),
@@ -1303,7 +1304,40 @@ function todoWhen(path: string, text: string): string {
   return formatWhen(when);
 }
 
-function memoryTools(memory: OkfMemory,threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string, critic?: RuleCritic, conversation: () => boolean = () => false, judge?: SupersedeJudge): NeutralTool[] {
+/**
+ * The version of each note this session last read or wrote. memory_write replaces a whole file, so writing from a version
+ * another thread has since changed would silently drop that thread's lines; such a write is refused. A note this session
+ * never read is not held back (a routine rewrites its own file without reading it).
+ */
+class SeenNotes {
+  readonly #memory: OkfMemory;
+  readonly #hashes = new Map<string, string>();
+  constructor(memory: OkfMemory) {
+    this.#memory = memory;
+  }
+  saw(ref: string): void {
+    const now = this.#memory.version(ref);
+    if (now !== undefined) this.#hashes.set(now.id, now.hash);
+  }
+  /** Whether someone else changed the note after this session saw it. */
+  stale(ref: string): boolean {
+    const now = this.#memory.version(ref);
+    const had = now === undefined ? undefined : this.#hashes.get(now.id);
+    return had !== undefined && had !== now!.hash;
+  }
+  /** Runs this session's own edit of part of a note: it counts as seen after only if it was up to date before. */
+  edit<T>(ref: string, run: () => T): T {
+    const now = this.#memory.version(ref);
+    const current = now !== undefined && this.#hashes.get(now.id) === now.hash;
+    try {
+      return run();
+    } finally {
+      if (current) this.saw(ref);
+    }
+  }
+}
+
+function memoryTools(memory: OkfMemory,threadId: string | undefined, tainted: () => string[] = () => [], ask?: (question: string, options: string[]) => string, critic?: RuleCritic, conversation: () => boolean = () => false, judge?: SupersedeJudge, seen: SeenNotes = new SeenNotes(memory)): NeutralTool[] {
   const thread = threadId === undefined ? {} : { threadId };
   // The writer stays append-only; the memory deletes what the new note supersedes, in the background. Not from a thread
   // that read third-party text: a planted note must not be able to delete good ones.
@@ -1315,7 +1349,9 @@ function memoryTools(memory: OkfMemory,threadId: string | undefined, tainted: ()
   };
   const guarded = guardSharedPromptWrites([
     def("memory_write", "Write one concept to the shared memory: path (relative, ending in .md), type (required; e.g. person, project, decision, note), optional title, description and tags, and the body in markdown. basis: how the main claim is known (observed: seen in a tool result or file; told: the user said it; inferred: your own guess or summary); source: where (eventId, msg number, URL, sha, file path). Give both whenever you know them; search hits show them so a later reader can weigh or re-check the note. Replaces the file at that path, so read it first when changing a concept; to add or change part of a long note (a wiki) use memory_patch instead of rewriting it. Returns the note's uuid, its lasting name: a path changes when the user rearranges the documents, so name a note by uuid in a schedule or an agenda item (every memory path argument takes a uuid too). when (a to-do under todo/ only): its time, exactly as loosely as the user said it, never with an end or a minute they did not give; the user is told once as it comes near. Forms, Asia/Seoul: " + WHEN_FORMAT + ".", { path: STR, type: STR, title: STR.optional(), description: STR.optional(), tags: z.array(STR).optional(), when: STR.optional(), basis: z.enum(MEMORY_BASES).optional(), source: STR.optional(), body: STR }, ({ path, type, title, description, tags, when, basis, source, body }) => {
+      if (seen.stale(path)) throw new Error(`${path} was changed by someone else after this session read it, and writing it whole would drop their change: read it again and write from that version, or change only your part with memory_patch`);
       const saved = memory.write(path, { type,...(title === undefined ? {} : { title }), ...(description === undefined ? {} : { description }), ...(tags === undefined ? {} : { tags }), ...(when === undefined ? {} : { when: todoWhen(path, when) }),...(basis === undefined ? {} : { basis }), ...(source === undefined ? {} : { source }) }, body);
+      seen.saw(saved.path);
       sweep(saved.path);
       return `Saved ${saved.path} (uuid ${saved.uuid}).`;
     }),
@@ -1324,10 +1360,12 @@ function memoryTools(memory: OkfMemory,threadId: string | undefined, tainted: ()
       // No supersede sweep: a one-line edit is not a new concept that replaces other notes.
       if ((old_text === undefined) !== (new_text === undefined)) throw new Error("give old_text and new_text together");
       if (old_text === undefined && title === undefined && when === undefined) throw new Error("give old_text and new_text, title or when");
-      const done = old_text === undefined || new_text === undefined ? `Changed ${path}.` : memory.patch(path, old_text, new_text);
-      if (title !== undefined) memory.retitle(path, title);
-      if (when !== undefined) memory.setFields(path, { when: time });
-      return done;
+      return seen.edit(path, () => {
+        const done = old_text === undefined || new_text === undefined ? `Changed ${path}.` : memory.patch(path, old_text, new_text);
+        if (title !== undefined) memory.retitle(path, title);
+        if (when !== undefined) memory.setFields(path, { when: time });
+        return done;
+      });
     }),
     def("memory_delete", "Delete one concept from the shared memory: path (relative .md), why (one line). Use it when a note is wrong, superseded or something the user no longer wants done: delete the note that says to do it rather than writing a second note or rule that forbids it (the old note keeps being found and followed). Blocks and skills have their own edit tools. The text is kept in history, so deleting is reversible.", { path: STR, why: STR }, ({ path, why }) => memory.remove(path, why)),
     def("memory_move", "Move concepts of the shared memory to other paths, e.g. to rearrange the document tree of the wiki. moves: {from, to} pairs, both .md files or both folders ending in \"/\". The texts stay as they are and every note naming an old path is pointed at the new one. All or nothing: a missing source or a taken target moves none. Returns moved, relinked (notes rewritten) and stale (blocks and skills still naming an old path: fix them with their own edit tools). Each note keeps its uuid, and its old path still leads to it, so schedules and agenda items need no edit. A moved folder without an index.md gets an empty one.", { moves: z.array(z.object({ from: STR, to: STR })).min(1) }, ({ moves }) => JSON.stringify(memory.move(moves))),
@@ -1494,7 +1532,7 @@ function routingTools(routing: NonNullable<ToolDeps["routing"]>, threadId: strin
 }
 
 /** The conversation archive: what compaction and handoffs dropped stays findable here. */
-function recallTool(transcript: ToolDeps["transcript"], threadId: string | undefined, tools: AgentTools, memory: OkfMemory | undefined, logs: NonNullable<NonNullable<ToolDeps["review"]>["logs"]> | undefined): NeutralTool {
+function recallTool(transcript: ToolDeps["transcript"], threadId: string | undefined, tools: AgentTools, memory: OkfMemory | undefined, logs: NonNullable<NonNullable<ToolDeps["review"]>["logs"]> | undefined, seen?: SeenNotes): NeutralTool {
   return def(
     "recall",
     "Look things up in what rhobot remembers. source (default conversation): threads = list every thread the host knows (id, origin, agent, auto, lastActivity; find a thread to address or judge); log = the last lines of rhobot's own process log (query: words that must all appear in a line, e.g. \"error\" or a thread id; since, until: ISO times, without them the last day's; limit: lines, default 100, max 500; read it yourself when something failed); memory = the shared memory (OKF bundle): with path (e.g. people/ranolp.md, or the note's uuid) read that concept in full, or, when it is long (tokens), only part of it as whole numbered lines: around: a line number from a hit's lines (radius lines each side, default 5), or query: the lines holding the most of its words (limit, default 10; radius lines beside each, default 0); with a folder path ending in / (e.g. news/2026-12-12/) list every concept under it (path, type, title, description, basis, source, tokens), for a sweep that word search would leave holes in; else search by query (concepts ranked best first: those with all the words, then those with some, rare words and title/description hits weighing more; returns path, type, title, description, edited (last write and its age: check an old claim about something that changes against its live source before acting on it) and tokens, the rough cost of reading that concept in full, so open only the hits worth their size; limit). conversation = the following. " +
@@ -1511,7 +1549,11 @@ function recallTool(transcript: ToolDeps["transcript"], threadId: string | undef
         const track = threadId === undefined ? {} : { threadId };
         if (a.path?.endsWith("/")) return memory.list(a.path);
         if (a.path !== undefined && (a.around !== undefined || a.query?.trim())) return memory.readLines(a.path, { ...(a.around === undefined ? {} : { around: Number(a.around) }), ...(a.query === undefined ? {} : { query: a.query }), ...(a.radius === undefined ? {} : { radius: a.radius }), ...(a.limit === undefined ? {} : { limit: a.limit }) }, track);
-        if (a.path !== undefined) return memory.read(a.path, track);
+        if (a.path !== undefined) {
+          const text = memory.read(a.path, track);
+          seen?.saw(a.path);
+          return text;
+        }
         if (a.query === undefined) throw new Error("source memory needs path (read) or query (search)");
         return memory.search(a.query, a.limit, track);
       }

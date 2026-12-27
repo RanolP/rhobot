@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { inPersonalFolder } from "../threads/guest.ts";
 
@@ -297,6 +297,16 @@ export class OkfMemory {
     const text = readFileSync(file, "utf8");
     const uuid = fields(text)["uuid"];
     return { path, ...(typeof uuid === "string" ? { uuid } : {}), ...frontmatter(text), ...editedAge(text, new Date()), body: body(text) };
+  }
+
+  /** Which text a note holds now: its lasting id (it may move) and a hash of the whole file; undefined when there is none. */
+  version(ref: string): { id: string; hash: string } | undefined {
+    const path = this.current(ref);
+    const file = join(this.#root, path);
+    if (!existsSync(file)) return undefined;
+    const text = readFileSync(file, "utf8");
+    const uuid = fields(text)["uuid"];
+    return { id: typeof uuid === "string" ? uuid : path, hash: createHash("sha256").update(text).digest("hex") };
   }
 
   /** Agent searches and opens, append-only at the bundle root (MEMORY_ACCESS); a failed append never breaks the call. */

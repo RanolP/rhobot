@@ -429,6 +429,28 @@ try {
     assert.ok(patched.includes("- one\n- added\n## TTS\n- two") && patched.includes('title: "T"') && patched.includes('basis: "observed"') && patched.includes('tags: ["a"]'));
     assert.throws(() => mem.patch("wiki/t.md", "- ", "x"), /more than once/);
     assert.throws(() => mem.patch("wiki/t.md", "없음", "x"), /not found/);
+    // Regression caught: a session that read a note wrote it whole after another session had changed it, and that change was gone with no error.
+    {
+      const shared = new OkfMemory(join(tmp, "seen-memory"));
+      const session = () => {
+        const all = toolCatalog({ tools: {} as AgentTools, deps: { memory: shared } });
+        return async (name: string, args: object) => all.find((t) => t.name === name)!.run(args as never);
+      };
+      const [a, b] = [session(), session()];
+      const whole = (body: string) => ({ path: "wiki/s.md", type: "wiki", body });
+      const read = { source: "memory", path: "wiki/s.md" };
+      await a("memory_write", whole("- one"));
+      await a("memory_write", whole("- one\n- a"));
+      await b("recall", read);
+      await a("memory_patch", { path: "wiki/s.md", old_text: "- a", new_text: "- a2" });
+      await assert.rejects(b("memory_write", whole("- one\n- b")), /changed by someone else/);
+      await b("memory_patch", { path: "wiki/s.md", old_text: "- one", new_text: "- 1" });
+      await assert.rejects(b("memory_write", whole("- b")), /changed by someone else/, "a patch does not make the unseen change seen");
+      await b("recall", read);
+      await b("memory_write", whole("- 1\n- a2\n- b"));
+      await session()("memory_write", whole("- fresh"));
+      assert.equal(shared.concept("wiki/s.md")?.body, "- fresh", "a note the session never read is not held back");
+    }
     // memory_move: texts and links follow, a taken target moves nothing, skills are only reported
     {
       const mv = new OkfMemory(join(tmp, "mv-memory"));
