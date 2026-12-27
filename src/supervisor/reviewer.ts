@@ -1,7 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import { sdkEnv } from "../threads/sdk-env.ts";
 import { WHOLE_DIFF, type Runner } from "./releases.ts";
@@ -40,6 +39,7 @@ export function claudeDeployReviewer(options: { oauthToken: string; model?: stri
       const added = await run("git", ["worktree", "add", "--detach", dir, sha], worktree);
       if (added.code === 0) snapshot = dir;
       else await rm(dir, { recursive: true, force: true });
+      const { query } = await import("@anthropic-ai/claude-agent-sdk");
       let text = "";
       for await (const message of query({
         prompt: reviewPrompt(log.output.trim(), diff.output, undefined, rounds, snapshot),

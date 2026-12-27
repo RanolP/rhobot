@@ -1,4 +1,3 @@
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import { sdkEnv } from "../threads/sdk-env.ts";
 import { readBookmarks, setKorean } from "./x-bookmarks-import.ts";
@@ -64,6 +63,7 @@ export function translatePrompt(items: { id: string; text: string }[]): string {
 /** Haiku, no tools, one turn per batch. */
 export function claudeTranslate(options: { oauthToken: string; model?: string; onStats?: (stats: RunStats) => void }): Translate {
   return async (items) => {
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
     let text = "";
     for await (const message of query({ prompt: translatePrompt(items), options: { model: options.model ?? "haiku", tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: sdkEnv(options.oauthToken) } })) {
       if (message.type !== "result") continue;

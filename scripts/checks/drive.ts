@@ -4,8 +4,6 @@ import { join } from "node:path";
 import type { Event } from "../../src/orchestrator/event.ts";
 import { createBudget } from "../../src/observers/budget.ts";
 import { Scheduler } from "../../src/scheduler/scheduler.ts";
-import { toolCatalog } from "../../src/threads/tools.ts";
-import { type AgentTools } from "../../src/threads/agent-thread.ts";
 import { DRIVE_SOURCE, Drive, IDLE_AFTER_MS, IDLE_DAY_MAX_MS, IDLE_QUIET_MAX_MS, digestKey, driveRoute, idlePayload, inQuietHours, type AgendaItem, type Digest } from "../../src/drive/drive.ts";
 import { parseDrive } from "../../src/config/settings.ts";
 import { tmp, logs, until, finish } from "../check-light.ts";
@@ -407,10 +405,6 @@ try {
     assert.throws(() => parseDrive("f", { quietHours: [22] }), /drive\.quietHours/);
     assert.throws(() => parseDrive("f", { tickCron: "nope" }), /drive\.tickCron/);
     assert.throws(() => parseDrive("f", { dailyCap: -1 }), /drive\.dailyCap/);
-
-    // Tools: the drive tools are offered with a drive and a thread, and a gate call reaches it.
-    const names = toolCatalog({ tools: {} as AgentTools, deps: { drive: make() }, threadId: "t9" }).map((t) => t.name);
-    for (const n of ["agenda_add", "agenda_assess", "agenda_list", "agenda_close", "initiative_gate", "initiative_log", "initiative_feedback", "drive_status"]) assert.ok(names.includes(n), n);
   }
 
   passed = true;

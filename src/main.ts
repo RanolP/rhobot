@@ -98,7 +98,8 @@ import { claudeTranslate, isKorean, translateBookmarks } from "./relay/x-bookmar
 import { claudeFeedforward } from "./panel/feedforward.ts";
 import { claudeQuickReplies } from "./panel/quick-replies.ts";
 import { readAnswer, X_RESULT_EVENT, XSearch } from "./relay/x-search.ts";
-import { CLEANUP_CHOICES, CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, SHIP_CHOICES, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
+import { CODE_DONE_EVENT, CODE_SHIPPED_EVENT, CodeTasks, claudeCoder, claudeJudge } from "./code/code-tasks.ts";
+import { CLEANUP_CHOICES, SHIP_CHOICES } from "./code/code-status.ts";
 import { DevServers } from "./code/dev-server.ts";
 import { relayAutoDeploy, runWrangler } from "./relay/deploy.ts";
 import { NETWORK_CHOICES, RepoNetwork } from "./code/network.ts";

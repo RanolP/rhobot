@@ -1,4 +1,3 @@
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import { sdkEnv } from "../threads/sdk-env.ts";
 import type { OkfMemory } from "./okf.ts";
@@ -63,6 +62,7 @@ export function claudeSupersedeJudge(options: { oauthToken: string; model?: stri
   return async (note, older) => {
     if (older.length === 0) return [];
     try {
+      const { query } = await import("@anthropic-ai/claude-agent-sdk");
       let text = "";
       for await (const message of query({ prompt: supersedePrompt(note, older), options: { model: options.model ?? "sonnet", tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: sdkEnv(options.oauthToken) } })) {
         if (message.type !== "result") continue;

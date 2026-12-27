@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { CodeTasks, codeStatus, type CodeDone, type Coder } from "../../src/code/code-tasks.ts";
+import { codeStatus } from "../../src/code/code-status.ts";
+import { CodeTasks, type CodeDone, type Coder } from "../../src/code/code-tasks.ts";
 import { splitCodeTasksLine } from "../../src/code/split.ts";
 import { tmp, until, finish } from "../check-light.ts";
 import { fakeClone, fakeGit } from "../check-git.ts";

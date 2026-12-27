@@ -1,4 +1,3 @@
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { JsonlFile } from "../durable/journal.ts";
 import type { Initiative, Outcome } from "../drive/drive.ts";
 import type { RecallQuery, TranscriptEntry } from "../memory/transcript.ts";
@@ -56,6 +55,7 @@ export function jevBatch(options: { baseUrl: string; apiKey: string; model: stri
 export function claudeBatch(options: { model: string; oauthToken: string; onStats?: (stats: RunStats) => void }): BatchClassifier {
   return async (state, questions) => {
     const schema = { type: "object", properties: Object.fromEntries(questions.map((q) => [q.id, { type: "string", enum: Object.keys(q.criteria) }])), required: questions.map((q) => q.id), additionalProperties: false };
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
     const stream = query({
       prompt: `state:\n${JSON.stringify(state, null, 2)}\n\nquestions:\n${JSON.stringify(Object.fromEntries(questions.map((q) => [q.id, { instructions: q.instructions, criteria: q.criteria }])), null, 2)}`,
       options: {

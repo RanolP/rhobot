@@ -4,7 +4,6 @@
  * one-turn setting so both vendors see exactly the same input. Read-only: nothing is committed, deployed or sent but the prompt.
  */
 import { execFile } from "node:child_process";
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { statsOf } from "../observers/usage-ledger.ts";
 import { parseReview, reviewPrompt, type ReviewVerdict } from "../supervisor/tier.ts";
 import { sdkEnv } from "../threads/sdk-env.ts";
@@ -51,6 +50,7 @@ export async function claudeOnce(token: string, model: string, prompt: string, e
   let usd: number | undefined;
   let tokens: { input: number; output: number } | undefined;
   let models: string[] = [];
+  const { query } = await import("@anthropic-ai/claude-agent-sdk");
   for await (const message of query({ prompt, options: { model, tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: sdkEnv(token), ...(systemPrompt === undefined ? {} : { systemPrompt }), ...(effort === undefined ? {} : { effort }) } })) {
     if (message.type !== "result") continue;
     const stats = statsOf(message);

@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync
 import { rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
-import { query, type HookCallbackMatcher, type HookEvent } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallbackMatcher, HookEvent } from "@anthropic-ai/claude-agent-sdk";
 import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 import { WHOLE_DIFF, type Runner } from "../supervisor/releases.ts";
 import { insideDir } from "../supervisor/file-permission.ts";
@@ -74,10 +74,6 @@ const MAX_RESTARTS = 3;
 type ShipInput = { id: string; title: string; body: string; draft: boolean; direct?: boolean; sha?: string };
 export const CODE_SHIPPED_EVENT = "code.shipped";
 export type CodeShipped = { id: string; repo: string; branch: string; ok: boolean; url?: string; error?: string };
-/** The ship question's options; the first approves. */
-export const SHIP_CHOICES = ["올려", "말아"] as const;
-/** The cleanup question's options; the first approves. */
-export const CLEANUP_CHOICES = ["지워", "둬"] as const;
 export type CodeDone = { id: string; title: string; repo: string; ok: boolean; text: string; branch: string; base: string; commits: string; diffstat: string; dirty: boolean; costUsd?: number; kind?: CodeTaskKind; review?: ReviewRecord; verify?: VerifyRecord; goal?: { met: boolean; reason: string; rounds: number; blocked?: boolean } };
 
 /** One run of the coding agent: a new session, or resume continues sessionId; steer hands it messages that arrived meanwhile. */
@@ -124,28 +120,6 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** Where a task's read-only source repos are checked out, inside its worktree. */
 export const SOURCES_DIR = ".rhobot-sources";
 const ACTIVITY = 8;
-const REASON_CHARS = 300;
-
-/** Finished rows a listing holds: the whole list outgrew what a tool result can carry, and what spills over is never read. */
-const DONE_ROWS = 40;
-
-/** What code_status answers: one task in full by id, else a short row per task, newest first (goals and review reports pile up over finished tasks): every unfinished one and the latest DONE_ROWS done. */
-export function codeStatus(tasks: readonly Omit<CodeTask, "dir">[], id?: string): unknown {
-  if (id !== undefined) {
-    const task = tasks.find((t) => t.id === id);
-    if (task === undefined) throw new Error(`no code task ${id}`);
-    return task;
-  }
-  let done = 0;
-  const shown = [...tasks].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).filter((t) => t.state !== "done" || ++done <= DONE_ROWS);
-  const rows = shown.map((t) => ({
-    id: t.id, threadId: t.threadId, repo: t.repo, title: t.title, state: t.state, base: t.base, branch: t.branch, startedAt: t.startedAt,
-    finishedAt: t.finishedAt, kind: t.kind, of: t.of, pr: t.pr, costUsd: t.costUsd, rounds: t.rounds, goalMet: t.goalMet,
-    ...(t.state === "done" ? {} : { goalCheck: t.goalCheck?.slice(0, REASON_CHARS) }),
-    ...(t.state === "running" ? { activity: t.activity } : {}),
-  }));
-  return shown.length === tasks.length ? rows : [...rows, { olderDone: tasks.length - shown.length }];
-}
 
 export class CodeTasks {
   readonly #o: CodeTasksOptions;
@@ -1081,6 +1055,7 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
         return input.hook_event_name === "PostToolUse" && text !== undefined ? { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext: text } } : {};
       }] }],
     };
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
     const stream = query({
       prompt,
       options: {
@@ -1189,6 +1164,7 @@ export function claudeJudge(options: { env: Record<string, string | undefined>; 
   return async (goal: string, report: string, worktree?: string): Promise<GoalVerdict> => {
     const facts = worktree === undefined ? "" : `What its worktree actually holds (read by rhobot, not by the agent):\n<worktree>\n${worktree}\n</worktree>\n`;
     const prompt = `A coding agent was given this goal:\n<goal>\n${goal}\n</goal>\nIts report:\n<report>\n${report.slice(0, 30_000)}\n</report>\n${facts}Is the goal met, judged by the evidence in the report (commands run and their output) and the worktree, not by claims alone? A goal that needs code changes is not met when the worktree shows none, or when the report solved a narrower problem than the goal asks. If the report says it cannot go on without a human (a decision, access, credentials, a missing fact), answer blocked true: nothing more to do alone. Answer only JSON: {"met": true|false, "blocked": true|false, "reason": "<one sentence: what is missing, what the human must answer, or why it is met>"}`;
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
     let text = "";
     for await (const message of query({ prompt, options: { model: options.model ?? "haiku", tools: [], maxTurns: 1, settingSources: [], env: options.env } })) {
       if (message.type === "result" && "result" in message && typeof message.result === "string") text = message.result;

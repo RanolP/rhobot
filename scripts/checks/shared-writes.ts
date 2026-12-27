@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { parseRuleVerdict } from "../../src/memory/rule-critic.ts";
 import { sharedWriteApprovals } from "../../src/memory/shared-write-approvals.ts";
-import { critiqueSharedPromptWrites, gateMemoryWrites, guardSharedPromptWrites } from "../../src/threads/tools.ts";
+import { critiqueSharedPromptWrites, gateMemoryWrites, guardSharedPromptWrites } from "../../src/threads/shared-writes.ts";
 import { finish } from "../check-light.ts";
 
 let passed = false;

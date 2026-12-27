@@ -184,6 +184,12 @@ try {
       for (const name of stubs) delete hub[name];
     }
   }
+
+  // The drive tools are offered with a drive and a thread.
+  {
+    const names = toolCatalog({ tools: {} as AgentTools, deps: { drive: {} as never }, threadId: "t9" }).map((t) => t.name);
+    for (const n of ["agenda_add", "agenda_assess", "agenda_list", "agenda_close", "initiative_gate", "initiative_log", "initiative_feedback", "drive_status"]) assert.ok(names.includes(n), n);
+  }
   passed = true;
 } finally {
   await finish(passed);

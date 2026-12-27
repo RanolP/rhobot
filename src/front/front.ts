@@ -1,4 +1,3 @@
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { sdkEnv } from "../threads/sdk-env.ts";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
 
@@ -71,6 +70,7 @@ export const FRONT_INSTRUCTIONS = `너는 rhobot의 메인 세션이다. 사용�
 /** One Agent SDK query with a json_schema answer; a failure throws, and the caller forwards the message as if there were no front. */
 export function claudeFront(options: { oauthToken: string; model: string; instructions?: string; onStats?: (stats: RunStats, threadId: string | undefined) => void }): Front {
   return async ({ threadId, message, status, recent, work }) => {
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
     const stream = query({
       prompt: `워커 상태:\n${status}\n\n최근 대화(오래된 것부터):\n${recent || "(없음)"}\n\n사용자의 새 메시지:\n${message}`,
       options: {
