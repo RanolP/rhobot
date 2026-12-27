@@ -32,6 +32,7 @@ export class Checkout {
   readonly #modules: string;
   readonly #states = new Map<string, string>();
   readonly #texts = new Map<string, string[]>();
+  readonly #edited = new Map<string, boolean>();
   /** Where hashes are kept between runs: reading every input again (436 MB with the programs) was most of a run with nothing to do. */
   readonly #index: string | undefined;
   readonly #known = new Map<string, Known>();
@@ -71,14 +72,21 @@ export class Checkout {
 
   /** The newest change among the inputs' files, so a file edited while its check ran is noticed. */
   changedAfter(inputs: readonly Input[], time: number): boolean {
-    return inputs.some(([kind, path]) => {
-      if (kind !== "file" && kind !== "closure") return false;
+    const edited = (path: string) => {
       try {
         const s = statSync(join(this.root, path));
         return s.isFile() && s.mtimeMs >= time;
       } catch {
         return false;
       }
+    };
+    return inputs.some(([kind, path]) => {
+      if (kind === "file") return edited(path);
+      if (kind !== "tree" && kind !== "src" && kind !== "closure") return false;
+      // Many checks name the same ones.
+      let found = this.#edited.get(`${kind} ${path} ${time}`);
+      if (found === undefined) this.#edited.set(`${kind} ${path} ${time}`, (found = (kind === "closure" ? this.#closure(path) : this.#under(kind === "tree" ? "." : "src")).some(edited)));
+      return found;
     });
   }
 
@@ -94,9 +102,9 @@ export class Checkout {
           const s = statSync(at);
           return path.startsWith("/") ? `${s.size} ${s.mtimeMs}` : `${s.size}`; // a dependency's folder carries its version
         }
-        case "tree": return this.#all(".");
-        case "src": return sha(`${this.#all("src")} ${this.state("file", "pnpm-lock.yaml")}`);
-        case "closure": return this.#closure(path);
+        case "tree": return this.#all(this.#under("."));
+        case "src": return sha(`${this.#all(this.#under("src"))} ${this.state("file", "pnpm-lock.yaml")}`);
+        case "closure": return this.#all(this.#closure(path));
       }
     } catch {
       return "missing";
@@ -122,24 +130,30 @@ export class Checkout {
     renameSync(`${this.#index}.${process.pid}`, this.#index);
   }
 
-  #all(dir: string): string {
-    const parts: string[] = [];
+  #all(files: string[]): string {
+    return sha(files.map((path) => `${path} ${this.state("file", path)}`).sort().join("\n"));
+  }
+
+  /** Every file under a folder. */
+  #under(dir: string): string[] {
+    const files: string[] = [];
     const walk = (rel: string) => {
       for (const entry of readdirSync(join(this.root, rel), { withFileTypes: true })) {
         if (skipped(entry.name)) continue;
         const path = join(rel, entry.name);
         if (entry.isDirectory()) walk(path);
-        else if (entry.isFile()) parts.push(`${path} ${this.state("file", path)}`);
+        else if (entry.isFile()) files.push(path);
       }
     };
     walk(dir);
-    return sha(parts.sort().join("\n"));
+    return files;
   }
 
-  #closure(entry: string): string {
+  /** A module and all it imports. */
+  #closure(entry: string): string[] {
     const seen = new Set([normalize(entry)]);
     for (const file of seen) for (const next of this.#imports(file)) seen.add(next);
-    return sha([...seen].sort().map((f) => `${f} ${this.state("file", f)}`).join("\n"));
+    return [...seen];
   }
 
   #imports(file: string): string[] {
