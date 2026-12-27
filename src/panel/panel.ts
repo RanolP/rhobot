@@ -69,7 +69,8 @@ export function saveUpload(dir: string, dataUrl: string): string | undefined {
 export const FILE_MARK = /\n?\[파일: \/[^\]\n]+ \(\d+ bytes\)[^\]\n]*\]/g;
 /**
  * Saves one attached file of any kind (a data: URL) as dir/<unique>/<its own name>, so the agent sees the real name.
- * A zip is also unpacked beside it, so its entries can be read without another tool. Returns the line for the message.
+ * A zip is also unpacked beside it, and a .mid gets its notes as text, so both can be read without another tool.
+ * Returns the line for the message.
  */
 export async function saveBlob(dir: string, name: string, source: AsyncIterable<Uint8Array>): Promise<string> {
   const safe = (name.split(/[\\/]/).pop() ?? "").replace(/[\x00-\x1f\]]/g, "").trim().slice(0, 120) || "file";
@@ -79,6 +80,15 @@ export async function saveBlob(dir: string, name: string, source: AsyncIterable<
   // Streamed to disk, so a file of any size reaches the agent as a path and never rides in a message or in memory.
   await pipeline(source, createWriteStream(path));
   const size = statSync(path).size;
+  if (/\.midi?$/i.test(safe)) {
+    try {
+      const { midiText } = await import("./midi-text.ts");
+      writeFileSync(`${path}.txt`, midiText(readFileSync(path)));
+      return `[파일: ${path} (${size} bytes), 음 목록 ${path}.txt]`;
+    } catch (error) {
+      return `[파일: ${path} (${size} bytes), 음 풀기 실패: ${error instanceof Error ? error.message : String(error)}]`;
+    }
+  }
   if (!/\.zip$/i.test(safe)) return `[파일: ${path} (${size} bytes)]`;
   const bytes = readFileSync(path);
   try {

@@ -1294,6 +1294,16 @@ try {
         const line = await saveBlob(join(tmp, "uploads"), "old.zip", Readable.from([zip]));
         const out = /풀린 폴더 (\S+) \(2개\)\]$/.exec(line ?? "")?.[1];
         assert.ok(out?.endsWith("/old") && rf(join(out, "boards/2026-11-02.jsonl"), "utf8") === "{}" && rf(join(out, "evil.txt"), "utf8") === "x", line);
+        // Regression caught: a .mid read as text hides control bytes, so lengths over 127 ticks (here 144 = 0x81 0x10) were guessed.
+        const track = [0, 0xff, 3, 1, 0x41, 0, 0x90, 65, 100, 0x81, 0x10, 0x80, 65, 64, 24, 0x90, 67, 90, 48, 67, 0, 0, 0xff, 0x2f, 0];
+        const mid = Buffer.from([...Buffer.from("MThd"), 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, ...Buffer.from("MTrk"), 0, 0, 0, track.length, ...track]);
+        const midLine = await saveBlob(join(tmp, "uploads"), "my song.mid", Readable.from([mid]));
+        const list = /, 음 목록 (\/.+\.mid\.txt)\]$/.exec(midLine)?.[1];
+        assert.ok(list !== undefined, midLine);
+        assert.deepEqual(rf(list, "utf8").trim().split("\n").slice(1), ["## 트랙 1: A, 2음", "0 1.5 65 100", "1.75 0.5 67 90"]);
+        const broken = await saveBlob(join(tmp, "uploads"), "bad.mid", Readable.from([Buffer.from("nope")]));
+        assert.ok(broken.includes("음 풀기 실패"), broken);
+        for (const l of [midLine, broken]) assert.equal(`hi\n${l}`.replace(FILE_MARK, ""), "hi");
         assert.equal("hi\n[파일: /etc/passwd (1 bytes)]".replace(FILE_MARK, ""), "hi");
         assert.deepEqual([txt, line].map((l) => `hi\n${l}`.replace(FILE_MARK, "")), ["hi", "hi"], "every line saveBlob writes is a mark");
         // Regression caught: words typed in the shape of a mark vanished from the message before the agent read it.
