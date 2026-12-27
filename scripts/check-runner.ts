@@ -1,5 +1,5 @@
 // Runs the check files under scripts/checks one process each, in parallel, so the deploy gate waits for the slowest file
-// instead of the sum of all of them. fixture.ts is the shared setup every check file imports, not a check of its own.
+// instead of the sum of all of them. Every file there is a check; what checks share is one folder up (check-light.ts, check-git.ts, check-panel.ts).
 //
 // A file that already passed on exactly what it would read now does not run again: check-trace.ts writes down what a run
 // reads, check-cache.ts keeps the passes. Nothing is guessed from imports or from which folder changed, and self_check, the
@@ -10,8 +10,6 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CACHE_DIR, Checkout, inputsOf, Passes, type Input } from "./check-cache.ts";
-
-export const FIXTURE = "fixture.ts";
 
 /**
  * Check files at once on a machine with cores: half of them. The gate runs the probe and typecheck beside the check, on a
@@ -69,7 +67,7 @@ export type Run = { code: number; ran: string[]; output: string; summary: string
 /** Runs the check files of dir (<checkout>/scripts/checks) that have not passed yet on what they would read now. */
 export async function checkAll(dir: string, cacheDir = CACHE_DIR): Promise<Run> {
   const started = Date.now();
-  const names = readdirSync(dir).filter((f) => f.endsWith(".ts") && f !== FIXTURE).sort();
+  const names = readdirSync(dir).filter((f) => f.endsWith(".ts")).sort();
   const root = join(dir, "..", "..");
   const passes = new Passes(cacheDir, [process.version, ...HARNESS.map((f) => readFileSync(f, "utf8"))].join("\n"));
   const before = new Checkout(root);

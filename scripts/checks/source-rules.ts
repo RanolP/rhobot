@@ -35,7 +35,7 @@ try {
 
   // Every check file ends through finish (its leak check on logs and its teardown), so none passes without them.
   const checks = join(srcRoot, "scripts/checks");
-  for (const f of readdirSync(checks).filter((n) => n.endsWith(".ts") && n !== "fixture.ts" && n !== "runner.ts")) {
+  for (const f of readdirSync(checks).filter((n) => n.endsWith(".ts") && n !== "runner.ts")) {
     assert.match(readFileSync(join(checks, f), "utf8"), /await finish\(passed\)/, `${f} must end with finish(passed)`);
   }
   passed = true;

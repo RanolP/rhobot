@@ -304,8 +304,8 @@ try {
       assert.match(tierLine(classifyTier(fix, 60)), /코어: 빌드·검사/);
       assert.equal(classifyTier(["package.json"], 2, undefined, [], ["package.json"]).tier, "human");
       assert.equal(classifyTier(fix, 60, undefined, ["rss.item"], ["scripts/checks/memory.ts"]).tier, "human");
-      // Lines added to the runner or the shared fixture can skip checks: they stay core.
-      for (const f of ["scripts/check.ts", "scripts/check-runner.ts", "scripts/checks/fixture.ts"]) assert.equal(classifyTier([f], 5, undefined, [], [f]).tier, "human", f);
+      // Lines added to the runner or to what the checks share can skip checks: they stay core.
+      for (const f of ["scripts/check.ts", "scripts/check-runner.ts", "scripts/check-light.ts"]) assert.equal(classifyTier([f], 5, undefined, [], [f]).tier, "human", f);
       const numstat = "14\t0\tscripts/check.ts\n3\t15\tsrc/papers/papers.ts\n2\t0\tpackage.json\n-\t-\tdocs/x.png\n";
       const fake = async () => ({ code: 0, output: numstat });
       assert.deepEqual(await appendOnlyFiles(fake as never, "/tmp", "a", "b"), ["scripts/check.ts", "package.json"]);

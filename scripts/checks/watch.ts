@@ -10,7 +10,7 @@ import type { EventInput } from "../../src/orchestrator/event.ts";
 import { keepIn } from "../../src/durable/kept.ts";
 import { McpHub } from "../../src/mcp/hub.ts";
 import { parseMcpServers, parseSources } from "../../src/config/settings.ts";
-import { tmp, until, orchestrator, finish } from "./fixture.ts";
+import { finish, tmp, until } from "../check-light.ts";
 
 let passed = false;
 try {

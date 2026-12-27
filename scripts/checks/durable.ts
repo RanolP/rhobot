@@ -11,7 +11,7 @@ import { isoWeek } from "../../src/durable/journal.ts";
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { Requests } from "../../src/requests/requests.ts";
-import { tmp, unspecifiedFile, logs, handler, until, routed, router, orchestrator, finish } from "./fixture.ts";
+import { finish, logs, tmp, until } from "../check-light.ts";
 
 let passed = false;
 try {

@@ -6,7 +6,7 @@ import { WRANGLER_SPEC } from "../../src/relay/deploy.ts";
 import { appTokenMismatch, socketAppId } from "../../src/interfaces/slack.ts";
 import { readFileSync as readWorkspaceFile } from "node:fs";
 import { discoverFeed } from "../../src/sources/watch.ts";
-import { finish } from "./fixture.ts";
+import { finish } from "../check-light.ts";
 
 let passed = false;
 try {

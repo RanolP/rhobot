@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Checkout, PASS_LIFE_MS, Passes } from "../check-cache.ts";
-import { checkAll, FIXTURE, runOne } from "../check-runner.ts";
+import { checkAll, runOne } from "../check-runner.ts";
 
 // Regression caught: a check file ran again although nothing it reads had changed (one prompt edited, and all of them ran),
 // or did not run although something it reads had: through an import, a data file, a file that was missing, a folder's
@@ -26,8 +26,8 @@ import { checkAll, FIXTURE, runOne } from "../check-runner.ts";
     put("src/tool.ts", `import { t } from "./in-tool.ts"; console.log(t);`);
     put("src/in-tool.ts", "export const t = 1;");
     put("config/prompt.md", "hi");
-    put(`scripts/checks/${FIXTURE}`, "export const shared = 1;");
-    put("scripts/checks/imports.ts", `import { a } from "../../src/a.ts"; import "./${FIXTURE}"; if (a < 0) throw new Error("a is below zero");`);
+    put("scripts/shared.ts", "export const shared = 1;");
+    put("scripts/checks/imports.ts", `import { a } from "../../src/a.ts"; import "../shared.ts";if (a < 0) throw new Error("a is below zero");`);
     put("scripts/checks/prompt.ts", `import { readFile } from "node:fs/promises"; import { existsSync } from "node:fs"; await readFile(${url("config/prompt.md")}, "utf8"); existsSync(${url("config/extra.md")});`);
     put("scripts/checks/names.ts", `import { readdirSync } from "node:fs"; import { dep } from "dep"; readdirSync(${url("src")}); console.log(dep);`);
     put("scripts/checks/worker.ts", `import { Worker } from "node:worker_threads"; import { once } from "node:events"; const w = new Worker(${url("src/worker.ts")}); await once(w, "message"); await w.terminate();`);
@@ -41,7 +41,7 @@ import { checkAll, FIXTURE, runOne } from "../check-runner.ts";
     assert.deepEqual(await after("src/unread.ts", "export const x = 1;"), ["tree"]);
     assert.deepEqual(await after("src/deep.ts", "export const n: number = 2;"), ["imports", "tree"]);
     assert.deepEqual(await after("src/deep.ts", "export const n: number = 1;"), [], "back to what had passed");
-    assert.deepEqual(await after(`scripts/checks/${FIXTURE}`, "export const shared = 2;"), ["imports", "tree"]);
+    assert.deepEqual(await after("scripts/shared.ts","export const shared = 2;"), ["imports", "tree"]);
     assert.deepEqual(await after("config/prompt.md", "hello"), ["prompt", "tree"]);
     assert.deepEqual(await after("config/extra.md", "new"), ["prompt", "tree"], "a file it looked for and missed");
     assert.deepEqual(await after("src/new.ts", ""), ["names", "tree"], "a new name in a folder it lists");

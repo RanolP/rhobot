@@ -1,5 +1,5 @@
-// What a check file needs when it drives no orchestrator: a temp folder, a log and the closing finish. It imports nothing of
-// src, so such a check loads, and runs again for, only the code it checks. With an orchestrator: checks/fixture.ts.
+// What every check file needs: a temp folder, a log and the closing finish. It imports nothing of src, so a check loads, and
+// runs again for, only the code it checks.
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

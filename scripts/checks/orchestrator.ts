@@ -1,33 +1,26 @@
-// Shared fixture of the check files that need an orchestrator, a plugin directory or its router; one that does not imports
-// ../check-light.ts. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
+// Checks: the orchestrator's basics: routing, threads, the sinks and plugin interfaces. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { finish as finishLight, logs, tmp, until } from "../check-light.ts";
-import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
+import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import { PluginDirectory } from "../../src/plugins/loader.ts";
-import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
+import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
+import { finish, logs, tmp, until } from "../check-light.ts";
 
-export { logs, readAll, tmp, until } from "../check-light.ts";
-export const pluginDir = join(tmp, "plugins");
-export const unspecifiedFile = join(tmp, "data", "unspecified.jsonl");
-// Settings fixture: config.ts writes it first; usage.ts and relay.ts rewrite settingsFile themselves.
-export const cfgDir = join(tmp, "cfg");
-export const defaultsDir = join(tmp, "defaults");
-export const settingsFile = join(cfgDir, "settings.json");
-await mkdir(cfgDir, { recursive: true });
-export const seenByPlugin: { describe: string; payload: unknown }[] = [];
+const pluginDir = join(tmp, "plugins");
+const unspecifiedFile = join(tmp, "data", "unspecified.jsonl");
+const seenByPlugin: { describe: string; payload: unknown }[] = [];
 Reflect.set(globalThis, "rhobotCheckSeen", seenByPlugin);
 
-export const echoPlugin = (describe: string, transform: string) => `export default {
+const echoPlugin = (describe: string, transform: string) => `export default {
   name: "echo", describe: "${describe}",
   deliver(event) { globalThis.rhobotCheckSeen.push({ describe: "${describe}", payload: ${transform} }); },
 };`;
 
-export const seenByHandler: Event[] = [];
-export const handler: ThreadHandler = {
+const seenByHandler: Event[] = [];
+const handler: ThreadHandler = {
   name: "threads",
   receive(event, ctx) {
     seenByHandler.push(event);
@@ -35,8 +28,8 @@ export const handler: ThreadHandler = {
   },
 };
 
-export const routed: Event[] = [];
-export const router = new ScriptedRouter(({ state, criteria }) => {
+const routed: Event[] = [];
+const router = new ScriptedRouter(({ state, criteria }) => {
   routed.push(state);
   switch (state.type) {
     case "user": return "새 스레드";
@@ -56,11 +49,11 @@ async function writePlugin(name: string, text: string): Promise<void> {
   await rename(aside, join(pluginDir, name));
 }
 
-export const plugins = new PluginDirectory(pluginDir, (message) => logs.push(message));
-export const orchestrator = new Orchestrator({ router, interfaces: () => plugins.interfaces, threadHandler: handler, unspecifiedFile, dataDir: join(tmp, "data"), log: (m) => logs.push(m) });
+const plugins = new PluginDirectory(pluginDir, (message) => logs.push(message));
+const orchestrator = new Orchestrator({ router, interfaces: () => plugins.interfaces, threadHandler: handler, unspecifiedFile, dataDir: join(tmp, "data"), log: (m) => logs.push(m) });
 
-// The setup every check file ran before its own scenarios (and the orchestrator basics a-e it asserts).
-{
+let passed = false;
+try {
   // Written before start so the initial scan loads it: waiting on fs.watch here timed out under a concurrent deploy gate.
   await mkdir(pluginDir, { recursive: true });
   await writePlugin("echo.js", echoPlugin("echo v1", "event.payload"));
@@ -115,10 +108,9 @@ export const orchestrator = new Orchestrator({ router, interfaces: () => plugins
   assert.deepEqual(seenByPlugin.at(-1), { describe: "echo version two", payload: "HI" });
   assert.ok(Object.keys(router.requests.at(-1)?.criteria ?? {}).includes("echo"), "a message is offered the interfaces");
 
-}
-
-/** Ends a check file as check-light's finish does, and stops the orchestrator and plugins with it. */
-export const finish = (passed: boolean): Promise<void> => finishLight(passed, async () => {
   await plugins.stop();
   await orchestrator.stop();
-});
+  passed = true;
+} finally {
+  await finish(passed);
+}
