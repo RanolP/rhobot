@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readScore, type Note } from "../../src/media/karaoke-score.ts";
 import { applyTiming, readLines as readAlone, releasesOf, type Line } from "../../src/media/karaoke-timing.ts";
-import { parseLrc } from "../../src/media/karaoke.ts";
+import { parseLrc } from "../../src/media/karaoke-lyrics.ts";
 import { READ } from "../check-karaoke.ts";
 import { finish, together } from "../check-light.ts";
 import { readLines } from "../check-lyrics.ts";

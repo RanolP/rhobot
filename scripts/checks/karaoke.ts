@@ -1,7 +1,8 @@
 // Checks: the karaoke pipeline's parsing and timing, with no video made (karaoke-video.ts, karaoke-backdrop.ts). Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { chooseTrack, chorusOf, parseLrc, parseLyricsfile, parseSongs, pickLyrics, readingOf, rowsOf, shuffled } from "../../src/media/karaoke.ts";
 import { whole } from "../../src/media/karaoke-film.ts";
+import { chorusOf, parseLrc, parseLyricsfile, parseSongs, pickLyrics } from "../../src/media/karaoke-lyrics.ts";
+import { readingOf, rowsOf } from "../../src/media/karaoke-sheet.ts";
 import { readScore } from "../../src/media/karaoke-score.ts";
 import { smoothed } from "../../src/media/karaoke-guide.ts";
 import { applyTiming, gapsOf, looseOf, strayOf, type Glyph, type Line } from "../../src/media/karaoke-timing.ts";
@@ -72,9 +73,6 @@ try {
   assert.deepEqual(shown([word("次期", 1, "지키"), word("には", 1.6, "니와"), word("嘘", 2.2, "우소"), word("次", 5, "츠기")]).map((r) => [r.sung, r.read]),[["次期には 嘘", "지키니와 우소"], ["次", "츠기"]]);
   const [head, tail] = [word("ああああ ", 1, "가", 2), word("いいいい", 2.5, "나", 3.5)];
   assert.deepEqual(shown([{ start: 1, end: 3.5, glyphs: [...head.glyphs, ...tail.glyphs], phrases: [[0, said("가")], [5, said("나")]] }]).map((r) => r.read), ["가", "나"]);
-  assert.equal(chooseTrack(["f/+4/x_offvocal_[Master].wav", "f/x_offvocal_[NoMaster].wav", "f/x_offvocal_[Master].wav"], ""), "f/x_offvocal_[Master].wav");
-  assert.equal(chooseTrack(["a.wav", "b.wav"], ""), undefined);
-  assert.deepEqual(shuffled([1, 2, 3, 4, 5], 7), shuffled([1, 2, 3, 4, 5], 7));
 
   // A second voice of the tuning file sings the answer (きえる) while the first still holds its last note: its notes time those words and are played too. Without it they are named.
   const blicks = (seconds: number) => seconds * 2 * 705_600_000;

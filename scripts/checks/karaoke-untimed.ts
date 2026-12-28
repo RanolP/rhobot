@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { makeKaraoke, type Song } from "../../src/media/karaoke.ts";
+import { chooseTrack, makeKaraoke, shuffled } from "../../src/media/karaoke.ts";
+import type { Song } from "../../src/media/karaoke-lyrics.ts";
 import { concepts, heard, newDir, songsWith, sourcesIn } from "../check-karaoke.ts";
 import { finish } from "../check-light.ts";
 
@@ -16,6 +17,10 @@ try {
   assert.match(misfit, /시각 さし=6-7 fits no word/);
   await assert.rejects(makeKaraoke(concepts, { concept: "시험", only: ["ふたつ"] }), /ふたつ: no backing track/);
   assert.ok(!existsSync(join(dir, "시험-1")));
+  // Which file of a download is the backing, and that a seed always gives the same order.
+  assert.equal(chooseTrack(["f/+4/x_offvocal_[Master].wav", "f/x_offvocal_[NoMaster].wav", "f/x_offvocal_[Master].wav"], ""), "f/x_offvocal_[Master].wav");
+  assert.equal(chooseTrack(["a.wav", "b.wav"], ""), undefined);
+  assert.deepEqual(shuffled([1, 2, 3, 4, 5], 7), shuffled([1, 2, 3, 4, 5], 7));
   passed = true;
 } finally {
   rmSync(dir, { recursive: true, force: true });
