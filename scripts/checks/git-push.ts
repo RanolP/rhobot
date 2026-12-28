@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { gitPush, gitShow, gitStatus } from "../../src/panel/git.ts";
 import { layoutGraph, stackTags } from "../../src/panel/git-graph.ts";
-import { runCommand } from "../../src/supervisor/run.ts";
+import { withGuard } from "../check-git.ts";
 import { putCommit, rev, setRef, sourceRepo } from "../check-repo.ts";
 import { tmp, finish, together } from "../check-light.ts";
 
 const MAIN = "refs/heads/main";
+const { run, asked } = withGuard((_repo, sha) => (sha === leaking ? "a.txt: private" : ""));
+let leaking = "";
 let passed = false;
 try {
   // Regression caught: the panel's force push overwrote an origin that moved after the page was drawn (2026-12-09: the reset
@@ -23,14 +25,20 @@ try {
       const two = putCommit(repo, "two", { "a.txt": "2\n" }, one);
       setRef(repo, MAIN, two);
       // The card's safety summary: the push's verdict without reading commits (guard run, nothing dropped, size of the change).
-      const [ahead, shown, cut] = await Promise.all([gitStatus(runCommand, repo, { node: process.execPath }), gitShow(repo, two), gitShow(repo, two, 10)]);
+      const [ahead, shown, cut] = await Promise.all([gitStatus(run, repo, { node: process.execPath }), gitShow(repo, two), gitShow(repo, two, 10)]);
       assert.deepEqual([ahead.relation, ahead.ahead, ahead.behind, ahead.mainOnly.map((c) => [c.sha, c.subject])], ["ahead", 1, 0, [[two, "two"]]], JSON.stringify(ahead));
       assert.deepEqual(ahead.safety, { dropped: 0, guard: { ok: true }, files: 1, insertions: 1, deletions: 1 }, JSON.stringify(ahead.safety));
       assert.ok(shown.ok && /^-1$/m.test(shown.text) && /^\+2$/m.test(shown.text) && !shown.truncated, shown.text);
       assert.equal(cut.truncated, true);
-      assert.equal((await gitPush(runCommand, process.execPath, repo, { main: ahead.main })).ok, true);
+      // What the tree guard refuses is not pushed.
+      leaking = two;
+      const refused = await gitPush(run, process.execPath, repo, { main: two });
+      leaking = "";
+      assert.match(refused.output, /refused by the tree guard:.*a\.txt: private/s);
+      assert.deepEqual([refused.ok, rev(origin, MAIN), asked.filter((sha) => sha === two).length], [false, one, 2]);
+      assert.equal((await gitPush(run, process.execPath, repo, { main: ahead.main })).ok, true);
       assert.equal(rev(origin, MAIN), two);
-      assert.equal((await gitStatus(runCommand, repo)).relation, "same");
+      assert.equal((await gitStatus(run, repo)).relation, "same");
     },
     // Diverged: origin got a commit main lacks, main one origin lacks.
     async () => {
@@ -44,12 +52,12 @@ try {
       setRef(origin, MAIN, elsewhere);
       // The graph reaches a waiting deploy on neither main; a sha this repo lacks costs nothing.
       const waiting = putCommit(repo, "waiting", { "a.txt": "3\n" }, three);
-      const diverged = await gitStatus(runCommand, repo, { marks: [waiting, "0".repeat(40)] });
+      const diverged = await gitStatus(run, repo, { marks: [waiting, "0".repeat(40)] });
       assert.deepEqual([diverged.relation, diverged.ahead, diverged.behind, diverged.originOnly.map((c) => c.subject), diverged.origin], ["diverged", 1, 1, ["elsewhere"], elsewhere], JSON.stringify(diverged));
       assert.equal(diverged.safety?.dropped, 1, JSON.stringify(diverged.safety));
       assert.deepEqual(diverged.graph.map((c) => c.subject).sort(), ["elsewhere", "init", "three", "two", "waiting"]);
       assert.deepEqual(diverged.graph.find((c) => c.sha === waiting)?.parents, [three]);
-      const push = (request: Parameters<typeof gitPush>[3]) => gitPush(runCommand, process.execPath, repo, request);
+      const push = (request: Parameters<typeof gitPush>[3]) => gitPush(run, process.execPath, repo, request);
       // origin moves after the page showed `elsewhere`: the force push with that lease is refused and origin keeps its commit.
       const later = putCommit(origin, "later", { "a.txt": "2\n" }, elsewhere);
       setRef(origin, MAIN, later);
@@ -59,7 +67,7 @@ try {
       assert.equal(stale.ok, false, stale.output);
       assert.match(stale.output, /--force-with-lease=main:/);
       assert.deepEqual([unleased.ok, moved.ok, rev(origin, MAIN)], [false, false, later]);
-      const forced = await push({ force: true, lease: (await gitStatus(runCommand, repo)).origin, main: three });
+      const forced = await push({ force: true, lease: (await gitStatus(run, repo)).origin, main: three });
       assert.equal(forced.ok, true, forced.output);
       assert.equal(rev(origin, MAIN), three);
     },

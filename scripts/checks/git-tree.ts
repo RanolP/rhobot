@@ -24,11 +24,12 @@ try {
   // never pushes such a commit.
   const treeGuard = async () => {
     const { repo, origin, one } = world("tree-guard");
-    const bad = putCommit(repo, "oops", { "a.txt": "1\n", "web/node_modules/pkg/index.js": "x\n" }, one);
+    // Regression caught: private data in an added line went by too. Written in pieces, so this file does not trip the guard.
+    const bad = putCommit(repo, "oops", { "a.txt": "1\n", "leak.txt": `eve${"nt"} ${"0123" + "abcd"}\n`, "web/node_modules/pkg/index.js": "x\n" }, one);
     setRef(repo, MAIN, bad);
     const [refused, published] = await Promise.all([deployGate(runCommand, process.execPath, repo), publishGood(runCommand, repo, bad)]);
     assert.equal(refused.ok ? "passed" : refused.stage, "tree");
-    assert.match(refused.ok ? "" : refused.reason, /web\/node_modules\S* \(node_modules is never committed\)/);
+    assert.match(refused.ok ? "" : refused.reason, /web\/node_modules\S* \(node_modules is never committed\)\nleak\.txt: conversation event\/thread id/);
     assert.match(published.problems.join("\n"), /not published: .*brings in what may never be committed/);
     assert.deepEqual([rev(origin, MAIN), rev(repo, MAIN)], [one, bad]); // the user's own commit stays; only the push is refused
   };

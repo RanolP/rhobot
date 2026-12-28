@@ -1,12 +1,13 @@
 // Checks: a self_deploy after a refused one. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runCommand } from "../../src/supervisor/run.ts";
 import { selfCommit, selfCommitClean } from "../../src/supervisor/self-commit.ts";
 import { writeState } from "../../src/supervisor/state.ts";
 import { checkOut, putCommit, rev, sourceRepo } from "../check-repo.ts";
-import { gitAt as git } from "../check-git.ts";
+import { gitAt as git, withGuard } from "../check-git.ts";
 import { finish, tmp, together } from "../check-light.ts";
 
 const A = { "a.txt": "one\n" };
@@ -50,11 +51,12 @@ try {
     // second one. It refuses before asking, and takes back only its own commit: the layer waiting below stays as it was.
     async () => {
       const { data, wt, tip, write } = world("leaks", { message: "layer below", files: { "layer.txt": "fine\n" } });
-      await write("leak.txt", `eve${"nt"} ${"0123" + "abcd"}\n`);
-      await assert.rejects(selfCommitClean(runCommand, process.execPath, wt, data, "leaks"), /nobody was asked[\s\S]*leak\.txt: conversation event\/thread id/);
+      await write("leak.txt", "private\n");
+      const { run } = withGuard(() => (readFileSync(join(wt, "leak.txt"), "utf8") === "private\n" ? "leak.txt: private" : ""));
+      await assert.rejects(selfCommitClean(run, process.execPath, wt, data, "leaks"), /nobody was asked[\s\S]*leak\.txt: private/);
       assert.deepEqual([rev(wt, "HEAD"), (await git(wt, "status", "--porcelain")).output.trim()], [tip, "?? leak.txt"]);
       await write("leak.txt", "cleaned\n");
-      const above = await selfCommitClean(runCommand, process.execPath, wt, data, "leaks no more");
+      const above = await selfCommitClean(run, process.execPath, wt, data, "leaks no more");
       assert.equal(rev(wt, `${above.sha}^`), tip);
     },
   );
