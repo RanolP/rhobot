@@ -10,7 +10,7 @@ const APP_ENTRY = "src/panel/app/main.tsx";
 const FALLBACK_PAGES = "src/panel/pages.ts";
 
 /** Paths no running process reads: they need no process replaced. */
-const INERT = /^(?:scripts\/checks\/|docs\/|[^/]+\.md$|config\/prompt-budget\.json$)/;
+const INERT = /^(?:scripts\/checks\/|src\/.+\.check\.ts$|docs\/|[^/]+\.md$|config\/prompt-budget\.json$)/;
 /** Prompts the main process reads at the time of use from the release it is told of, given that its code has PROMPTS_READER. */
 const PROMPT = /^config\/(?:[^/]+\/)?[^/]+\.md$/;
 const PROMPTS_READER = "src/config/prompts.ts";

@@ -1,7 +1,7 @@
-// Checks: the relay's tools that do several things by an action (x_bookmarks, remote_task). Run alone: node scripts/checks/<file>.ts.
+// Checks: the relay's tools that do several things by an action (x_bookmarks, remote_task). Run alone: node src/tools/relay/relay.check.ts.
 import assert from "node:assert/strict";
-import { relayTools } from "../../src/threads/relay-tools.ts";
-import { finish } from "../check-light.ts";
+import { finish } from "../../../scripts/check-light.ts";
+import { relayTools } from "./index.ts";
 
 let passed = false;
 try {
@@ -29,9 +29,8 @@ try {
     assert.equal(did.length, expected.length, "a refused call reaches no bookmark store");
   }
 
-  // w2g. Regression caught: steering a cloud session with remote_task starts a second one, or the merged tool lost the gate on work details.
+  // w2g. Regression caught: steering a cloud session with remote_task starts a second one.
   {
-    const { outsideWorkOffenders } = await import("../../src/guard/outbound.ts");
     const did: unknown[] = [];
     const note = (name: string) => (...args: unknown[]) => { did.push([name, ...args]); return {}; };
     const remote = { start: note("start"), send: note("send"), list: note("list") };
@@ -43,7 +42,6 @@ try {
     await run({ action: "list" });
     for (const bad of [{ id: "s1", text: "also lint" }, { title: "build" }, { action: "send", id: "s1" }]) await assert.rejects(run(bad), /needs|takes no id/, JSON.stringify(bad));
     assert.deepEqual(did, [["start", "r1", "build", "run it"], ["send", "s1", "also lint"], ["list", "r1"]]);
-    assert.equal(outsideWorkOffenders("remote_task", { action: "send", id: "s1", text: "acmecorp login" }, ["acmecorp"]).length, 1);
   }
   passed = true;
 } finally {

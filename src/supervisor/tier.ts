@@ -41,7 +41,7 @@ const CORE_PATHS: { re: RegExp; why: string }[] = [
   { re: /^src\/supervisor\//, why: "배포·승인" },
   { re: /^src\/main\.ts$/, why: "배선" },
   { re: /^src\/(requests|guard|sandbox|config|code)\//, why: "승인·권한" },
-  { re: /^(scripts\/|package\.json$|pnpm-lock\.yaml$|tsconfig\.json$|mise\.toml$|\.gitignore$)/, why: "빌드·검사" },
+  { re: /^(scripts\/|src\/.+\.check\.ts$|package\.json$|pnpm-lock\.yaml$|tsconfig\.json$|mise\.toml$|\.gitignore$)/, why: "빌드·검사" },
   { re: /^relay\//, why: "relay" },
 ];
 
@@ -51,7 +51,7 @@ const CORE_PATHS: { re: RegExp; why: string }[] = [
  * line can weaken the gate and stays core; added lines go to the reviewer, whose prompt already rejects a weakened check.
  */
 // The check files, not the runner or what the checks share (scripts/check*.ts): added lines there can skip checks.
-const APPEND_REVIEW_PATHS: RegExp[] = [/^scripts\/checks\/[\w-]+\.ts$/];
+const APPEND_REVIEW_PATHS: RegExp[] = [/^scripts\/checks\/[\w-]+\.ts$/, /^src\/[\w/-]+\.check\.ts$/];
 
 /**
  * Adaptive widening: core paths that may move down to the AI review tier once their area has a run of incident-free deploys.

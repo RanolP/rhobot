@@ -39,7 +39,7 @@ import { OUTBOUND_GATED, OUTSIDE_WORK, currentPrivateTerms, outboundOffenders, o
 import type { RuleCritic } from "../memory/rule-critic.ts";
 import type { SupersedeJudge } from "../memory/supersede.ts";
 import { memoryCatalog, workRecall, workShareTool } from "./memory-tools.ts";
-import { relayTools } from "./relay-tools.ts";
+import { relayTools, type Relay } from "../tools/relay/index.ts";
 import { coreTools, idsNote } from "./thread-tools.ts";
 
 /** What a run may reach: the Jira and GitHub backends, and self-deploy where the run's worktree exists. */
@@ -99,35 +99,10 @@ export type ToolDeps = {
     /** Path of the routing prompt the live router runs with. */
     promptFile: string;
   };
-  /** The relay (src/relay): MCP logins and secret pages the user opens on any device; results come back as events to threadId. */
-  relay?: {
-    mcpLogin(threadId: string, server: string): Promise<{ url: string; pasteUrl?: string; hostOnly?: string }>;
-    /** Adds an http MCP server to settings.json mcpServers (hot-reloaded into the hub). */
-    mcpAdd?(name: string, url: string, oauth: boolean | { clientId?: string; callbackPort?: number }, bearerSecret?: string, authPrefix?: string): Promise<{ added: string; replaced: boolean }>;
+  /** The relay (src/relay): MCP logins, secret pages and cloud sessions; and what the MCP confirmation tool needs of it. */
+  relay?: Relay & {
     /** Confirmations MCP servers asked for mid-call (src/mcp/elicit.ts): mcp_confirm asks the user about the pending one. */
     mcpConfirm?: Pick<ElicitGate, "pendingFor" | "stage">;
-    secretRequest(threadId: string, name: string): Promise<{ url: string; expiresAt: string }>;
-    /** A generative UI widget (src/relay/widgets.ts): keeps the HTML page and returns the Mini App url that opens it. */
-    widget?(title: string, html: string): { id: string; url: string };
-    /** Remote compute on Claude Code cloud sessions (src/relay/remote.ts); reports come back as remote.done events. */
-    remote?: {
-      start(threadId: string, title: string, instructions: string): Promise<unknown>;
-      send(id: string, text: string): Promise<unknown>;
-      list(threadId: string): unknown;
-    };
-    xSearch?: {
-      setup(): string;
-      /** Runs spent on the user's Grok Bot plan (src/relay/grokbot-usage.ts), after recording what the user read in its app. */
-      usage?(days: number, report?: { percent?: number; resetsAt?: number }): unknown;
-      search(threadId: string, queries: string[], options: { max?: number; sort?: "recency" | "relevancy"; since?: string; until?: string }): Promise<unknown>;
-      bookmarks?(threadId: string, options: { folderId?: string; next?: string; max?: number; folders?: boolean }): Promise<unknown>;
-      importBookmarks?(threadId: string, pages: number): Promise<unknown>;
-      localBookmarks?(options: { offset?: number; limit?: number; query?: string; chars?: number }): unknown;
-      markRemoved?(ids: string[]): unknown;
-      queueRemoval?(ids: string[]): unknown;
-      classifyBookmarks?(request: { offset?: number; limit?: number; minAdult?: number; lanes?: string[] }): unknown;
-      editBookmarks?(threadId: string, edit: { action: "add"; tweetIds: string[]; folderId?: string } | { action: "create_folder"; name: string } | { action: "move"; tweetId: string; folderId: string }): Promise<unknown>;
-    };
   };
   /** The intent guard (src/guard/intent.ts): a classifier outside the model checks each Jira write against the conversation. */
   intent?: IntentGuard;

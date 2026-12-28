@@ -1,6 +1,7 @@
-// Runs the check files under scripts/checks in a few processes side by side, each taking one file after another
-// (check-worker.ts); one that does not pass there runs again in a process of its own, and that run counts. Every file there
-// is a check; what checks share is one folder up (check-light.ts, check-git.ts, check-panel.ts).
+// Runs the check files in a few processes side by side, each taking one file after another (check-worker.ts); one that does
+// not pass there runs again in a process of its own, and that run counts. Every file under scripts/checks is a check, and
+// so is every src/**/*.check.ts: a folder with one is a package, which reads nothing of src but itself (its rules:
+// checks/packages.ts). What checks share is beside this file (check-light.ts, check-git.ts, check-panel.ts).
 //
 // A file that already passed on exactly what it would read now does not run again: check-trace.ts writes down what a run
 // reads, check-cache.ts keeps the passes. Nothing is guessed from imports or from which folder changed, and self_check, the
@@ -153,12 +154,16 @@ class Worker {
 
 export type Run = { code: number; ran: string[]; output: string; summary: string };
 
+/** The checks of the packages under src, by their path in the checkout; those of scripts/checks go by their name alone. */
+export const packageChecks = (root: string): string[] => (existsSync(join(root, "src")) ? readdirSync(join(root, "src"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".check.ts")).map((f) => join("src", f)).sort() : []);
+const folderOf = (name: string, root: string) => (name.includes("/") ? root : join(root, "scripts/checks"));
+
 /**
- * All the check files of dir, and those that have not passed yet on what they would read now (ran: checkAll runs these).
+ * All the check files of a checkout (dir: its scripts/checks), and those that have not passed yet on what they would read now (ran: checkAll runs these).
  * found: called at each of these, with the checkout's folder, while the others are still being looked at.
  */
 export function toRun(dir: string, cacheDir = CACHE_DIR, found: (root: string) => void = () => {}): { names: string[]; passes: Passes; before: Checkout; ran: string[] } {
-  const names = readdirSync(dir).filter((f) => f.endsWith(".ts")).sort();
+  const names = [...readdirSync(dir).filter((f) => f.endsWith(".ts")).sort(), ...packageChecks(join(dir, "..", ".."))];
   const passes = new Passes(cacheDir, [process.version, ...HARNESS.map((f) => readFileSync(f, "utf8"))].join("\n"));
   const before = new Checkout(join(dir, "..", ".."), cacheDir);
   const ran = names.filter((name) => {
@@ -193,14 +198,14 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGE
   try {
     const workers = waiting.map(async (worker) => {
       for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
-        const file = join(traces, name);
+        const file = join(traces, name.replaceAll("/", "+"));
         if (worker.ended) worker = new Worker(before.root);
-        const report = await worker.run({ file: join(before.root, "scripts/checks", name), trace: file });
+        const report = await worker.run({ file: join(folderOf(name, before.root), name), trace: file });
         let outcome: Outcome = { name, code: 0, ms: report.ms, output: "" };
         if (!report.passed) {
           // Its own fault or that of what ran before it in the process: a run on its own tells.
           rmSync(file, { force: true });
-          outcome = await runOne(dir, name, FILE_LIMIT_MS, { file, root: before.root });
+          outcome = await runOne(folderOf(name, root), name, FILE_LIMIT_MS, { file, root: before.root });
           if (outcome.code === 0) alone.push(`${name.replace(/\.ts$/, "")} (${report.why?.split("\n", 3).join(" ").slice(0, 300)})`);
         }
         outcomes.push(outcome);
@@ -219,7 +224,7 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGE
         slow = await slowness();
         allowed = budget * slow;
         if (o.ms <= allowed) break; // nothing but the machine
-        const again = await runOne(dir, o.name, FILE_LIMIT_MS, { file: join(traces, `${o.name}.again`), root: before.root });
+        const again = await runOne(folderOf(o.name, root), o.name, FILE_LIMIT_MS, { file: join(traces, "again"), root: before.root });
         Object.assign(o, { ...again, ms: Math.min(o.ms, again.ms) });
       }
       if (o.code === 0 && o.ms > allowed) Object.assign(o, { code: 1, output: `too slow: ${o.ms} ms on its own, ${budget} allowed (the machine is at ${slow.toFixed(1)}x its idle time). Make it faster or split it by subject.` });

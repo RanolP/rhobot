@@ -88,6 +88,9 @@ try {
       assert.match(tierLine(classifyTier(fix, 60)), /코어: 빌드·검사/);
       assert.equal(classifyTier(["package.json"], 2, undefined, [], ["package.json"]).tier, "human");
       assert.equal(classifyTier(fix, 60, undefined, ["rss.item"], ["scripts/checks/memory.ts"]).tier, "human");
+      // A package's own check, beside its code, is a check too: changing a line of it is no ordinary source.
+      const own = ["src/tools/relay/index.ts", "src/tools/relay/relay.check.ts"];
+      assert.deepEqual([classifyTier(own, 60, undefined, [], [own[1]!]).tier, classifyTier(own, 60).tier], ["review", "human"]);
       // Lines added to the runner or to what the checks share can skip checks: they stay core.
       for (const f of ["scripts/check.ts", "scripts/check-runner.ts", "scripts/check-light.ts"]) assert.equal(classifyTier([f], 5, undefined, [], [f]).tier, "human", f);
       const numstat = "14\t0\tscripts/check.ts\n3\t15\tsrc/papers/papers.ts\n2\t0\tpackage.json\n-\t-\tdocs/x.png\n";

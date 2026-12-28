@@ -579,6 +579,7 @@ const activate = async () => {
       }
     },
     mcpAdd: (name: string, url: string, oauth: boolean | { clientId?: string; callbackPort?: number }, bearerSecret?: string, authPrefix?: string) => addMcpServer(configDir, name, { url, oauth, ...(bearerSecret ? { headers: { Authorization: { secret: bearerSecret, prefix: authPrefix ?? "Bearer " } } } : {}) }),
+    pasteCallback,
     mcpConfirm: elicitGate,
     secretRequest: (threadId: string, name: string) => secretIntake.request(threadId, name),
     widget: (title: string, html: string) => widgets.save(title, html),

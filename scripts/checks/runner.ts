@@ -26,6 +26,9 @@ function checkout(): string {
     "src/in-worker.ts": "export const w = 1;",
     "src/tool.ts": `import { t } from "./in-tool.ts"; console.log(t);`,
     "src/in-tool.ts": "export const t = 1;",
+    // A package: its check stands beside its code.
+    "src/pack/index.ts": "export const q = 1;",
+    "src/pack/pack.check.ts": `import { q } from "./index.ts"; if (q < 0) throw new Error("q is below zero");`,
     "config/prompt.md": "hi",
     "scripts/shared.ts": "export const shared = 1;",
     "scripts/checks/imports.ts": `import { a } from "../../src/a.ts"; import "../shared.ts";if (a < 0) throw new Error("a is below zero");`,
@@ -61,7 +64,7 @@ try {
   // One process for all of them, so each comes after others in it.
   const runAll = (root: string) => checkAll(join(root, "scripts/checks"), join(root, ".tmp-cache"), 1000, 1);
   const all = await runAll(first);
-  assert.deepEqual([names(all.ran), all.code], [["again", "bundle", "imports", "kept", "names", "prompt", "tool", "tree", "worker"], 0], all.output);
+  assert.deepEqual([names(all.ran), all.code], [["again", "bundle", "imports", "kept", "names", "prompt", "tool", "tree", "worker", "src/pack/pack.check"], 0], all.output);
   assert.ok(!all.summary.includes("only on their own"), all.summary);
   // Each case has a checkout of its own, with the passes of the first: they hold for any checkout of the same files.
   let copies = 0;
@@ -88,13 +91,14 @@ try {
   reruns({ "src/in-tool.ts": "export const t = 2;" }, ["tool", "tree"]);
   reruns({ "src/in-page.ts": "export const p = 2;" }, ["bundle", "tree"], "what a bundler read in its own process");
   reruns({ "src/new.ts": "" }, ["names", "tree"], "a new name in a folder it lists");
+  reruns({ "src/pack/index.ts": "export const q = 2;" }, ["tree", "src/pack/pack.check"], "the check of a package");
   // A failure is told every time, and never kept; what passed is, also for the text before.
   const root = copy();
   assert.deepEqual(after(root, { "src/deep.ts": "export const n: number = -1;" }), ["imports", "tree"]);
   const failed = await runAll(root);
   assert.deepEqual([failed.code, failed.ran], [1, ["imports.ts", "tree.ts"]]);
   assert.match(failed.output, /imports\.ts failed[^]*a is below zero/);
-  assert.match(failed.summary, /^check: 8\/9 files passed in .*ran 2, 7 read nothing that changed/);
+  assert.match(failed.summary, /^check: 9\/10 files passed in .*ran 2, 8 read nothing that changed/);
   assert.deepEqual(after(root, {}), ["imports"]);
   assert.deepEqual(after(root, { "src/deep.ts": "export const n: number = 1;" }), [], "back to what had passed");
   hashes(first);
