@@ -3,7 +3,7 @@ import { showSurfaces } from "./a2ui.ts";
 import { isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK } from "./origins.ts";
 import type { CodeChannelRequest } from "../interfaces/slack.ts";
 import { keepNothing, type Keep } from "../durable/kept.ts";
-import type { Column } from "../panel/desk.ts";
+import type { Column } from "../panel/window-list.ts";
 import { codeChannelTool } from "./code-channel.ts";
 import { eventGuides } from "./event-guides.ts";
 import type { ToolCallRecord } from "./tool-calls.ts";

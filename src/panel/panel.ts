@@ -41,7 +41,7 @@ import { isGuestOrigin } from "../threads/origins.ts";
 import type { GitStatus } from "./git.ts";
 import { firstSentence } from "../sandbox/mcpcli.ts";
 import { placeOf, toolDirs, type ToolFile } from "./tool-fs.ts";
-import type { Layout } from "./desk.ts";
+import type { Layout } from "./window-list.ts";
 import { NEW_CHAT, ownImage, SHELF, type Slip, slipOf } from "./slips.ts";
 import { maskSecrets, slip, workEntries, type WorkLog, type WorkSource } from "./work.ts";
 import { xMedia } from "../relay/x-media.ts";

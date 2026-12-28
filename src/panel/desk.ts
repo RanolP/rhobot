@@ -1,8 +1,8 @@
 /**
- * Where things are on the work pane's canvas: the size and home of each window, and the camera over them. Pure geometry.
+ * Where things are on the work pane's canvas: the size and home of each window (window-list.ts), and the camera over them. Pure geometry.
  * World units are pixels at zoom 1; a point p of the world is drawn at p * k + (x, y) of the pane.
  */
-import { WORK_APPS, type WorkApp } from "./windows.ts";
+import { type AppWin, type Column, isApp, isSheet, type Page, type Sheet, type Win, WIN_IDS, type WorkApp } from "./window-list.ts";
 import type { WorkLog } from "./work.ts";
 
 export type Size = { w: number; h: number };
@@ -10,18 +10,6 @@ export type Spot = { x: number; y: number };
 export type Rect = Spot & Size;
 export type Cam = Spot & { k: number };
 
-/** The panel's own screens as windows (app/apps.tsx draws them), by the name a channel declares for its own. The user opens them on any conversation's canvas; no tool use brings them. */
-export const PAGE_IDS = ["bookmarks", "todo", "notes", "scrum", "news", "storybook", "followers", "projects"] as const;
-export type Page = (typeof PAGE_IDS)[number];
-export const isPage = (win: string | undefined): win is Page => (PAGE_IDS as readonly (string | undefined)[]).includes(win);
-/** An app rhobot made in the conversation (a surface of show_ui with a window), by its surfaceId. */
-export type AppWin = `ui:${string}`;
-export const isApp = (win: unknown): win is AppWin => typeof win === "string" && /^ui:./.test(win);
-/** What stands beside the chat for the user to work in, no matter what tools run: a screen of the panel, or an app. */
-export type Sheet = Page | AppWin;
-export const isSheet = (win: string | undefined): win is Sheet => isPage(win) || isApp(win);
-/** A window on the canvas: one per kind of tool, the sheets, and the conversation's. */
-export type Win = WorkApp | Sheet | "chat";
 /** Windows the user took out of the dock (true) or put in it (false) by hand; it holds until they say something new (at: their last words then). */
 export type ByHand = { at: string; out: Partial<Record<WorkApp, boolean>> };
 /**
@@ -174,9 +162,6 @@ export function windowHome(win: Win, pane: Size, pages: readonly Sheet[] = [], o
   return workRect(order.indexOf(win), order.length, pane);
 }
 
-/** The windows rhobot can place besides its apps. */
-export const WIN_IDS = ["chat", ...PAGE_IDS, ...WORK_APPS] as const;
-export const COLUMN_WIDTHS = ["narrow", "normal", "wide"] as const;
 /** The windows kept in the dock until the user says otherwise: those of every day. All others are opened by name (app/work-find.tsx). */
 const DOCK: readonly Win[] = ["chat", "todo", "bookmarks", "notes"];
 /** The windows this browser keeps in the dock; an app is there beside its own conversation. */
@@ -192,18 +177,6 @@ export function readDock(raw: string | null): readonly Win[] {
 export function findWins<T extends { win: Win; name: string }>(all: readonly T[], typed: string): T[] {
   const q = typed.trim().toLowerCase();
   return all.filter((w) => w.name.toLowerCase().includes(q) || w.win.includes(q));
-}
-/** Windows one above the other. */
-export type Column = { windows: Win[]; width?: (typeof COLUMN_WIDTHS)[number] };
-/** How rhobot laid a conversation's windows out (arrange_windows), left to right. id: this time it did. */
-export type Layout = { id: string; columns: Column[] };
-
-/** What is wrong with these columns; undefined: nothing. */
-export function columnsFault(columns: readonly Column[]): string | undefined {
-  const all = columns.flatMap((c) => c.windows);
-  if (new Set(all).size < all.length) return "a window stands in two places";
-  if (columns.some((c) => c.windows.includes("chat") && c.windows.length > 1)) return "the chat has a column of its own";
-  return undefined;
 }
 
 /** Where the columns put their windows. The chat does not move, so neither does what is read: they are set to its left and right (to the right, where they do not name it). */

@@ -127,7 +127,7 @@ import { livePrompt, usePrompts } from "./config/prompts.ts";
 import type { Router } from "./router/router.ts";
 import { SECRET_NAMES, cachedKeyringGet, keyringStore, secretsFrom, ttyAsk } from "./config/secrets.ts";
 import { randomBytes } from "node:crypto";
-import type { Layout } from "./panel/desk.ts";
+import type { Layout } from "./panel/window-list.ts";
 import { bounceConflicts, coalesceQueue, settleStaleQueued } from "./supervisor/batch.ts";
 import { appendOnlyFiles, areaOf, areaStreaks, changedFiles, changedLines, classifyTier, REVIEW_MAX_ROUNDS, reviewApproves, tierLine, untrustedInputs, type ReviewRound } from "./supervisor/tier.ts";
 import { claudeDeployReviewer } from "./supervisor/reviewer.ts";

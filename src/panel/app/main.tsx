@@ -1,6 +1,6 @@
 import { render } from "@solidjs/web";
 import { createEffect, createMemo, Match, Show, Switch } from "solid-js";
-import { isPage, type Page } from "../desk.ts";
+import { isPage, type Page } from "../window-list.ts";
 import { getJson, navigate, replaceView, route, VIEW, viewOf } from "./api.ts";
 import { PAGES } from "./apps.tsx";
 import { DrawerEdge } from "./drawer.tsx";

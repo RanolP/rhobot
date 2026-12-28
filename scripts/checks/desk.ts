@@ -1,6 +1,6 @@
 // Checks: where the canvas puts its windows, and what stays in sight. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { WORK_APPS } from "../../src/panel/windows.ts";
+import { columnsFault, WIN_IDS, WORK_APPS } from "../../src/panel/window-list.ts";
 import { finish } from "../check-light.ts";
 
 let passed = false;
@@ -46,7 +46,7 @@ try {
         const phone = { w: 390, h: 640 };
         {
           // rhobot's own layout: its columns stand clear of each other around a chat that stays put, and the rest makes way.
-          const { columnsFault, windowPlace } = await import("../../src/panel/desk.ts");
+          const { windowPlace } = await import("../../src/panel/desk.ts");
           const columns = [{ windows: ["memory" as const] }, { windows: ["chat" as const] }, { windows: ["notes" as const, "todo" as const] }, { windows: ["scrum" as const, "editor" as const], width: "wide" as const }];
           const out = ["bookmarks", "notes", "todo", "scrum"] as const;
           for (const pane of [{ w: 1000, h: 480 }, { w: 1240, h: 724 }, { w: 2200, h: 1300 }]) {
@@ -71,7 +71,7 @@ try {
         assert.deepEqual(readDesks('[["t",{"spots":{},"pages":["todo","todo","editor",7]}]]'), [["t", { spots: {}, pages: ["todo"] }]]);
         {
           // The dock holds what the user keeps there, none at all included; the rest is opened by a few letters of its name or id.
-          const { findWins, readDock, WIN_IDS } = await import("../../src/panel/desk.ts");
+          const { findWins, readDock } = await import("../../src/panel/desk.ts");
           assert.deepEqual([readDock(null), readDock("nope"), readDock("[]"), readDock('["scrum","chat","gone",7]')], [["chat", "todo", "bookmarks", "notes"], ["chat", "todo", "bookmarks", "notes"], [], ["chat", "scrum"]]);
           const all = [{ win: "scrum" as const, name: "스크럼" }, { win: "news" as const, name: "What's New" }, { win: "notes" as const, name: "노트" }];
           assert.deepEqual(["", " 스크", "NEW", "not", "없음"].map((q) => findWins(all, q).map((w) => w.win)), [["scrum", "news", "notes"], ["scrum"], ["news"], ["notes"], []]);

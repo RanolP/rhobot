@@ -1,7 +1,6 @@
 import { z, type ZodRawShape } from "zod";
 import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
-import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, type Win, WIN_IDS } from "../panel/desk.ts";
-import { WINDOWS, WORK_APPS } from "../panel/windows.ts";
+import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, type Win, WIN_IDS, WINDOWS, WORK_APPS } from "../panel/window-list.ts";
 import { projectDue } from "../memory/projects.ts";
 import type { AgentTools } from "./agent-thread.ts";
 import { resultSize, ToolImage, ToolParts } from "./tool-result.ts";
