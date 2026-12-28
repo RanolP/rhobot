@@ -1,7 +1,7 @@
 // Checks: browser-render (src/web/render.ts, a page read in a real headless browser, so apart from the other web checks). Run alone: node scripts/checks/browser-render.ts.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { publicAddress } from "../../src/web/read.ts";
+import { publicAddress } from "../../src/web/public-url.ts";
 import { renderPage } from "../../src/web/render.ts";
 import { finish } from "../check-light.ts";
 

@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { followPublic } from "../web/read.ts";
+import { followPublic } from "../web/public-url.ts";
 import { formatOf } from "./measure.ts";
 import type { GuideNote } from "./karaoke-guide.ts";
 import type { Note } from "./karaoke-score.ts";
@@ -67,17 +67,17 @@ async function inJob<T>(work: (dir: string) => Promise<T>): Promise<T> {
   }
 }
 
-async function lyricsPy(dir: string, lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][], packages: readonly string[]): Promise<Timing> {
+async function lyricsPy(dir: string, lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][], packages: readonly string[], run = uvRun): Promise<Timing> {
   const args = { lines: lines.map((l) => ({ text: l.glyphs.map((g) => g.ch).join(""), start: l.start, end: l.end })), readings, scores };
   await writeFile(join(dir, "args.json"), JSON.stringify(args));
-  const ran = await uvRun(dir, "karaoke-lyrics.py", packages, 170_000);
+  const ran = await run(dir, "karaoke-lyrics.py", packages, 170_000);
   const got = await readFile(join(dir, "result.json"), "utf8").catch(() => undefined);
   if (got === undefined) throw new Error(`reading the lyrics broke: ${ran.err.trim().slice(-600)}`);
   return JSON.parse(got) as Timing;
 }
 
-/** How the lines are read, without their sound; with a tuning file also their times, laid where the written ones are. */
-export const readLines = (lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][] = []): Promise<Timing> => inJob((dir) => lyricsPy(dir, lines, readings, scores, TEXT_PACKAGES));
+/** How the lines are read, without their sound; with a tuning file also their times, laid where the written ones are. run: who runs the script (its checks have one that starts Python once for many). */
+export const readLines = (lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][] = [], run = uvRun): Promise<Timing> => inJob((dir) => lyricsPy(dir, lines, readings, scores, TEXT_PACKAGES, run));
 
 type Track = { trackId: number; trackName: string; artistName: string; trackTimeMillis: number; previewUrl?: string };
 const plain = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[\s!?！？.・♪☆★'’"]/g, "");

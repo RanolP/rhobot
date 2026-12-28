@@ -42,6 +42,8 @@ try {
     { entry: "src/threads/tools.ts", uses: "src/threads/guest.ts", heavy: ["src/threads/guest-prompt.ts"] },
     { entry: "src/threads/tools.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/windows.ts", "src/panel/desk.ts"] },
     { entry: "src/panel/panel.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/desk.ts"] },
+    { entry: "src/media/karaoke.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },
+    { entry: "src/sources/watch.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },
     { entry: "src/config/settings.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
     { entry: "src/orchestrator/orchestrator.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
     { entry: "src/threads/agent-thread.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },

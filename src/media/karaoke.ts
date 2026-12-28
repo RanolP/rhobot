@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { defaultPaths } from "../config/paths.ts";
 import { readZip } from "../mcp/drive-unzip.ts";
-import { followPublic } from "../web/read.ts";
+import { followPublic } from "../web/public-url.ts";
 import { durationOf } from "./frames.ts";
 import { FPS, HEIGHT, openStudio, WIDTH, type Behind, type Sheet, type Show, type Sweep } from "./karaoke-film.ts";
 import { guideLine, guideWav, smoothed, type GuideNote } from "./karaoke-guide.ts";
