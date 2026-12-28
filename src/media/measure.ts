@@ -1,20 +1,19 @@
 /**
- * Measures what a model only estimates: a picture or a video's frames with OpenCV (measure-image.py), a voice with Praat (measure-voice.py),
+ * Measures what a model only estimates: a picture or a video's frames with OpenCV (measure-image.py), a voice with Praat (measure-voice.py; both run by measure-run.ts),
  * taken out of its song first by Meta's DeFormer when asked (vocals.ts).
  * Python and its packages come from uv at pinned versions (uv.ts). The caller picks one of a few measurements; no code from outside runs. The file
  * is untrusted: FFmpeg gets a named demuxer and no protocol but file, and Python runs isolated, without this process's environment.
  */
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { followPublic } from "../web/public-url.ts";
 import { durationOf, formatOf } from "./ff-input.ts";
-import { exec, uvRun } from "./uv.ts";
+import { exec } from "./uv.ts";
 import { ffBinary } from "./ff.ts";
+import { inJob, measureImage, measureVoice, type ImageAsked, type Measured } from "./measure-run.ts";
 import { vocalOf } from "./vocals.ts";
 
-const PACKAGES = ["numpy==2.2.6", "opencv-python-headless==4.13.0.92", "praat-parselmouth==0.4.7"];
 /** The longest stretch of a song one call separates: some 3.5 seconds of work for each second of it on an M5. */
 const MAX_SONG_SECONDS = 60;
 const MAX_BYTES = 200_000_000;
@@ -22,12 +21,7 @@ const MAX_BYTES = 200_000_000;
 export const MAX_SECONDS = 180;
 const MAX_FRAMES = 40;
 
-export type Measured = { result: Record<string, unknown>; picture: { path: string; data: string; mimeType: string } };
-type Mark = { px: number; value: number };
-export type ImageMeasureArgs = {
-  source: string; op: "colors" | "shapes" | "curve" | "diff" | "motion"; at?: number; to?: number; other?: string; other_at?: number;
-  region?: { x: number; y: number; width: number; height: number }; points?: { x: number; y: number }[]; color?: string; tolerance?: number; min_area?: number; axes?: { x?: Mark[]; y?: Mark[] };
-};
+export type ImageMeasureArgs = ImageAsked & { source: string; at?: number; to?: number; other?: string; other_at?: number };
 export type VoiceMeasureArgs = { source: string; song?: boolean; from?: number; to?: number; floor?: number; ceiling?: number };
 
 async function load(source: string): Promise<{ bytes: Uint8Array; format: NonNullable<ReturnType<typeof formatOf>> }> {
@@ -57,28 +51,6 @@ async function ffmpeg(dir: string, format: string, before: string[], after: stri
 }
 const lastLine = (s: string) => s.trim().split("\n").at(-1) ?? "";
 
-/** A measuring script's result for a job dir, with the picture it drew. */
-async function python(dir: string, script: string, args: object): Promise<Measured> {
-  await writeFile(join(dir, "args.json"), JSON.stringify(args));
-  const ran = await uvRun(dir, script, PACKAGES, 120_000);
-  const result = await readFile(join(dir, "result.json"), "utf8").then((t) => JSON.parse(t) as Record<string, unknown>, () => undefined);
-  if (result === undefined) throw new Error(`The measurement broke or ran out of time: ${ran.err.trim().slice(-600)}`);
-  if (typeof result["error"] === "string") throw new Error(result["error"]);
-  const data = await readFile(join(dir, "view.jpg"));
-  const path = join(await mkdtemp(join(tmpdir(), "rhobot-measured-")), "measured.jpg");
-  await writeFile(path, data);
-  return { result, picture: { path, data: data.toString("base64"), mimeType: "image/jpeg" } };
-}
-
-async function inJob<T>(work: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await mkdtemp(join(tmpdir(), "rhobot-measure-"));
-  try {
-    return await work(dir);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
 const beyond = (at: number, seconds: number | undefined, err: string) => new Error(seconds !== undefined && at >= seconds ? `The file is ${seconds}s long; ${at}s is past its end.` : `FFmpeg could not read it: ${lastLine(err)}`);
 
 /** Puts one picture into the job as <name>.*: the file itself, or a video's frame at a moment, in its own size. */
@@ -95,16 +67,16 @@ async function still(dir: string, name: string, source: string, at: number | und
   return moment;
 }
 
-export const imageMeasure = (a: ImageMeasureArgs): Promise<Measured> =>
+/** measure: what measures the job made here (the check of the making has one that needs no Python). */
+export const imageMeasure = (a: ImageMeasureArgs, measure = measureImage): Promise<Measured> =>
   inJob(async (dir) => {
-    const args = { ...a, tolerance: a.tolerance ?? 12 };
     if (a.op !== "motion") {
       const at = await still(dir, "a", a.source, a.at);
       if (a.op === "diff") {
         if (a.other === undefined && a.other_at === undefined) throw new Error("diff needs other (a second picture) or other_at (another moment of the same video).");
         await still(dir, "b", a.other ?? a.source, a.other_at);
       }
-      const got = await python(dir, "measure-image.py", args);
+      const got = await measure(dir, a);
       return at === undefined ? got : { ...got, result: { at, ...got.result } };
     }
     const { bytes, format } = await load(a.source);
@@ -118,11 +90,11 @@ export const imageMeasure = (a: ImageMeasureArgs): Promise<Measured> =>
     const step = Math.max(span / MAX_FRAMES, 0.04);
     const { err } = await ffmpeg(dir, format, ["-ss", String(start)], ["-t", String(span), "-an", "-vf", `fps=${1 / step}`, "-frames:v", String(MAX_FRAMES), "-y", join(dir, "f%04d.png")]);
     if (!existsSync(join(dir, "f0001.png"))) throw beyond(start, seconds, err);
-    return python(dir, "measure-image.py", { ...args, start, step });
+    return measure(dir, { ...a, start, step });
   });
 
-/** separate: what takes the voice out of a song (its check has one that needs no model). */
-export const voiceMeasure = (a: VoiceMeasureArgs, separate = vocalOf): Promise<Measured> =>
+/** separate: what takes the voice out of a song; it and measure are others in the check, which needs neither model nor Python. */
+export const voiceMeasure = (a: VoiceMeasureArgs, separate = vocalOf, measure = measureVoice): Promise<Measured> =>
   inJob(async (dir) => {
     const { bytes, format } = await load(a.source);
     if (format === "image") throw new Error("That is a picture; it has no sound.");
@@ -136,7 +108,7 @@ export const voiceMeasure = (a: VoiceMeasureArgs, separate = vocalOf): Promise<M
     if (seconds !== undefined && start >= seconds) throw beyond(start, seconds, err);
     if (!existsSync(sound)) throw new Error(/does not contain any stream|matches no streams/i.test(err) ? "The file has no sound track." : `FFmpeg could not read its sound: ${lastLine(err)}`);
     const vocal = a.song ? await separate(dir) : undefined;
-    const got = await python(dir, "measure-voice.py", { start, floor: a.floor, ceiling: a.ceiling });
+    const got = await measure(dir, { start, ...(a.floor === undefined ? {} : { floor: a.floor }), ...(a.ceiling === undefined ? {} : { ceiling: a.ceiling }) });
     const end = Math.min(a.to ?? Infinity, seconds ?? Infinity);
     const result = { ...got.result, ...(vocal === undefined ? {} : { vocal }), ...(end - start > most + 0.5 ? { not_measured: `after ${start + most}s: one call takes ${most}s, go on with from` } : {}) };
     return { ...got, result };

@@ -1,19 +1,16 @@
 // Checks: a voice's pitch measured against one whose right answer is known (a video's motion: measure-moving.ts). Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { voiceMeasure } from "../../src/media/measure.ts";
+import { inJob, measureVoice } from "../../src/media/measure-run.ts";
 import { finish } from "../check-light.ts";
 import { writeWav } from "../check-sound.ts";
 
 let passed = false;
-const dir = mkdtempSync(join(tmpdir(), "check-measure-"));
 const near = (got: unknown, want: number, within: number, what: string) => assert.ok(typeof got === "number" && Math.abs(got - want) <= within, `${what}: ${String(got)}, expected ${want}±${within}`);
-/** A 16-bit mono WAV of a harmonic tone whose pitch is hz(t). */
-const tone = (name: string, seconds: number, hz: (t: number) => number) => {
+/** A job's sound: a harmonic tone whose pitch is hz(t). */
+const tone = (dir: string, seconds: number, hz: (t: number) => number) => {
   let [phase, last] = [0, 0];
-  return writeWav(join(dir, `${name}.wav`), seconds, (t) => {
+  return writeWav(join(dir, "a.wav"), seconds, (t) => {
     phase += 2 * Math.PI * hz(t) * (t - last);
     last = t;
     let v = 0;
@@ -26,12 +23,8 @@ type Row = Record<string, number & string>;
 try {
   // A held A3, then a glide of four semitones up and back.
   const glide = (t: number) => 220 * 2 ** ((t < 1 ? 0 : t < 1.2 ? (t - 1) * 20 : t < 1.4 ? (1.4 - t) * 20 : 0) / 12);
-  const source = tone("glide", 2, glide);
-  // A song is measured by the voice taken out of it, here the glide out of another tone (vocals.ts is the check of the real one).
-  const separate = async (job: string) => (assert.equal(readFileSync(join(job, "mix.wav")).readUInt16LE(22), 2, "a song goes in stereo"), copyFileSync(source, join(job, "a.wav")), { path: "the vocal" });
-  const [voice, later, song] = await Promise.all([voiceMeasure({ source }).then((r) => r.result), voiceMeasure({ source, from: 1, to: 1.5 }).then((r) => r.result), voiceMeasure({ source: tone("other", 2, () => 330), song: true }, separate).then((r) => r.result)]);
-  near((song["pitch"] as Record<string, Row>)["median"]?.["hz"], 220, 0.5, "the voice's pitch, not the song's");
-  assert.deepEqual(song["vocal"], { path: "the vocal" });
+  const measure = (seconds: number, start: number) => inJob((dir) => (tone(dir, seconds, (t) => glide(t + start)), measureVoice(dir, { start }))).then((r) => r.result);
+  const [voice, later] = await Promise.all([measure(2, 0), measure(0.5, 1)]);
   const pitch = voice["pitch"] as Record<string, Row>;
   near(pitch["median"]?.["hz"], 220, 0.5, "held pitch");
   assert.match(String(pitch["median"]?.["note"]), /^A3[+-]\d$/);
@@ -41,6 +34,5 @@ try {
   near((later["stretches"] as { turns: [number, number, string][] }[])[0]!.turns.reduce((a, b) => (b[1] > a[1] ? b : a))[0], 1.2, 0.02, "the same moment in a cut");
   passed = true;
 } finally {
-  rmSync(dir, { recursive: true, force: true });
   await finish(passed);
 }

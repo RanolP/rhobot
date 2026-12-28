@@ -8,7 +8,7 @@ import { finish } from "../check-light.ts";
 let passed = false;
 try {
   // x. Regression caught: a setting read from the process environment creeps back in (only paths.ts and the SDK env line may read it).
-  const { readdirSync, readFileSync } = await import("node:fs");
+  const { existsSync, readdirSync, readFileSync } = await import("node:fs");
   const srcRoot = fileURLToPath(new URL("../..", import.meta.url));
   // The rules below ask about the same few hundred files again and again: each is read, and searched for its imports, once.
   const once = <T>(find: (file: string) => T) => {
@@ -76,6 +76,7 @@ try {
     ...[["self-restack", "self-restack"], ["self-discard", "self-restack"], ["worktree", "thread-worktree"], ["worktree-merge", "thread-worktree"]].map(([check, name]) => ({ entry: `scripts/checks/${check}.ts`, uses: `src/supervisor/${name}.ts`, heavy: ["src/supervisor/self-commit.ts", "src/supervisor/self-check.ts"] })),
     ...["check-git", "check-fake-git"].map((name) => ({ entry: `scripts/${name}.ts`, uses: name === "check-git" ? "src/supervisor/run.ts" : `scripts/${name}.ts`, heavy: ["scripts/check-repo.ts", `scripts/${name === "check-git" ? "check-fake-git" : "check-git"}.ts`] })),
     ...["dev-server", "task-shell"].map((name) => ({ entry: `src/code/${name}.ts`, uses: "src/supervisor/inside-dir.ts", heavy: ["src/supervisor/file-permission.ts"] })),
+    ...["measure", "measure-voice"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/media/measure-run.ts", heavy: ["src/media/measure.ts", "src/media/ff.ts", "src/media/ff-input.ts", "src/web/public-url.ts"] })),
     ...["uv", "karaoke-picture"].map((name) => ({ entry: `src/media/${name}.ts`, uses: "src/config/commands.ts", heavy: ["src/config/paths.ts"] })),
     ...["task-git", "task-sign", "task-push"].map((name) => ({ entry: `src/code/${name}.ts`, uses: "src/config/on-path.ts", heavy: ["src/config/paths.ts", "src/supervisor/releases.ts"] })),
     { entry: "src/config/settings.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
@@ -103,6 +104,24 @@ try {
     for (const file of loaded) for (const next of importedBy(file)) loaded.add(next);
     assert.ok(loaded.has(join(srcRoot, uses)), `the imports of ${entry} were not followed`);
     for (const file of heavy) assert.ok(!loaded.has(join(srcRoot, file)), `${entry} loads ${file} as soon as it is imported. Fix: import it where it is used (await import), or move what ${entry} needs to a file of its own.`);
+  }
+
+  // The same before anyone notices it: a file of src that many checks load runs all of those at each change, and then no change to it is
+  // checked within a second. Regression caught: a third of all checks loaded src/config/paths.ts (71), each for one thing in it.
+  {
+    const MOST = 60;
+    const own = readdirSync(join(srcRoot, "scripts/checks")).filter((f) => f.endsWith(".ts")).map((f) => join(srcRoot, "scripts/checks", f));
+    const inPackages = readdirSync(join(srcRoot, "src"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".check.ts")).map((f) => join(srcRoot, "src", f));
+    const readers = new Map<string, number>();
+    for (const check of [...own, ...inPackages]) {
+      // Some checks hold the text of other modules, whose imports lead nowhere.
+      const loaded = new Set([...importedBy(check), ...[...textOf(check).matchAll(/\bimport\("(\.[^"]+\.ts)"\)/g)].map(([, from = ""]) => join(check, "..", from))].filter((file) => existsSync(file)));
+      for (const file of loaded) for (const next of importedBy(file)) loaded.add(next);
+      for (const file of loaded) readers.set(file, (readers.get(file) ?? 0) + 1);
+    }
+    const crowded = [...readers].filter(([file, n]) => n > MOST && file.startsWith(join(srcRoot, "src/"))).map(([file, n]) => `${file.slice(srcRoot.length)} (${n} checks)`);
+    assert.ok((readers.get(join(srcRoot, "src/durable/kept.ts")) ?? 0) > 20, "the imports of the checks were not followed");
+    assert.deepEqual(crowded, [], `more than ${MOST} checks load ${crowded.join(", ")}, so each change to it runs them all. Fix: move the part most of them need to a file of its own, load it only where it is used (await import), or take it as an argument.`);
   }
 
   // The checks of code-tasks.ts answer for git, so a git command line written there is one no check runs.
