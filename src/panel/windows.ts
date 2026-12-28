@@ -2,7 +2,7 @@
  * Which of the windows (window-list.ts) a call of rhobot's belongs to, and the words it is said in there. Pure
  * functions only: the app bundles this file too.
  */
-import { words } from "../sandbox/mcpcli.ts";
+import { words } from "../cli/index.ts";
 import { placeOf, readLine } from "./tool-fs.ts";
 import { type Say, WINDOWS, WORK_APPS, type WorkApp } from "./window-list.ts";
 

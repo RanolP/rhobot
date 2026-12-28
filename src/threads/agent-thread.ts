@@ -114,12 +114,12 @@ export type AgentTools = {
   steer?(): string[];
   /**
    * Set when this turn may only read and prepare (drive.prepare, the user asleep): the outward tools (messages, Jira writes,
-   * self-deploy, logins) stay listed, so the prompt cache holds, but refuse with this reason (tools.ts OUTWARD_TOOLS).
+   * self-deploy, logins) stay listed, so the prompt cache holds, but refuse with this reason (OUTWARD_TOOLS of src/tools/gate).
    */
   readOnly?: string;
   /**
    * Set when someone other than the user speaks to this thread (a Slack mention by a colleague): only the read tools in
-   * tools.ts GUEST_TOOLS exist, and the system prompt is the guest prompt without memory blocks or skills.
+   * GUEST_TOOLS of src/tools/guest exist, and the system prompt is the guest prompt without memory blocks or skills.
    * Enforced here, not by the prompt, because the asker's text is not the user's instruction.
    */
   guest?: true;

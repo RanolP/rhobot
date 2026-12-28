@@ -1,5 +1,5 @@
 // mcpcli: tools as a small command line (after openai/mcpfs, which mounts MCP tools as executables with --help and a
-// catalog search). Two callers: code_run over its read tools, and the mcp tool (src/threads/tools.ts) over every connected
+// catalog search). Two callers: code_run over its read tools (src/tools/code-run), and the mcp tool (src/tools/mcp) over every connected
 // MCP server, whose tools are named <server>__<tool>: there the servers are the directories, so `ls` lists servers and
 // `ls <server>` its tools. No shell exists here, so the commands are parsed on the host:
 //   mcp("ls")                         every tool, one line each (name and first sentence)

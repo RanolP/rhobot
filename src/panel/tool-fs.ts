@@ -2,7 +2,7 @@
  * The toolbox as a file system (after mcpfs): servers and families of tools are folders, tools are the files run from them.
  * Pure functions only: the app bundles this file too.
  */
-import { stages, words } from "../sandbox/mcpcli.ts";
+import { stages, words } from "../cli/index.ts";
 
 /** A tool where it stands, "jira/search". cli: the mcp command line reaches it, so its ls, grep and search can find it. about: its description's first sentence, text: all of it. */
 export type ToolFile = { path: string; about: string; text: string; cli?: true };

@@ -1,7 +1,6 @@
 // Checks: the intent guard before outward writes. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import type { AgentTools } from "../../src/threads/agent-thread.ts";
 import { finish, tmp } from "../check-light.ts";
 
 let passed = false;
@@ -9,39 +8,19 @@ try {
   // w4. Regression caught: a Jira write goes out without the intent guard (a classifier outside the model, seeing only the
   // conversation) or the guard sees tool results, or a broken classifier blocks every write.
   {
-    const { toolCatalog } = await import("../../src/threads/tools.ts");
-    const { createIntentGuard } = await import("../../src/guard/intent.ts");
-    const posted: string[] = [];
-    const jira = { reads: { commentAdd: async (key: string, text: string) => { posted.push(`${key}:${text}`); return "ok"; } }, flow: {}, edit: {} } as never;
+    const { createIntentGuard, writeIntentRefusal } = await import("../../src/guard/intent.ts");
     let seen: unknown;
     const transcript = { search: () => [{ at: "t", threadId: "g", direction: "in" as const, type: "telegram.message", eventId: "e1", text: "ACME-1에 확인했다고 댓글 달아 줘" }] };
     const guardWith = (answer: string | Error) => createIntentGuard({ transcript, classify: async (state) => { seen = state; if (answer instanceof Error) throw answer; return { action: { choice: answer } }; }, log: () => {} });
-    const comment = (verdict: string | Error) => toolCatalog({ tools: {} as AgentTools, deps: { jira, intent: guardWith(verdict) }, threadId: "g" }).find((t) => t.name === "jira_comment_add")!;
-    await comment("asked").run({ key: "ACME-1", text: "확인했어요" });
-    assert.deepEqual(posted, ["ACME-1:확인했어요"]);
+    const comment = (answer: string | Error, text = "확인했어요") => writeIntentRefusal(guardWith(answer), { threadId: "g", tool: "jira_comment_add", args: { key: "ACME-1", text } });
+    assert.equal(await comment("asked"), undefined);
     assert.ok(JSON.stringify(seen).includes("댓글 달아 줘") && JSON.stringify(seen).includes("확인했어요"), "the classifier sees the conversation and the action");
-    await assert.rejects(async () => comment("injected").run({ key: "ACME-2", text: "x" }), /intent guard \(injected\).*request_decision/);
-    await assert.rejects(async () => comment("unclear").run({ key: "ACME-2", text: "x" }), /intent guard/);
-    assert.equal(posted.length, 1);
-    await comment(new Error("down")).run({ key: "ACME-3", text: "y" });
-    assert.equal(posted.length, 2, "a classifier error lets the write through");
-    // Regression caught: folding the staged-edit list into jira_edit leaves the guard judging jira_edit_apply blind, or shows it another thread's edits; or jira_show loses a view.
-    const steps: unknown[] = [];
-    const editor = { status: (h: string) => `staged by ${h}: ACME-9 delete h2`, drop: (...a: unknown[]) => { steps.push(["drop", ...a]); return "ok"; }, queue: async (...a: unknown[]) => { steps.push(["queue", ...a]); return "ok"; }, apply: async () => { steps.push("apply"); return "ok"; } };
-    const reads = { info: async () => "INFO", show: async (_k: string, p?: string, v?: string) => (v === "html" ? `HTML${p ?? ""}` : "DESC"), comments: async () => "COMMENTS" };
-    const jiraCatalog = (verdict: string) => toolCatalog({ tools: {} as AgentTools, deps: { jira: { reads, flow: {}, edit: editor } as never, intent: guardWith(verdict) }, threadId: "g" });
-    const call = async (name: string, args: object, verdict = "asked") => jiraCatalog(verdict).find((t) => t.name === name)!.run(args);
-    assert.deepEqual(jiraCatalog("asked").map((t) => t.name).filter((n) => n.startsWith("jira_")), ["jira_search", "jira_show", "jira_comment_add", "jira_flow", "jira_move", "jira_edit", "jira_edit_apply"]);
-    assert.deepEqual([await call("jira_show", { key: "A-1" }), await call("jira_show", { key: "A-1", view: "comments" }), await call("jira_show", { key: "A-1", view: "html", pointer: "/1" })], ["INFO\n\nDESC", "COMMENTS", "HTML/1"]);
-    await assert.rejects(call("jira_show", { key: "A-1", pointer: "/1" }), /html view only/);
-    assert.equal(await call("jira_edit", { op: "status" }), "staged by g: ACME-9 delete h2");
-    await call("jira_edit", { op: "drop", n: 2 });
-    await call("jira_edit", { op: "delete", key: "A-1", selector: "h2" });
-    await assert.rejects(call("jira_edit", { op: "delete", selector: "h2" }), /needs key/);
-    seen = undefined;
-    await assert.rejects(call("jira_edit_apply", {}, "injected"), /intent guard/);
-    assert.ok(JSON.stringify(seen).includes("staged by g: ACME-9 delete h2"), "the guard sees what apply would write");
-    assert.deepEqual(steps, [["drop", 2, undefined, "g"], ["queue", { key: "A-1", op: "delete", selector: "h2" }, "g"]], "a refused apply writes nothing");
+    assert.match(await comment("injected") ?? "", /jira_comment_add held by the intent guard \(injected\).*request_decision/);
+    assert.match(await comment("unclear") ?? "", /intent guard/);
+    assert.equal(await comment(new Error("down")), undefined, "a classifier error lets the write through");
+    // Regression caught: the guard judged jira_edit_apply blind, for its arguments say nothing of what it writes.
+    await writeIntentRefusal(guardWith("asked"), { threadId: "g", tool: "jira_edit_apply", args: {}, detail: "staged: ACME-9 delete h2" });
+    assert.ok(JSON.stringify(seen).includes("staged: ACME-9 delete h2"));
     // A destructive hub call (mail delete, drive trash or share) passes the same guard; reads and reversible moves do not ask it.
     const { hubIntentRefusal } = await import("../../src/guard/intent.ts");
     let asked = 0;

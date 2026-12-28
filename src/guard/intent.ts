@@ -85,8 +85,9 @@ export function destructiveHubCall(name: string, args: unknown): boolean {
  * Unlike a Jira write, a classifier error holds it too: nothing else stands between the agent and the user's mail and files.
  * read calls a tool of the same hub, to show the guard which mails the ids stand for.
  */
-export async function hubIntentRefusal(guard: IntentGuard, threadId: string, name: string, args: unknown, read?: HubRead): Promise<string | undefined> {
+export async function hubIntentRefusal(guard: IntentGuard | undefined, threadId: string | undefined, name: string, args: unknown, read?: HubRead): Promise<string | undefined> {
   if (!destructiveHubCall(name, args)) return undefined;
+  if (guard === undefined || threadId === undefined) return intentRefusal(name, "error");
   return strictIntentRefusal(guard, threadId, name, args, read === undefined ? undefined : await mailTargets(read, name, args));
 }
 
@@ -116,6 +117,12 @@ async function mailTargets(read: HubRead, name: string, args: unknown): Promise<
     }
   }));
   return { mails, ...(ids.length > MAILS_READ ? { notLookedUp: ids.length - MAILS_READ } : {}) };
+}
+
+/** The refusal of a write in GUARDED_TOOLS; undefined when it may go, also when the classifier failed (the guard logs it). */
+export async function writeIntentRefusal(guard: IntentGuard, call: Parameters<IntentGuard>[0]): Promise<string | undefined> {
+  const { ok, verdict } = await guard(call);
+  return ok ? undefined : intentRefusal(call.tool, verdict);
 }
 
 /** The refusal of an action nothing else stands in front of (a hub delete, spending the user's money): no guard or no verdict holds it too. */

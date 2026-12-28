@@ -1,5 +1,6 @@
 // Checks: the tools every thread has (schedule, browser_*, react, exit). Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentTools } from "../../src/threads/agent-thread.ts";
 import { coreTools } from "../../src/threads/thread-tools.ts";
@@ -70,6 +71,35 @@ try {
     await react.run({ message_id: "4521", emoji: "👌" });
     await react.run({ message_id: 4521, emoji: "👌" });
     assert.deepEqual(reacted, ["1583130391517077524", 4521, 4521]);
+  }
+
+  // send_file: bytes that are not UTF-8 (a MIDI file) reach the user unchanged; a name with a folder in it is refused; and
+  // what was sent stays as it was sent, under its name, though the original is written over and then deleted.
+  {
+    const sent: { path?: string; fileName?: string }[] = [];
+    const tools = { handoff: () => {}, sendMessage: () => {}, requestDecision: () => {}, sendFile: (f: { path?: string; fileName?: string }) => { sent.push(f); return {}; } } as unknown as AgentTools;
+    const sendFile = async (args: object) => coreTools(tools).find((t) => t.name === "send_file")!.run(args);
+    const bytes = Buffer.from([0x4d, 0x54, 0x90, 0xff, 0x2f, 0x00]);
+    const [home, own] = [process.env["HOME"], join(tmp, "sent")];
+    mkdirSync(own, { recursive: true });
+    process.env["HOME"] = own;
+    try {
+      await sendFile({ content_base64: bytes.toString("base64"), file_name: "a.mid" });
+      assert.equal(sent[0]?.fileName, "a.mid");
+      assert.deepEqual(readFileSync(sent[0]!.path!), bytes);
+      await assert.rejects(sendFile({ content_base64: "AAAA", file_name: "../a.mid" }), /file_name/);
+      await assert.rejects(sendFile({ content_base64: "not base64!", file_name: "a.mid" }), /base64/);
+      assert.equal(sent.length, 1);
+      const film = join(own, "film.mp4");
+      writeFileSync(film, "first");
+      await sendFile({ path: film });
+      writeFileSync(film, "second");
+      rmSync(film);
+      assert.equal(readFileSync(sent[1]!.path!, "utf8"), "first");
+      assert.ok(sent[1]!.path!.endsWith("/film.mp4"));
+    } finally {
+      process.env["HOME"] = home;
+    }
   }
 
   // w3a. A project outlives its threads: only a tagged project note under projects/ is one, its next step is the first thing

@@ -42,7 +42,7 @@ import type { Dispatch } from "../threads/dispatches.ts";
 import { foldSurfaces, validateA2ui } from "../threads/a2ui.ts";
 import { isGuestOrigin } from "../threads/origins.ts";
 import type { GitStatus } from "./git.ts";
-import { firstSentence } from "../sandbox/mcpcli.ts";
+import { firstSentence } from "../cli/index.ts";
 import { placeOf, toolDirs, type ToolFile } from "./tool-fs.ts";
 import type { Layout } from "./window-list.ts";
 import { NEW_CHAT, ownImage, SHELF, type Slip, slipOf } from "./slips.ts";

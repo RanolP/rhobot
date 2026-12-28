@@ -86,3 +86,11 @@ export function outboundOffenders(tool: string, args: unknown): string[] {
 export function outboundRefusal(tool: string, offenders: readonly string[]): string {
   return `${tool} refused by the credential gate: ${offenders.join(", ")}. A credential never goes into a message, a file, a third-party write or memory. Leave it out (say which secret it is by name instead); secrets the user hands over go through secret_request.`;
 }
+
+/** Why this call may not go (a credential in it, or work details bound outside the workplace); undefined when it may. */
+export function outgoingRefusal(tool: string, args: unknown, terms: () => readonly string[] = currentPrivateTerms): string | undefined {
+  const secrets = outboundOffenders(tool, args);
+  if (secrets.length > 0) return outboundRefusal(tool, secrets);
+  const work = OUTSIDE_WORK.has(tool) ? outsideWorkOffenders(tool, args, terms()) : [];
+  return work.length > 0 ? outsideWorkRefusal(tool, work) : undefined;
+}

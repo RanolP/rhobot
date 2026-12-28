@@ -3,7 +3,7 @@ import type { Rule } from "../orchestrator/pipeline.ts";
 import type { Interface, Submit } from "./interface.ts";
 import { FILE_TIMEOUT_MS, steadyFetch } from "./net.ts";
 import { publicLeak } from "./discord-dm.ts";
-import { slackLink } from "../threads/guest.ts";
+import { slackLink } from "../tools/guest/index.ts";
 import { SLACK } from "../threads/origins.ts";
 import { StepMessages, type StepMessage } from "../threads/writing.ts";
 import { readFileSync } from "node:fs";
