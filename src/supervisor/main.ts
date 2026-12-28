@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import { childSpawnEnv, defaultPaths, supervisorCoreEnv, supervisorCoreSpawnEnv } from "../config/paths.ts";
 import { loadSettings } from "../config/settings.ts";
 import { prepareRelease, publishGood, releaseDir, releaseLog } from "./releases.ts";
-import { runCommand } from "./run.ts";
+import { onPath } from "../config/on-path.ts";
+import { runCommand, type Runner } from "./run.ts";
+import { accountLimit, listProcesses, underLimit, watchRunaways } from "./runaway.ts";
 import { readState, recordNotice, writeOutcome } from "./state.ts";
 import { startProxy } from "./proxy.ts";
 import { keyringStore } from "../config/secrets.ts";
@@ -67,13 +69,30 @@ const discordEmit = (frame: DiscordFrame) => {
 };
 const discordGateway = discordToken ? startDiscordGateway({ token: discordToken, stateFile: join(dataDir, "supervisor-discord.json"), log, emit: discordEmit }) : undefined;
 
+/** What the supervisor starts, the gate included, and all that comes of it can fill the machine no further than this (runaway.ts). */
+const limit = accountLimit(
+  await listProcesses(runCommand).catch((error: unknown) => {
+    log(`supervisor: processes not counted: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  }),
+  process.getuid?.() ?? -1,
+);
+const runLimited: Runner = (command, args, cwd, keep) => runCommand(...underLimit(limit, onPath(command), args), cwd, keep);
+/** The running versions and their web processes. */
+const launched = new Set<number>();
+
 /** Starts an entrypoint of a release (units.ts); only the main one takes the Discord gateway's dispatches. */
 const launch = (entry: string, args: string[]) => (dir: string, logFile: string): Child => {
   mkdirSync(dirname(logFile), { recursive: true });
   const fd = openSync(logFile, "a");
   const env = childSpawnEnv(discordGateway !== undefined);
-  const child = spawn(process.execPath, [entry, ...args], { cwd: dir, stdio: ["ignore", fd, fd, "ipc"], env });
+  const child = spawn(...underLimit(limit, process.execPath, [entry, ...args]), { cwd: dir, stdio: ["ignore", fd, fd, "ipc"], env });
   closeSync(fd);
+  const { pid } = child;
+  if (pid !== undefined) {
+    launched.add(pid);
+    child.once("exit", () => launched.delete(pid));
+  }
   const seen: ChildMessage[] = [];
   const listeners = new Set<() => void>();
   const toChild = (frame: DiscordFrame) => {
@@ -144,7 +163,7 @@ const supervisor = new Supervisor({
   dataDir,
   repo,
   node: process.execPath,
-  run: runCommand,
+  run: runLimited,
   launch: launch(MAIN_ENTRY, ["--supervised", "--standby"]),
   ...(proxy === undefined ? {} : { launchWeb: launch(WEB_ENTRY, []) }),
   setTarget: (port) => proxy?.setTarget(port),
@@ -202,13 +221,26 @@ function publish(sha: string): void {
  * core itself runs count: rhobot-side code that merely lives in src/supervisor (self.ts, batch.ts, deploy-route.ts) or
  * src/config (secrets.ts) and package.json changes run in the child, which the deploy already switched.
  */
-const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/units.ts", "src/supervisor/releases.ts", "src/supervisor/run.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/supervisor/discord-gateway.ts", "src/config/secrets.ts", "src/config/paths.ts", "src/config/on-path.ts", "src/config/settings.ts"];
+const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/units.ts", "src/supervisor/releases.ts", "src/supervisor/run.ts", "src/supervisor/runaway.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/supervisor/discord-gateway.ts", "src/config/secrets.ts", "src/config/paths.ts", "src/config/on-path.ts", "src/config/settings.ts"];
 let reload = false;
 async function supervisorChanged(sha: string): Promise<boolean> {
   if (!coreEnv.core || coreSha === undefined) return false;
   const diff = await runCommand("git", ["-C", repo, "diff", "--quiet", coreSha, sha, "--", ...CORE_FILES], repo);
   return diff.code === 1;
 }
+
+// Before the first version starts, so that one is watched too.
+watchRunaways({
+  run: runCommand,
+  core: process.pid,
+  own: () => launched,
+  log,
+  onKilled: ({ count, root, commonest, times }) => {
+    const what = `${count} processes killed (number of times since the supervisor started: ${times}). They began with: ${root} — the most common: ${commonest}`;
+    log(`supervisor: runaway: ${what}`);
+    notify(supervisor.state.current ?? "", "runaway", `No deploy failed. Something rhobot started multiplied and was stopped before it filled the machine: ${what}. Tell the user what it was, find which thread or task ran it, and keep it from running again before anything else.`);
+  },
+});
 
 await supervisor.start();
 // A core (re)start publishes the good version it found too: a deploy's own onGood ran in the core before it.

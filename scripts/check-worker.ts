@@ -19,6 +19,8 @@ const environment = { ...process.env };
 const LAZY: readonly PropertyKey[] = ["FormData", "Headers", "Request", "Response", "MessageEvent", "CloseEvent", "WebSocket", "EventSource"];
 const globals = new Map(Reflect.ownKeys(globalThis).filter((key) => !LAZY.includes(key)).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)!]));
 process.on("message", (order: Order) => void run(order).then((report) => process.send?.(report)));
+// The runner is done with it, or was killed: then nobody is left to stop a check that hangs. Leaving this way, node still writes what it compiled.
+process.on("disconnect", () => process.exit());
 /** What an idle worker holds open: the line to the runner. */
 const idle = held().length;
 let number = 0;
