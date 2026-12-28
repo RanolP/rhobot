@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runCommand } from "../../src/supervisor/run.ts";
-import { checkStamp, ensureThreadWorktree, selfCommit, threadWorktree, worktreeTree } from "../../src/supervisor/self.ts";
-import { gitAt as git, sourceRepo } from "../check-git.ts";
+import { checkStamp, worktreeTree } from "../../src/supervisor/self-check.ts";
+import { selfCommit } from "../../src/supervisor/self-commit.ts";
+import { gitAt as git } from "../check-git.ts";
+import { linkedCheckout, rev, sourceRepo } from "../check-repo.ts";
 import { finish, tmp as dir } from "../check-light.ts";
 
 let passed = false;
@@ -13,11 +15,10 @@ try {
   {
     const repo = join(dir, "repo");
     // .tsbuildinfo is tracked by accident, as it once was: every typecheck rewrites it.
-    const base = sourceRepo(repo, { "a.txt": "one\n", ".tsbuildinfo": "{}\n" });
-    const wt = await ensureThreadWorktree(runCommand, repo, dir, "t1");
-    assert.equal(wt, threadWorktree(dir, "t1"));
-    assert.equal((await git(wt, "rev-parse", "--abbrev-ref", "HEAD")).output.trim(), "rhobot/thread/t1");
-    assert.equal((await git(wt, "rev-parse", "HEAD")).output.trim(), base);
+    const files = { "a.txt": "one\n", ".tsbuildinfo": "{}\n" };
+    const base = sourceRepo(repo, files);
+    const wt = join(dir, "wt");
+    linkedCheckout(repo, wt, "work", base, files);
     await writeFile(join(wt, "a.txt"), "two\n");
     await writeFile(join(wt, ".tsbuildinfo"), "{\"rewritten\":true}\n");
     await writeFile(join(wt, "new.txt"), "untracked\n");
@@ -29,11 +30,12 @@ try {
     // The stamp on a deploy says whether self_check saw this very tree. Regression caught: a change edited after its check, or
     // never checked, passes for a checked one.
     const stamp = (last?: { tree: string; failed?: string }) => checkStamp(runCommand, wt, deployed.sha, last);
-    assert.deepEqual([await stamp({ tree: tree! }), await stamp({ tree: tree!, failed: "check" }), await stamp({ tree: (await git(wt, "rev-parse", `${base}^{tree}`)).output.trim() }), await stamp()], ["passed", "failed", "stale", "none"]);
+    assert.deepEqual(await Promise.all([stamp({ tree: tree! }), stamp({ tree: tree!, failed: "check" }), stamp({ tree: base }), stamp()]), ["passed", "failed", "stale", "none"]);
     // tsc's incremental state never rides a commit: a tracked copy made every thread's deploy conflict with the others'.
-    assert.equal((await git(wt, "ls-tree", "--name-only", deployed.sha, ".tsbuildinfo")).output.trim(), "");
-    assert.equal((await runCommand("git", ["log", "-1", "--format=%an <%ae> %G? %s", deployed.sha], wt)).output.trim(), "rhobot <rhobot@localhost> N self edit");
-    assert.equal((await git(repo, "rev-parse", "main")).output.trim(), base);
+    const [names, said] = await Promise.all([git(wt, "ls-tree", "--name-only", deployed.sha), runCommand("git", ["log", "-1", "--format=%an <%ae> %G? %s", deployed.sha], wt)]);
+    assert.deepEqual(names.output.trim().split("\n"), ["a.txt", "new.txt"]);
+    assert.equal(said.output.trim(), "rhobot <rhobot@localhost> N self edit");
+    assert.equal(rev(repo, "refs/heads/main"), base);
     assert.equal((await selfCommit(runCommand, wt, dir, "again")).committed, false);
   }
   passed = true;

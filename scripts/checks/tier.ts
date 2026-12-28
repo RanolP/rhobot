@@ -3,34 +3,12 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { handoffLine } from "../../src/memory/event-text.ts";
 import { Transcript } from "../../src/memory/transcript.ts";
-import { changedSymbols } from "../../src/supervisor/self.ts";
 import { appendOnlyFiles, areaOf, areaStreaks, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../../src/supervisor/tier.ts";
 import { finish, tmp } from "../check-light.ts";
 
 let passed = false;
 try {
   {
-    // The approval names the functions and types a layer touches, not only file and line counts.
-    assert.equal(
-      changedSymbols(
-        [
-          "diff --git a/src/x.ts b/src/x.ts",
-          "--- a/src/x.ts",
-          "+++ b/src/x.ts",
-          "@@ -10,2 +10,3 @@ export async function selfDelta(run: Runner) {",
-          "+  const extra = 1;",
-          "@@ -40,0 +41,2 @@",
-          "+export interface Tier {",
-          "+}",
-          "--- a/notes.md",
-          "+++ b/notes.md",
-          "@@ -1 +1 @@",
-          "-old",
-          "+new",
-        ].join("\n"),
-      ),
-      "src/x.ts: selfDelta, Tier",
-    );
     assert.equal(classifyTier([]).tier, "human");
     assert.equal(classifyTier(["docs/a.md", "docs/../src/main.ts"]).tier, "human");
     assert.match(tierLine(classifyTier(["docs/a.md", "src/supervisor/tier.ts", "scripts/check.ts"])), /코어: 배포·승인, 빌드·검사/);

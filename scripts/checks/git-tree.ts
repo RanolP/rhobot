@@ -6,7 +6,7 @@ import { gate as deployGate, publishGood } from "../../src/supervisor/releases.t
 import { runCommand } from "../../src/supervisor/run.ts";
 import { contentOffenders, objectOffenders } from "../../src/supervisor/tree-guard.ts";
 import { recordNotice } from "../../src/supervisor/state.ts";
-import { putCommit, rev, setRef, sourceRepo } from "../check-git.ts";
+import { putCommit, rev, setRef, sourceRepo } from "../check-repo.ts";
 import { tmp, finish, together } from "../check-light.ts";
 
 const MAIN = "refs/heads/main";

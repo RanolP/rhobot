@@ -1,24 +1,20 @@
 // Checks: a layer read against the running version, and the benches that read one. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runCommand } from "../../src/supervisor/run.ts";
-import { selfCommit } from "../../src/supervisor/self.ts";
 import { changedFiles, changedLines, classifyTier } from "../../src/supervisor/tier.ts";
-import { sourceRepo } from "../check-git.ts";
+import { commitAll, sourceRepo } from "../check-repo.ts";
 import { finish, tmp as dir } from "../check-light.ts";
 
 let passed = false;
 try {
   {
     const wt = join(dir, "repo");
-    const resolved = { sha: sourceRepo(wt, { "a.txt": "one\n" }) };
-    await writeFile(join(wt, "typo.txt"), "B\n");
-    const next = await selfCommit(runCommand, wt, dir, "fix typo");
+    const files = { "a.txt": "one\n" };
+    const resolved = { sha: sourceRepo(wt, files) };
+    const next = { sha: commitAll(wt, "fix typo", { ...files, "typo.txt": "B\n" }) };
     // Risk tiers: a docs-only layer stacked on a code layer is still human, since the diff runs from the running version.
-    await mkdir(join(wt, "docs"), { recursive: true });
-    await writeFile(join(wt, "docs", "note.md"), "doc\n");
-    const docsLayer = await selfCommit(runCommand, wt, dir, "docs only");
+    const docsLayer = { sha: commitAll(wt, "docs only", { ...files, "typo.txt": "B\n", "docs/note.md": "doc\n" }) };
     assert.deepEqual((await changedFiles(runCommand, wt, resolved.sha, docsLayer.sha))?.sort(), ["docs/note.md", "typo.txt"]);
     assert.equal(classifyTier((await changedFiles(runCommand, wt, resolved.sha, docsLayer.sha))!).tier, "human");
     assert.equal(classifyTier((await changedFiles(runCommand, wt, next.sha, docsLayer.sha))!).tier, "auto");

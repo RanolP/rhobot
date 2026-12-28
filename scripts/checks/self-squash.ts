@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runCommand } from "../../src/supervisor/run.ts";
-import { selfCommit, selfCommitClean } from "../../src/supervisor/self.ts";
+import { selfCommit, selfCommitClean } from "../../src/supervisor/self-commit.ts";
 import { writeState } from "../../src/supervisor/state.ts";
-import { checkOut, gitAt as git, putCommit, rev, sourceRepo } from "../check-git.ts";
+import { checkOut, putCommit, rev, sourceRepo } from "../check-repo.ts";
+import { gitAt as git } from "../check-git.ts";
 import { finish, tmp, together } from "../check-light.ts";
 
 const A = { "a.txt": "one\n" };

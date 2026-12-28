@@ -71,6 +71,11 @@ try {
     { entry: "src/sources/watch.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },
     // Where the data lies, where commands are found and how a release is made are read apart: each was in one file that a third of all checks read.
     { entry: "scripts/check-git.ts", uses: "src/supervisor/run.ts", heavy: ["src/config/paths.ts", "src/config/commands.ts", "src/supervisor/releases.ts"] },
+    // Each step of a self_deploy is read apart, and so are the git that runs and the one that only answers: a change to one runs its checks, not those of all.
+    ...[["self-commit", "self-commit"], ["self-squash", "self-commit"], ["self-merge", "self-commit"]].map(([check, name]) => ({ entry: `scripts/checks/${check}.ts`, uses: `src/supervisor/${name}.ts`, heavy: ["src/supervisor/thread-worktree.ts", "src/supervisor/self-restack.ts", "src/supervisor/fork-modules.ts"] })),
+    ...[["self-restack", "self-restack"], ["self-discard", "self-restack"], ["worktree", "thread-worktree"], ["worktree-merge", "thread-worktree"]].map(([check, name]) => ({ entry: `scripts/checks/${check}.ts`, uses: `src/supervisor/${name}.ts`, heavy: ["src/supervisor/self-commit.ts", "src/supervisor/self-check.ts"] })),
+    ...["check-git", "check-fake-git"].map((name) => ({ entry: `scripts/${name}.ts`, uses: name === "check-git" ? "src/supervisor/run.ts" : `scripts/${name}.ts`, heavy: ["scripts/check-repo.ts", `scripts/${name === "check-git" ? "check-fake-git" : "check-git"}.ts`] })),
+    ...["dev-server", "task-shell"].map((name) => ({ entry: `src/code/${name}.ts`, uses: "src/supervisor/inside-dir.ts", heavy: ["src/supervisor/file-permission.ts"] })),
     ...["uv", "karaoke-picture"].map((name) => ({ entry: `src/media/${name}.ts`, uses: "src/config/commands.ts", heavy: ["src/config/paths.ts"] })),
     ...["task-git", "task-sign", "task-push"].map((name) => ({ entry: `src/code/${name}.ts`, uses: "src/config/on-path.ts", heavy: ["src/config/paths.ts", "src/supervisor/releases.ts"] })),
     { entry: "src/config/settings.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },

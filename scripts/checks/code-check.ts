@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CodeTasks, checkCommand, checkOutcome, type CodeDone } from "../../src/code/code-tasks.ts";
 import type { Runner } from "../../src/supervisor/run.ts";
 import { tmp, until, finish } from "../check-light.ts";
-import { fakeClone, fakeGit } from "../check-git.ts";
+import { fakeClone, fakeGit } from "../check-fake-git.ts";
 
 let passed = false;
 try {

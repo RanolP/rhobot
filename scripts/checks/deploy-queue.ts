@@ -9,8 +9,7 @@ import { bounceConflicts, coalesceQueue } from "../../src/supervisor/batch.ts";
 import { DeployReviewLog, unreviewedDeploys } from "../../src/supervisor/review-log.ts";
 import { HeldApprovals } from "../../src/supervisor/held-approvals.ts";
 import { keepIn } from "../../src/durable/kept.ts";
-import { isAncestor } from "../../src/supervisor/self.ts";
-import { putCommit, sourceRepo } from "../check-git.ts";
+import { carries, putCommit, sourceRepo } from "../check-repo.ts";
 import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
@@ -48,7 +47,7 @@ try {
     assert.equal(queued.length, 1);
     const batch = queued[0]!;
     assert.ok(batch.id.startsWith("batch-") && batch.reason === "batch: X · Y", JSON.stringify(batch));
-    assert.deepEqual(await Promise.all([good, x, y].map((sha) => isAncestor(runCommand, repo, sha, batch.sha))), [true, true, true]);
+    assert.deepEqual([good, x, y].map((sha) => carries(repo, batch.sha, sha)), [true, true, true]);
     // A later approval behind the batch joins it (flattened), keeping the members.
     const w = branch("w", "w.txt", "w\n");
     await tick();

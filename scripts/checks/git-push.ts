@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { gitPush, gitShow, gitStatus } from "../../src/panel/git.ts";
 import { layoutGraph, stackTags } from "../../src/panel/git-graph.ts";
 import { runCommand } from "../../src/supervisor/run.ts";
-import { putCommit, rev, setRef, sourceRepo } from "../check-git.ts";
+import { putCommit, rev, setRef, sourceRepo } from "../check-repo.ts";
 import { tmp, finish, together } from "../check-light.ts";
 
 const MAIN = "refs/heads/main";

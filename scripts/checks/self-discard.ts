@@ -1,30 +1,26 @@
 // Checks: a discarded self_deploy. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../../src/supervisor/run.ts";
-import { ensureThreadWorktree, selfCommit, selfDelta, selfDiscard } from "../../src/supervisor/self.ts";
-import { writeState } from "../../src/supervisor/state.ts";
-import { gitAt as git, sourceRepo } from "../check-git.ts";
+import { selfDiscard } from "../../src/supervisor/self-restack.ts";
+import { gitAt as git } from "../check-git.ts";
+import { commitAll, rev, sourceRepo } from "../check-repo.ts";
 import { finish, tmp as dir } from "../check-light.ts";
 
 let passed = false;
 try {
+  // Regression caught: a discarded change, committed or not yet, rode along with the next approved deploy.
   {
-    const repo = join(dir, "repo");
-    const resolved = { sha: sourceRepo(repo, { "a.txt": "one\n" }) };
-    const wt = await ensureThreadWorktree(runCommand, repo, dir, "t1");
-    // Review F1: a discarded change must not ride along with the next approved deploy, and the approval shows every commit not yet running.
-    writeState(dir, { good: resolved.sha });
-    await writeFile(join(wt, "rejected.txt"), "A\n");
-    const rejected = await selfCommit(runCommand, wt, dir, "change A");
-    await writeFile(join(wt, "loose.txt"), "uncommitted\n");
-    assert.match(await selfDelta(runCommand, wt, resolved.sha, rejected.sha), /change A[\s\S]*rejected\.txt/);
-    await selfDiscard(runCommand, wt, resolved.sha);
-    await writeFile(join(wt, "typo.txt"), "B\n");
-    const next = await selfCommit(runCommand, wt, dir, "fix typo");
-    assert.notEqual((await runCommand("git", ["merge-base", "--is-ancestor", rejected.sha, next.sha], wt)).code, 0);
-    assert.deepEqual((await git(wt, "show", "--name-only", "--format=", next.sha)).output.trim().split("\n"), ["typo.txt"]);
+    const wt = join(dir, "wt");
+    const good = sourceRepo(wt, { "a.txt": "one\n" });
+    commitAll(wt, "change A", { "a.txt": "one\n", "rejected.txt": "A\n" });
+    writeFileSync(join(wt, "a.txt"), "edited\n");
+    writeFileSync(join(wt, "loose.txt"), "uncommitted\n");
+    await selfDiscard(runCommand, wt, good);
+    assert.equal(rev(wt, "HEAD"), good);
+    assert.deepEqual(readdirSync(wt).sort(), [".git", "a.txt"]);
+    assert.equal((await git(wt, "status", "--porcelain")).output, "");
   }
   passed = true;
 } finally {

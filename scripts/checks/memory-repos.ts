@@ -57,7 +57,8 @@ try {
     await new MemoryRepos(mem.root, { gh: async (a) => (made.push(a), { code: 0, stdout: "", stderr: "" }) }).create("me/code");
     assert.deepEqual(made, [["repo", "create", "me/code", "--private", "--add-readme"]]);
     assert.ok(!existsSync(join(mem.root, "projects")));
-    const { bareRepo, cloneRepo, commitAll, git, setRef } = await import("../check-git.ts");
+    const { git } = await import("../check-git.ts");
+    const { bareRepo, cloneRepo, commitAll, setRef } = await import("../check-repo.ts");
     /** A folder linked to a remote of its own, with a commit the remote lacks. */
     const link = (name: string) => {
       const [linked, remote] = [join(mem.root, "projects", name), join(tmp, `${name}.git`)];

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { addSource, addWorktree, fetchPr, gitDirOf, originAt, originFile, refreshClone, removeWorktree, worktreeFacts } from "../../src/code/task-git.ts";
 import { runCommand as run } from "../../src/supervisor/run.ts";
 import { tmp, finish, together } from "../check-light.ts";
-import { bareRepo, cloneRepo, commitAll, putCommit, rev, setRef } from "../check-git.ts";
+import { bareRepo, cloneRepo, commitAll, putCommit, rev, setRef } from "../check-repo.ts";
 
 const files = { "README.md": "hi\n" };
 let passed = false;

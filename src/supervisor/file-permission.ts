@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { insideDir } from "./inside-dir.ts";
 
 /**
  * Permission for a built-in file tool. Reads inside the worktree never reach this (the SDK allows them in its working
@@ -21,10 +22,4 @@ export function selfToolPermission(worktree: string, name: string, input: Record
   return read || write
     ? { behavior: "allow", updatedInput: input }
     : { behavior: "deny", message: `${name} is allowed only inside ${worktree} (absolute paths, .git excluded)` };
-}
-
-/** True when path (absolute, or relative to dir) stays inside dir. */
-export function insideDir(dir: string, path: string): boolean {
-  const rel = relative(dir, resolve(dir, path));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CodeTasks } from "../../src/code/code-tasks.ts";
 import type { Runner } from "../../src/supervisor/run.ts";
 import { tmp, finish } from "../check-light.ts";
-import { fakeClone, fakeGit } from "../check-git.ts";
+import { fakeClone, fakeGit } from "../check-fake-git.ts";
 
 let passed = false;
 // Ours, though ps below says a shell that is gone started it.

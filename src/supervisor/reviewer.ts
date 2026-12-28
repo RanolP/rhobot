@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { statsOf, type RunStats } from "../observers/usage-ledger.ts";
 import { sdkEnv } from "../threads/sdk-env.ts";
 import { WHOLE_DIFF, type Runner } from "./run.ts";
-import { insideDir } from "./file-permission.ts";
+import { insideDir } from "./inside-dir.ts";
 import { parseReview, reviewPrompt, type ReviewRound, type ReviewVerdict } from "./tier.ts";
 
 /** Read-only tools the reviewer gets on a snapshot of the reviewed commit. */

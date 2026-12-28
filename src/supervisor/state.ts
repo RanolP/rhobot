@@ -73,7 +73,7 @@ export type DeployStep =
   | { step: "failed"; sha: string; stage?: string; reason?: string; threadId?: string }
   | { step: "delivered"; to: string; eventId?: string } // the deploy.* event went to `to` (thread:<id>, or router for a closed or no thread)
   | { step: "tiered"; tier: string; areas: string[]; adaptive?: true } // the review tier and the areas (tier.ts areaOf) the stack touched
-  | { step: "stamped"; check: string; ran: string }; // how it was verified when asked for: self.ts checkStamp, and what the agent says it ran ("none")
+  | { step: "stamped"; check: string; ran: string }; // how it was verified when asked for: self-check.ts checkStamp, and what the agent says it ran ("none")
 export type DeployHistoryEntry = DeployStep & { id: string; at: string };
 
 const dir = (dataDir: string, ...parts: string[]) => join(dataDir, "supervisor", ...parts);
