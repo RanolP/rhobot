@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { CodeTasks, type CodeDone, type CodeShipped } from "../../src/code/code-tasks.ts";
 import type { Runner } from "../../src/supervisor/releases.ts";
 import { tmp, until, finish } from "../check-light.ts";
-import { bareRepo, cloneRepo, commitAll, commitText, git, gitOnly, rev } from "../check-git.ts";
+import { bareRepo, cloneRepo, commitAll, commitText, git, gitOnceCloned, rev } from "../check-git.ts";
 
 let passed = false;
 try {
@@ -18,7 +18,7 @@ try {
   await writeFile(signer, "#!/bin/sh\ncat >/dev/null\necho refused >&2\nexit 1\n", { mode: 0o755 });
   const signing = `[commit]\n\tgpgsign = true\n[gpg]\n\tformat = openpgp\n\tprogram = ${JSON.stringify(signer)}\n[gpg "openpgp"]\n\tprogram = ${JSON.stringify(signer)}\n[user]\n\tsigningkey = k\n`;
   const doneCode: CodeDone[] = [];
-  const run: Runner = async (cmd, args, cwd, keep) => (cmd === "gh" ? { code: 0, output: "https://github.com/acme/web/pull/7\n" } : gitOnly(cmd, args, cwd, keep));
+  const run: Runner = async (cmd, args, cwd, keep) => (cmd === "gh" ? { code: 0, output: "https://github.com/acme/web/pull/7\n" } : gitOnceCloned(cmd, args, cwd, keep));
   let runs = 0;
   let files: Record<string, string> = { "README.md": "hi\n" };
   const tasks = new CodeTasks({

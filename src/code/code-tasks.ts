@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { HookCallbackMatcher, HookEvent } from "@anthropic-ai/claude-agent-sdk";
@@ -763,12 +764,22 @@ export class CodeTasks {
 
   /** The git tree of the worktree's files as they are, committed or not (ignored ones left out): the same files give the same tree whatever the commits. Works on a copy of the index, so the agent's staging stays as it was. */
   async #filesTree(task: CodeTask): Promise<string | undefined> {
-    const script = 'i=$(mktemp) && cp "$(git rev-parse --git-path index)" "$i" && export GIT_INDEX_FILE="$i" && git add -A 2>/dev/null && git write-tree; s=$?; rm -f "$i"; exit $s';
-    const r = await this.#o.run("/bin/sh", ["-c", script], task.dir);
-    const tree = r.output.trim();
-    if (r.code === 0 && /^[0-9a-f]{40,64}$/.test(tree)) return tree;
-    console.error(`code-task: ${task.id} files not fingerprinted: ${r.output.slice(-300)}`);
-    return undefined;
+    const scratch = mkdtempSync(join(tmpdir(), "rhobot-index-"));
+    try {
+      const index = join(scratch, "index");
+      copyFileSync(resolve(task.dir, await this.#git(["rev-parse", "--git-path", "index"], task.dir)), index);
+      const onCopy = (...args: string[]) => this.#o.run("env", [`GIT_INDEX_FILE=${index}`, onPath("git"), ...args], task.dir);
+      const added = await onCopy("add", "-A");
+      const r = added.code === 0 ? await onCopy("write-tree") : added;
+      const tree = r.output.trim();
+      if (r.code === 0 && /^[0-9a-f]{40,64}$/.test(tree)) return tree;
+      throw new Error(r.output.slice(-300));
+    } catch (error) {
+      console.error(`code-task: ${task.id} files not fingerprinted: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   }
 
   /** Why the task's check does not count as passed on its files as they are now; undefined when it did, or the task has none. */

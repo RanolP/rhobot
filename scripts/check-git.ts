@@ -166,6 +166,25 @@ export async function git(args: string[], cwd: string): Promise<string> {
 /** Real git for a code task, but no list of the machine's processes: what a task leaves running is the leftovers check's. */
 export const gitOnly: Runner = async (command, args, cwd, keep) => (command === "/bin/ps" ? { code: 0, output: "" } : runCommand(command, args, cwd, keep));
 
+/**
+ * gitOnly for a check about one later step of a code task: what comes before it in a clone cloneRepo made a moment ago (nothing to
+ * fetch or prune, main the default) and where HEAD and the git dir are is answered from disk, the rest by real git. The code-ship
+ * check runs every one of these steps with real git.
+ */
+export const gitOnceCloned: Runner = async (command, all, cwd, keep) => {
+  const [dir, args] = all[0] === "-C" ? [all[1] ?? "", all.slice(2)] : [cwd, all];
+  const ok = (output = "") => ({ code: 0, output });
+  const what = `${command} ${args.join(" ")}`;
+  if (what === "git fetch --prune origin" || what === "git worktree prune") return ok();
+  if (what === "git symbolic-ref --short refs/remotes/origin/HEAD") return ok("origin/main\n");
+  if (what === "git rev-parse --git-common-dir") return ok(`${gitDirs(dir).shared}\n`);
+  if (what === "git rev-parse HEAD" || what === "git rev-parse --verify --quiet refs/remotes/origin/main") {
+    const sha = rev(dir, args.at(-1) ?? "");
+    if (sha !== undefined) return ok(`${sha}\n`);
+  }
+  return gitOnly(command, all, cwd, keep);
+};
+
 /** The sha every rev-parse of fakeGit answers. */
 export const FAKE_SHA = "a".repeat(40);
 
