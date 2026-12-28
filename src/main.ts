@@ -1033,7 +1033,7 @@ const activate = async () => {
       })
       .catch((error: unknown) => console.error(`deploy conflict check failed: ${error instanceof Error ? error.message : String(error)}`));
   };
-  const outbox = setInterval(() => { checkStacks(); deliverOutcomes(dataDir, (input) => {
+  const outbox = setInterval(() => { checkStacks(); const rebatch = deliverOutcomes(dataDir, (input) => {
     const ok = input.type === "deploy.succeeded";
     if (ok) drive.deployDone();
     else stress.deployFailed(input.payload);
@@ -1042,7 +1042,9 @@ const activate = async () => {
     const { threadId: from, sha } = input.payload;
     if (from !== undefined && (ok || input.threadId === undefined)) scheduler.threadDone({ thread: from, what: ok ? "deploy.succeeded" : "deploy.failed", sha });
     return event;
-  }, (id) => orchestrator.threads.has(id), (message) => console.error(message)); }, 3_000);
+  }, (id) => orchestrator.threads.has(id), (message) => console.error(message));
+    if (rebatch) void coalesceQueue(runCommand, process.cwd(), dataDir, (message) => console.error(message));
+  }, 3_000);
   // The plan's 5h / 7d windows (self_review_data limits, the budget line, drive's quota check): read off the API's own
   // rate-limit headers every 20 minutes, since the SDK reports them only near a limit. Logged on the first result and on a change of outcome.
   let quotaOk: boolean | undefined;
