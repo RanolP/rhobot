@@ -228,6 +228,32 @@ try {
         }, "C1", "1.2");
         assert.deepEqual([[...on], fewest], [["white_check_mark"], 1]);
       }
+      // A message answered with a reaction alone kept its 👀 for good, as if still being worked on. A refused reaction leaves the 👀.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const { iface } = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
+        const realFetch = globalThis.fetch;
+        let refused = false;
+        const calls: string[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          const method = String(url).split("/").pop() ?? "";
+          const raw = String(init?.body);
+          const body = raw.startsWith("{") ? (JSON.parse(raw) as Record<string, unknown>) : Object.fromEntries(new URLSearchParams(raw));
+          if (method.startsWith("reactions.")) calls.push(`${method} ${String(body["timestamp"])} ${String(body["name"])}`);
+          return new Response(JSON.stringify(refused ? { ok: false, error: "no_reaction" } : { ok: true, messages: [] }));
+        }) as typeof fetch;
+        const react = async (emoji: string, address = "guest:C1:1.0") => { await iface.deliver({ type: "reaction", payload: { messageId: "1.2", emoji } } as never, { address } as never); return calls.splice(0); };
+        try {
+          assert.deepEqual(await react("🙏"), ["reactions.add 1.2 pray", "reactions.remove 1.2 eyes"]);
+          assert.deepEqual(await react("👀"), ["reactions.add 1.2 eyes"]);
+          // In the owner's DM a 👌 comes before the work: the 👀 stays.
+          assert.deepEqual(await react("👌", "dm:D1"), ["reactions.add 1.2 ok_hand"]);
+          refused = true;
+          assert.deepEqual(await react("🙏"), ["reactions.add 1.2 pray"]);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+      }
       // The lounge speaks on its own only on the plain cron: weekdays 15:00 Seoul, the news on Wednesday, nothing otherwise.
       const at = (iso: string) => Date.parse(iso);
       assert.equal(loungeCron(at("2026-12-21T06:00:00Z")), "chatter"); // Mon 15:00 KST
@@ -286,6 +312,15 @@ try {
       assert.deepEqual(slackRichText(htmlToSlack("<b>콘솔</b>에서 https://x.dev/c.")), { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
         { type: "text", text: "콘솔", style: { bold: true } }, { type: "text", text: "에서 " }, { type: "link", url: "https://x.dev/c" }, { type: "text", text: "." },
       ] }] });
+      // One styled word touching a particle sends the whole answer as rich_text: a range or a snake_case name elsewhere in it
+      // was struck out or slanted, and a link or code inside bold showed its raw markup.
+      assert.deepEqual(slackRichText(htmlToSlack("<b>휴가</b>는 2/5~2/6, 3~5일이고 a_b_c야")), { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
+        { type: "text", text: "휴가", style: { bold: true } }, { type: "text", text: "는 2/5~2/6, 3~5일이고 a_b_c야" },
+      ] }] });
+      assert.deepEqual(slackRichText(htmlToSlack("<b><a href=\"https://x.dev/e\">글</a>과 <code>k</code> <i>셋</i></b>을 <s>뺌</s>")), { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
+        { type: "link", url: "https://x.dev/e", text: "글", style: { bold: true } }, { type: "text", text: "과 ", style: { bold: true } }, { type: "text", text: "k", style: { bold: true, code: true } },
+        { type: "text", text: " ", style: { bold: true } }, { type: "text", text: "셋", style: { bold: true, italic: true } }, { type: "text", text: "을 " }, { type: "text", text: "뺌", style: { strike: true } },
+      ] }] });
       assert.equal(htmlToSlack("<b>결론</b> <a href=\"https://x.dev/a\">글</a> <code>x</code> &lt;3 <!channel> <!here|here> <!subteam^S1>"), "*결론* <https://x.dev/a|글> `x` &lt;3 @channel @here @group");
       assert.equal(slackToPlain("<@UBOT> 이거 <https://a.dev|봐> &amp; 요약", "UBOT"), "이거 봐 (https://a.dev) & 요약");
       // A permalink names its message: p + 16 digits is the ts with the dot after ten; thread_ts names the thread a reply sits in.
@@ -301,11 +336,11 @@ try {
         const asked: string[] = [];
         globalThis.fetch = (async (url: unknown) => {
           asked.push(String(url).split("/").pop() ?? "");
-          return new Response(JSON.stringify({ ok: true, messages: [{ ts: "2.0", username: "b", text: "둘" }, { ts: "1.0", username: "a", text: "하나", reply_count: 3 }] }));
+          return new Response(JSON.stringify({ ok: true, messages: [{ ts: "2.0", username: "b", text: "둘" }, { ts: "1.0", username: "a", text: "하나", reply_count: 3, reactions: [{ name: "white_check_mark", count: 2, users: ["U1", "U2"] }] }] }));
         }) as typeof fetch;
         try {
-          const got = (await slack.read("https://team.slack.com/archives/C0ABC")) as { messages: { text: string; ts?: string; replies?: number }[] };
-          assert.deepEqual(got.messages.map((m) => [m.text, m.ts, m.replies]), [["하나", "1.0", 3], ["둘", "2.0", undefined]]);
+          const got = (await slack.read("https://team.slack.com/archives/C0ABC")) as { messages: { text: string; ts?: string; replies?: number; reactions?: string[] }[] };
+          assert.deepEqual(got.messages.map((m) => [m.text, m.ts, m.replies, m.reactions]), [["하나", "1.0", 3, ["white_check_mark 2"]], ["둘", "2.0", undefined, undefined]]);
           await slack.read("https://team.slack.com/archives/C0ABC/p1797394048410839");
           assert.deepEqual(asked, ["conversations.history", "conversations.replies"]);
         } finally {
@@ -386,6 +421,27 @@ try {
         assert.equal(slackImageUrl({ ...png, original_w: 4000, thumb_1024: thumb }), thumb);
         assert.equal(slackImageUrl({ ...png, mimetype: "image/heic", thumb_720: thumb }), thumb);
         assert.equal(slackImageUrl({ ...png, url_private: "https://evil.test/slack.com/x.png" }), undefined);
+      }
+      // An answer posted from another thread: a link to a reply lands under the thread's first message, and a credential is never posted.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const realFetch = globalThis.fetch;
+        const posts: Record<string, unknown>[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          if (String(url).endsWith("chat.postMessage")) posts.push(Object.fromEntries(new URLSearchParams(String(init?.body))));
+          return new Response(JSON.stringify({ ok: true, ts: "9.000001", messages: [{ ts: "1797394048.410839", thread_ts: "1797394000.000001", text: "질문" }] }));
+        }) as typeof fetch;
+        try {
+          const slack = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
+          const link = "https://team.slack.com/archives/C1/p1797394048410839";
+          assert.deepEqual(await slack.reply(link, "<b>답</b>"), { posted: "https://team.slack.com/archives/C1/p9000001?thread_ts=1797394000.000001&cid=C1" });
+          assert.deepEqual(posts.map((p) => [p["channel"], p["thread_ts"], p["text"]]), [["C1", "1797394000.000001", "*답*"]]);
+          await assert.rejects(slack.reply(link, `xoxb-${"1234567890-".repeat(3)}abcdefghijklmnop`), /not posted/);
+          await assert.rejects(slack.reply("https://team.slack.com/archives/C1", "답"), /permalink/);
+          assert.equal(posts.length, 1);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
       }
       // The owner's DM hands out the search token under assistant_thread, a mention at the top: with only the top read, links to channels the bot is not in failed right after a DM.
       {

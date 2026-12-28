@@ -93,11 +93,10 @@ export function htmlToSlack(html: string): string {
  */
 export function slackRichText(mrkdwn: string): Json | undefined {
   if (!mrkdwn.includes("​")) return undefined;
-  const src = mrkdwn.replace(/​/g, "");
   // A code block and a quote are containers of their own in rich_text; inside a section "> " and ``` are literal text.
   const out: Json[] = [];
   const add = (type: string, elements: Json[]) => { if (elements.length > 0) out.push({ type, elements }); };
-  src.split(/```([\s\S]*?)```/).forEach((piece, i, all) => {
+  mrkdwn.split(/```([\s\S]*?)```/).forEach((piece, i, all) => {
     if (i % 2 === 1) return add("rich_text_preformatted", piece.trim() === "" ? [] : [{ type: "text", text: unescapeSlack(piece.replace(/^\n|\n$/g, "")) }]);
     // The line breaks next to a container are its own edges, not blank lines.
     const lines = piece.split("\n");
@@ -114,30 +113,33 @@ export function slackRichText(mrkdwn: string): Json | undefined {
 }
 
 const QUOTE_LINE = /^(?:>|&gt;) ?/;
-/** Slack's own entities stay escaped in mrkdwn; rich_text text is literal. */
-const unescapeSlack = (t: string): string => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+/** Slack's own entities stay escaped in mrkdwn; rich_text text is literal, and has no use for flank()'s zero-width spaces. */
+const unescapeSlack = (t: string): string => t.replace(/\u200b/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
-/** One run of mrkdwn as rich_text inline elements: styles, links, mentions. */
-function slackInline(src: string): Json[] {
+/**
+ * One run of mrkdwn as rich_text inline elements: styles, links, mentions. A mark counts only at a word boundary, as in
+ * mrkdwn ("2/5~2/6, 3~5" is no strike); one meant to touch a letter has flank()'s zero-width space there.
+ */
+function slackInline(src: string, style: Json = {}): Json[] {
   const elements: Json[] = [];
-  const text = (t: string, style?: Json) => { if (t !== "") elements.push(style === undefined ? { type: "text", text: t } : { type: "text", text: t, style }); };
+  const add = (e: Json, own: Json = style) => elements.push(Object.keys(own).length === 0 ? e : { ...e, style: own });
+  const text = (t: string, own?: Json) => { const plain = unescapeSlack(t); if (plain !== "") add({ type: "text", text: plain }, own); };
   // A bare URL is a link in mrkdwn but literal text in rich_text, so it gets its own link element here.
-  const re = /`([^`\n]+)`|<@(U[A-Z0-9]+)>|<#(C[A-Z0-9]+)(?:\|[^>]*)?>|<(https?:[^|>]+)(?:\|([^>]*))?>|\*([^*\n]+)\*|_([^_\n]+)_|~([^~\n]+)~|(https?:\/\/[^\s<>()]+[^\s<>().,!?])/g;
+  const re = /`([^`\n]+)`|<@(U[A-Z0-9]+)>|<#(C[A-Z0-9]+)(?:\|[^>]*)?>|<(https?:[^|>]+)(?:\|([^>]*))?>|(?<![\p{L}\p{N}])\*(?!\s)([^*\n]+)(?<!\s)\*(?![\p{L}\p{N}])|(?<![\p{L}\p{N}_])_(?!\s)([^_\n]+)(?<!\s)_(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}])~(?!\s)([^~\n]+)(?<!\s)~(?![\p{L}\p{N}])|(https?:\/\/[^\s<>()\u200b]+[^\s<>().,!?\u200b])/gu;
   let at = 0;
   for (const m of src.matchAll(re)) {
     text(src.slice(at, m.index));
     at = m.index + m[0].length;
-    if (m[1] !== undefined) text(m[1], { code: true });
-    else if (m[2] !== undefined) elements.push({ type: "user", user_id: m[2] });
-    else if (m[3] !== undefined) elements.push({ type: "channel", channel_id: m[3] });
-    else if (m[4] !== undefined) elements.push(m[5] === undefined ? { type: "link", url: m[4] } : { type: "link", url: m[4], text: m[5] });
-    else if (m[6] !== undefined) text(m[6], { bold: true });
-    else if (m[7] !== undefined) text(m[7], { italic: true });
-    else if (m[8] !== undefined) text(m[8], { strike: true });
-    else if (m[9] !== undefined) elements.push({ type: "link", url: m[9] });
+    if (m[1] !== undefined) text(m[1], { ...style, code: true });
+    else if (m[2] !== undefined) add({ type: "user", user_id: m[2] });
+    else if (m[3] !== undefined) add({ type: "channel", channel_id: m[3] });
+    else if (m[4] !== undefined) add(m[5] === undefined ? { type: "link", url: m[4] } : { type: "link", url: m[4], text: unescapeSlack(m[5]) });
+    else if (m[6] !== undefined) elements.push(...slackInline(m[6], { ...style, bold: true }));
+    else if (m[7] !== undefined) elements.push(...slackInline(m[7], { ...style, italic: true }));
+    else if (m[8] !== undefined) elements.push(...slackInline(m[8], { ...style, strike: true }));
+    else if (m[9] !== undefined) add({ type: "link", url: m[9] });
   }
   text(src.slice(at));
-  for (const e of elements) if (typeof e["text"] === "string") e["text"] = unescapeSlack(e["text"]);
   return elements;
 }
 
@@ -476,7 +478,7 @@ export type SlackImage = { name: string; data: string; mimeType: string };
 /** A member's profile with their photo's bytes (base64). */
 export type SlackProfile = { user: { id: string; name?: string; realName?: string; title?: string; photoUrl: string }; photo: { data: string; mimeType: string } };
 
-export function createSlack(options: SlackOptions): { iface: Interface; profile(who: string): Promise<SlackProfile>; image(file: string, channel?: string): Promise<SlackImage>; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]>; openCodeChannel(request: CodeChannelRequest): Promise<{ channel: string }> } {
+export function createSlack(options: SlackOptions): { iface: Interface; profile(who: string): Promise<SlackProfile>; image(file: string, channel?: string): Promise<SlackImage>; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; reply(permalink: string, text: string): Promise<{ posted: string }>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]>; openCodeChannel(request: CodeChannelRequest): Promise<{ channel: string }> } {
   /** Set at start: opening a code channel hands its first work to a new thread as an event. */
   let submitted: Submit | undefined;
   /** Per channel, whether it is a code channel (fixed at creation, so asked once). */
@@ -669,7 +671,14 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
         const ts = isRecord(p) ? p["messageId"] : undefined;
         const name = isRecord(p) && typeof p["emoji"] === "string" ? REACTIONS[p["emoji"]] : undefined;
         if (typeof ts !== "string" || name === undefined) return { where: "slack: reaction skipped (no message ts or no Slack name for the emoji)" };
-        await call("reactions.add", { channel, timestamp: ts, name }).catch((e: unknown) => options.log(`slack: reaction failed: ${e instanceof Error ? e.message : String(e)}`));
+        try {
+          await call("reactions.add", { channel, timestamp: ts, name });
+          // In a channel the reaction may be the whole answer: the 👀 gives way to it, and an answer in words still brings its ✅.
+          // In the owner's DM a quick 👌 comes before the work, so there the 👀 stays until composing stops.
+          if (guest && name !== "eyes") await call("reactions.remove", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
+        } catch (e) {
+          options.log(`slack: reaction failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
         return { where: `slack ${channel}` };
       }
       let text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
@@ -1199,6 +1208,26 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       if (!VIEWABLE.has(mimeType)) throw new Error(`slack image: got ${mimeType || "no type"} instead of an image`);
       return { name: String(file["name"] ?? id), data: Buffer.from(await res.arrayBuffer()).toString("base64"), mimeType };
     },
+    async reply(permalink, text) {
+      const at = parsePermalink(permalink);
+      if (at === undefined) throw new Error("not a Slack message permalink (…/archives/<channel>/p<ts>)");
+      const body = htmlToSlack(text).trim();
+      if (body === "") throw new Error("the reply is empty");
+      const leak = publicLeak(body, []);
+      if (leak !== undefined) throw new Error(`not posted: the text holds something a channel must not see (${leak})`);
+      // The link may name a reply without its thread: Slack wants the thread's first message, or the answer lands under the wrong one.
+      const r = await call("conversations.replies", { channel: at.channel, ts: at.threadTs ?? at.ts, limit: 1 });
+      const linked = (Array.isArray(r["messages"]) ? r["messages"] : []).filter(isRecord)[0];
+      if (linked === undefined) throw new Error("no message at that link");
+      const root = String(linked["thread_ts"] ?? linked["ts"]);
+      let first: string | undefined;
+      for (const part of chunks(body)) {
+        const rich = slackRichText(part);
+        const sent = await call("chat.postMessage", { channel: at.channel, thread_ts: root, username: SLACK_BOT_NAME, text: part.replace(/\u200b/g, ""), ...(rich === undefined ? {} : { blocks: [rich] }), unfurl_links: false, unfurl_media: false });
+        first ??= String(sent["ts"]);
+      }
+      return { posted: `${new URL(permalink).origin}/archives/${at.channel}/p${String(first).replace(".", "")}?thread_ts=${root}&cid=${at.channel}` };
+    },
     async read(permalink, query) {
       // A link to the channel itself: its latest messages, each with the ts that opens its thread.
       const link = slackLink(permalink);
@@ -1235,7 +1264,10 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       for (const m of whole === undefined ? raw : raw.reverse()) {
         const user = typeof m["user"] === "string" ? await nameOf(m["user"]) : String(m["username"] ?? m["bot_id"] ?? "?");
         const ts = String(m["ts"] ?? "");
-        messages.push({ user, at: new Date(Number(ts) * 1000).toISOString(), ...(ts === at.ts ? { linked: true } : {}), ...(whole === undefined ? {} : { ts, ...(typeof m["reply_count"] === "number" ? { replies: m["reply_count"] } : {}) }), text: slackSaid(m, undefined) });
+        // "eyes 2 (one mine)": the bot's own marks are told apart, so what it left on a message can be checked.
+        const reactions = (Array.isArray(m["reactions"]) ? m["reactions"] : []).filter(isRecord)
+          .map((x) => `${String(x["name"])} ${String(x["count"])}${botId !== undefined && Array.isArray(x["users"]) && x["users"].includes(botId) ? " (one mine)" : ""}`);
+        messages.push({ user, at: new Date(Number(ts) * 1000).toISOString(), ...(ts === at.ts ? { linked: true } : {}), ...(whole === undefined ? {} : { ts, ...(typeof m["reply_count"] === "number" ? { replies: m["reply_count"] } : {}) }), text: slackSaid(m, undefined), ...(reactions.length === 0 ? {} : { reactions }) });
       }
       return { channel: at.channel, messages };
     },

@@ -147,6 +147,7 @@ export type Readers = {
   excerpts?: (url: string) => Promise<string>;
   fetch?: (url: string, ua: string) => Promise<Fetched>;
   render?: (url: string) => Promise<Rendered>;
+  now?: () => number;
 };
 
 /** A url that carries a key of its own (a signed link, a login) is not handed to another service. */
@@ -156,9 +157,38 @@ export const carriesKey = (raw: string): boolean => {
   return u.username !== "" || u.password !== "" || [...u.searchParams.keys()].some((k) => /token|secret|signature|password|credential|api[-_]?key|^(sig|key|auth|code|session)$/i.test(k));
 };
 
+/**
+ * Sites that turned the last pages away, one after another. A site that blocks a reader for asking too fast (GeekNews)
+ * refuses every page for a while, and each further page asked costs it up to two fetches and a browser, which only keeps
+ * the block up. After REFUSALS pages in a row it is left alone for HOLD_MS; one page read clears it. A restart forgets it,
+ * at the cost of asking a few pages again.
+ */
+const REFUSALS = 3;
+const HOLD_MS = 15 * 60_000;
+const turnedAway = new Map<string, { urls: Set<string>; at: number }>();
+
+/** Until when a site is left alone; undefined when it may be asked. */
+function heldUntil(host: string, now: number): number | undefined {
+  const seen = turnedAway.get(host);
+  if (seen === undefined) return undefined;
+  if (now >= seen.at + HOLD_MS) {
+    turnedAway.delete(host);
+    return undefined;
+  }
+  return seen.urls.size >= REFUSALS ? seen.at + HOLD_MS : undefined;
+}
+
+function noteRefusal(host: string, url: string, now: number): void {
+  const seen = turnedAway.get(host) ?? { urls: new Set<string>(), at: now };
+  seen.urls.add(url);
+  seen.at = now;
+  turnedAway.set(host, seen);
+}
+
+type Got = Doc | Extract<Fetched, { kind: "pdf" | "image" | "video" }>;
+
 /** A public url's content, by the first reader that gets it. */
-async function readUrl(url: string, readers: Readers): Promise<Doc | Extract<Fetched, { kind: "pdf" | "image" | "video" }>> {
-  const get = readers.fetch ?? fetchPublic;
+async function readUrl(url: string, readers: Readers): Promise<Got> {
   const tried: string[] = [];
   const failed = (reader: string, e: unknown): WebReadError | undefined => {
     if (e instanceof WebReadError && e.final) {
@@ -168,42 +198,18 @@ async function readUrl(url: string, readers: Readers): Promise<Doc | Extract<Fet
     tried.push(`${reader}: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}`);
     return e instanceof WebReadError ? e : undefined;
   };
-  let rateLimited = false;
-  for (const ua of [UA, OWN_UA]) {
-    try {
-      const got = await get(url, ua);
-      if (got.kind === "pdf" || got.kind === "image" || got.kind === "video") return got;
-      // A public JSON API (Bluesky, Mastodon) or a plain-text file comes back as its raw body, so code_run can JSON.parse it.
-      if (got.kind === "json" || got.kind === "text") return { head: "", text: got.body };
-      try {
-        return await articleDoc(got.body, got.finalUrl, got.kind === "markdown");
-      } catch (e) {
-        const framed = got.kind === "html" ? await framedDoc(got.body, got.finalUrl, (u) => get(u, ua)) : undefined;
-        if (framed === undefined) throw e;
-        return framed;
-      }
-    } catch (e) {
-      const why = failed(ua === UA ? "fetch" : "fetch as rhobot", e);
-      rateLimited = why?.status === 429;
-      if (why?.refused !== true) break;
+  const host = URL.parse(url)?.host ?? "";
+  const now = readers.now ?? Date.now;
+  const held = heldUntil(host, now());
+  if (held !== undefined) {
+    tried.push(`not asked: ${host} refused the last ${REFUSALS} pages in a row, so web_read leaves it alone for ${Math.ceil((held - now()) / 60_000)} more min and its other pages fail the same way until then; go to the original by its title, or come back later`);
+  } else {
+    const { got, refused } = await askSite(url, readers, failed);
+    if (got !== undefined) {
+      turnedAway.delete(host);
+      return got;
     }
-  }
-  // A site that asked for fewer requests does not get a browser's dozens.
-  if (!rateLimited) {
-    try {
-      const shown = await (readers.render ?? (async (u) => (await import("./render.ts")).renderPage(u, publicAddress)))(url);
-      if (shown.status >= 400) throw new WebReadError(`HTTP ${shown.status}`);
-      try {
-        return await articleDoc(shown.html, shown.finalUrl, false, "read in a browser");
-      } catch (e) {
-        // Not an article (a schedule, a list, an app): what the page shows is still its text.
-        const text = shown.text.trim();
-        if (text.length < 200 || looksLikeBotCheck(shown.finalUrl, { wordCount: words(text), content: text })) throw e;
-        return pageDoc({ wordCount: words(text), content: text, source: "read in a browser: all visible text, menus included" }, shown.finalUrl);
-      }
-    } catch (e) {
-      failed("browser", e);
-    }
+    if (refused) noteRefusal(host, url, now());
   }
   const { paperDoi, readPaper } = await import("../papers/papers.ts");
   let doi: string | undefined;
@@ -219,6 +225,51 @@ async function readUrl(url: string, readers: Readers): Promise<Doc | Extract<Fet
     } catch (e) { failed("excerpts", e); }
   }
   throw new WebReadError(`Could not read ${url} (${tried.join("; ")}). Its text was not read: ${lockedPostHint(url)}say so, or look for another source of the same content.`);
+}
+
+/** The page from its own site: a fetch, one under rhobot's own name, a browser. refused: the site turned the reader away, not only this page's visitor (401). */
+async function askSite(url: string, readers: Readers, failed: (reader: string, e: unknown) => WebReadError | undefined): Promise<{ got?: Got; refused: boolean }> {
+  const get = readers.fetch ?? fetchPublic;
+  let rateLimited = false;
+  let refused = false;
+  for (const ua of [UA, OWN_UA]) {
+    try {
+      const got = await get(url, ua);
+      if (got.kind === "pdf" || got.kind === "image" || got.kind === "video") return { got, refused: false };
+      // A public JSON API (Bluesky, Mastodon) or a plain-text file comes back as its raw body, so code_run can JSON.parse it.
+      if (got.kind === "json" || got.kind === "text") return { got: { head: "", text: got.body }, refused: false };
+      try {
+        return { got: await articleDoc(got.body, got.finalUrl, got.kind === "markdown"), refused: false };
+      } catch (e) {
+        const framed = got.kind === "html" ? await framedDoc(got.body, got.finalUrl, (u) => get(u, ua)) : undefined;
+        if (framed === undefined) throw e;
+        return { got: framed, refused: false };
+      }
+    } catch (e) {
+      const why = failed(ua === UA ? "fetch" : "fetch as rhobot", e);
+      rateLimited = why?.status === 429;
+      refused = why?.refused === true && why.status !== 401;
+      if (why?.refused !== true) break;
+    }
+  }
+  // A site that asked for fewer requests does not get a browser's dozens.
+  if (!rateLimited) {
+    try {
+      const shown = await (readers.render ?? (async (u) => (await import("./render.ts")).renderPage(u, publicAddress)))(url);
+      if (shown.status >= 400) throw new WebReadError(`HTTP ${shown.status}`);
+      try {
+        return { got: await articleDoc(shown.html, shown.finalUrl, false, "read in a browser"), refused: false };
+      } catch (e) {
+        // Not an article (a schedule, a list, an app): what the page shows is still its text.
+        const text = shown.text.trim();
+        if (text.length < 200 || looksLikeBotCheck(shown.finalUrl, { wordCount: words(text), content: text })) throw e;
+        return { got: pageDoc({ wordCount: words(text), content: text, source: "read in a browser: all visible text, menus included" }, shown.finalUrl), refused: false };
+      }
+    } catch (e) {
+      failed("browser", e);
+    }
+  }
+  return { refused };
 }
 
 /** The public post API answers 401 or 404 for a protected account's post as it does for a deleted one; the user's own login may still open it. */

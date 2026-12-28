@@ -385,20 +385,28 @@ export function closeSupersededDeploys(
 export const takeInflight = (dataDir: string, log: (message: string) => void): DeployRequest[] => take(dataDir, "inflight", log);
 export const writeOutcome = (dataDir: string, outcome: DeployOutcome): string => queue(dataDir, "outcomes", outcome);
 
-/** The running rhobot turns each outcome the supervisor left into a deploy.* event; threadId only while that thread is open. */
-export function deliverOutcomes(dataDir: string, submit: (input: { type: string; payload: DeployOutcome; threadId?: string }) => { id: string } | void, isOpen: (threadId: string) => boolean, log: (message: string) => void): void {
+/**
+ * The running rhobot turns each outcome the supervisor left into a deploy.* event; threadId only while that thread is open.
+ * True when a batch's members went back to the queue to be batched again (coalesceQueue).
+ */
+export function deliverOutcomes(dataDir: string, submit: (input: { type: string; payload: DeployOutcome; threadId?: string }) => { id: string } | void, isOpen: (threadId: string) => boolean, log: (message: string) => void): boolean {
+  let rebatch = false;
   // A batch's outcome goes to every request it carried, each to its own thread (see batch.ts).
   const outcomes = take<DeployOutcome>(dataDir, "outcomes", log).flatMap((outcome) => {
     const members = outcome.id === undefined ? undefined : readBatch(dataDir, outcome.id);
     if (members === undefined) return [outcome];
     // Like a merge queue ejecting only the culprit: a failed batch tells no member it failed, since any one of them may be
     // the cause. Each goes back to the queue alone (solo, never batched again), so only the one that fails by itself hears.
+    // A stale-base batch never ran: the deploy ahead of it went good and conflicts with some member. Merging the members onto
+    // the new good version finds that one without a gate, so they go back batchable and the caller batches them again.
     if (outcome.result !== "ok" && members.length > 1) {
+      const stale = outcome.stage === "stale-base";
       members.forEach((member, i) => {
-        requeue(dataDir, `${Date.now()}-${String(i).padStart(2, "0")}-${member.id}.json`, { sha: member.sha, reason: member.reason, id: member.id, solo: true, ...(member.threadId === undefined ? {} : { threadId: member.threadId }) });
+        requeue(dataDir, `${Date.now()}-${String(i).padStart(2, "0")}-${member.id}.json`, { sha: member.sha, reason: member.reason, id: member.id, ...(stale ? {} : { solo: true as const }), ...(member.threadId === undefined ? {} : { threadId: member.threadId }) });
         recordDeploy(dataDir, member.id, { step: "queued", sha: member.sha, reason: member.reason, ...(member.threadId === undefined ? {} : { threadId: member.threadId }) });
       });
-      log(`deploy queue: batch ${outcome.id} failed at ${outcome.stage ?? "?"}; its ${members.length} requests retry one by one`);
+      rebatch ||= stale;
+      log(stale ? `deploy queue: the running version moved under batch ${outcome.id}; its ${members.length} requests are batched again` : `deploy queue: batch ${outcome.id} failed at ${outcome.stage ?? "?"}; its ${members.length} requests retry one by one`);
       return [];
     }
     return members.map((member) => {
@@ -415,6 +423,7 @@ export function deliverOutcomes(dataDir: string, submit: (input: { type: string;
     const to = open !== undefined ? `thread:${open}` : outcome.threadId !== undefined ? `router (thread ${outcome.threadId} closed)` : "router";
     recordDeploy(dataDir, outcome.id, { step: "delivered", to, ...(event ? { eventId: event.id } : {}) });
   }
+  return rebatch;
 }
 
 /** What a standing-problem notice should do now: raise a new or changed problem, clear a gone one, or stay quiet. */

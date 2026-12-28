@@ -4,7 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { runCommand, WHOLE_DIFF } from "../../src/supervisor/run.ts";
 import { claudeDeployReviewer } from "../../src/supervisor/reviewer.ts";
-import { deliverOutcomes, pendingLayers, readDeployHistory, readDeployQueue, resolvePendingDeploy, stagePendingDeploy, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../../src/supervisor/state.ts";
+import { deliverOutcomes, pendingLayers, readDeployHistory, readDeployQueue, resolvePendingDeploy, stagePendingDeploy, takeRequests, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../../src/supervisor/state.ts";
 import { bounceConflicts, coalesceQueue } from "../../src/supervisor/batch.ts";
 import { DeployReviewLog, unreviewedDeploys } from "../../src/supervisor/review-log.ts";
 import { HeldApprovals } from "../../src/supervisor/held-approvals.ts";
@@ -77,6 +77,37 @@ try {
     writeDeployRequest(dir, { sha: x, reason: "X2", id: "rx2" });
     await coalesceQueue(runCommand, repo, dir, (m) => assert.fail(m));
     assert.deepEqual(readDeployQueue(dir).filter((q) => q.box === "requests" && q.solo !== true).map((q) => q.id), [again[0]!.id, "rb", "rx2"]);
+  }
+
+  // Regression caught: the deploy ahead went good and conflicted with one member of the waiting batch, and every member then
+  // deployed alone (a gate and a restart each). Only the conflicting one leaves; the rest go as one batch on the new good.
+  {
+    const dir = await mkdtemp(join(tmp, "bs-"));
+    const repo = join(dir, "repo");
+    const good = sourceRepo(repo, { "a.txt": "one\n" });
+    const shas = { x: { "x.txt": "x\n" }, y: { "a.txt": "y\n" }, w: { "w.txt": "w\n" } };
+    writeState(dir, { good });
+    for (const [name, files] of Object.entries(shas)) {
+      writeDeployRequest(dir, { sha: putCommit(repo, name, { "a.txt": "one\n", ...files }, good), reason: name, threadId: `T-${name}`, id: `r${name}` });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const coalesce = () => coalesceQueue(runCommand, repo, dir, (m) => assert.fail(m));
+    const queued = () => readDeployQueue(dir).filter((q) => q.box === "requests");
+    await coalesce();
+    const batch = queued()[0]!;
+    assert.equal(batch.reason, "batch: x · y · w");
+    const moved = putCommit(repo, "moved", { "a.txt": "ahead\n" }, good);
+    writeState(dir, { good: moved });
+    takeRequests(dir, assert.fail); // the supervisor claimed the batch
+    writeOutcome(dir, { result: "failed", sha: batch.sha, id: batch.id, stage: "stale-base", reason: "does not merge" });
+    const events: (string | undefined)[][] = [];
+    const deliver = () => deliverOutcomes(dir, (e) => ({ id: `ev${events.push([e.type, e.threadId, e.payload.stage])}` }), () => true, () => {});
+    assert.equal(deliver(), true);
+    await coalesce();
+    assert.deepEqual(queued().map((q) => q.reason), ["batch: x · w"]);
+    assert.ok(carries(repo, queued()[0]!.sha, moved));
+    assert.equal(deliver(), false);
+    assert.deepEqual(events, [["deploy.failed", "T-y", "stale-base"]]);
   }
 
   // Waiting approvals against a good version that moved: a conflicting layer goes back to its thread before anyone approves

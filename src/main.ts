@@ -652,7 +652,7 @@ const activate = async () => {
   const intent = createIntentGuard({ classify: batchClassify, transcript, logFile: `${dataDir}/intent-guard.jsonl` });
   // The Gemini app's native protocol over Google OAuth (opencode-gemini-app); the credential is in the keychain.
   const geminiApp = geminiAppAuth(keyringStore());
-  const toolDeps = { memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants, issues: githubIssues }, scrum: { store: scrum, sync: scrumSync }, ...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack: { read: (url: string, query?: string) => slack.read(url, query), profile: (who: string) => slack.profile(who), image: (file: string, channel?: string) => slack.image(file, channel), search: (query: string, opts?: SlackSearchOptions) => slack.search(query, opts) } } : {}) };
+  const toolDeps = { memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants, issues: githubIssues }, scrum: { store: scrum, sync: scrumSync }, ...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack: { read: (url: string, query?: string) => slack.read(url, query), reply: (url: string, text: string) => slack.reply(url, text), profile: (who: string) => slack.profile(who), image: (file: string, channel?: string) => slack.image(file, channel), search: (query: string, opts?: SlackSearchOptions) => slack.search(query, opts) } } : {}) };
   // Codex agents (a gpt-*/o-series model): their own working directory, the only place Codex may write.
   const codex = await codexBackend({ cwd: `${dataDir}/codex-cwd`, systemPromptFile: settings.prompts.agentThread, deps: toolDeps });
   // Gemini app agents (model gemini-app*): rhobot runs the tool loop itself over that protocol (src/threads/gemini-app-backend.ts).
@@ -1033,7 +1033,7 @@ const activate = async () => {
       })
       .catch((error: unknown) => console.error(`deploy conflict check failed: ${error instanceof Error ? error.message : String(error)}`));
   };
-  const outbox = setInterval(() => { checkStacks(); deliverOutcomes(dataDir, (input) => {
+  const outbox = setInterval(() => { checkStacks(); const rebatch = deliverOutcomes(dataDir, (input) => {
     const ok = input.type === "deploy.succeeded";
     if (ok) drive.deployDone();
     else stress.deployFailed(input.payload);
@@ -1042,7 +1042,9 @@ const activate = async () => {
     const { threadId: from, sha } = input.payload;
     if (from !== undefined && (ok || input.threadId === undefined)) scheduler.threadDone({ thread: from, what: ok ? "deploy.succeeded" : "deploy.failed", sha });
     return event;
-  }, (id) => orchestrator.threads.has(id), (message) => console.error(message)); }, 3_000);
+  }, (id) => orchestrator.threads.has(id), (message) => console.error(message));
+    if (rebatch) void coalesceQueue(runCommand, process.cwd(), dataDir, (message) => console.error(message));
+  }, 3_000);
   // The plan's 5h / 7d windows (self_review_data limits, the budget line, drive's quota check): read off the API's own
   // rate-limit headers every 20 minutes, since the SDK reports them only near a limit. Logged on the first result and on a change of outcome.
   let quotaOk: boolean | undefined;
