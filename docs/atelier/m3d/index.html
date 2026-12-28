@@ -1,7 +1,7 @@
 <!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}#root{position:relative;width:2400px;height:1800px;overflow:hidden;background:#e6f1fa}canvas{position:absolute;left:0;top:0}#err{position:absolute;left:20px;top:10px;font:22px monospace;color:#a00}</style>
 <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script></head><body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="8" data-width="2400" data-height="1800">
-<canvas id="cv" class="clip" data-start="0" data-duration="7" data-track-index="0" width="2400" height="1800"></canvas><canvas id="vrm" class="clip" data-start="7" data-duration="1" data-track-index="0" width="2400" height="1800"></canvas><div id="err"></div></div>
+<div id="root" data-composition-id="main" data-start="0" data-duration="9" data-width="2400" data-height="1800">
+<canvas id="cv" class="clip" data-start="0" data-duration="7" data-track-index="0" width="2400" height="1800"></canvas><canvas id="vrm" class="clip" data-start="7" data-duration="1" data-track-index="0" width="2400" height="1800"></canvas><canvas id="sway" class="clip" data-start="8" data-duration="1" data-track-index="0" width="2400" height="1800"></canvas><div id="err"></div></div>
 <script>addEventListener('error',e=>{document.getElementById('err').textContent+=e.message+' '+(e.filename||'').split('/').pop()+':'+e.lineno+':'+e.colno+'\n'})</script>
 <script src="mold.js"></script><script src="body.js"></script><script src="ink.js"></script><script src="eyeba.js"></script><script src="wear.js"></script><script src="hand.js"></script><script src="courier.js"></script>
 <script>
@@ -26,12 +26,13 @@ pages.push(()=>{C.faces.forEach((e,i)=>{C.face(e);shot([10,-22,-14,16][i],[(i%2)
 const lab=document.createElement('div');lab.style.cssText='position:absolute;inset:0;font:600 30px sans-serif;color:#4a5570;display:none';document.getElementById('root').appendChild(lab);['손바닥','엄지 쪽','손등','새끼 쪽','손끝이 앞으로'].forEach((t,i)=>lab.insertAdjacentHTML('beforeend',`<div style="position:absolute;left:${i*480+20}px;top:14px">${t}</div>`));['편 손','힘 뺀 손','주먹','끈 쥔 손','편지 든 손'].forEach((t,i)=>lab.insertAdjacentHTML('beforeend',`<div style="position:absolute;left:20px;top:${i*360+320}px">${t}</div>`));
 if(window.Hand){const e=Object.entries(Hand.POSES).map(([k,p])=>k+': '+['Index','Middle','Ring','Little'].map(f=>p[f].map(Math.round).join('/')).join(' ')+' 엄지 '+p.thumb.map(Math.round).join('/')+' 넘음 ['+Hand.check(p)+']');window.LOG=(window.LOG||[]).concat(e)}
 function draw(t){const i=Math.floor(t+1e-3);if(i>6)return;document.getElementById('err').textContent=i===5&&window.SHOWLOG?(window.LOG||[]).join('\n'):'';lab.style.display=i===4?'block':'none';st.ms=CM;pages[i]()}
-draw(0);window.__timelines={};const o={v:0},tl=gsap.timeline({paused:true});tl.to(o,{v:8,duration:8,ease:'none',onUpdate:()=>draw(o.v)});window.__timelines.main=tl;
+draw(0);window.__timelines={};const o={v:0},tl=gsap.timeline({paused:true});tl.to(o,{v:9,duration:9,ease:'none',onUpdate:()=>draw(o.v)});window.__timelines.main=tl;
 </script>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/","@pixiv/three-vrm":"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3/lib/three-vrm.module.min.js"}}</script>
 <script src="export.js"></script>
 <script>
-// 7~8초: 내보낸 VRM을 three-vrm으로 다시 연 것. 왼쪽은 지금 자세, 오른쪽 위는 파일에 든 T포즈, 아래는 표정 셋
+// 7~8초: 내보낸 VRM을 three-vrm으로 다시 연 것. 왼쪽은 지금 자세, 오른쪽 위는 파일에 든 T포즈, 아래는 표정 셋. 8~9초: 머리카락과 치마의 흔들림을 동작 열 순간으로 찍은 것.
+// 동작을 영상으로 뽑을 땐 잠시 길이를 5초로 줄이고 sway 캔버스만 남긴 채 sheet() 대신 play(초)를 부른다. 타임라인은 view가 끝난 뒤 등록해야 빈 프레임이 없다
 const bad=e=>document.getElementById('err').textContent+='VRM '+(e.stack||e)+'\n';
-try{st.ms=CM;window.VRM=Vrm.build(st,C);import('./viewer.js').then(m=>m.view(document.getElementById('vrm'),VRM)).then(()=>{if(window.SHOWLOG!==0)console.log('VRM '+JSON.stringify(VRM.info))}).catch(bad)}catch(e){bad(e)}
+try{st.ms=CM;window.VRM=Vrm.build(st,C);import('./viewer.js').then(m=>m.view(document.getElementById('vrm'),document.getElementById('sway'),VRM)).then(v=>{v.sheet();if(window.SHOWLOG!==0)console.log('VRM '+JSON.stringify(VRM.info))}).catch(bad)}catch(e){bad(e)}
 </script></body></html>

@@ -14,8 +14,14 @@ const spread=(sk,q,tw)=>{const o={};for(const[b,w]of sk){if(!tw[b]){o[b]=(o[b]||
  const l=Object.entries(o).map(([b,w])=>[+b,w]).filter(x=>x[1]>1e-4).sort((a,b)=>b[1]-a[1]).slice(0,4),s=l.reduce((a,x)=>a+x[1],0);return l.map(([b,w])=>[b,w/s])};
 const blend=(sk,J)=>{const R=[[0,0,0],[0,0,0],[0,0,0]];let t=[0,0,0];for(const[b,w]of sk){const j=J[b],c=V.sub(j.t,Body.mv(j.R,j.p));for(let r=0;r<3;r++)for(let k=0;k<3;k++)R[r][k]+=w*j.R[r][k];t=V.add(t,V.mul(c,w))}return{I:inv(R),t}};
 
-function rest(e,K,{J,tw}){const g=e.src,r=e.rig;if(!r)throw new Error('뼈가 정해지지 않은 부품');const on=r.on!==undefined&&[[BI[r.on],1]],skin=[],p=[],n=[];
- g.p.forEach((q,i)=>{const sk=r.p?spread(r.skin[i],r.p[i],tw):on||r.skin[i].filter(x=>x[1]>1e-4),m=blend(sk,J);skin.push(sk);p.push(r.p?r.p[i]:Body.mv(m.I,V.sub(V.mul(q,1/K),m.t)));n.push(V.norm(Body.mv(m.I,g.n[i])))});return{p,n,skin,idx:g.idx,t:g.t.map(([u,v])=>[u,1-v]),c:g.c}}
+// 흔들리는 사슬(VRMC_springBone): 사슬마다 노드를 줄줄이 달고, 마지막 노드는 끝자리만 알린다. ids[0]은 부모 뼈
+function chainJoints(J,chains){for(const c of chains){c.ids=[BI[c.parent]];c.pts.forEach((p,k)=>c.ids.push(J.push({name:c.name+'_'+k,parent:c.ids[k],p,L:[[1,0,0],[0,1,0],[0,0,1]]})-1))}}
+function springs(C){const colliders=[],colliderGroups=[],gi={},at=(q,b)=>V.mul(V.sub(q,B[BI[b]].p),H);
+ for(const[name,l]of Object.entries(C.colliders)){gi[name]=colliderGroups.length;colliderGroups.push({name,colliders:l.map(([b,p,r,e])=>colliders.push({node:BI[b],shape:e?{capsule:{offset:at(p,b),radius:r*H,tail:at(e,b)}}:{sphere:{offset:at(p,b),radius:r*H}}})-1)})}
+ return{specVersion:'1.0',colliders,colliderGroups,springs:C.chains.map(c=>({name:c.name,joints:c.ids.slice(1).map((node,k,a)=>k<a.length-1?{node,hitRadius:c.radius*H,stiffness:c.stiffness,gravityPower:c.gravity,gravityDir:[0,-1,0],dragForce:c.drag}:{node}),...(c.hit.length&&{colliderGroups:c.hit.map(g=>gi[g])})}))}}
+
+function rest(e,K,{J,tw},chains){const g=e.src,r=e.rig;if(!r)throw new Error('뼈가 정해지지 않은 부품');const on=r.on!==undefined&&[[BI[r.on],1]],skin=[],p=[],n=[];
+ g.p.forEach((q,i)=>{const sk=r.p?spread(r.skin[i],r.p[i],tw):on||r.skin[i].filter(x=>x[1]>1e-4),m=blend(sk,J);skin.push(sk);p.push(r.p?r.p[i]:Body.mv(m.I,V.sub(V.mul(q,1/K),m.t)));n.push(V.norm(Body.mv(m.I,g.n[i])));if(r.sway){const o={};for(const[c,k,w]of r.sway(p[i])){const b=chains[c].ids[k+1];o[b]=(o[b]||0)+w}skin[i]=Object.entries(o).map(([b,w])=>[+b,w]).filter(x=>x[1]>1e-4)}});return{p,n,skin,idx:g.idx,t:g.t.map(([u,v])=>[u,1-v]),c:g.c}}
 
 // 손: 그림의 손은 쥔 모양 그대로 뽑은 살이라 펼 수 없다. 편 손을 따로 뽑아 마디마다 웨이트를 주고, 쥔 각도는 뼈의 회전으로 옮긴다
 const HN=[...['Index','Middle','Ring','Little'].map(f=>['Proximal','Intermediate','Distal'].map(k=>f+k)),['Metacarpal','Proximal','Distal'].map(k=>'Thumb'+k)],CM=Hand.CM;
@@ -45,10 +51,10 @@ function bakeHair(cx,X,Y,S,m,map,stc,hc){const s=cx.canvas.ownerDocument.createE
 
 const FACES=[['기본'],['웃음','happy'],['놀람','surprised'],['시무룩','sad']];
 function build(st,C){const doc=st.cv.ownerDocument,mk=(w,h)=>Object.assign(doc.createElement('canvas'),{width:w,height:h}),rig=joints(C.G),fists=[1,-1].flatMap(s=>C.hands[s]()),parts=st.ms.filter(e=>!e.mat.ghost&&!e.mat.over&&!fists.includes(e)),groups=new Map(),ids=new Map(),id=o=>ids.get(o)||ids.set(o,ids.size+1).get(o);
- const plates=parts.filter(e=>e.mat.hair&&e.mat.map),N=Math.ceil(Math.sqrt(plates.length)),CELL=512,hair=mk(N*CELL,Math.ceil(plates.length/N)*CELL),hx=hair.getContext('2d');
+ const plates=parts.filter(e=>e.mat.hair&&e.mat.map),N=Math.ceil(Math.sqrt(plates.length)),CELL=512,hair=mk(N*CELL,Math.ceil(plates.length/N)*CELL),hx=hair.getContext('2d');chainJoints(rig.J,C.chains);
  const faceAtlas=mk(4096,4096),fx=faceAtlas.getContext('2d');FACES.forEach(([e],i)=>fx.drawImage(C.faceTex(e),i%2*2048,(i>>1)*2048));
  for(const s of[1,-1]){handJoints(rig.J,s,C.handPose[s]);const m=C.hands[s]().map(e=>e.mat);parts.push(...handParts(rig.J,rig.tw,s,[m[0],m[6]]))}
- for(const e of parts){const a=e.mat,m=e.rest||rest(e,C.K,rig),held=e===C.letter;let img=a.map&&a.map.cv;
+ for(const e of parts){const a=e.mat,m=e.rest||rest(e,C.K,rig,C.chains),held=e===C.letter;let img=a.map&&a.map.cv;
   if(a===C.faceMat){img=faceAtlas;m.t=m.t.map(q=>q.map(x=>clamp(x,.004,.996)/2))}
   const pi=plates.indexOf(e);if(pi>=0){const x=pi%N,y=(pi/N)|0;bakeHair(hx,x*CELL,y*CELL,CELL,m,img,a.stc,C.headRest);img=hair;m.t=m.t.map(([u,v])=>[(x+clamp(u,.004,.996))/N,(y+clamp(v,.004,.996))*CELL/hair.height])}
   // 텍스처 없는 부품의 색: 면마다 한 색이면 색표, 번지면 색띠
@@ -69,8 +75,8 @@ function build(st,C){const doc=st.cv.ownerDocument,mk=(w,h)=>Object.assign(doc.c
   (g.held?prop:prims).push({attributes:{POSITION:f32(P,'VEC3',3,{min:mm_(Math.min),max:mm_(Math.max)}),NORMAL:f32(g.n,'VEC3',3),TEXCOORD_0:f32(g.t,'VEC2',2),JOINTS_0:put(jo,'VEC4',5121,4,VT),WEIGHTS_0:put(we,'VEC4',5126,4,VT)},indices:put(new Uint32Array(g.idx),'SCALAR',5125,1,34963),material:materials.length-1})}
  const{J}=rig,nodes=J.map(j=>({name:j.name,translation:(j.parent<0?j.p:V.sub(j.p,J[j.parent].p)).map(x=>x*H)}));J.forEach((j,i)=>{if(j.parent>=0)(nodes[j.parent].children=nodes[j.parent].children||[]).push(i)});
  const ibm=put(new Float32Array(J.flatMap(j=>[1,0,0,0,0,1,0,0,0,0,1,0,...j.p.map(x=>-x*H),1])),'MAT4',5126,16),body=nodes.push({name:'Courier',mesh:0,skin:0})-1,held=nodes.push({name:'Letter',mesh:1,skin:0})-1,root=nodes.push({name:'root',children:[BI.hips]})-1;
- const json={asset:{version:'2.0',generator:'rhobot atelier'},extensionsUsed:['VRMC_vrm','VRMC_materials_mtoon','KHR_materials_unlit'],scene:0,scenes:[{nodes:[root,body,held]}],nodes,meshes:[{name:'Courier',primitives:prims},{name:'Letter',primitives:prop}],skins:[{joints:J.map((_,i)=>i),inverseBindMatrices:ibm,skeleton:BI.hips}],materials,textures,images,samplers:[{magFilter:9729,minFilter:9987,wrapS:10497,wrapT:10497},{magFilter:9728,minFilter:9728,wrapS:33071,wrapT:33071},{magFilter:9729,minFilter:9729,wrapS:33071,wrapT:33071}],accessors:acc,bufferViews:views,buffers:[{byteLength:off}],
-  extensions:{VRMC_vrm:{specVersion:'1.0',meta:{name:'우편배달부',version:'1',authors:['rhobot'],licenseUrl:'https://vrm.dev/licenses/1.0/'},humanoid:{humanBones:Object.fromEntries(B.map((b,i)=>[b.name,{node:i}]))},expressions:{preset:Object.fromEntries(FACES.flatMap(([,n],i)=>n?[[n,{isBinary:true,textureTransformBinds:[{material:faceMaterial,scale:[1,1],offset:[i%2*.5,(i>>1)*.5]}]}]]:[]))}}}};
+ const json={asset:{version:'2.0',generator:'rhobot atelier'},extensionsUsed:['VRMC_vrm','VRMC_springBone','VRMC_materials_mtoon','KHR_materials_unlit'],scene:0,scenes:[{nodes:[root,body,held]}],nodes,meshes:[{name:'Courier',primitives:prims},{name:'Letter',primitives:prop}],skins:[{joints:J.map((_,i)=>i),inverseBindMatrices:ibm,skeleton:BI.hips}],materials,textures,images,samplers:[{magFilter:9729,minFilter:9987,wrapS:10497,wrapT:10497},{magFilter:9728,minFilter:9728,wrapS:33071,wrapT:33071},{magFilter:9729,minFilter:9729,wrapS:33071,wrapT:33071}],accessors:acc,bufferViews:views,buffers:[{byteLength:off}],
+  extensions:{VRMC_springBone:springs(C),VRMC_vrm:{specVersion:'1.0',meta:{name:'우편배달부',version:'1',authors:['rhobot'],licenseUrl:'https://vrm.dev/licenses/1.0/'},humanoid:{humanBones:Object.fromEntries(B.map((b,i)=>[b.name,{node:i}]))},expressions:{preset:Object.fromEntries(FACES.flatMap(([,n],i)=>n?[[n,{isBinary:true,textureTransformBinds:[{material:faceMaterial,scale:[1,1],offset:[i%2*.5,(i>>1)*.5]}]}]]:[]))}}}};
  const js=new TextEncoder().encode(JSON.stringify(json)),jl=js.length+3&~3,out=new Uint8Array(12+8+jl+8+off),dv=new DataView(out.buffer);out.fill(32,20,20+jl);out.set(js,20);[[0,0x46546C67],[4,2],[8,out.length],[12,jl],[16,0x4E4F534A],[20+jl,off],[24+jl,0x004E4942]].forEach(([o,x])=>dv.setUint32(o,x,true));bin.forEach(([o,u])=>out.set(u,28+jl+o));
  return{glb:out,pose:J.map(j=>[j.name,quat(j.L)]),hips:J[BI.hips].t.map(x=>x*H),info:{MB:+(out.length/1048576).toFixed(1),verts:prims.reduce((s,p)=>s+acc[p.attributes.POSITION].count,0),materials:materials.length,joints:J.length}}}
 window.Vrm={build,H};
