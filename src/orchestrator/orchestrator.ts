@@ -103,7 +103,7 @@ export type OrchestratorOptions = {
   limits?: () => readonly { type: string; percent: number; resetsAt?: string }[];
   /** The conversation archive (src/memory/transcript.ts): every event delivered to or raised by a thread, with its body. */
   transcript?: {
-    record(threadId: string, direction: "in" | "out", event: Event): void;
+    record(threadId: string, direction: "in" | "out", event: Event, importedFrom?: string): void;
     /** The message ids an interface gave an out event once delivered, so a recall shows them. */
     receipt?(threadId: string, eventId: string, messageIds: number[]): void;
     /** Newest first; the router sees a thread's latest lines from it. */
@@ -701,7 +701,7 @@ export class Orchestrator {
     for (const l of picked) {
       const copied = !this.threads.holdsEvent(to, l.event.id) && this.threads.recordEvent(to, l.event.id, l.direction, l.at ?? this.#events.locate(l.event.id), from);
       if (copied) {
-        this.#transcribe(to, l.direction, l.event);
+        this.#transcribe(to, l.direction, l.event, from);
         imported++;
       } else if (ask === undefined) continue;
       const text = ask === undefined ? eventText(l.event).replace(/\s+/g, " ") : eventText(l.event);
@@ -1148,9 +1148,9 @@ export class Orchestrator {
   }
 
   /** The archive is a convenience: a failure to write it is logged, never fails the delivery. */
-  #transcribe(threadId: string, direction: "in" | "out", event: Event): void {
+  #transcribe(threadId: string, direction: "in" | "out", event: Event, importedFrom?: string): void {
     try {
-      this.#transcript?.record(threadId, direction, event);
+      this.#transcript?.record(threadId, direction, event, importedFrom);
     } catch (error) {
       this.#log(`transcript ${threadId} ${event.id}: ${error instanceof Error ? error.message : String(error)}`);
     }

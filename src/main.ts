@@ -955,7 +955,7 @@ const activate = async () => {
   for (const t of orchestrator.threads.list()) {
     if (transcript.has(t.id)) continue;
     try {
-      for (const { direction, event } of orchestrator.threadLog(t.id)?.log ?? []) transcript.record(t.id, direction, event);
+      for (const { direction, event, importedFrom } of orchestrator.threadLog(t.id)?.log ?? []) transcript.record(t.id, direction, event, importedFrom);
     } catch (error) {
       console.error(`transcript backfill ${t.id}: ${error instanceof Error ? error.message : String(error)}`);
     }
