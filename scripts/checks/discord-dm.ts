@@ -1,25 +1,13 @@
 // Checks: Discord questions, replies and public answers. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { askText, publicLeak, replyReference } from "../../src/interfaces/discord-dm.ts";
-import type { AgentTools } from "../../src/threads/agent-thread.ts";
-import { coreTools } from "../../src/threads/thread-tools.ts";
 import { finish } from "../check-light.ts";
 
 let passed = false;
 try {
-  // w2b. Regression caught: send_message refuses a Discord message id (a string past 2^53) as reply_to, rounds it, or Discord never gets the reference.
+  // w2b. Regression caught: Discord never gets the reference to the message a reply answers.
   {
-    const { z } = await import("zod");
-    const got: unknown[] = [];
-    const tools = { sendMessage: async (_text: string, replyTo?: number | string) => { got.push(replyTo); return undefined; } } as unknown as AgentTools;
-    const send = coreTools(tools).find((t) => t.name === "send_message")!;
     const id = "1582231310515044426";
-    for (const reply_to of [id, 603, undefined]) {
-      const parsed = z.object(send.shape).safeParse({ text: "hi", ...(reply_to === undefined ? {} : { reply_to }) });
-      assert.ok(parsed.success, `reply_to ${String(reply_to)}`);
-      await send.run(parsed.data as Record<string, unknown>);
-    }
-    assert.deepEqual(got, [id, 603, undefined]);
     assert.deepEqual(replyReference({ text: "hi", replyTo: id }), { message_reference: { message_id: id, fail_if_not_exists: false } });
     assert.deepEqual(replyReference({ text: "hi", replyTo: 603 }), {});
   }

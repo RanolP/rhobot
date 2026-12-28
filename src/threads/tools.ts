@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
 import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, type Win, WIN_IDS, WINDOWS, WORK_APPS } from "../panel/window-list.ts";
+import { defaultPaths } from "../config/paths.ts";
 import { projectDue } from "../memory/projects.ts";
+import { nextCron } from "../scheduler/scheduler.ts";
 import type { AgentTools } from "./agent-thread.ts";
 import { blocksRefusal } from "./slack-blocks.ts";
 import { def, STR, type NeutralTool } from "./tool-def.ts";
@@ -43,9 +45,10 @@ import { mcpTool, ownDirectory } from "../tools/mcp/index.ts";
 import { relayTools, type Relay } from "../tools/relay/index.ts";
 import { measureTools } from "../tools/measure/index.ts";
 import { githubIssuesTool, memoryImportTool, memoryRepoTool, youtubePlaylistTool } from "../tools/notes/index.ts";
+import { coreTools, idsNote } from "../tools/thread/index.ts";
 import { webReadTool } from "../tools/web/index.ts";
 import { gitTool, lspTool, promptBenchTool, reviewBenchTool, selfMoveTool, selfRemoveTool } from "../tools/worktree/index.ts";
-import { coreTools, idsNote } from "./thread-tools.ts";
+import { createMessageLintGate } from "./message-lint.ts";
 
 /** What a run may reach: the Jira and GitHub backends, and self-deploy where the run's worktree exists. */
 export type ToolDeps = {
@@ -217,7 +220,12 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly N
   const allow = (group: ToolGroup) => groups === undefined || groups.includes(group);
   const remembered = memoryCatalog({ tools, deps, ...(threadId === undefined ? {} : { threadId }) });
   return [
-    ...coreTools(tools, deps.memory, threadId, deps.code),
+    ...coreTools(tools, {
+      threadId, memory: deps.memory, nextCron, lint: createMessageLintGate(threadId), dataDir: () => defaultPaths().dataDir,
+      projectDue: () => (deps.memory && threadId !== undefined ? projectDue(deps.memory, threadId) : undefined),
+      codeTasks: () => (threadId === undefined ? [] : ((deps.code?.list(threadId) ?? []) as { id: string }[]).map((t) => t.id)),
+      browser: () => import("../browser/hub.ts"), ego: () => import("../browser/ego.ts"), hls: () => import("../media/hls.ts"),
+    }),
     ...visualTools(tools),
     ...remembered.shared,
     ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root), deps.memory), youtubePlaylistTool({ memory: deps.memory, playlists: youtubePlaylists(), load: () => import("../music/playlist.ts"), memoryText: () => import("./memory-text.ts"), fence: async (text) => (await import("../browser/hub.ts")).pageContent("https://www.youtube.com", text) })] : []),
