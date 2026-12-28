@@ -672,7 +672,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
         const name = isRecord(p) && typeof p["emoji"] === "string" ? REACTIONS[p["emoji"]] : undefined;
         if (typeof ts !== "string" || name === undefined) return { where: "slack: reaction skipped (no message ts or no Slack name for the emoji)" };
         try {
-          await call("reactions.add", { channel, timestamp: ts, name });
+          // already_reacted: the reaction stands, which is all that was asked.
+          await call("reactions.add", { channel, timestamp: ts, name }).catch((e: unknown) => { if (!(e instanceof Error && e.message.endsWith(": already_reacted"))) throw e; });
           // In a channel the reaction may be the whole answer: the 👀 gives way to it, and an answer in words still brings its ✅.
           // In the owner's DM a quick 👌 comes before the work, so there the 👀 stays until composing stops.
           if (guest && name !== "eyes") await call("reactions.remove", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
