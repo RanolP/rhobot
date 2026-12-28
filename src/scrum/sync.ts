@@ -4,8 +4,8 @@ import { kstDate, type AddSpec, type Item, type ScrumStore } from "./store.ts";
 /**
  * Collecting the board's work from where it lives: my open issues (jiraSync) and my open pull requests (prSync).
  * Both read and check everything first and touch the board only after every read succeeded: a cut-off or mismatched
- * answer would make cards look gone, so it stops instead. Issue cards are never removed here (whether done work
- * leaves the board is the user's call); a PR leaves only when GitHub says it was merged or closed.
+ * answer would make cards look gone, so it stops instead. An issue card leaves only when the tracker says the work was
+ * stopped ("Break"; whether done work leaves is the user's call); a PR only when GitHub says it was merged or closed.
  * Each returns the log lines it would have printed; [new] PR cards keep the original title for the agent to retitle.
  */
 
@@ -17,6 +17,8 @@ export class SyncError extends Error {}
 
 const MAIN_JQL = 'assignee = currentUser() AND status not in ("Dev Done", "In QA", "Done") AND resolution = Unresolved ORDER BY updated DESC';
 const DEFECT_JQL = "assignee = currentUser() AND resolution = Unresolved AND issuetype in (Bug, Request) ORDER BY updated DESC";
+/** Work stopped on the tracker: neither collected nor kept, deferred or not. It comes back by itself once reopened as mine. */
+const isStopped = (row: Json | undefined): boolean => str(obj(obj(row?.["fields"])["status"])["name"])?.toLowerCase() === "break";
 const LIMIT = 100;
 const PR_MAX_AGE_DAYS = 30;
 
@@ -47,7 +49,7 @@ async function byKeys(search: JiraSearch, keys: Iterable<string>, fields: string
   return out;
 }
 
-/** My open issues onto today's board, then every issue card reconciled (status, topmost epic, type, sub-group). */
+/** My open issues onto today's board, then every issue card reconciled (status, topmost epic, type, sub-group); stopped ones removed. */
 export async function jiraSync(store: ScrumStore, search: JiraSearch): Promise<string[]> {
   const log: string[] = [];
   const date = store.today();
@@ -103,7 +105,7 @@ export async function jiraSync(store: ScrumStore, search: JiraSearch): Promise<s
   const added = new Set<string>();
   for (const r of [...main, ...defect]) {
     const k = String(r["key"]);
-    if (added.has(k)) continue;
+    if (added.has(k) || isStopped(r)) continue;
     added.add(k);
     const f = obj(r["fields"]);
     const epic = topmost(k);
@@ -113,10 +115,17 @@ export async function jiraSync(store: ScrumStore, search: JiraSearch): Promise<s
 
   let changed = 0;
   const subgroups = store.subgroups(date);
+  const stopped = new Set<string>();
   for (const it of board) {
     const k = str(it.data.jira_key);
     const row = k ? live.get(k) : undefined;
     if (!k || !row) continue;
+    // A PR card linked to the issue follows its PR's state, and what the user finished today stays in today's copy.
+    if (isStopped(row) && it.data["repo"] === undefined && !it.done) {
+      stopped.add(it.id);
+      log.push(`[removed] ${k} Break: ${it.title}`);
+      continue;
+    }
     const f = obj(row["fields"]);
     const status = str(obj(f["status"])["name"]);
     if (status && it.data.status !== status) {
@@ -159,8 +168,9 @@ export async function jiraSync(store: ScrumStore, search: JiraSearch): Promise<s
   }
   for (const [ek, es] of [...epics].sort()) if (!known.has(ek)) log.push(`[unregistered-epic] ${ek} | ${es ?? "(요약 없음)"}`);
 
-  store.save(date, board);
-  log.push(`[jira-sync] 보드 ${board.length}건 · 재조정 ${changed}건 갱신`);
+  const kept = board.filter((it) => !stopped.has(it.id));
+  store.save(date, kept);
+  log.push(`[jira-sync] 보드 ${kept.length}건 · 재조정 ${changed}건 갱신 · 제거 ${stopped.size}`);
   return log;
 }
 
