@@ -3,9 +3,21 @@ import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {VRMLoaderPlugin} from '@pixiv/three-vrm';
 const DT=1/60,D=Math.PI/180,UP=new THREE.Vector3(0,1,0);
-// 흔들림을 보는 동작: 고개를 양쪽으로 돌리고, 한 바퀴 돌고, 뛴다. [초, 값] 사이는 부드럽게 잇는다
+// 흔들림을 보는 동작(6.4초): 고개를 양쪽으로 돌리고, 걸음을 디디며 한 바퀴 돌고, 무릎을 굽혔다 뛴다. [초, 값] 사이는 부드럽게 잇는다
 const key=(l,t)=>{for(let i=1;i<l.length;i++)if(t<l[i][0]){const[a,x]=l[i-1],[b,y]=l[i],u=Math.max(0,(t-a)/(b-a));return x+(y-x)*u*u*(3-2*u)}return l[l.length-1][1]};
-const HEAD=[[.4,0],[.7,32],[1.2,32],[1.55,-32],[2.1,-32],[2.4,0]],SPIN=[[2.4,0],[3.9,360]],hop=t=>{const u=(t-4.2)/.42;return u>0&&u<1?.16*4*u*(1-u):0};
+const HEAD=[[.4,0],[.7,32],[1.2,32],[1.55,-32],[2.1,-32],[2.5,16],[3.8,12],[4.4,0]],SPIN=[[2.35,0],[4.4,360]],UPT=5.16,AIR=.42,hop=t=>{const u=(t-UPT)/AIR;return u>0&&u<1?.16*4*u*(1-u):0};
+// 골반 높이(m), 앞으로 숙임, 뒤꿈치 들기(도), 공중에서 다리 접기(0~1), 편지 든 팔 올리기(도)
+const DIP=[[2.2,0],[2.45,-.03],[4.25,-.03],[4.5,0],[4.72,0],[4.98,-.12],[5.16,.035],[5.58,.02],[5.72,-.11],[6.05,0]],LEAN=[[4.72,0],[4.98,16],[5.2,-3],[5.5,2],[5.72,13],[6.05,0]],HEEL=[[5.02,0],[5.16,48],[5.42,48],[5.58,16],[5.64,0]],TUCK=[[5.16,0],[5.34,1],[5.42,1],[5.58,0]],ARM=[[4.72,0],[4.98,-14],[5.26,24],[5.45,24],[5.74,-8],[6.05,0]];
+// 돌 때는 여덟 걸음: 디딘 발은 바닥에 멈춰 있고 몸이 그 위를 지나간다. 발은 다음에 디딜 동안의 몸 방향 가운데로 옮긴다
+const STEP0=2.4,STEP=.25,SWING=.8,stride=(f,t)=>{let yaw=0,up=0;for(let k=f;k<8;k+=2){const a=STEP0+k*STEP,b=a+SWING*STEP;if(t<=a)break;const to=k>5?360:(key(SPIN,b)+key(SPIN,a+2*STEP))/2,u=Math.min(1,(t-a)/(b-a));yaw+=(to-yaw)*u*u*(3-2*u);up=u<1?Math.sin(Math.PI*u):0}return{yaw,up}};
+// 두 마디 다리: 발목 자리와 발 방향을 주면 엉덩이와 무릎을 푼다. 처음 자세의 뼈 방향을 기준으로 삼아 살의 비틀림은 그대로 둔다
+const V3=THREE.Vector3,Q=THREE.Quaternion,wp=n=>n.getWorldPosition(new V3()),wq=n=>n.getWorldQuaternion(new Q()),frame=(d,pole)=>{const y=d.clone().normalize(),x=pole.clone().cross(y).normalize();return new Q().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,y,x.clone().cross(y)))};
+function leg(node,S){const[U,L,F,T]=['UpperLeg','LowerLeg','Foot','Toes'].map(n=>node(S+n)),h=wp(U),k=wp(L),a=wp(F),b=wp(T),f0=wq(F),t0=T.quaternion.clone(),fwd=new V3(0,0,1).applyQuaternion(f0).setY(0).normalize(),side=UP.clone().cross(fwd),l1=k.distanceTo(h),l2=a.distanceTo(k),fix=(n,d)=>frame(d,fwd).invert().multiply(wq(n)),ku=fix(U,k.clone().sub(h)),kl=fix(L,a.clone().sub(k));
+ const set=(n,w)=>{n.quaternion.copy(wq(n.parent).invert().multiply(w));n.updateMatrixWorld(true)};
+ // yaw: 몸에 대한 발의 방향, heel: 뒤꿈치 들기, up·back: 발을 들고 뒤로 빼는 거리, flat: 발가락이 바닥에 남는 몫
+ return({yaw,heel,up,back,flat})=>{const y=new Q().setFromAxisAngle(UP,yaw*D),p=new Q().setFromAxisAngle(side,heel*D),to=a.clone().sub(b).applyQuaternion(p).add(b).addScaledVector(fwd,-back).applyQuaternion(y);to.y+=up;
+  const pole=fwd.clone().applyQuaternion(y),H=wp(U),v=to.clone().sub(H),d=Math.min(v.length(),(l1+l2)*.9997),u=v.normalize(),c=(l1*l1+d*d-l2*l2)/(2*l1*d),out=pole.clone().addScaledVector(u,-pole.dot(u)).normalize(),kn=u.clone().multiplyScalar(c*l1).addScaledVector(out,Math.sqrt(Math.max(0,1-c*c))*l1);
+  set(U,frame(kn,pole).multiply(ku));set(L,frame(u.clone().multiplyScalar(d).sub(kn),pole).multiply(kl));set(F,y.multiply(p).multiply(f0));T.quaternion.copy(t0).multiply(new Q().setFromAxisAngle(new V3(1,0,0),-heel*flat*D))}}
 export async function view(cv,cs,out){
  const loader=new GLTFLoader();loader.register(p=>new VRMLoaderPlugin(p));
  const g=await loader.parseAsync(out.glb.buffer,''),vrm=g.userData.vrm,sc=new THREE.Scene(),sun=new THREE.DirectionalLight(0xffffff,Math.PI),sb=vrm.springBoneManager;
@@ -19,9 +31,11 @@ export async function view(cv,cs,out){
  const hd=head.getWorldPosition(new THREE.Vector3());
  ['happy','surprised','sad'].forEach((e,i)=>{vrm.expressionManager.setValue(e,1);shot(r,[1000+i*467,0,466,900],[-22,0,20][i],[hd.x,hd.y+.07,hd.z],.62);vrm.expressionManager.setValue(e,0)});
  // 동작 t초까지 물리를 한 칸씩 돌린다. 뒤로 감으면 처음부터 다시 돌리므로 어느 초를 찍어도 같은 그림이다
- node('Letter').visible=true;let now=-1,q0=null;const q=new THREE.Quaternion();
- const put=t=>{head.quaternion.copy(q0).multiply(q.setFromAxisAngle(UP,key(HEAD,t)*D));vrm.scene.rotation.y=key(SPIN,t)*D;vrm.scene.position.y=hop(t)};
- const seek=t=>{const n=Math.round(t/DT);if(now<0||n<now){pose(true);q0=head.quaternion.clone();put(0);settle();now=0}while(now<n){now++;put(now*DT);step(1)}};
+ node('Letter').visible=true;let now=-1,base=null,legs=null;const q=new Q(),AX=new V3(1,0,0),AZ=new V3(0,0,1),turn=(n,ax,deg,q0)=>n.quaternion.copy(q.setFromAxisAngle(ax,deg*D)).multiply(q0),arm=node('leftUpperArm'),neck=node('neck');
+ // 몸을 먼저 제자리에서 풀고(발 자리가 몸 기준이라) 도는 각도와 뛴 높이는 마지막에 통째로 얹는다
+ const put=t=>{const s=vrm.scene,yaw=key(SPIN,t),lean=key(LEAN,t),tk=key(TUCK,t),L=stride(0,t),R=stride(1,t);s.rotation.y=0;s.position.y=0;hips.position.fromArray(out.hips);hips.position.y+=key(DIP,t);hips.position.z-=lean*.0035;hips.position.x+=.018*(R.up-L.up);turn(hips,AX,lean,base.hips);turn(neck,AX,-lean*.7,base.neck);turn(arm,AZ,key(ARM,t),base.arm);head.quaternion.copy(base.head).multiply(q.setFromAxisAngle(UP,key(HEAD,t)*D));s.updateMatrixWorld(true);
+  [L,R].forEach((f,i)=>legs[i]({yaw:f.yaw-yaw,heel:key(HEEL,t)+22*f.up,up:.045*f.up+tk*(i?.10:.05),back:tk*(i?.13:.06),flat:hop(t)>0?0:.8}));s.rotation.y=yaw*D;s.position.y=hop(t)};
+ const seek=t=>{const n=Math.round(t/DT);if(now<0||n<now){pose(true);vrm.scene.rotation.y=0;vrm.scene.position.y=0;vrm.scene.updateMatrixWorld(true);base={hips:hips.quaternion.clone(),neck:neck.quaternion.clone(),arm:arm.quaternion.clone(),head:head.quaternion.clone()};legs=['left','right'].map(S=>leg(node,S));put(0);settle();now=0}while(now<n){now++;put(now*DT);step(1)}};
  const rs=open(cs);
- return{seek,sheet(){[.4,.6,.78,1.4,1.62,3,3.2,3.75,4.45,4.65].forEach((t,i)=>{seek(t);shot(rs,[i%5*480,i<5?900:0,480,900],-14,i<5?[0,1.22,0]:[0,.86,0],i<5?.95:1.9)})},play(t){seek(t);shot(rs,[0,0,cs.width,cs.height],-14,[0,.84,0],1.85)}}
+ return{seek,sheet(){[.6,1.45,2.7,3,3.3,3.9,4.98,5.18,5.37,5.72].forEach((t,i)=>{seek(t);shot(rs,[i%5*480,i<5?900:0,480,900],-14,i<2?[0,1.22,0]:[0,.86,0],i<2?.95:1.9)})},play(t){seek(t);shot(rs,[0,0,cs.width,cs.height],-14,[0,.84,0],1.85)}}
 }

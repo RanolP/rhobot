@@ -32,7 +32,7 @@ draw(0);window.__timelines={};const o={v:0},tl=gsap.timeline({paused:true});tl.t
 <script src="export.js"></script>
 <script>
 // 7~8초: 내보낸 VRM을 three-vrm으로 다시 연 것. 왼쪽은 지금 자세, 오른쪽 위는 파일에 든 T포즈, 아래는 표정 셋. 8~9초: 머리카락과 치마의 흔들림을 동작 열 순간으로 찍은 것.
-// 동작을 영상으로 뽑을 땐 잠시 길이를 5초로 줄이고 sway 캔버스만 남긴 채 sheet() 대신 play(초)를 부른다. 타임라인은 view가 끝난 뒤 등록해야 빈 프레임이 없다
+// 동작을 영상으로 뽑을 땐 잠시 길이를 6.4초로 줄이고 sway 캔버스만 남긴 채 sheet() 대신 play(초)를 부른다. 타임라인은 view가 끝난 뒤 등록해야 빈 프레임이 없다
 const bad=e=>document.getElementById('err').textContent+='VRM '+(e.stack||e)+'\n';
 try{st.ms=CM;window.VRM=Vrm.build(st,C);import('./viewer.js').then(m=>m.view(document.getElementById('vrm'),document.getElementById('sway'),VRM)).then(v=>{v.sheet();if(window.SHOWLOG!==0)console.log('VRM '+JSON.stringify(VRM.info))}).catch(bad)}catch(e){bad(e)}
 </script></body></html>
