@@ -167,14 +167,18 @@ export function speed(rows: UsageRow[], now = Date.now(), days = 7) {
   );
 }
 
-/** The prompt cache at the first model call of an agent run: tokens read from / written to the cache, and a hash of the system prompt it was sent with. */
-export type FirstCall = { read: number; creation: number; promptHash: string; toolsHash?: string };
+/**
+ * The prompt cache at the first model call of an agent run: tokens read from / written to the cache (creation1h: the part written with the one-hour TTL),
+ * and a hash of the system prompt it was sent with.
+ */
+export type FirstCall = { read: number; creation: number; creation1h?: number; promptHash: string; toolsHash?: string };
 
 /** Usage of one model call (the API's snake_case usage) as a FirstCall; toolsHash is a hash of the session's init tool list and MCP server status. */
 export function firstCallOf(usage: unknown, promptHash: string, toolsHash?: string): FirstCall | undefined {
   if (typeof usage !== "object" || usage === null) return undefined;
   const u = usage as Record<string, unknown>;
-  return { read: num(u["cache_read_input_tokens"]), creation: num(u["cache_creation_input_tokens"]), promptHash, ...(toolsHash === undefined ? {} : { toolsHash }) };
+  const byTtl = u["cache_creation"] as Record<string, unknown> | null | undefined;
+  return { read: num(u["cache_read_input_tokens"]), creation: num(u["cache_creation_input_tokens"]), ...(byTtl ? { creation1h: num(byTtl["ephemeral_1h_input_tokens"]) } : {}), promptHash, ...(toolsHash === undefined ? {} : { toolsHash }) };
 }
 
 const CACHE_TTL_MS = 5 * 60_000;
@@ -185,7 +189,8 @@ const CACHE_TTL_MS = 5 * 60_000;
  * to compare with), new-session-warm (the same, though another run had used the same agent and system prompt within the TTL: something outside the system
  * prompt, such as per-thread tool descriptions, keeps the prefix from being shared), prompt-changed (system prompt hash differs from the last run of the
  * session it resumed or forked: a config edit, or a restart that dropped the pinned prompt), ttl (more than 5 minutes since that run ended), unknown
- * otherwise. Rows from before the session field compare with the thread's previous run.
+ * otherwise. Rows from before the session field compare with the thread's previous run. sessionStarts: the runs that started a session, misses or not:
+ * how many read a shared prefix (hits), and the latest ones, so a change of prefix or environment shows as a turn from read 0 to read > 0.
  */
 export function cacheMisses(rows: UsageRow[], sinceMs = 0) {
   const last = new Map<string, { endMs: number; promptHash: string }>();
@@ -194,6 +199,7 @@ export function cacheMisses(rows: UsageRow[], sinceMs = 0) {
   const causes: Record<string, { misses: number; creation: number }> = {};
   let runs = 0;
   let misses = 0;
+  const starts: { at: string; threadId: string; agent?: string; startedAt: string; read: number; creation: number; creation1h?: number; prompt: string; tools?: string }[] = [];
   const examples: { at: string; threadId: string; agent?: string; eventType?: string; cause: string; read: number; creation: number; gapMin?: number }[] = [];
   for (const r of [...rows].filter((r) => r.kind === "agent" && r.cache !== undefined && r.threadId !== undefined).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
     const c = r.cache!;
@@ -210,6 +216,7 @@ export function cacheMisses(rows: UsageRow[], sinceMs = 0) {
     lastShared.set(shareKey, { endMs, ...(c.toolsHash === undefined ? {} : { toolsHash: c.toolsHash }) });
     if (endMs < sinceMs) continue; // earlier rows only set the thread's previous run
     runs++;
+    if (r.session !== undefined && from === undefined) starts.push({ at: r.at, threadId, ...(r.agent === undefined ? {} : { agent: r.agent }), startedAt: new Date(startMs).toISOString(), read: c.read, creation: c.creation, ...(c.creation1h === undefined ? {} : { creation1h: c.creation1h }), prompt: c.promptHash.slice(0, 6), ...(c.toolsHash === undefined ? {} : { tools: c.toolsHash.slice(0, 6) }) });
     if (c.creation <= c.read) continue;
     misses++;
     const gap = prev === undefined ? undefined : startMs - prev.endMs;
@@ -223,7 +230,7 @@ export function cacheMisses(rows: UsageRow[], sinceMs = 0) {
     b.creation += c.creation;
     examples.push({ at: r.at, threadId, ...(r.agent === undefined ? {} : { agent: r.agent }), ...(r.eventType === undefined ? {} : { eventType: r.eventType }), cause, read: c.read, creation: c.creation, ...(gap === undefined ? {} : { gapMin: Math.round(gap / 6000) / 10 }) });
   }
-  return { runs, firstCallMisses: misses, missRate: runs === 0 ? 0 : Math.round((misses / runs) * 100) / 100, byCause: causes, recentMisses: examples.slice(-10) };
+  return { runs, firstCallMisses: misses, missRate: runs === 0 ? 0 : Math.round((misses / runs) * 100) / 100, byCause: causes, recentMisses: examples.slice(-10), sessionStarts: { runs: starts.length, hits: starts.filter((s) => s.read > 0).length, recent: starts.slice(-40) } };
 }
 
 /** One ledger row: kind is what ran (agent: a thread turn; classifier), eventType the event an agent turn handled. */
