@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync as listDir } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Runner } from "../../src/supervisor/releases.ts";
+import type { Runner } from "../../src/supervisor/run.ts";
 import { deliverOutcomes, readDeployHistory, writeDeployRequest, writeState, type DeployOutcome } from "../../src/supervisor/state.ts";
 import { Supervisor, type Child, type ChildMessage } from "../../src/supervisor/supervisor.ts";
 import { finish, tmp, until } from "../check-light.ts";

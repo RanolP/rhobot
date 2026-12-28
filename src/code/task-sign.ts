@@ -1,6 +1,7 @@
 // Signs a code task's commits the way the user's git config says (code-tasks.ts says when).
-import { onPath, packageBinPath } from "../config/paths.ts";
-import { WHOLE_DIFF, type Runner } from "../supervisor/releases.ts";
+import { onPath } from "../config/on-path.ts";
+import { packageBinPath } from "../config/commands.ts";
+import { WHOLE_DIFF, type Runner } from "../supervisor/run.ts";
 import { gitOut, headSha } from "./task-git.ts";
 
 /**

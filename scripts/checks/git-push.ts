@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { gitPush, gitShow, gitStatus } from "../../src/panel/git.ts";
 import { layoutGraph, stackTags } from "../../src/panel/git-graph.ts";
-import { runCommand } from "../../src/supervisor/releases.ts";
+import { runCommand } from "../../src/supervisor/run.ts";
 import { putCommit, rev, setRef, sourceRepo } from "../check-git.ts";
 import { tmp, finish, together } from "../check-light.ts";
 

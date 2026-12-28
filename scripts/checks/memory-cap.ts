@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { capMemory, parseFootprint } from "../../src/code/memory-cap.ts";
 import { RUN_ENV, SHELLS_ENV } from "../../src/code/task-marks.ts";
-import type { Runner } from "../../src/supervisor/releases.ts";
+import type { Runner } from "../../src/supervisor/run.ts";
 import { finish } from "../check-light.ts";
 import { alive, taskShells } from "../check-shells.ts";
 

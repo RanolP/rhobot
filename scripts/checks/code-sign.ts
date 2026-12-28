@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { signCommits } from "../../src/code/task-sign.ts";
-import { runCommand } from "../../src/supervisor/releases.ts";
+import { runCommand } from "../../src/supervisor/run.ts";
 import { tmp, finish } from "../check-light.ts";
 import { bareRepo, checkOut, cloneRepo, commitAll, commitText, rev } from "../check-git.ts";
 

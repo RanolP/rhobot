@@ -9,7 +9,7 @@ import { DEV_PATH, devPage, forwardDev } from "../../src/code/dev-proxy.ts";
 import { devProfile, DevServers } from "../../src/code/dev-server.ts";
 import { keepIn } from "../../src/durable/kept.ts";
 import { SITE_PAGE_SCRIPT, SITE_PANEL_SCRIPT } from "../../src/panel/site-bridge.ts";
-import { runCommand } from "../../src/supervisor/releases.ts";
+import { runCommand } from "../../src/supervisor/run.ts";
 import { tmp, finish } from "../check-light.ts";
 
 const freePort = (): Promise<number> => new Promise((resolve) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address() as AddressInfo; s.close(() => resolve(port)); }); });

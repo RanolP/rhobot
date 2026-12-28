@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { gate as deployGate, seedBuildInfo, TS_BUILD_INFO, type Runner } from "../../src/supervisor/releases.ts";
+import { gate as deployGate, seedBuildInfo, TS_BUILD_INFO } from "../../src/supervisor/releases.ts";
+import type { Runner } from "../../src/supervisor/run.ts";
 import { selfCheck } from "../../src/supervisor/self.ts";
 import { finish, tmp } from "../check-light.ts";
 

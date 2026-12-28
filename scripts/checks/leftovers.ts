@@ -6,7 +6,7 @@ import { stopLeftovers } from "../../src/code/leftovers.ts";
 import { parsePs, type Proc } from "../../src/code/ps.ts";
 import { RUN_ENV, SHELLS_ENV } from "../../src/code/task-marks.ts";
 import { taskProcesses } from "../../src/code/task-processes.ts";
-import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
+import { runCommand, type Runner } from "../../src/supervisor/run.ts";
 import { finish } from "../check-light.ts";
 import { alive, taskShells } from "../check-shells.ts";
 

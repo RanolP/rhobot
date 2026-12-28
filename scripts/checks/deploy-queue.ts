@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
-import { runCommand, WHOLE_DIFF } from "../../src/supervisor/releases.ts";
+import { runCommand, WHOLE_DIFF } from "../../src/supervisor/run.ts";
 import { claudeDeployReviewer } from "../../src/supervisor/reviewer.ts";
 import { deliverOutcomes, pendingLayers, readDeployHistory, readDeployQueue, resolvePendingDeploy, stagePendingDeploy, writeDeployRequest, writeOutcome, writeState, type DeployOutcome } from "../../src/supervisor/state.ts";
 import { bounceConflicts, coalesceQueue } from "../../src/supervisor/batch.ts";

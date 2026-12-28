@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runCommand } from "../../src/supervisor/releases.ts";
+import { runCommand } from "../../src/supervisor/run.ts";
 import { selfCommit, selfCommitClean } from "../../src/supervisor/self.ts";
 import { writeState } from "../../src/supervisor/state.ts";
 import { checkOut, gitAt as git, putCommit, rev, sourceRepo } from "../check-git.ts";

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { taskZdotdir } from "../src/code/task-shell.ts";
-import { runCommand, type Runner } from "../src/supervisor/releases.ts";
+import { runCommand, type Runner } from "../src/supervisor/run.ts";
 
 /** Real shells of code tasks for a check, and what they leave running. */
 

@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CodeTasks } from "../../src/code/code-tasks.ts";
-import type { Runner } from "../../src/supervisor/releases.ts";
+import type { Runner } from "../../src/supervisor/run.ts";
 import { tmp, finish } from "../check-light.ts";
 import { fakeClone, fakeGit } from "../check-git.ts";
 

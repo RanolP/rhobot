@@ -5,7 +5,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { CodeTasks, parseVerifyBlock, type CodeDone } from "../../src/code/code-tasks.ts";
 import { pnpmVirtualStore } from "../../src/code/task-shell.ts";
-import type { Runner } from "../../src/supervisor/releases.ts";
+import type { Runner } from "../../src/supervisor/run.ts";
 import { tmp, until, finish } from "../check-light.ts";
 import { fakeClone, fakeGit } from "../check-git.ts";
 

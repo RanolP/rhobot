@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
-import { userCliEnv } from "../config/paths.ts";
+import { userCliEnv } from "../config/commands.ts";
 import { ffBinary } from "./ff.ts";
 
 export interface VideoRenderArgs {

@@ -2,7 +2,8 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { insideDir } from "./file-permission.ts";
-import { gate, releaseDir, seedBuildInfo, treeCheck, TS_BUILD_INFO, type Runner } from "./releases.ts";
+import { gate, releaseDir, seedBuildInfo, treeCheck, TS_BUILD_INFO } from "./releases.ts";
+import type { Runner } from "./run.ts";
 import { readState } from "./state.ts";
 
 /**

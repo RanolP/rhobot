@@ -3,8 +3,8 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { onPath } from "../config/paths.ts";
-import type { Runner } from "../supervisor/releases.ts";
+import { onPath } from "../config/on-path.ts";
+import type { Runner } from "../supervisor/run.ts";
 
 /** Where a task's read-only source repos are checked out, inside its worktree. */
 export const SOURCES_DIR = ".rhobot-sources";

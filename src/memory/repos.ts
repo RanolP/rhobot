@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { onPath } from "../config/paths.ts";
+import { onPath } from "../config/on-path.ts";
 import { repoOf } from "../github/reads.ts";
 import { runGh, type GhRunner } from "../sources/github.ts";
 

@@ -32,7 +32,8 @@ import { ClaudeRouter } from "./router/claude.ts";
 import { claudeFront } from "./front/front.ts";
 import { JevRouter } from "./router/jev.ts";
 import { evaluate as evaluateRouting, labelOf, RecordingRouter, RouteLog, replay } from "./router/recording.ts";
-import { backupEnv, defaultPaths, discordViaSupervisor, unquoteGitPaths } from "./config/paths.ts";
+import { backupEnv, defaultPaths, discordViaSupervisor } from "./config/paths.ts";
+import { withUnquotedGitPaths } from "./git-env.ts";
 import { addMcpServer, loadSettings, readDrive, readMcpServers, readPanelPublicHost, readSources } from "./config/settings.ts";
 import { FeedbackClassifier, claudeBatch, jevBatch, summarizeClassified } from "./feedback/classify.ts";
 import { createIntentGuard } from "./guard/intent.ts";
@@ -48,7 +49,7 @@ import { AGENDA_DUE, DRIVE_BOUNDARY, DRIVE_IDLE, DRIVE_PREPARE, DRIVE_SOURCE, DR
 import { DRIVE_STRESS, Stress, type StressEntry } from "./drive/stress.ts";
 import { Latency } from "./observers/latency.ts";
 
-unquoteGitPaths();
+withUnquotedGitPaths();
 
 const roundSlack =(value: number | undefined): number | null => (value === undefined ? null : Math.round(value));
 silenceWarnings();
@@ -141,7 +142,7 @@ import { HeldApprovals } from "./supervisor/held-approvals.ts";
 /** The middle review tier's verdict when it leaves the approval to the user (payload: id, sha, safe, confidence, summary, findings). */
 const DEPLOY_REVIEWED_EVENT = "deploy.reviewed";
 import { deliverOutcomes, pendingLayers, pendingStacks, readDeployHistory, readDeployQueue, recordDeploy, readState, resolvePendingDeploy, restagePendingDeploy, stagePendingDeploy, type DeployQueueItem } from "./supervisor/state.ts";
-import { runCommand } from "./supervisor/releases.ts";
+import { runCommand } from "./supervisor/run.ts";
 import { gitPush, gitShow, gitStatus } from "./panel/git.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "./supervisor/deploy-route.ts";
 import { ensureThreadWorktree, forkAfterWrite, forkBeforeWrite, removeThreadWorktree, sweepThreadWorktrees, selfCheck, checkStamp, worktreeTree, type CheckedTree,isAncestor, layerStat, selfCommitClean, selfDiscard, selfRestack, threadWorktree } from "./supervisor/self.ts";

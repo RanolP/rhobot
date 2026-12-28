@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
-import type { Runner } from "../supervisor/releases.ts";
+import type { Runner } from "../supervisor/run.ts";
 import { parsePs } from "./ps.ts";
 import { taskProcesses } from "./task-processes.ts";
 

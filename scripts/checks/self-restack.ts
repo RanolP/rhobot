@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runCommand } from "../../src/supervisor/releases.ts";
+import { runCommand } from "../../src/supervisor/run.ts";
 import { ensureThreadWorktree, isAncestor, selfRestack } from "../../src/supervisor/self.ts";
 import { pendingLayers, restagePendingDeploy, stagePendingDeploy } from "../../src/supervisor/state.ts";
 import { commitAll, gitAt as git, rev, sourceRepo } from "../check-git.ts";

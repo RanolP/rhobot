@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { miseExec } from "../config/paths.ts";
+import { miseExec } from "../config/commands.ts";
 import { inputOf } from "./ff-run.ts";
 import { ffBinary } from "./ff.ts";
 import { keptAnswer } from "./kept-answer.ts";

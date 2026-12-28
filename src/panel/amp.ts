@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { cliBin } from "../config/paths.ts";
+import { cliBin } from "../config/commands.ts";
 import type { HeadPart, Item, Log } from "./log-types.ts";
 import { ago } from "./time.ts";
 
