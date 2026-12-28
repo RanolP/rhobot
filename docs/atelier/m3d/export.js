@@ -51,7 +51,7 @@ function bakeHair(cx,X,Y,S,m,map,stc,hc){const s=cx.canvas.ownerDocument.createE
 
 // 표정: 얼굴을 코 아래 가로줄에서 눈 띠와 입 띠로 갈라 재질을 따로 준다. 그래야 말하면서 눈을 깜빡인다.
 // 그림 바꾸기는 uv 옮김이라 겹치면 더해지므로, 모든 띠를 쓰는 기분 표정은 깜빡임과 입 모양을 막는다. 첫 칸은 평소 얼굴
-const MOODS=[['웃음','happy'],['놀람','surprised'],['시무룩','sad'],['화남','angry'],['편안','relaxed']],SEAM=.6804/.9/* 머리 메시의 아홉째 고리 */,EYES=[['기본'],...MOODS,['깜빡','blink'],['왼눈','blinkLeft'],['오른눈','blinkRight'],['반쯤','halfBlink']],BANDS=[
+const MOODS=[['웃음','happy'],['놀람','surprised'],['시무룩','sad'],['화남','angry'],['편안','relaxed']],SEAM=.6804/.9/* 머리 메시의 열여덟째 고리 */,EYES=[['기본'],...MOODS,['깜빡','blink'],['왼눈','blinkLeft'],['오른눈','blinkRight'],['반쯤','halfBlink']],BANDS=[
  {name:'eyes',y:600,h:960,cells:EYES,tex:(C,e)=>C.faceTex(e,'기본',false),pick:v=>v<=SEAM},
  {name:'mouth',y:1540,h:360,cells:[['기본'],...MOODS,['아','aa'],['이','ih'],['우','ou'],['에','ee'],['오','oh']],tex:(C,e)=>C.faceTex('기본',e),pick:v=>v>SEAM},
  // 눈썹은 앞머리 앞에 뜬 반투명한 막. 눈 띠와 같은 칸을 쓴다
