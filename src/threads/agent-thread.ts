@@ -20,7 +20,8 @@ import type { Rollovers, ThreadRegistry } from "../orchestrator/threads.ts";
 import { askPayload, type Requests } from "../requests/requests.ts";
 import { handoffLine } from "../memory/event-text.ts";
 import { splitCodeTasksLine, type AdoptCodeTasks } from "../code/split.ts";
-import { sameSnapshot, trialNote, type AgentSnapshot, type AgentTrial, type PromptStore, type ResolvedAgent } from "../agents/agents.ts";
+import { sameSnapshot, trialNote } from "../agents/agent-facts.ts";
+import type { AgentSnapshot, AgentTrial, PromptStore, ResolvedAgent } from "../agents/agents.ts";
 import { DRIVE_IDLE, DRIVE_PREPARE } from "../drive/drive.ts";
 
 export const BACKEND = "claude-agent-sdk";

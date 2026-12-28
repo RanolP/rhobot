@@ -40,6 +40,9 @@ try {
   for (const { entry, uses, heavy } of [
     { entry: "src/memory/okf.ts", uses: "src/memory/personal-paths.ts", heavy: ["src/threads/guest.ts"] },
     { entry: "src/threads/tools.ts", uses: "src/threads/guest.ts", heavy: ["src/threads/guest-prompt.ts"] },
+    { entry: "src/config/settings.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
+    { entry: "src/orchestrator/orchestrator.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
+    { entry: "src/threads/agent-thread.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
     { entry: "src/panel/panel.ts", uses: "src/threads/origins.ts", heavy: ["src/threads/guest.ts"] },
     { entry: "src/orchestrator/orchestrator.ts", uses: "src/threads/origins.ts", heavy: ["src/threads/guest.ts"] },
     { entry: "src/threads/agent-thread.ts", uses: "src/threads/origins.ts", heavy: ["src/threads/guest.ts"] },

@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { AgentCatalog, parseAgent, trialNote } from "../../src/agents/agents.ts";
+import { trialNote } from "../../src/agents/agent-facts.ts";
+import { AgentCatalog, parseAgent } from "../../src/agents/agents.ts";
 import { quotaPool } from "../../src/orchestrator/orchestrator.ts";
 import { tokenFor } from "../../src/threads/run-env.ts";
 import { finish, tmp } from "../check-light.ts";

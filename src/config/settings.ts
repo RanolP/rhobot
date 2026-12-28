@@ -7,7 +7,7 @@ import type { WatchSource } from "../sources/watch.ts";
 import type { JiraSource } from "../sources/jira.ts";
 import type { GithubSource } from "../sources/github.ts";
 import type { FastmailSource } from "../sources/fastmail.ts";
-import { DEFAULT_AGENT } from "../agents/agents.ts";
+import { DEFAULT_AGENT } from "../agents/agent-facts.ts";
 import { DRIVE_DEFAULTS, type DriveConfig } from "../drive/drive.ts";
 import { nextCron } from "../scheduler/scheduler.ts";
 

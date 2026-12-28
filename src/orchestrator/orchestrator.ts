@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileS
 import { join } from "node:path";
 import type { DeliveryReceipt, Interface } from "../interfaces/interface.ts";
 import type { Router } from "../router/router.ts";
-import { isFrontierModel } from "../agents/agents.ts";
+import { isFrontierModel } from "../agents/agent-facts.ts";
 import type { Front, FrontAnswer } from "../front/front.ts";
 import { isWorkOrigin } from "../threads/origins.ts";
 import { eventText } from "../memory/event-text.ts";
