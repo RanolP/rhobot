@@ -312,6 +312,15 @@ try {
       assert.deepEqual(slackRichText(htmlToSlack("<b>콘솔</b>에서 https://x.dev/c.")), { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
         { type: "text", text: "콘솔", style: { bold: true } }, { type: "text", text: "에서 " }, { type: "link", url: "https://x.dev/c" }, { type: "text", text: "." },
       ] }] });
+      // One styled word touching a particle sends the whole answer as rich_text: a range or a snake_case name elsewhere in it
+      // was struck out or slanted, and a link or code inside bold showed its raw markup.
+      assert.deepEqual(slackRichText(htmlToSlack("<b>휴가</b>는 2/5~2/6, 3~5일이고 a_b_c야")), { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
+        { type: "text", text: "휴가", style: { bold: true } }, { type: "text", text: "는 2/5~2/6, 3~5일이고 a_b_c야" },
+      ] }] });
+      assert.deepEqual(slackRichText(htmlToSlack("<b><a href=\"https://x.dev/e\">글</a>과 <code>k</code> <i>셋</i></b>을 <s>뺌</s>")), { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
+        { type: "link", url: "https://x.dev/e", text: "글", style: { bold: true } }, { type: "text", text: "과 ", style: { bold: true } }, { type: "text", text: "k", style: { bold: true, code: true } },
+        { type: "text", text: " ", style: { bold: true } }, { type: "text", text: "셋", style: { bold: true, italic: true } }, { type: "text", text: "을 " }, { type: "text", text: "뺌", style: { strike: true } },
+      ] }] });
       assert.equal(htmlToSlack("<b>결론</b> <a href=\"https://x.dev/a\">글</a> <code>x</code> &lt;3 <!channel> <!here|here> <!subteam^S1>"), "*결론* <https://x.dev/a|글> `x` &lt;3 @channel @here @group");
       assert.equal(slackToPlain("<@UBOT> 이거 <https://a.dev|봐> &amp; 요약", "UBOT"), "이거 봐 (https://a.dev) & 요약");
       // A permalink names its message: p + 16 digits is the ts with the dot after ten; thread_ts names the thread a reply sits in.

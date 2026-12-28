@@ -93,11 +93,10 @@ export function htmlToSlack(html: string): string {
  */
 export function slackRichText(mrkdwn: string): Json | undefined {
   if (!mrkdwn.includes("​")) return undefined;
-  const src = mrkdwn.replace(/​/g, "");
   // A code block and a quote are containers of their own in rich_text; inside a section "> " and ``` are literal text.
   const out: Json[] = [];
   const add = (type: string, elements: Json[]) => { if (elements.length > 0) out.push({ type, elements }); };
-  src.split(/```([\s\S]*?)```/).forEach((piece, i, all) => {
+  mrkdwn.split(/```([\s\S]*?)```/).forEach((piece, i, all) => {
     if (i % 2 === 1) return add("rich_text_preformatted", piece.trim() === "" ? [] : [{ type: "text", text: unescapeSlack(piece.replace(/^\n|\n$/g, "")) }]);
     // The line breaks next to a container are its own edges, not blank lines.
     const lines = piece.split("\n");
@@ -114,30 +113,33 @@ export function slackRichText(mrkdwn: string): Json | undefined {
 }
 
 const QUOTE_LINE = /^(?:>|&gt;) ?/;
-/** Slack's own entities stay escaped in mrkdwn; rich_text text is literal. */
-const unescapeSlack = (t: string): string => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+/** Slack's own entities stay escaped in mrkdwn; rich_text text is literal, and has no use for flank()'s zero-width spaces. */
+const unescapeSlack = (t: string): string => t.replace(/\u200b/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
-/** One run of mrkdwn as rich_text inline elements: styles, links, mentions. */
-function slackInline(src: string): Json[] {
+/**
+ * One run of mrkdwn as rich_text inline elements: styles, links, mentions. A mark counts only at a word boundary, as in
+ * mrkdwn ("2/5~2/6, 3~5" is no strike); one meant to touch a letter has flank()'s zero-width space there.
+ */
+function slackInline(src: string, style: Json = {}): Json[] {
   const elements: Json[] = [];
-  const text = (t: string, style?: Json) => { if (t !== "") elements.push(style === undefined ? { type: "text", text: t } : { type: "text", text: t, style }); };
+  const add = (e: Json, own: Json = style) => elements.push(Object.keys(own).length === 0 ? e : { ...e, style: own });
+  const text = (t: string, own?: Json) => { const plain = unescapeSlack(t); if (plain !== "") add({ type: "text", text: plain }, own); };
   // A bare URL is a link in mrkdwn but literal text in rich_text, so it gets its own link element here.
-  const re = /`([^`\n]+)`|<@(U[A-Z0-9]+)>|<#(C[A-Z0-9]+)(?:\|[^>]*)?>|<(https?:[^|>]+)(?:\|([^>]*))?>|\*([^*\n]+)\*|_([^_\n]+)_|~([^~\n]+)~|(https?:\/\/[^\s<>()]+[^\s<>().,!?])/g;
+  const re = /`([^`\n]+)`|<@(U[A-Z0-9]+)>|<#(C[A-Z0-9]+)(?:\|[^>]*)?>|<(https?:[^|>]+)(?:\|([^>]*))?>|(?<![\p{L}\p{N}])\*(?!\s)([^*\n]+)(?<!\s)\*(?![\p{L}\p{N}])|(?<![\p{L}\p{N}_])_(?!\s)([^_\n]+)(?<!\s)_(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}])~(?!\s)([^~\n]+)(?<!\s)~(?![\p{L}\p{N}])|(https?:\/\/[^\s<>()\u200b]+[^\s<>().,!?\u200b])/gu;
   let at = 0;
   for (const m of src.matchAll(re)) {
     text(src.slice(at, m.index));
     at = m.index + m[0].length;
-    if (m[1] !== undefined) text(m[1], { code: true });
-    else if (m[2] !== undefined) elements.push({ type: "user", user_id: m[2] });
-    else if (m[3] !== undefined) elements.push({ type: "channel", channel_id: m[3] });
-    else if (m[4] !== undefined) elements.push(m[5] === undefined ? { type: "link", url: m[4] } : { type: "link", url: m[4], text: m[5] });
-    else if (m[6] !== undefined) text(m[6], { bold: true });
-    else if (m[7] !== undefined) text(m[7], { italic: true });
-    else if (m[8] !== undefined) text(m[8], { strike: true });
-    else if (m[9] !== undefined) elements.push({ type: "link", url: m[9] });
+    if (m[1] !== undefined) text(m[1], { ...style, code: true });
+    else if (m[2] !== undefined) add({ type: "user", user_id: m[2] });
+    else if (m[3] !== undefined) add({ type: "channel", channel_id: m[3] });
+    else if (m[4] !== undefined) add(m[5] === undefined ? { type: "link", url: m[4] } : { type: "link", url: m[4], text: unescapeSlack(m[5]) });
+    else if (m[6] !== undefined) elements.push(...slackInline(m[6], { ...style, bold: true }));
+    else if (m[7] !== undefined) elements.push(...slackInline(m[7], { ...style, italic: true }));
+    else if (m[8] !== undefined) elements.push(...slackInline(m[8], { ...style, strike: true }));
+    else if (m[9] !== undefined) add({ type: "link", url: m[9] });
   }
   text(src.slice(at));
-  for (const e of elements) if (typeof e["text"] === "string") e["text"] = unescapeSlack(e["text"]);
   return elements;
 }
 
