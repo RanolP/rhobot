@@ -27,7 +27,7 @@ export function stackLog(layers: readonly StackLayer[], options: { html?: boolea
 }
 
 /** A code task (src/code/code-tasks.ts) as the board shows it: running ones with their latest tool call. */
-export type BoardCodeTask = { title: string; repo: string; state: string; startedAt: string; activity: readonly string[]; rounds?: number };
+export type BoardCodeTask = { title: string; repo: string; state: string; startedAt: string; activity: readonly string[]; progress?: { text: string }; rounds?: number };
 
 /**
  * The panel's 할 일 as the board shows it: the user's own to-dos (memory todo/, someday wishes apart) and the questions
@@ -68,7 +68,7 @@ export function statusBoard(input: { agenda: readonly AgendaItem[]; tasks: reado
     for (const c of coding) {
       const mins = Math.max(1, Math.round((input.now - Date.parse(c.startedAt)) / 60_000));
       const last = c.activity.at(-1);
-      lines.push(`• ${esc(clip(c.title, 60))} <i>(${esc(c.repo)}, ${mins}분째${c.rounds ? `, ${c.rounds + 1}회차` : ""})</i>${last === undefined ? "" : `\n  <code>${esc(clip(last, 80))}</code>`}`);
+      lines.push(`• ${esc(clip(c.title, 60))} <i>(${esc(c.repo)}, ${mins}분째${c.rounds ? `, ${c.rounds + 1}회차` : ""})</i>${c.progress !== undefined ? `\n  ${esc(clip(c.progress.text, 200))}` : last === undefined ? "" : `\n  <code>${esc(clip(last, 80))}</code>`}`);
     }
   }
   if (input.stacks !== undefined && input.stacks.some((s) => s.length > 0)) {

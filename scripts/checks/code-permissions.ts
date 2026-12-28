@@ -1,7 +1,7 @@
 // Checks: code-permissions (what a code task's tools, environment and shell may reach). Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, codeToolPermission, coderEnv, listableParents, withShims } from "../../src/code/code-tasks.ts";
+import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, codeToolPermission, coderEnv, fixedWait, listableParents, progressLine, withShims } from "../../src/code/code-tasks.ts";
 import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
@@ -11,6 +11,11 @@ try {
       assert.deepEqual(codeToolPermission("/w", "Edit", { file_path: "/w/.git/config" }).behavior, "deny");
       assert.deepEqual(codeToolPermission("/w", "Bash", { command: "rm -rf /", dangerouslyDisableSandbox: true }).behavior, "deny", "an unsandboxed retry is refused");
       assert.deepEqual(codeToolPermission("/w", "Bash", { command: "T=$PWD/.tools; npm install --prefix $T/pnpm pnpm > $T/npm.log 2>&1" }).behavior, "allow", "a sandboxed command the SDK would not auto-run still runs inside the sandbox");
+      // A code task waits for the end of a command, not for a guessed time; short polls of a condition and watchdogs pass.
+      assert.deepEqual(["sleep 90; date -u; grep -c ok log", "npm test > log & sleep 100", "while true; do sleep 2m; done"].map(fixedWait), [90, 100, 120]);
+      assert.deepEqual(["until [ -f done ]; do sleep 2; done", "(sleep 300; kill $pid) & npm test", "grep 'sleep 90' log", "echo sleep 90"].map(fixedWait), [undefined, undefined, undefined, undefined]);
+      assert.equal(progressLine("reading\n진행: 하나 / 둘 / 셋\n진행: 테스트 통과 / 정리 중 / 없음\nthen"), "테스트 통과 / 정리 중 / 없음");
+      assert.equal(progressLine("the 진행: label inside a sentence"), undefined);
       assert.deepEqual(coderEnv({ PATH: "/bin", HOME: "/h", LC_ALL: "C", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CODE_MESSAGING_TOKEN: "m", DATABASE_URL: "postgres://u:p@h", SENTRY_DSN: "x", NPM_TOKEN: "n", JAVA_HOME: "/j" }),
         { PATH: "/bin", HOME: "/h", LC_ALL: "C", CLAUDE_CODE_OAUTH_TOKEN: "t", JAVA_HOME: "/j" }, "code task env is an allowlist: innocuous-named credentials stay out");
       // Regression caught: a code task starts without the user's rc files, so a pnpm that only mise provides was "command not found".

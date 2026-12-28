@@ -221,6 +221,7 @@ function Job(props: { item: ItemOf<"job"> }) {
         <b>🛠️ {props.item.title}</b>
         <span class="meta">{props.item.recent ? `코딩 작업 중 · ${clock(props.item.startedAt)} 시작` : "코딩 작업 끝"}</span>
       </p>
+      <Show when={props.item.progress}>{(p) => <p>{p().text} <span class="meta">{clock(p().at)}</span></p>}</Show>
       <Steps list={props.item.recent ?? []} />
       <Show when={props.item.count > 0} fallback={<Show when={props.item.recent}><p class="meta">아직 부른 도구가 없어.</p></Show>}>
         <Calls count={props.item.count} failed={props.item.failed} groups={props.item.groups} />

@@ -169,7 +169,7 @@ export type PanelDeps = {
   /** A finished dispatch's own tool calls (from its fork session). */
   dispatchCalls?: (id: string) => Promise<ToolCall[]>;
   /** Coding tasks (code_task and the like), whose tool calls show in the thread that owns them; absent: none. stamp moves when the task's calls do. */
-  codeTasks?: () => readonly { id: string; threadId: string; title: string; startedAt: string; running: boolean }[];
+  codeTasks?: () => readonly { id: string; threadId: string; title: string; startedAt: string; running: boolean; progress?: { at: string; text: string } }[];
   codeTaskStamp?: (id: string) => string | undefined;
   codeTaskCalls?: (id: string) => Promise<ToolCall[]>;
   /** The port of the dev server (code_serve) a page path's key names; absent: none. */
@@ -642,7 +642,7 @@ export function callsItem(key: string, all: ToolCall[]): Item | undefined {
 }
 
 /** A coding task and its own tool calls, as a thread's page shows it. */
-export type Job = { id: string; title: string; startedAt: string; running: boolean; calls: ToolCall[] };
+export type Job = { id: string; title: string; startedAt: string; running: boolean; progress?: { at: string; text: string }; calls: ToolCall[] };
 /** How many of a running task's latest calls show without opening anything. */
 const JOB_RECENT = 5;
 function jobItem(j: Job): Item {
@@ -652,7 +652,7 @@ function jobItem(j: Job): Item {
     const { image: _image, ...rest } = result;
     return { ...c, result: rest };
   });
-  return { id: `job:${j.id}`, kind: "job", title: j.title, startedAt: j.startedAt, ...(j.running ? { recent: calls.slice(-JOB_RECENT).map(stepOf) } : {}), count: calls.length, failed: calls.filter((c) => c.result?.error).length, groups: callGroups(calls) };
+  return { id: `job:${j.id}`, kind: "job", title: j.title, startedAt: j.startedAt, ...(j.running ? { recent: calls.slice(-JOB_RECENT).map(stepOf), ...(j.progress === undefined ? {} : { progress: j.progress }) } : {}), count: calls.length, failed: calls.filter((c) => c.result?.error).length, groups: callGroups(calls) };
 }
 /** The entry a finished task's calls sit above: its last report in this stretch of the log. */
 const jobReport = (log: readonly { direction: "in" | "out"; event: Event }[], id: string): string | undefined =>
@@ -1240,7 +1240,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
     }
     const lastEvent = thread.log[thread.log.length - 1]?.event.id ?? "";
     const asked = askedHere(thread.log, id);
-    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)]), composerInfo(options.deps, thread), marks.cards(id), (options.deps.codeTasks?.() ?? []).filter((t) => t.threadId === id).map((t) => (t.running ? [t.id, options.deps.codeTaskStamp?.(t.id)] : t.id))]);
+    return JSON.stringify([thread.open, thread.log.length, lastEvent, createHash("sha1").update(JSON.stringify(thread.ui ?? [])).digest("base64url"), busy, options.deps.composing(id), calls, options.deps.requests().filter((r) => r.threadId !== undefined && asked.has(r.threadId)).map((r) => [r.id, ...(r.layers ?? []).map((l) => `${l.sha}${l.held ?? ""}`)]), composerInfo(options.deps, thread), marks.cards(id), (options.deps.codeTasks?.() ?? []).filter((t) => t.threadId === id).map((t) => (t.running ? [t.id, options.deps.codeTaskStamp?.(t.id), t.progress?.at] : t.id))]);
   };
   /** What the work pane can show: everything running, then the latest to have worked, up to WORK_SOURCES; asked: listed however old (the chat on screen, the desk shown). */
   const workSources = (...asked: (string | undefined)[]): WorkSource[] => {
@@ -1301,7 +1301,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
   const jobsOf = async (id: string, log: readonly { direction: "in" | "out"; event: Event }[]): Promise<Job[]> =>
     Promise.all((options.deps.codeTasks?.() ?? [])
       .filter((t) => t.threadId === id && (t.running || jobReport(log, t.id) !== undefined))
-      .map(async (t) => ({ id: t.id, title: t.title, startedAt: t.startedAt, running: t.running, calls: await (options.deps.codeTaskCalls?.(t.id) ?? Promise.resolve([])).catch(() => []) })));
+      .map(async (t) => ({ id: t.id, title: t.title, startedAt: t.startedAt, running: t.running, ...(t.progress === undefined ? {} : { progress: t.progress }), calls: await (options.deps.codeTaskCalls?.(t.id) ?? Promise.resolve([])).catch(() => []) })));
   const projectRows = (): ProjectRow[] => {
     const busy = new Set([...options.deps.busy(), ...(options.deps.codeTasks?.() ?? []).filter((t) => t.running).map((t) => t.threadId)]);
     const asking = new Set(options.deps.requests().map((r) => r.threadId));

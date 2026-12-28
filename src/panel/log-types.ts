@@ -32,7 +32,7 @@ export type Item = { id: string } & (
   | { kind: "usage"; at: string; ratio: number }
   | { kind: "calls"; count: number; failed: number; groups: CallGroup[] }
   /** A coding task this thread handed out: its own tool calls. recent: the last few, set while it runs (the row sits at the end of the log then, and above its report once done). */
-  | { kind: "job"; title: string; startedAt: string; recent?: Step[]; count: number; failed: number; groups: CallGroup[] }
+  | { kind: "job"; title: string; startedAt: string; recent?: Step[]; progress?: { at: string; text: string }; count: number; failed: number; groups: CallGroup[] }
   | { kind: "handoff"; state: "running" | "done" | "failed" }
   /** window: the name of the canvas window it is shown in. rev: see Surface (a2ui.ts); none for a sample, whose values are kept nowhere. */
   | { kind: "surface"; surface: string; window?: string; rev?: number; components: unknown[]; dataModel: unknown }
