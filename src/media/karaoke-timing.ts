@@ -27,7 +27,7 @@ const VOICE_PACKAGES = [...TEXT_PACKAGES, "numpy==2.2.6", "torch==2.11.0", "torc
 const SURE_PEAK = 20;
 
 
-async function inJob<T>(work: (dir: string) => Promise<T>): Promise<T> {
+export async function inJob<T>(work: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), "karaoke-timing-"));
   try {
     return await work(dir);

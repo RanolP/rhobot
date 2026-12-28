@@ -3,7 +3,7 @@
  * its published off-vocal track, lyrics come from lrclib and their times from the singing itself (karaoke-timing.ts), and one clip per song
  * (karaoke-film.ts) is joined into a video with a description for YouTube. Lyrics are fetched for each run; they stay only in the finished picture.
  * The screen is laid out as Korean karaoke machines (TJ) show Japanese songs: two large rows, each with its reading in Hangul under it, and the
- * melody of the tuning file is played faintly under the backing (karaoke-guide.ts).
+ * melody of the tuning file, or without one that of the published singing (karaoke-melody.ts), is played under the backing (karaoke-guide.ts).
  *
  * A note line: `- 58-85 [title](https://youtu.be/<id>) artist | 한글 <Korean title> | 반주 <url>#<part of the file name> | 조교 <url>#<part of the file name> <another url> | 밀기 0.3 |
  * 읽기 煩い=うるさい, 本気=まじ | 파트 <name>#<rrggbb> <name>#<rrggbb> | 표기 <credit>`. 파트, for a song of several singers, names who sings each voice
@@ -103,10 +103,10 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
   if (wrong.length > 0) throw new Error(`no video was made: ${wrong.length} of ${order.length} songs cannot be timed or fetched. Mend the note (보류 <why> leaves a song out).\n${wrong.join("\n")}`);
 
   const out = join(given.out ?? join(karaokeDir(), "out"), `${concept.name.replace(/[/\\:]/g, "-")}-${seed}`);
-  const { video, starts, seconds } = await joinCuts(concept.name, cuts, out, { fps, shrink: o.shrink, loudness: o.loudness, studio: given.studio, log });
+  const { video, starts, raised, seconds } = await joinCuts(concept.name, cuts, out, { fps, shrink: o.shrink, loudness: o.loudness, studio: given.studio, log });
   const description = join(out, "description.txt");
   await writeFile(description, descriptionOf(concept.name, cuts.map((c, i) => ({ song: c.song, at: starts[i]! }))));
-  return { video, description, seconds, fps, seed, songs: cuts.map((c, i) => ({ title: c.song.title, at: starts[i]!, ...(c.song.maker === undefined && /[ぁ-ヶ\p{Script=Han}]/u.test(c.song.artist) ? { unnamed: `${c.song.artist} is shown in Japanese: give 작곡` } : {}), timing: c.timing, guide: c.guide.length > 0 ? `${c.guide.length} notes` : "none: no tuning file that fits", moved: c.moved, ...(c.beside.length === 0 ? {} : { beside: c.beside }), ...(c.odd.length === 0 ? {} : { odd: c.odd }) })), left_out };
+  return { video, description, seconds, fps, seed, songs: cuts.map((c, i) => ({ title: c.song.title, at: starts[i]!, ...(c.song.maker === undefined && /[ぁ-ヶ\p{Script=Han}]/u.test(c.song.artist) ? { unnamed: `${c.song.artist} is shown in Japanese: give 작곡` } : {}), timing: c.timing, guide: c.guide.length > 0 ? `${c.guide.length} notes by the ${c.song.scores === undefined && c.song.vocals !== undefined ? "singing" : "tuning file"}, raised ${raised[i]} dB` : "none: neither a tuning file that fits nor 보컬", moved: c.moved, ...(c.beside.length === 0 ? {} : { beside: c.beside }), ...(c.odd.length === 0 ? {} : { odd: c.odd }) })), left_out };
 }
 
 /** The songs of a memory note, by its path in the shared memory. */

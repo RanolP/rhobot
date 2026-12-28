@@ -22,10 +22,11 @@ try {
     film: async (_sheet: Sheet, out: string, { from, to }: Join) => { await promisify(execFile)(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", `color=gray:s=48x32:r=${ROUGH.fps}`, "-frames:v", String(to - from), out]); },
     close: async () => { closed++; },
   });
-  const got = await makeKaraoke(songs, { concept: "시험", seed: 3, loudness: LEVEL, ...ROUGH }, { ...sourcesIn(dir), lyrics: async () => [{ duration: 12, syncedLyrics: "[00:02.60] あいうえ\n[00:04.60]\n[00:10.60] さし" }], out: dir, timing: async (_s, _f, _n, lines) => heard(lines), studio });
+  const got = await makeKaraoke(songs, { concept: "시험", seed: 3, loudness: LEVEL, ...ROUGH }, { ...sourcesIn(dir), lyrics: async () => [{ duration: 12, syncedLyrics: "[00:02.60] あいうえ\n[00:04.60]\n[00:10.60] さし" }], out: dir, timing: async (_s, _f, _n, lines) => ({ ...heard(lines), melody: [[2.8, 3.4, 81]] }), studio });
   assert.equal(closed, 1);
   assert.deepEqual([got.video, got.description], [join(dir, "시험-3", "video.mp4"), join(dir, "시험-3", "description.txt")]);
-  assert.deepEqual(got.songs.map((s) => [s.title, s.at, s.timing, s.guide]), [["ひとつ", 0, "of 1 lines 0 by the tuning file, 1 by the voice, 0 by the note", "none: no tuning file that fits"]]);
+  assert.deepEqual(got.songs.map((s) => [s.title, s.at, s.timing]), [["ひとつ", 0, "of 1 lines 0 by the tuning file, 1 by the voice, 0 by the note"]]);
+  assert.match(got.songs[0]!.guide, /^1 notes by the tuning file, raised \d+ dB$/);
   assert.deepEqual(got.left_out, [{ title: "ふたつ", why: "no good backing" }]);
   assert.match(readFileSync(got.description, "utf8"), /^0:00 ひとつ \/ 作者$[^]*^© 作者$/m);
   assert.ok(readFileSync(got.video).length > 1000);

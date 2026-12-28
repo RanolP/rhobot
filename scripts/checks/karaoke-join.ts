@@ -22,7 +22,7 @@ try {
     return { ...cut, guide: [[2.8, 3.3, 81], [3.3, 4, 81]].map(([a, b, pitch]): [number, number, number] => [a! - cut.start, b! - cut.start, pitch!]) };
   });
   const got = await joinCuts("시험", cuts, join(dir, "out"), { loudness: LEVEL, ...ROUGH, studio: openStudio(ROUGH.fps, ROUGH.shrink, (sheet) => blocks(sheet, greys.shift())) });
-  assert.equal(got.starts.length, 2);
+  assert.deepEqual([got.starts.length, got.raised.length], [2, 2]);
   const joint = got.starts[1]!;
   const [frames, sound, melody] = await Promise.all([framesAt(got.video, [joint + 0.4, joint + 1.1, joint + 1.7, joint + 2.2, joint + 3.55]), soundOf(got.video), soundOf(got.video, "bandpass=f=880:width_type=h:w=60,bandpass=f=880:width_type=h:w=60")]);
   // Four kana sung from 2.6s on over 1.8s: at 3.55s two of them are filled, in the second song by its own clock.

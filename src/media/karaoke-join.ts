@@ -13,9 +13,10 @@ import { n2 } from "./round.ts";
 /** The pictures change over in the middle of the fade, faster: two screens of text over each other cannot be read. */
 const DISSOLVE = 1;
 
-/** Makes video.mp4 in the folder out, which is emptied first. starts: when each song begins in it. The studio is closed afterwards, a given one too. */
-export async function joinCuts(concept: string, cuts: readonly Cut[], out: string, o: { fps: number; shrink?: number | undefined; loudness?: string | undefined; studio?: ReturnType<typeof openStudio> | undefined; log?: (line: string) => void }): Promise<{ video: string; starts: number[]; seconds: number }> {
+/** Makes video.mp4 in the folder out, which is emptied first. starts: when each song begins in it; raised: by how many dB its melody was raised. The studio is closed afterwards, a given one too. */
+export async function joinCuts(concept: string, cuts: readonly Cut[], out: string, o: { fps: number; shrink?: number | undefined; loudness?: string | undefined; studio?: ReturnType<typeof openStudio> | undefined; log?: (line: string) => void }): Promise<{ video: string; starts: number[]; raised: number[]; seconds: number }> {
   const { fps, log = () => {} } = o;
+  const raised: number[] = [];
   const work = await mkdtemp(join(tmpdir(), "karaoke-"));
   try {
     let at = FADE;
@@ -39,7 +40,8 @@ export async function joinCuts(concept: string, cuts: readonly Cut[], out: strin
           const before = cuts[i - 1];
           const join_ = { ...(c.behind ? { behind: c.behind } : {}), ...(before?.behind ? { behindBefore: { ...before.behind, at: before.behind.at + before.seconds - (FADE - lead) } } : {}), from: Math.round(head * fps), to: Math.round((c.seconds - tail) * fps), over: DISSOLVE * fps, ...(i > 0 ? { after: ends[i - 1]!.promise } : {}), ...(tail > 0 ? { last: ends[i]!.resolve } : {}) };
           const sheet = clipSheet({ concept, song: c.song, index: i, total: cuts.length, start: c.start, seconds: c.seconds, lines: c.lines, video: c.behind !== undefined });
-          await Promise.all([studio.then((s) => s.film(sheet, join(work, `${i}.mp4`), join_)), clipSound(c, join(work, String(i)), { first, last, loudness: o.loudness })]);
+          const [sound] = await Promise.all([clipSound(c, join(work, String(i)), { first, last, loudness: o.loudness }), studio.then((s) => s.film(sheet, join(work, `${i}.mp4`), join_))]);
+          raised[i] = sound.raised;
           log(`${i + 1}/${cuts.length} ${c.song.title}`);
         }
       };
@@ -56,7 +58,7 @@ export async function joinCuts(concept: string, cuts: readonly Cut[], out: strin
     made(video, await ffmpeg(["-f", "concat", "-i", join(work, "mp4.txt"), ...sounds, "-filter_complex", laid, "-map", "0:v", "-map", "[out]", "-c:v", "copy", ...(o.shrink === undefined ? ["-c:a", "aac", "-b:a", "320k"] : ["-c:a", "alac"]), "-movflags", "+faststart", video]));
     const seconds = durationOf(await ffmpeg(["-i", video]));
     if (seconds === undefined || Math.abs(seconds - at) > 0.5) throw new Error(`the joined video is ${seconds}s long, not ${n2(at)}s`);
-    return { video, starts, seconds: n2(at) };
+    return { video, starts, raised, seconds: n2(at) };
   } finally {
     await rm(work, { recursive: true, force: true });
   }

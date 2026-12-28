@@ -8,11 +8,15 @@ import { readZip } from "../mcp/drive-unzip.ts";
 import { followPublic } from "../web/public-url.ts";
 import { durationOf } from "./frames.ts";
 import type { SongSources } from "./karaoke-cut.ts";
+import type { GuideNote } from "./karaoke-guide.ts";
 import type { LyricsItem, Song } from "./karaoke-lyrics.ts";
+import { melodyOf, VOICE_RATE } from "./karaoke-melody.ts";
 import { backdropOf } from "./karaoke-picture.ts";
 import { readScore, type Note } from "./karaoke-score.ts";
 import { ffmpeg, inputOf } from "./ff-run.ts";
-import { timeLines } from "./karaoke-timing.ts";
+import type { Timing } from "./karaoke-lines.ts";
+import { samplesOf } from "./karaoke-sound.ts";
+import { inJob, timeLines, type Singing } from "./karaoke-timing.ts";
 import { keptAnswer } from "./kept-answer.ts";
 import { formatOf } from "./measure.ts";
 
@@ -26,7 +30,8 @@ export const noteSources = (log: (line: string) => void): SongSources => ({
     if (s.parts && s.parts.length !== voices.length) throw new Error(`파트 names ${s.parts.length} singers, the tuning files have ${voices.length} voices`);
     // Some seconds more than the chorus: the lines beside it help to place it.
     const singing = s.vocals && { files: await vocalFiles(s, seconds, join(karaokeDir(), "vocals")), from: Math.max(0, s.from + (s.shift ?? 0) - 12), to: Math.min(seconds, s.to + (s.shift ?? 0) + 12) };
-    return timeLines(s, file, seconds, lines, s.readings ?? {}, voices, join(karaokeDir(), "timing"), log, singing);
+    const timed = await timeLines(s, file, seconds, lines, s.readings ?? {}, voices, join(karaokeDir(), "timing"), log, singing);
+    return singing && voices.length === 0 ? { ...timed, melody: await sungMelody(singing, timed) } : timed;
   },
   video: async (s, file) => (s.picture === "none" ? undefined : backdropOf(s.id, file, join(karaokeDir(), "video"), s.picture)),
 });
@@ -94,6 +99,16 @@ async function vocalFiles(song: Song, seconds: number, dir: string): Promise<str
     if (own === undefined || Math.abs(own - seconds) > 0.1) throw new Error(`보컬 ${i + 1} is ${own}s long, the backing ${seconds}s: they do not begin together for sure`);
     return file;
   }));
+}
+
+/** The melody of the published singing, in the backing's time: of its first voice, and of another one only where those before it rest. */
+async function sungMelody(singing: Singing, timing: Timing): Promise<GuideNote[]> {
+  const onsets = timing.lines.flatMap((l) => (l.times ?? []).flatMap((t) => (t === null ? [] : [t[0], ...(t[2] ?? []).filter((m) => m !== null)]))).map((t) => t - singing.from);
+  const voices = await inJob((dir) => Promise.all(singing.files.map(async (f, i) => melodyOf(await samplesOf(["-ss", String(singing.from), "-to", String(singing.to), ...(await inputOf(f))], VOICE_RATE, join(dir, `${i}.raw`)), onsets))));
+  return voices
+    .reduce<GuideNote[]>((all, own) => [...all, ...own.filter(([a, b]) => !all.some(([c, d]) => a < d && b > c))], [])
+    .map(([a, b, pitch]): GuideNote => [a + singing.from, b + singing.from, pitch])
+    .sort((a, b) => a[0] - b[0]);
 }
 
 /** Downloads a sound file, or the one of an archive that # names, to path with its format's ending. */
