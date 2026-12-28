@@ -34,14 +34,19 @@ try {
   }
 
   // Regression caught: the panel loaded all of the code tasks to pass on a dev server's page, and the video tools for one still
-  // picture, so each of its checks ran again for every change to those.
-  {
-    const loaded = new Set([join(srcRoot, "src/panel/panel.ts")]);
+  // picture, so each of its checks ran again for every change to those. The same way every check of the orchestrator or a
+  // thread ran for a change to the conversation archive, of which they use only the words of an event.
+  for (const { entry, uses, heavy } of [
+    { entry: "src/panel/panel.ts", uses: "src/code/dev-proxy.ts", heavy: ["src/code/code-tasks.ts", "src/media/video.ts", "src/memory/transcript.ts"] },
+    { entry: "src/orchestrator/orchestrator.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
+    { entry: "src/threads/agent-thread.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
+  ]) {
+    const loaded = new Set([join(srcRoot, entry)]);
     for (const file of loaded) {
       for (const [, names = "", from = ""] of readFileSync(file, "utf8").matchAll(/^(?:import|export)\s([^;"]*?)\s*from\s+"(\.[^"]+\.ts)"/gm)) if (!names.startsWith("type ")) loaded.add(join(file, "..", from));
     }
-    assert.ok(loaded.has(join(srcRoot, "src/code/dev-proxy.ts")), "the imports of src/panel/panel.ts were not followed");
-    for (const heavy of ["src/code/code-tasks.ts", "src/media/video.ts"]) assert.ok(!loaded.has(join(srcRoot, heavy)), `src/panel/panel.ts loads ${heavy} as soon as it is imported. Fix: import it where it is used (await import), or move what the panel needs to a file of its own.`);
+    assert.ok(loaded.has(join(srcRoot, uses)), `the imports of ${entry} were not followed`);
+    for (const file of heavy) assert.ok(!loaded.has(join(srcRoot, file)), `${entry} loads ${file} as soon as it is imported. Fix: import it where it is used (await import), or move what ${entry} needs to a file of its own.`);
   }
 
   // Every check file ends through finish (its leak check on logs and its teardown), so none passes without them.

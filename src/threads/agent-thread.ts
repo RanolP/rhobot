@@ -18,7 +18,7 @@ import { chatClock, OWNER_CHAT } from "../orchestrator/chat.ts";
 import type { DeliveryReceipt } from "../interfaces/interface.ts";
 import type { Rollovers, ThreadRegistry } from "../orchestrator/threads.ts";
 import { askPayload, type Requests } from "../requests/requests.ts";
-import { handoffLine } from "../memory/transcript.ts";
+import { handoffLine } from "../memory/event-text.ts";
 import { splitCodeTasksLine, type AdoptCodeTasks } from "../code/split.ts";
 import { sameSnapshot, trialNote, type AgentSnapshot, type AgentTrial, type PromptStore, type ResolvedAgent } from "../agents/agents.ts";
 import { DRIVE_IDLE, DRIVE_PREPARE } from "../drive/drive.ts";
