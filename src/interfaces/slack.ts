@@ -476,7 +476,7 @@ export type SlackImage = { name: string; data: string; mimeType: string };
 /** A member's profile with their photo's bytes (base64). */
 export type SlackProfile = { user: { id: string; name?: string; realName?: string; title?: string; photoUrl: string }; photo: { data: string; mimeType: string } };
 
-export function createSlack(options: SlackOptions): { iface: Interface; profile(who: string): Promise<SlackProfile>; image(file: string, channel?: string): Promise<SlackImage>; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]>; openCodeChannel(request: CodeChannelRequest): Promise<{ channel: string }> } {
+export function createSlack(options: SlackOptions): { iface: Interface; profile(who: string): Promise<SlackProfile>; image(file: string, channel?: string): Promise<SlackImage>; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; reply(permalink: string, text: string): Promise<{ posted: string }>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]>; openCodeChannel(request: CodeChannelRequest): Promise<{ channel: string }> } {
   /** Set at start: opening a code channel hands its first work to a new thread as an event. */
   let submitted: Submit | undefined;
   /** Per channel, whether it is a code channel (fixed at creation, so asked once). */
@@ -1204,6 +1204,26 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       const mimeType = (res.headers.get("content-type") ?? "").split(";")[0] ?? "";
       if (!VIEWABLE.has(mimeType)) throw new Error(`slack image: got ${mimeType || "no type"} instead of an image`);
       return { name: String(file["name"] ?? id), data: Buffer.from(await res.arrayBuffer()).toString("base64"), mimeType };
+    },
+    async reply(permalink, text) {
+      const at = parsePermalink(permalink);
+      if (at === undefined) throw new Error("not a Slack message permalink (…/archives/<channel>/p<ts>)");
+      const body = htmlToSlack(text).trim();
+      if (body === "") throw new Error("the reply is empty");
+      const leak = publicLeak(body, []);
+      if (leak !== undefined) throw new Error(`not posted: the text holds something a channel must not see (${leak})`);
+      // The link may name a reply without its thread: Slack wants the thread's first message, or the answer lands under the wrong one.
+      const r = await call("conversations.replies", { channel: at.channel, ts: at.threadTs ?? at.ts, limit: 1 });
+      const linked = (Array.isArray(r["messages"]) ? r["messages"] : []).filter(isRecord)[0];
+      if (linked === undefined) throw new Error("no message at that link");
+      const root = String(linked["thread_ts"] ?? linked["ts"]);
+      let first: string | undefined;
+      for (const part of chunks(body)) {
+        const rich = slackRichText(part);
+        const sent = await call("chat.postMessage", { channel: at.channel, thread_ts: root, username: SLACK_BOT_NAME, text: part.replace(/\u200b/g, ""), ...(rich === undefined ? {} : { blocks: [rich] }), unfurl_links: false, unfurl_media: false });
+        first ??= String(sent["ts"]);
+      }
+      return { posted: `${new URL(permalink).origin}/archives/${at.channel}/p${String(first).replace(".", "")}?thread_ts=${root}&cid=${at.channel}` };
     },
     async read(permalink, query) {
       // A link to the channel itself: its latest messages, each with the ts that opens its thread.

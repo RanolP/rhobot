@@ -411,6 +411,27 @@ try {
         assert.equal(slackImageUrl({ ...png, mimetype: "image/heic", thumb_720: thumb }), thumb);
         assert.equal(slackImageUrl({ ...png, url_private: "https://evil.test/slack.com/x.png" }), undefined);
       }
+      // An answer posted from another thread: a link to a reply lands under the thread's first message, and a credential is never posted.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const realFetch = globalThis.fetch;
+        const posts: Record<string, unknown>[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          if (String(url).endsWith("chat.postMessage")) posts.push(Object.fromEntries(new URLSearchParams(String(init?.body))));
+          return new Response(JSON.stringify({ ok: true, ts: "9.000001", messages: [{ ts: "1797394048.410839", thread_ts: "1797394000.000001", text: "질문" }] }));
+        }) as typeof fetch;
+        try {
+          const slack = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
+          const link = "https://team.slack.com/archives/C1/p1797394048410839";
+          assert.deepEqual(await slack.reply(link, "<b>답</b>"), { posted: "https://team.slack.com/archives/C1/p9000001?thread_ts=1797394000.000001&cid=C1" });
+          assert.deepEqual(posts.map((p) => [p["channel"], p["thread_ts"], p["text"]]), [["C1", "1797394000.000001", "*답*"]]);
+          await assert.rejects(slack.reply(link, `xoxb-${"1234567890-".repeat(3)}abcdefghijklmnop`), /not posted/);
+          await assert.rejects(slack.reply("https://team.slack.com/archives/C1", "답"), /permalink/);
+          assert.equal(posts.length, 1);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+      }
       // The owner's DM hands out the search token under assistant_thread, a mention at the top: with only the top read, links to channels the bot is not in failed right after a DM.
       {
         const { createSlack } = await import("../../src/interfaces/slack.ts");
