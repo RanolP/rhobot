@@ -1,24 +1,28 @@
-// Checks: one song's karaoke picture as Chrome paints it, whose fill and Hangul are measured in what comes out (two songs and their sound: karaoke-join.ts). Run alone: node scripts/checks/<file>.ts.
+// Checks: one song's karaoke picture as Chrome paints it, whose fill and Hangul are measured in its frames (as a film: karaoke-film.ts; two songs and their sound: karaoke-join.ts). Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
-import { join } from "node:path";
-import { openStudio } from "../../src/media/karaoke-film.ts";
+import { ffBinary } from "../../src/media/ff.ts";
+import { play, smaller } from "../../src/media/karaoke-frame.ts";
 import { clipSheet } from "../../src/media/karaoke-sheet.ts";
-import { cutOf, heard, newDir, songsWith } from "../check-karaoke.ts";
+import { openStills } from "../../src/media/karaoke-still.ts";
+import { cutOf, heard, songsWith } from "../check-karaoke.ts";
 import { finish } from "../check-light.ts";
-import { framesAt, ROUGH } from "../check-video.ts";
+import { onBlack, ROUGH, type Frame } from "../check-video.ts";
 
 let passed = false;
-const dir = newDir();
-const studio = openStudio(ROUGH.fps, ROUGH.shrink);
+const studio = openStills(ffBinary("ffmpeg")!, ROUGH.shrink);
 try {
   const parts = [{ name: "가", color: "#FFD24A" }, { name: "나", color: "#6CC4FF" }];
   const song = songsWith(() => ({ parts }))[0]!.songs[0]!;
   // Both sing the first line, the second of the two the other alone.
   const cut = cutOf(song, "", (lines) => { const timing = heard(lines); return { ...timing, lines: timing.lines.map((line, i) => (i === 1 ? { ...line, voices: [1, 1, 1, 1] } : line)) }; });
-  const video = join(dir, "video.mp4");
-  await (await studio).film(clipSheet({ concept: "시험", song, index: 0, total: 1, start: cut.start, seconds: cut.seconds, lines: cut.lines }), video, { from: 0, to: Math.round(cut.seconds * ROUGH.fps), over: 0 });
-  const frames = await framesAt(video, [2.2, 3.55, 5.55]);
+  const sheet = clipSheet({ concept: "시험", song, index: 0, total: 1, start: cut.start, seconds: cut.seconds, lines: cut.lines });
+  const { frame, to } = play(await (await studio).picture(sheet), smaller(sheet, ROUGH.shrink), ROUGH.fps, ROUGH.shrink);
+  const frames = new Map<number, Frame>();
+  let n = 0;
+  for (const s of [2.2, 3.55, 5.55]) {
+    while (n <= Math.ceil(s * ROUGH.fps - 1e-4)) to(n++);
+    frames.set(s, onBlack(frame));
+  }
   const share = (at: number, color: string, x: number, region = { y: 290, width: 220, height: 126 }) => frames.get(at)!.count(color, { x, ...region }) / (region.width * region.height);
   // The first row is four kana sung from 2.6s on over 1.8s: at 3.55s its first half is filled and its second is not.
   const [left, right, before] = [share(3.55, "#FFA8FF", 262), share(3.55, "#FFA8FF", 520), share(2.2, "#FFA8FF", 262)];
@@ -37,6 +41,5 @@ try {
   passed = true;
 } finally {
   await (await studio).close();
-  rmSync(dir, { recursive: true, force: true });
   await finish(passed);
 }

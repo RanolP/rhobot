@@ -32,6 +32,23 @@ export async function framesAt(video: string, seconds: readonly number[], { fps,
   return new Map(seconds.map((s, k) => [s, frames.get(numbers[k]!)!]));
 }
 
+/** A frame as karaoke-frame.ts makes it (planes of YUV 4:2:0 and how opaque each point is), over black. */
+export function onBlack(yuva: Buffer, { shrink } = ROUGH): Frame {
+  const [width, height] = [WIDTH / shrink, HEIGHT / shrink];
+  const size = width * height;
+  const rgb = new Uint8ClampedArray(size * 3);
+  for (let i = 0; i < size; i++) {
+    const there = yuva[size * 1.5 + i]! / 255;
+    if (there === 0) continue;
+    const c = size + Math.floor(Math.floor(i / width) / 2) * (width / 2) + ((i % width) >> 1);
+    const [y, u, v] = [(yuva[i]! - 16) * 1.164, yuva[c]! - 128, yuva[c + size / 4]! - 128];
+    rgb[i * 3] = (y + 1.793 * v) * there;
+    rgb[i * 3 + 1] = (y - 0.213 * u - 0.533 * v) * there;
+    rgb[i * 3 + 2] = (y + 2.112 * u) * there;
+  }
+  return frameOf(Buffer.from(rgb.buffer), shrink);
+}
+
 function frameOf(rgb: Buffer, shrink: number): Frame {
   const width = WIDTH / shrink;
   /** Sees every point of a box; how many there are. */

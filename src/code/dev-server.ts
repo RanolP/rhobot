@@ -9,7 +9,7 @@ import type { Keep, KeptMap } from "../durable/kept.ts";
 import type { Runner } from "../supervisor/releases.ts";
 import { insideDir } from "../supervisor/file-permission.ts";
 import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, coderEnv, listableParents, taskZdotdir, withShims } from "./task-shell.ts";
-import { parsePs } from "./leftovers.ts";
+import { parsePs } from "./ps.ts";
 import { FILE_WATCH, LOCALHOST } from "./network.ts";
 
 /**

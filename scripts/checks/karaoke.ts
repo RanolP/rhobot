@@ -1,6 +1,5 @@
 // Checks: the karaoke pipeline's parsing and timing, with no video made (karaoke-video.ts, karaoke-backdrop.ts). Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { whole } from "../../src/media/karaoke-film.ts";
 import { chorusOf, parseLrc, parseLyricsfile, parseSongs, pickLyrics } from "../../src/media/karaoke-lyrics.ts";
 import { readingOf, rowsOf } from "../../src/media/karaoke-sheet.ts";
 import { readScore } from "../../src/media/karaoke-score.ts";
@@ -166,16 +165,6 @@ try {
   assert.deepEqual([strays(0), strays(0.59), strays(0.6)], [undefined, undefined, undefined]);
   assert.match(strays(0.815) ?? "", /0\.815 .*0\.59, 0\.735, 0\.89/);
 
-  // A picture that Chrome left letters out of, in a strip through the filled row, is not taken for a whole one. Ground 40, outline 24, letter 200 and, filled, 150.
-  const still = (strip: number) => {
-    const luma = Buffer.alloc(1920 * 280, 40);
-    for (const [top, ink] of [[0, 200], [140, 150]] as const) for (let y = 20; y < 120; y++) {
-      if (top === 140 && y < 20 + strip) continue;
-      for (let x = 100; x < 200; x++) luma[(top + y) * 1920 + x] = x < 110 || x >= 190 || y < 30 || y >= 110 ? 24 : ink;
-    }
-    return whole({ width: 1920, planes: [luma, luma, luma, Buffer.alloc(luma.length, 255)] }, [{ h: 140, plainY: 0, sheetY: 140 }], [[90, 210]]);
-  };
-  assert.deepEqual([still(0), still(50)], [true, false]);
 
   passed = true;
 } finally {

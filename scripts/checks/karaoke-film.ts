@@ -1,7 +1,8 @@
 // Checks: a karaoke film at its real size and speed, for a tenth of a second (karaoke-video.ts and karaoke-backdrop.ts film whole songs, roughly). Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { FPS, openStudio } from "../../src/media/karaoke-film.ts";
+import { openStudio } from "../../src/media/karaoke-film.ts";
+import { FPS } from "../../src/media/karaoke-size.ts";
 import { finish, tmp } from "../check-light.ts";
 import { framesAt } from "../check-video.ts";
 

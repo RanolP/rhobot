@@ -11,8 +11,9 @@ import { pushTask, type ShipInput } from "./task-push.ts";
 import { signCommits } from "./task-sign.ts";
 import { sandboxNetwork } from "./network.ts";
 import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "./private-packages.ts";
-import { RUN_ENV, SHELLS_ENV, stopLeftovers } from "./leftovers.ts";
+import { stopLeftovers } from "./leftovers.ts";
 import { capMemory } from "./memory-cap.ts";
+import { RUN_ENV, SHELLS_ENV } from "./task-marks.ts";
 import { CODE_NETWORK, CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, codeToolPermission, coderEnv, listableParents, pnpmTaskDir, pnpmVirtualStore, secretEnvNames, taskZdotdir, withShims } from "./task-shell.ts";
 
 /**

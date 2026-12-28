@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { durationOf } from "./frames.ts";
 import type { Cut } from "./karaoke-cut.ts";
-import { openStudio } from "./karaoke-film.ts";
+import type { openStudio } from "./karaoke-film.ts";
 import { clipSheet } from "./karaoke-sheet.ts";
 import { clipSound, FADE } from "./karaoke-sound.ts";
 import { ffmpeg, inputOf, made } from "./karaoke-timing.ts";
@@ -22,7 +22,7 @@ export async function joinCuts(concept: string, cuts: readonly Cut[], out: strin
     const starts = cuts.map((c) => n2((at += c.seconds - FADE) - c.seconds));
     const lead = (FADE - DISSOLVE) / 2;
     // Not waited for here: the first clip's sound is made while the browser starts.
-    const studio = o.studio ?? openStudio(fps, o.shrink);
+    const studio = o.studio ?? import("./karaoke-film.ts").then((m) => m.openStudio(fps, o.shrink));
     try {
       const left = [...cuts.entries()];
       /** The picture each clip ends with, for the one after it. */

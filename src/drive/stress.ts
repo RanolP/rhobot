@@ -1,4 +1,5 @@
 import type { KeptMap } from "../durable/kept.ts";
+import { stressSignature } from "./stress-signature.ts";
 
 /**
  * Failures rhobot lives through without anyone looking: a fallback answers, a retry works, each thread waits for "once more".
@@ -59,17 +60,6 @@ const LOST = /^(?:event \S+ \([\w.]+\) failed|turn of \S+ )/;
 const OWN_STAGES: ReadonlySet<string> = new Set(["typecheck", "stale-base", "tree", "interrupted"]);
 /** Assertion messages every check shares: the check's name tells them apart. */
 const GENERIC = /^(?:$|[{[]|Expected (?:values|"actual")|The (?:expression|input) )/;
-
-/** The message without what differs each time: ids, hashes, home paths, numbers. */
-export function stressSignature(text: string): string {
-  return text
-    .replace(/^event \S+ \([\w.]+\) failed/, "event failed")
-    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]{22}\b/gi, "<id>")
-    .replace(/\b[0-9a-f]{7,64}\b/g, "<id>")
-    .replace(/(?:file:\/\/)?\/(?:Users|home|private|tmp)\/\S+/g, "<path>")
-    .replace(/\d+/g, "N")
-    .slice(0, 160);
-}
 
 const iso = (ms: number) => new Date(ms).toISOString();
 

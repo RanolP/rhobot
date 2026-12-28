@@ -1,4 +1,4 @@
-import { stressSignature } from "../drive/stress.ts";
+import { stressSignature } from "../drive/stress-signature.ts";
 import { JsonlFile } from "../durable/journal.ts";
 
 /** One tool call of an agent run: which tool, how long, whether it threw (and the head of the error), the result's size (chars of text, number of images), code_run's sandbox usage, and the head of its input (inputPreview). */

@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import type { Runner } from "../supervisor/releases.ts";
-import { parsePs, taskProcesses } from "./leftovers.ts";
+import { taskProcesses } from "./leftovers.ts";
+import { parsePs } from "./ps.ts";
 
 /**
  * All running code tasks together may hold this much memory. macOS enforces no per-process limit (ulimit -v and -m are

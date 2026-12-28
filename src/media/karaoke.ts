@@ -27,9 +27,10 @@ import { readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { defaultPaths } from "../config/paths.ts";
 import { cutSong, type Cut, type SongSources } from "./karaoke-cut.ts";
-import { FPS, type openStudio } from "./karaoke-film.ts";
+import type { openStudio } from "./karaoke-film.ts";
 import { joinCuts } from "./karaoke-join.ts";
 import { parseSongs, type Concept, type Song } from "./karaoke-lyrics.ts";
+import { FPS } from "./karaoke-size.ts";
 import { karaokeDir, keptBacking, noteSources } from "./karaoke-sources.ts";
 
 /** A small seeded generator (mulberry32): the same seed gives the same order. */

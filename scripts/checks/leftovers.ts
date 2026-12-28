@@ -4,8 +4,10 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parsePs, RUN_ENV, SHELLS_ENV, stopLeftovers, taskProcesses, type Proc } from "../../src/code/leftovers.ts";
+import { stopLeftovers, taskProcesses } from "../../src/code/leftovers.ts";
 import { capMemory, parseTop } from "../../src/code/memory-cap.ts";
+import { parsePs, type Proc } from "../../src/code/ps.ts";
+import { RUN_ENV, SHELLS_ENV } from "../../src/code/task-marks.ts";
 import { taskZdotdir } from "../../src/code/task-shell.ts";
 import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
 import { finish } from "../check-light.ts";
@@ -76,9 +78,12 @@ async function staysUnderTheCap(): Promise<void> {
   const hold = (id: string, mb: number) => shell(`'${process.execPath}' -e 'const b = Buffer.alloc(${mb} * 1048576, 1); setTimeout(() => b.length, 60000); console.log("ready")' > '${join(dir, id)}.out' 2>&1 & echo $!; until [ -s '${join(dir, id)}.out' ]; do sleep 0.05; done`, { [RUN_ENV]: id, [SHELLS_ENV]: join(dir, id) });
   const [[large = 0], [small = 0], [other = 0]] = await Promise.all([hold("ct_large", 200), hold("ct_small", 80), hold("ct_other", 240)]);
   const tasks = ["ct_large", "ct_small"].map((id) => ({ id, shellsFile: join(dir, id), since }));
-  assert.equal(await capMemory({ run: ours, tasks, limit: 2_000 * MB }), undefined, "under the limit nothing is stopped");
+  // Measured once and held against both limits: top takes most of a second.
+  const said = new Map<string, ReturnType<Runner>>();
+  const run: Runner = (command, ...rest) => { const got = said.get(command) ?? ours(command, ...rest); said.set(command, got); return got; };
+  assert.equal(await capMemory({ run, tasks, limit: 2_000 * MB }), undefined, "under the limit nothing is stopped");
   assert.ok(alive(large));
-  const stopped = await capMemory({ run: ours, tasks, limit: 270 * MB });
+  const stopped = await capMemory({ run, tasks, limit: 270 * MB });
   assert.deepEqual([stopped?.id, stopped?.pid], ["ct_large", large]);
   assert.ok((stopped?.bytes ?? 0) >= 200 * MB && (stopped?.total ?? 0) >= 280 * MB, "measured, not guessed");
   for (const end = Date.now() + 2_000; Date.now() < end && alive(large); ) await new Promise((r) => setTimeout(r, 10));

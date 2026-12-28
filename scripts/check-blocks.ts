@@ -1,6 +1,7 @@
 // Pictures of a karaoke sheet for the checks that are not about how letters look: painted here, not by Chrome (which takes half a
 // second to start), the nth letter as a block.
-import { WIDTH, type Pictured, type Sheet } from "../src/media/karaoke-film.ts";
+import type { Pictured } from "../src/media/karaoke-frame.ts";
+import { WIDTH, type Sheet } from "../src/media/karaoke-size.ts";
 import { ROUGH } from "./check-video.ts";
 
 /** Where the nth letter's block lies on the sheet and on the screen, in points of the full picture. */

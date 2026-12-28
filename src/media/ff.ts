@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -20,3 +21,13 @@ const bundledFf = (name: "ffmpeg" | "ffprobe"): string | undefined => {
     return undefined;
   }
 };
+
+/** What an FFmpeg run ends with: its output, or its complaint. */
+export const ended = (p: ChildProcess): Promise<Buffer> =>
+  new Promise((resolve, reject) => {
+    const [out, err]: Buffer[][] = [[], []];
+    p.stdout?.on("data", (d: Buffer) => out!.push(d));
+    p.stderr?.on("data", (d: Buffer) => err!.push(d));
+    p.on("error", reject);
+    p.on("close", (code) => (code === 0 ? resolve(Buffer.concat(out!)) : reject(new Error(`FFmpeg: ${Buffer.concat(err!).toString().trim().slice(-600)}`))));
+  });
