@@ -67,10 +67,21 @@ const WORKER = fileURLToPath(new URL("./check-worker.ts", import.meta.url));
 /** What decides how a check runs, whatever it reads. */
 const HARNESS = ["./check-trace.ts", "./check-strip.ts", "./check-cache.ts", "./check-runner.ts", "./check-worker.ts"].map((f) => fileURLToPath(new URL(f, import.meta.url)));
 
-/** How a traced check runs: away from the checkout, so a program started without a folder of its own is not taken to read all of it. */
+/**
+ * The checks of the runner run the runner: once inside another, never deeper. Regression caught: a runner that started itself
+ * again in each of its processes filled the machine with them until it had to be restarted.
+ */
+const DEPTH = Number(process.env["RHOBOT_CHECK_DEPTH"] ?? 0) || 0;
+const DEEPEST = 1;
+
+/**
+ * How a traced check runs: away from the checkout, so a program started without a folder of its own is not taken to read all
+ * of it. None of the flags this process was started with go along: under `node -e`, they hold its code, and node runs that instead of the file.
+ */
+const TRACED = ["--import", pathToFileURL(TRACE).href];
 const environment = (trace: string, root: string) => ({
   cwd: tmpdir(),
-  env: { ...process.env, ...GIT_UNSYNCED, NODE_COMPILE_CACHE: join(CACHE_DIR, COMPILED), RHOBOT_CHECK_TRACE: trace, RHOBOT_CHECK_ROOT: root },
+  env: { ...process.env, RHOBOT_CHECK_DEPTH: String(DEPTH + 1),...GIT_UNSYNCED, NODE_COMPILE_CACHE: join(CACHE_DIR, COMPILED), RHOBOT_CHECK_TRACE: trace, RHOBOT_CHECK_ROOT: root },
 });
 
 /** trace: where to write what the file reads, and the checkout it belongs to. */
@@ -88,8 +99,7 @@ export function runOne(dir: string, name: string, limitMs = FILE_LIMIT_MS, trace
       child.stderr.destroy();
       resolve({ name, code: 1, ms: Date.now() - started, output: `${output}\nstill running after ${limitMs / 1000}s: its assertions hang, or it left a timer, socket or child process open` });
     }, limitMs);
-    const flags = trace === undefined ? process.execArgv : [...process.execArgv, "--import", pathToFileURL(TRACE).href];
-    const child = spawn(process.execPath, [...flags, join(dir, name)], {
+    const child = spawn(process.execPath, [...(trace === undefined ? [] : TRACED), join(dir, name)], {
       stdio: ["ignore", "pipe", "pipe"],
       ...(trace === undefined ? {} : environment(trace.file, trace.root)),
     });
@@ -110,7 +120,7 @@ class Worker {
   #ended = false;
 
   constructor(root: string) {
-    this.#child = spawn(process.execPath, [...process.execArgv, "--import", pathToFileURL(TRACE).href, WORKER], {
+    this.#child = spawn(process.execPath, [...TRACED, WORKER], {
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       ...environment("/dev/null", root),
     });
@@ -180,6 +190,7 @@ export function toRun(dir: string, cacheDir = CACHE_DIR, found: (root: string) =
  * ms each may take; processes: how many run them, each taking the next file when it is done with one.
  */
 export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGET_MS, processes = checkConcurrency(availableParallelism())): Promise<Run> {
+  if (DEPTH > DEEPEST) throw new Error("the checks were started from inside a check of the runner's own checks; nothing was started");
   const started = Date.now();
   const root = join(dir, "..", "..");
   if (existsSync(CACHE_DIR)) for (const old of readdirSync(CACHE_DIR)) if (old.startsWith("compiled") && old !== COMPILED) rmSync(join(CACHE_DIR, old), { recursive: true, force: true });
