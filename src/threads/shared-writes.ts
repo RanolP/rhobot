@@ -1,6 +1,6 @@
 // Gates on writes that reach later sessions: approval, the rule critic, and what no memory text may carry.
 import { z } from "zod";
-import type { NeutralTool } from "./tools.ts";
+import type { NeutralTool } from "./tool-def.ts";
 import { stripInvisible } from "../sources/invisible.ts";
 import type { OkfMemory } from "../memory/okf.ts";
 import { CRITIC_MAX_ROUNDS, type RuleCritic, type RuleEdit } from "../memory/rule-critic.ts";

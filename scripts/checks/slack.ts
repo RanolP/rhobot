@@ -187,7 +187,7 @@ try {
       // Block Kit blocks go out as one message, a refusal names the wrong field, and what is pressed comes back as words.
       {
         const { createSlack, slackPress } = await import("../../src/interfaces/slack.ts");
-        const { blocksRefusal } = await import("../../src/threads/tools.ts");
+        const { blocksRefusal } = await import("../../src/threads/slack-blocks.ts");
         const { iface } = createSlack({ botToken: "t", appToken: "a", log: () => {} });
         const realFetch = globalThis.fetch;
         const sent: Record<string, unknown>[] = [];
@@ -294,7 +294,7 @@ try {
       assert.deepEqual(parsePermalink("https://team.slack.com/archives/C0ABC/p1797394048410839?thread_ts=1797390000.000100&cid=C0ABC"), { channel: "C0ABC", ts: "1797394048.410839", threadTs: "1797390000.000100" });
       assert.equal(parsePermalink("https://team.slack.com/messages/general"), undefined);
       // The guest gate names the channel that is read: a second /archives/ in the query passed as this channel while another was read.
-      const { permalinkChannel } = await import("../../src/threads/tools.ts");
+      const { permalinkChannel } = await import("../../src/threads/guest.ts");
       assert.equal(permalinkChannel("https://team.slack.com/archives/C0ABC/p1797394048410839?thread_ts=1797390000.000100"), "C0ABC");
       for (const other of ["https://team.slack.com/archives/C0OTHER?x=/archives/C0ABC/p1797394048410839", "https://team.slack.com/archives/C0OTHER#/archives/C0ABC/p1797394048410839", "https://team.slack.com/archives/C0ABC"]) assert.equal(permalinkChannel(other), undefined);
       // A channel link reads the channel's latest talk, oldest first; before, only a message whose link was at hand could be read.

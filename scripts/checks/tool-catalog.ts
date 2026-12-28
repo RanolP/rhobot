@@ -47,7 +47,7 @@ try {
     const open = toolCatalog({ tools, deps: { memory: mem } });
     const shut = toolCatalog({ tools: { ...tools, readOnly: "asleep" }, deps: { memory: mem } });
     assert.deepEqual(shut.map((t) => t.name), open.map((t) => t.name));
-    for (const name of ["send_message", "self_deploy", "jira_move"]) assert.ok(OUTWARD_TOOLS.has(name), name);
+    for (const name of ["send_message", "self_deploy", "jira_move", "tts_batch"]) assert.ok(OUTWARD_TOOLS.has(name), name);
     await assert.rejects(async () => shut.find((t) => t.name === "send_message")!.run({ text: "hi" }), /refused: asleep/);
     assert.equal(sent, 0);
     await shut.find((t) => t.name === "memory_write")!.run({ path: "prepared/x.md", type: "note", body: "ok" });

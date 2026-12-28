@@ -58,9 +58,8 @@ try {
       assert.match((await strictIntentRefusal(undefined, "g", "tts_batch", {})) ?? "", /held/);
       assert.match((await strictIntentRefusal(async () => ({ ok: true, verdict: "error" }), "g", "tts_batch", {})) ?? "", /held/);
       assert.equal(await strictIntentRefusal(async () => ({ ok: true, verdict: "asked" }), "g", "tts_batch", {}), undefined);
-      const { OUTWARD_TOOLS } = await import("../../src/threads/tools.ts");
       const { OUTBOUND_GATED, outsideWorkOffenders } = await import("../../src/guard/outbound.ts");
-      assert.ok(OUTWARD_TOOLS.has("tts_batch") && OUTBOUND_GATED.has("tts_batch"));
+      assert.ok(OUTBOUND_GATED.has("tts_batch"));
       assert.equal(outsideWorkOffenders("tts_batch", { clips: [{ text: "ACME의 대본" }] }, ["acme"]).length, 1);
       assert.equal((await go(1))["failed"], 4);
       assert.ok(!(await readFile(join(dir, "fish", "ledger.jsonl"), "utf8")).includes("SECRETKEY"));

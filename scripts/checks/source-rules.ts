@@ -36,10 +36,12 @@ try {
   // Regression caught: the panel loaded all of the code tasks to pass on a dev server's page, and the video tools for one still
   // picture, so each of its checks ran again for every change to those. The same way every check of the orchestrator or a
   // thread ran for a change to the conversation archive, of which they use only the words of an event, and
-  // every check of the tools for a change to the memory store, and most checks for a word in what a Slack guest is told.
+  // every check of the tools for a change to the memory store, most checks for a word in what a Slack guest is told, and the git
+  // and sips runs behind a few tools for a change to any tool.
   for (const { entry, uses, heavy } of [
     { entry: "src/memory/okf.ts", uses: "src/memory/personal-paths.ts", heavy: ["src/threads/guest.ts"] },
     { entry: "src/threads/tools.ts", uses: "src/threads/guest.ts", heavy: ["src/threads/guest-prompt.ts"] },
+    ...["worktree-tools", "note-tools", "measure-tools"].map((name) => ({ entry: `src/threads/${name}.ts`, uses: "src/threads/tool-def.ts", heavy: ["src/threads/tools.ts"] })),
     { entry: "src/threads/tools.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/windows.ts", "src/panel/desk.ts"] },
     { entry: "src/panel/panel.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/desk.ts"] },
     { entry: "src/media/karaoke.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },

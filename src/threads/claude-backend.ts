@@ -11,7 +11,8 @@ import { CallSampler, firstCallOf, statsOf } from "../observers/usage-ledger.ts"
 import type { RateLimitInfo } from "../observers/budget.ts";
 import { BACKEND, oldest, type AgentBackend, type AgentRun } from "./agent-thread.ts";
 import { toolResult } from "./tool-result.ts";
-import { toolCatalog, type NeutralTool, type ToolDeps } from "./tools.ts";
+import type { NeutralTool } from "./tool-def.ts";
+import { toolCatalog, type ToolDeps } from "./tools.ts";
 import { GUEST_PROMPT, WORK_PERSONA } from "./guest-prompt.ts";
 import { TELEGRAM_PERSONA } from "./persona.ts";
 import { CORE_TOOLS } from "./core-tools.ts";

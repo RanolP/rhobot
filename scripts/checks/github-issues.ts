@@ -8,7 +8,7 @@ try {
   // a # line in a code block is no heading, and a failure half way names what is and is not on GitHub.
   {
     const { GithubIssues } = await import("../../src/github/issues.ts");
-    const { githubIssuesTool } = await import("../../src/threads/tools.ts");
+    const { githubIssuesTool } = await import("../../src/threads/note-tools.ts");
     const note = "---\ntype: note\n---\nintro\n\n# A. first\n\nsee #B and #59\n```sh\n# B. not a heading\n#[test]\n```\n\n# B. second\n\nplain\n";
     const run = async (choice: boolean, failAt = Infinity) => {
       const calls: string[][] = [];

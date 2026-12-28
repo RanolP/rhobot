@@ -13,6 +13,12 @@ export function slackLink(url: string): { channel: string; ts?: string; threadTs
   return { channel: m[1] as string, ...(m[2] === undefined ? {} : { ts: `${m[2]}.${m[3]}`, ...(threadTs !== null && /^\d+\.\d+$/.test(threadTs) ? { threadTs } : {}) }) };
 }
 
+/** The channel of a link to one Slack message; undefined for anything else, a link to a whole channel included (the owner's only). */
+export const permalinkChannel = (url: string): string | undefined => {
+  const at = slackLink(url);
+  return at?.ts === undefined ? undefined : at.channel;
+};
+
 /** Per personal note the user allowed into the work chat (from another chat, through work_share): when. The yes holds for a day. */
 let shared = keepNothing<number>("work-shared");
 const SHARE_MS = 24 * 60 * 60_000;
