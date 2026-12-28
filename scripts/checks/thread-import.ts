@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
+import { Transcript } from "../../src/memory/transcript.ts";
 import { placeImported } from "../../src/orchestrator/threads.ts";
 import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
@@ -23,7 +24,8 @@ try {
     return "Null";
   });
   const quiet: ThreadHandler = { name: "threads", receive() {} };
-  const mk = () => new Orchestrator({ router: r, interfaces: () => [], threadHandler: quiet, unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: () => {} });
+  const transcript = new Transcript(join(dir, "transcripts"));
+  const mk = () => new Orchestrator({ router: r, interfaces: () => [], threadHandler: quiet, unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, transcript, log: () => {} });
   const o = mk();
   o.start();
   const first = o.submit("check", { type: "start", payload: { text: "주제A 시작해 줘" } });
@@ -65,6 +67,9 @@ try {
   // An imported user message is neither the channel's first event nor its title.
   assert.equal(o.threads.firstIn(channel), o.threadLog(channel)!.log[2]!.event.id);
   assert.equal(titleOf(o.threadLog(channel)!.log), "채널 시작 주제A");
+  // The archive tells a copy from the thread's own entry, so latency can leave it out.
+  const archived = (threadId: string) => transcript.search({ threadId, around: first.id, radius: 0 }).map((x) => x.importedFrom);
+  assert.deepEqual([archived(channel), archived(main)], [[main], [undefined]]);
   // The panel marks a copied entry with where it came from.
   const moved = { id: main, title: main };
   assert.ok(logItems(o.threadLog(channel)!.log).log.some((x) => x.kind === "sys" && x.moved?.id === main), "an imported system line is marked in the panel");

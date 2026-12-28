@@ -51,6 +51,14 @@ try {
     kinds.record("draft", "out", ev("p3", "message", 20));
     const byKind = kinds.latency(at(0)) as { slowest: { threadId: string; replySec: number }[] };
     assert.deepEqual(byKind.slowest.map((s) => [s.threadId, s.replySec]), [["file", 45], ["draft", 20]]);
+    // Regression caught: a message copied into another thread counted there too, as answered hours later by whatever that thread said next.
+    const copy = new Transcript(join(tmp, "latency-copies"));
+    copy.record("src", "in", ev("c1", "webchat.message", 0));
+    copy.record("src", "out", ev("c2", "message", 19));
+    copy.record("dst", "in", ev("c1", "webchat.message", 0), "src");
+    copy.record("dst", "out", ev("c3", "message", 21_000));
+    const once = copy.latency(at(0)) as { userMessages: number; slowest: { threadId: string; replySec: number }[] };
+    assert.deepEqual([once.userMessages, once.slowest.map((s) => [s.threadId, s.replySec])], [1, [["src", 19]]]);
   }
   passed = true;
 } finally {

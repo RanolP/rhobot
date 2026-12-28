@@ -9,7 +9,7 @@ import { PAGES } from "./apps.tsx";
 import { Ara, type Pose } from "./ara.tsx";
 import { type AskGroup, Asked } from "./asks.tsx";
 import { Fold, reuse, Surface, Words } from "./messages.tsx";
-import { draftOf, onDraft } from "./composer.ts";
+import { draftOf, onDraft } from "./drafts.ts";
 import { DrawerToggle } from "./drawer.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
 import { widgetOf } from "./sidebar.tsx";

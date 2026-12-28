@@ -223,6 +223,17 @@ try {
   assert.ok(jlog.some((l) => l.startsWith("[title-drift] ACME-50"))); // a changed summary still is
   assert.ok(jlog.some((l) => l.startsWith("[unregistered-epic] ACME-5 ")));
   assert.ok(!jlog.some((l) => l.startsWith("[unregistered-epic] ACME-1 "))); // a named epic is not reported
+  // Work stopped on the tracker leaves the board, deferred or not, and is not collected again; a PR linked to it stays.
+  db["ACME-50"]!["status"] = { name: "Break" };
+  db["ACME-7"]!["status"] = { name: "Break" };
+  const linked = t.load("2026-12-18");
+  linked.find((i) => i.data.pr_number === 8)!.data.jira_key = "ACME-50";
+  t.save("2026-12-18", linked);
+  const stopLog = await jiraSync(t, search);
+  day = t.load("2026-12-18");
+  assert.ok(stopLog.some((l) => l.startsWith("[removed] ACME-50 Break")));
+  assert.ok(!day.some((i) => i.data.jira_key === "ACME-7"));
+  assert.deepEqual(day.filter((i) => i.data.jira_key === "ACME-50").map((i) => i.data.pr_number), [8]);
   cut = true; // a cut-off answer stops before the board changes
   const unsynced = readFileSync(join(tmp, "scrum-sync", "2026-12-18.jsonl"), "utf8");
   await assert.rejects(jiraSync(t, search), SyncError);

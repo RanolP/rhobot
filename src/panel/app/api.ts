@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import type { Page } from "../window-list.ts";
+import { holdsText } from "./drafts.ts";
 
 /** Where the app lives; every app path is BASE + the view path ("/", "/threads/x", "/status"). */
 export const BASE: string = "";
@@ -79,12 +80,8 @@ function syncStream() {
  */
 let bootBuild: string | undefined;
 let reloadPending = false;
-function typing(): boolean {
-  const el = document.activeElement;
-  return (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && el.value.trim() !== "";
-}
 function tryReload() {
-  if (reloadPending && !typing() && document.querySelector(".film-win") === null) location.reload();
+  if (reloadPending && !holdsText(document.activeElement as HTMLElement | null) && document.querySelector(".film-win") === null) location.reload();
 }
 function onBuild(id: string) {
   bootBuild ??= id;
