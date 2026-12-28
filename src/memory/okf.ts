@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { inPersonalFolder } from "../threads/guest.ts";
+import { inPersonalFolder } from "./personal-paths.ts";
 import { MEMORY_BASES, type MemoryBasis, SKILL_MAX, skillTooBig, UUID } from "./okf-form.ts";
 
 /** The concept fields this memory writes: OKF v0.1 frontmatter (type is the only required field, the rest optional). when: a to-do's time (src/todo/when.ts). */

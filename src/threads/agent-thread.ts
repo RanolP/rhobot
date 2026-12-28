@@ -1,6 +1,6 @@
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { showSurfaces } from "./a2ui.ts";
-import { isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK } from "./guest.ts";
+import { isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK } from "./origins.ts";
 import type { CodeChannelRequest } from "../interfaces/slack.ts";
 import { keepNothing, type Keep } from "../durable/kept.ts";
 import type { Column } from "../panel/desk.ts";

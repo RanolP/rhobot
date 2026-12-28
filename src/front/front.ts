@@ -20,7 +20,7 @@ export type FrontRequest = {
 };
 
 /**
- * The work chat's voice for the front: the worker speaks there as a character (guest.ts WORK_PERSONA), so a front reply in
+ * The work chat's voice for the front: the worker speaks there as a character (guest-prompt.ts WORK_PERSONA), so a front reply in
  * the plain 반말 voice breaks it mid-conversation. Overrides the 말투 line of FRONT_INSTRUCTIONS.
  */
 export const FRONT_WORK_VOICE = `

@@ -1,6 +1,6 @@
 /**
  * The Telegram DM's character, appended to the full prompt there only: the user picked it for their personal chat, kept
- * apart from the company Slack's character (guest.ts WORK_PERSONA) by speech level and by what the gestures express.
+ * apart from the company Slack's character (guest-prompt.ts WORK_PERSONA) by speech level and by what the gestures express.
  * It changes the voice, not the work: answers stay short and conclusion first, every other rule holds.
  */
 export const TELEGRAM_PERSONA = `

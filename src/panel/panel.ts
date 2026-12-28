@@ -37,7 +37,7 @@ import type { SourceStatus } from "../sources/status.ts";
 import type { DeployQueueItem, DeployRecord, DeployState } from "../supervisor/state.ts";
 import type { Dispatch } from "../threads/dispatches.ts";
 import { foldSurfaces, type Surface, type UiEntry, validateA2ui } from "../threads/a2ui.ts";
-import { isGuestOrigin } from "../threads/guest.ts";
+import { isGuestOrigin } from "../threads/origins.ts";
 import type { GitStatus } from "./git.ts";
 import { firstSentence } from "../sandbox/mcpcli.ts";
 import { placeOf, toolDirs, type ToolFile } from "./tool-fs.ts";
