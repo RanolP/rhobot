@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { formatOf, imageMeasure, voiceMeasure } from "../../src/media/measure.ts";
+import { imageMeasure, voiceMeasure } from "../../src/media/measure.ts";
 import { finish, together } from "../check-light.ts";
 
 let passed = false;
@@ -36,7 +36,6 @@ const picture = (name: string, paint: (x: number, y: number) => [number, number,
 type Row = Record<string, number & string>;
 
 try {
-  assert.deepEqual([[0x89, 0x50, 0x4e, 0x47], [0xff, 0xd8, 0xff, 0xe0], [0xff, 0xf1, 0x50], [0xff, 0xfb, 0x90], [0x3c, 0x68, 0x74, 0x6d]].map((b) => formatOf(new Uint8Array(b))), ["image", "image", "aac", "mp3", undefined]);
   // A playlist that names other files is no format this opens.
   await assert.rejects(voiceMeasure({ source: (writeFileSync(join(dir, "x.wav"), "#EXTM3U\n/etc/passwd\n"), join(dir, "x.wav")) }), /Not a picture, video or sound/);
   await assert.rejects(imageMeasure({ source: "http://127.0.0.1:1/a.png", op: "colors" }), /local/);

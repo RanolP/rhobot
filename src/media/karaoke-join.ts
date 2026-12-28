@@ -2,7 +2,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { durationOf } from "./frames.ts";
+import { durationOf } from "./ff-input.ts";
 import type { Cut } from "./karaoke-cut.ts";
 import type { openStudio } from "./karaoke-film.ts";
 import { clipSheet } from "./karaoke-sheet.ts";

@@ -1,5 +1,5 @@
 /** One song's part of a karaoke video (karaoke.ts): its chorus, every line of it timed, or an error that says all the note leaves open. */
-import { durationOf } from "./frames.ts";
+import { durationOf } from "./ff-input.ts";
 import type { Behind } from "./karaoke-size.ts";
 import { guideLine, smoothed, type GuideNote } from "./karaoke-guide.ts";
 import { chorusOf, pickLyrics, shifted, type LyricsItem, type Song } from "./karaoke-lyrics.ts";

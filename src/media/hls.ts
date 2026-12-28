@@ -9,7 +9,7 @@ import { existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { durationOf } from "./frames.ts";
+import { durationOf } from "./ff-input.ts";
 import { ffBinary } from "./ff.ts";
 
 /** A smaller file arrives soon enough whole. */

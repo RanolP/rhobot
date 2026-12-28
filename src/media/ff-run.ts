@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { ffBinary } from "./ff.ts";
-import { formatOf } from "./measure.ts";
+import { formatOf } from "./ff-input.ts";
 
 export const ffmpeg = async (args: string[]): Promise<string> => {
   const bin = ffBinary("ffmpeg");

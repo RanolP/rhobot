@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { defaultPaths } from "../config/paths.ts";
 import { readZip } from "../mcp/drive-unzip.ts";
 import { followPublic } from "../web/public-url.ts";
-import { durationOf } from "./frames.ts";
+import { durationOf, formatOf } from "./ff-input.ts";
 import type { SongSources } from "./karaoke-cut.ts";
 import type { GuideNote } from "./karaoke-guide.ts";
 import type { LyricsItem, Song } from "./karaoke-lyrics.ts";
@@ -18,7 +18,6 @@ import type { Timing } from "./karaoke-lines.ts";
 import { samplesOf } from "./karaoke-sound.ts";
 import { inJob, timeLines, type Singing } from "./karaoke-timing.ts";
 import { keptAnswer } from "./kept-answer.ts";
-import { formatOf } from "./measure.ts";
 
 const MAX_BACKING_BYTES = 1_000_000_000;
 

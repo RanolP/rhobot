@@ -9,7 +9,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { followPublic } from "../web/public-url.ts";
-import { durationOf } from "./frames.ts";
+import { durationOf, formatOf } from "./ff-input.ts";
 import { exec, uvRun } from "./uv.ts";
 import { ffBinary } from "./ff.ts";
 import { vocalOf } from "./vocals.ts";
@@ -29,20 +29,6 @@ export type ImageMeasureArgs = {
   region?: { x: number; y: number; width: number; height: number }; points?: { x: number; y: number }[]; color?: string; tolerance?: number; min_area?: number; axes?: { x?: Mark[]; y?: Mark[] };
 };
 export type VoiceMeasureArgs = { source: string; song?: boolean; from?: number; to?: number; floor?: number; ceiling?: number };
-
-/** What a file is by its first bytes: a picture, or the FFmpeg demuxer that opens it. Its name and content-type are only claims. */
-export function formatOf(b: Uint8Array): "image" | "wav" | "ogg" | "flac" | "aac" | "mp3" | "mov" | "matroska" | undefined {
-  const s = Buffer.from(b.subarray(0, 16)).toString("latin1");
-  if (/^(\x89PNG|\xff\xd8\xff|GIF8|BM|II\*\0|MM\0\*|RIFF[\s\S]{4}WEBP)/.test(s)) return "image";
-  if (/^RIFF[\s\S]{4}WAVE/.test(s)) return "wav";
-  if (s.startsWith("OggS")) return "ogg";
-  if (s.startsWith("fLaC")) return "flac";
-  if (s.startsWith("\x1aE\xdf\xa3")) return "matroska";
-  if (s.slice(4, 8) === "ftyp") return /^(avif|avis|heic|heix|mif1)/.test(s.slice(8)) ? undefined : "mov";
-  if (/^\xff[\xf0\xf1\xf8\xf9]/.test(s)) return "aac";
-  if (/^(ID3|\xff[\xe2-\xff])/.test(s)) return "mp3";
-  return undefined;
-}
 
 async function load(source: string): Promise<{ bytes: Uint8Array; format: NonNullable<ReturnType<typeof formatOf>> }> {
   let bytes: Uint8Array;

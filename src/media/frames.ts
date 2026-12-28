@@ -1,18 +1,13 @@
-/** What a video file shows, as a picture: nine moments spread over it on one sheet, or one moment in full size. FFmpeg does it; the sound is not read. */
+/** What a video file shows, as a picture: nine moments spread over it on one sheet, or one moment in full size. FFmpeg does it; the sound is not heard. */
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ffBinary } from "./ff.ts";
+import { durationOf } from "./ff-input.ts";
 
 const GRID = 3;
 const FRAMES = GRID * GRID;
-
-/** The length FFmpeg prints for an input, in seconds. */
-export function durationOf(stderr: string): number | undefined {
-  const m = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
-  return m === null ? undefined : Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
-}
 
 /** A small JPEG of how a local video begins, to stand for it on a page. Undefined when FFmpeg cannot make one. */
 export async function firstLook(path: string): Promise<Buffer | undefined> {
