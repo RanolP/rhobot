@@ -1,7 +1,7 @@
 // The screen of a karaoke clip: how the lyrics are cut into rows, how the Hangul lies under them, and the sheet that is filmed (karaoke-film.ts).
 import { HEIGHT, WIDTH, type Sheet, type Show, type Sweep } from "./karaoke-size.ts";
 import type { Song } from "./karaoke-lyrics.ts";
-import { later, type Glyph, type Line, type Phrase } from "./karaoke-timing.ts";
+import { later, type Glyph, type Line, type Phrase } from "./karaoke-lines.ts";
 import { n2 } from "./round.ts";
 
 /** Seconds the title card stands, of those before the first word (LEAD in karaoke-lyrics.ts). */

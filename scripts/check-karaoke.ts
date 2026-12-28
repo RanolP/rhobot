@@ -1,13 +1,9 @@
-// What the checks of a made karaoke video share: two songs of the same four rows over a plain tone, and who times them.
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { Cut, SongSources } from "../src/media/karaoke-cut.ts";
-import { chorusOf, parseSongs, pickLyrics, type Song } from "../src/media/karaoke-lyrics.ts";
-import { applyTiming, type Line, type Reading, type Timing } from "../src/media/karaoke-timing.ts";
-import { writeWav } from "./check-sound.ts";
-
-const SUNG = "[00:02.60] あいうえ\n[00:04.60] かきくけ\n[00:06.60]";
+// What the checks of a karaoke video from its note on share: two songs of the same rows over a plain tone, and who times them. One song's part of it,
+// made already, is in check-cut.ts.
+import type { SongSources } from "../src/media/karaoke-cut.ts";
+import { parseSongs, type Song } from "../src/media/karaoke-lyrics.ts";
+import type { Line, Reading, Timing } from "../src/media/karaoke-lines.ts";
+import { toneIn } from "./check-cut.ts";
 
 export const concepts = parseSongs("## 시험\n- 2.6-8.1 [ひとつ](https://youtu.be/aaaaaaaaaaa) 作者 | 반주 https://example.com/a.wav | 표기 © 作者\n- 2.6-8.1 [ふたつ](https://youtu.be/bbbbbbbbbbb) 作者");
 /** The songs, timed by nobody but the voice, with what the note says of each beside that. */
@@ -29,21 +25,8 @@ export const heard = (lines: readonly Line[], deaf: number[] = []): Timing => ({
   moved: 0,
 });
 
-/** A song's cut as cutSong (karaoke-cut.ts) makes it, for the checks of what comes after: nothing is asked, no FFmpeg runs. */
-export function cutOf(song: Song, file: string, timing: (lines: readonly Line[]) => Timing, sung = SUNG): Cut {
-  const { lines } = pickLyrics([{ duration: 12, syncedLyrics: `${sung}\n[00:10.60] さし` }], 12, song.title)!;
-  const timed = applyTiming(lines, timing(lines));
-  return { song, file, timing: "", odd: [], guide: [], moved: 0, ...chorusOf(song, timed.lines, timed.moved)! };
-}
-
-/** Brings the tone of sourcesIn (-21 dB) about where loudnorm does. The karaoke-level check runs that one. */
-export const LEVEL = "volume=7dB";
-
-export const newDir = (): string => mkdtempSync(join(tmpdir(), "check-karaoke-"));
-/** Twelve seconds of 440 Hz. */
-export const toneIn = (dir: string): string => writeWav(join(dir, "tone.wav"), 12, (t) => Math.sin(2 * Math.PI * 440 * t) / 8);
 /** That tone as every song's backing, the lyrics, and nothing behind the words. */
 export function sourcesIn(dir: string) {
   const tone = toneIn(dir);
-  return { backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: `${SUNG}\n[00:10.60] さし` }], video: async () => undefined } satisfies Partial<SongSources>;
+  return { backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: "[00:02.60] あいうえ\n[00:04.60] かきくけ\n[00:06.60]\n[00:10.60] さし" }], video: async () => undefined } satisfies Partial<SongSources>;
 }

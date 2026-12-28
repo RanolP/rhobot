@@ -7,7 +7,8 @@ import { promisify } from "node:util";
 import { ffBinary } from "../../src/media/ff.ts";
 import type { Join, Sheet } from "../../src/media/karaoke-size.ts";
 import { makeKaraoke } from "../../src/media/karaoke.ts";
-import { heard, LEVEL, newDir, songsWith, sourcesIn } from "../check-karaoke.ts";
+import { LEVEL, newDir } from "../check-cut.ts";
+import { heard, songsWith, sourcesIn } from "../check-karaoke.ts";
 import { finish } from "../check-light.ts";
 import { ROUGH } from "../check-video.ts";
 

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { makeKaraoke, shuffled } from "../../src/media/karaoke.ts";
 import type { Song } from "../../src/media/karaoke-lyrics.ts";
 import { chooseTrack } from "../../src/media/karaoke-sources.ts";
-import { concepts, heard, newDir, songsWith, sourcesIn } from "../check-karaoke.ts";
+import { newDir } from "../check-cut.ts";
+import { concepts, heard, songsWith, sourcesIn } from "../check-karaoke.ts";
 import { finish } from "../check-light.ts";
 
 let passed = false;

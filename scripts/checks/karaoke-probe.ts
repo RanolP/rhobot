@@ -1,9 +1,11 @@
 // Checks: how karaoke lyrics are read (kana, Hangul, phrases) and how heard times are put on them. Run alone: node scripts/checks/karaoke-probe.ts.
 import assert from "node:assert/strict";
 import { readScore, type Note } from "../../src/media/karaoke-score.ts";
-import { applyTiming, readLines as readAlone, releasesOf, type Line } from "../../src/media/karaoke-timing.ts";
+import type { Line } from "../../src/media/karaoke-lines.ts";
+import { applyTiming, readLines as readAlone, releasesOf } from "../../src/media/karaoke-timing.ts";
 import { parseLrc } from "../../src/media/karaoke-lyrics.ts";
-import { READ } from "../check-karaoke.ts";
+import { near, row } from "../check-cut.ts";
+import { heard, READ } from "../check-karaoke.ts";
 import { finish, together } from "../check-light.ts";
 import { readLines } from "../check-lyrics.ts";
 
@@ -20,6 +22,11 @@ try {
   const [r1, r2, r3, r4, r5, r6, r7, r8, ...songs] = await readOf([...texts, ...Object.keys(READ)], { 煩い: "うるさい" }, readAlone);
   // The checks of whole videos take these as read.
   assert.deepEqual(songs, Object.values(READ));
+  const plain = parseLrc("[00:02.60] あいうえ\n[00:04.60] かきくけ\n[00:10.60] さし");
+  const voiced = heard(plain);
+  assert.deepEqual(near(applyTiming(plain, { ...voiced, lines: voiced.lines.map((l, i) => (i === 1 ? { ...l, voices: [1, 1, 1, 1] } : l)) }).lines), near([row("あいうえ", 2.6), row("かきくけ", 4.6, 1), row("さし", 10.6)]));
+  // A character on several notes: karaoke-backdrop.ts fills one like it.
+  assert.deepEqual(near(applyTiming(parseLrc("[00:04.00] 脆"), { lines: [{ units: [[0, 1, 4]], phrases: [], by: "score", times: [[4, 5.6, [4, 4.2, 5, 5.3]]], voices: [0] }] }).lines), [{ start: 4, end: 5.6, glyphs: [{ ch: "脆", start: 4, end: 5.6, voice: 0, via: [[4.2, 0.25], [5, 0.5], [5.3, 0.75]] }], phrases: [] }]);
   assert.deepEqual(applyTiming(texts.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), { lines: [r1!, r2!, r3!, r4!, r5!, r6!, r7!, r8!] }).lines.map(hangulOf), ["보쿠와 잇테 시맛타", "키미가 호시이노 don't stop", "우루사이 혼", "토리츠카레테 시마이타이", "치기레테쿠", "카제 츠요스기테", "미타라 소시타라", "키미토 시타이"]);
   // Kanji carry their reading, kana do not.
   assert.deepEqual(r4!.ruby, [[2, 3, "つ"], [6, 8, "しま"]]);

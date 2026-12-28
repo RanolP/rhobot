@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { clipSound } from "../../src/media/karaoke-sound.ts";
-import { newDir } from "../check-karaoke.ts";
+import { newDir } from "../check-cut.ts";
 import { finish } from "../check-light.ts";
 import { writeWav } from "../check-sound.ts";
 import { soundOf } from "../check-video.ts";

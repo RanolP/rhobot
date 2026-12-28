@@ -1,5 +1,5 @@
 // What a karaoke note says of its songs (its lines are described in karaoke.ts), and the timed lyrics of lrclib: read, chosen, and cut to a chorus.
-import { bareTitle, later, type Given, type Glyph, type Line, type Phrase } from "./karaoke-timing.ts";
+import { bareTitle, later, type Given, type Glyph, type Line, type Phrase } from "./karaoke-lines.ts";
 
 /** A singer of a song with several, and the colour of what they sing alone. */
 export type Part = { name: string; color: string };

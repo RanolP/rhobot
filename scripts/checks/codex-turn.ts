@@ -1,7 +1,7 @@
 // Checks: how a Codex turn stops for a restart. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import type { ThreadEvent } from "@openai/codex-sdk";
-import { followCodexTurn } from "../../src/threads/codex-backend.ts";
+import { followCodexTurn } from "../../src/threads/codex-turn.ts";
 import { finish } from "../check-light.ts";
 
 let passed = false;

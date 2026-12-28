@@ -53,6 +53,7 @@ try {
     { entry: "src/memory/okf.ts", uses: "src/memory/personal-paths.ts", heavy: ["src/threads/guest.ts"] },
     { entry: "src/threads/tools.ts", uses: "src/threads/guest.ts", heavy: ["src/threads/guest-prompt.ts"] },
     ...["worktree-tools", "note-tools", "measure-tools"].map((name) => ({ entry: `src/threads/${name}.ts`, uses: "src/threads/tool-def.ts", heavy: ["src/threads/tools.ts"] })),
+    ...[["gemini-app", "gemini-app-backend"], ["gemini-suspend", "gemini-app-backend"], ["pile", "gemini-app-backend"], ["codex-turn", "codex-turn"]].map(([check, name]) => ({ entry: `scripts/checks/${check}.ts`, uses: `src/threads/${name}.ts`, heavy: ["src/threads/tools.ts"] })),
     { entry: "src/threads/tools.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/windows.ts", "src/panel/desk.ts"] },
     { entry: "src/panel/panel.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/desk.ts"] },
     { entry: "src/media/karaoke.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },
@@ -61,6 +62,8 @@ try {
     ...["backdrop", "join"].map((name) => ({ entry: `scripts/checks/karaoke-${name}.ts`, uses: "src/media/karaoke-frame.ts", heavy: ["src/media/karaoke-still.ts"] })),
     { entry: "src/media/karaoke-sheet.ts", uses: "src/media/karaoke-size.ts", heavy: ["src/media/karaoke-frame.ts"] },
     ...[["video", "still"], ["backdrop", "film"], ["join", "join"], ["level", "sound"], ["cut", "cut"]].map(([check, name]) => ({ entry: `scripts/checks/karaoke-${check}.ts`, uses: `src/media/karaoke-${name}.ts`, heavy: ["src/media/karaoke.ts", "src/media/karaoke-sources.ts", ...(name === "cut" ? [] : ["src/media/karaoke-cut.ts"])] })),
+    // Nor does a change to how lyrics are read or timed run one of the picture or the sound.
+    ...[["video", "still"], ["backdrop", "film"], ["join", "join"], ["level", "sound"], ["place", "picture"], ["film", "film"]].map(([check, name]) => ({ entry: `scripts/checks/karaoke-${check}.ts`, uses: `src/media/karaoke-${name}.ts`, heavy: ["src/media/karaoke-timing.ts", "src/media/karaoke-lyrics.ts"] })),
     ...["cut", "level"].map((name) => ({ entry: `scripts/checks/karaoke-${name}.ts`, uses: "src/media/round.ts", heavy: ["src/media/karaoke-sheet.ts", "src/media/karaoke-film.ts"] })),
     ...["frames", "hls", "measure", "karaoke"].map((name) => ({ entry: `src/media/${name}.ts`, uses: "src/media/ff.ts", heavy: ["src/media/video.ts"] })),
     ...["karaoke", "karaoke-probe"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/media/karaoke-lyrics.ts", heavy: ["src/media/karaoke.ts"] })),

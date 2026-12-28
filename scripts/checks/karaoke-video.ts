@@ -4,7 +4,7 @@ import { ffBinary } from "../../src/media/ff.ts";
 import { play, smaller } from "../../src/media/karaoke-frame.ts";
 import { clipSheet } from "../../src/media/karaoke-sheet.ts";
 import { openStills } from "../../src/media/karaoke-still.ts";
-import { cutOf, heard, songsWith } from "../check-karaoke.ts";
+import { cutOf, row, SONGS } from "../check-cut.ts";
 import { finish } from "../check-light.ts";
 import { onBlack, ROUGH, type Frame } from "../check-video.ts";
 
@@ -12,9 +12,9 @@ let passed = false;
 const studio = openStills(ffBinary("ffmpeg")!, ROUGH.shrink);
 try {
   const parts = [{ name: "가", color: "#FFD24A" }, { name: "나", color: "#6CC4FF" }];
-  const song = songsWith(() => ({ parts }))[0]!.songs[0]!;
+  const song = { ...SONGS[0]!, parts };
   // Both sing the first line, the second of the two the other alone.
-  const cut = cutOf(song, "", (lines) => { const timing = heard(lines); return { ...timing, lines: timing.lines.map((line, i) => (i === 1 ? { ...line, voices: [1, 1, 1, 1] } : line)) }; });
+  const cut = cutOf(song, "", [row("あいうえ", 2.6), row("かきくけ", 4.6, 1)]);
   const sheet = clipSheet({ concept: "시험", song, index: 0, total: 1, start: cut.start, seconds: cut.seconds, lines: cut.lines });
   const { frame, to } = play(await (await studio).picture(sheet), smaller(sheet, ROUGH.shrink), ROUGH.fps, ROUGH.shrink);
   const frames = new Map<number, Frame>();

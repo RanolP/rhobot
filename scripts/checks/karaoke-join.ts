@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { openStudio } from "../../src/media/karaoke-film.ts";
 import { joinCuts } from "../../src/media/karaoke-join.ts";
 import { blocks } from "../check-blocks.ts";
-import { cutOf, heard, LEVEL, newDir, songsWith, toneIn } from "../check-karaoke.ts";
+import { cutOf, LEVEL, newDir, row, SONGS, toneIn } from "../check-cut.ts";
 import { finish } from "../check-light.ts";
 import { framesAt, ROUGH, soundOf, type Frame } from "../check-video.ts";
 
@@ -17,8 +17,8 @@ let passed = false;
 const dir = newDir();
 try {
   const tone = toneIn(dir);
-  const cuts = songsWith()[0]!.songs.map((song) => {
-    const cut = cutOf(song, tone, heard, "[00:02.60] あいうえ\n[00:04.60]");
+  const cuts = SONGS.map((song) => {
+    const cut = cutOf(song, tone, [row("あいうえ", 2.6)]);
     return { ...cut, guide: [[2.8, 3.3, 81], [3.3, 4, 81]].map(([a, b, pitch]): [number, number, number] => [a! - cut.start, b! - cut.start, pitch!]) };
   });
   const got = await joinCuts("시험", cuts, join(dir, "out"), { loudness: LEVEL, ...ROUGH, studio: openStudio(ROUGH.fps, ROUGH.shrink, (sheet) => blocks(sheet, greys.shift())) });

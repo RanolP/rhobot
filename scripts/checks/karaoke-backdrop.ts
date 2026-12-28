@@ -10,7 +10,7 @@ import { barsOff } from "../../src/media/karaoke-picture.ts";
 import { clipSheet } from "../../src/media/karaoke-sheet.ts";
 import { ffBinary } from "../../src/media/ff.ts";
 import { blockAt, blocks } from "../check-blocks.ts";
-import { cutOf, newDir, READ } from "../check-karaoke.ts";
+import { cutOf, newDir } from "../check-cut.ts";
 import { finish } from "../check-light.ts";
 import { framesAt, ROUGH } from "../check-video.ts";
 
@@ -20,11 +20,10 @@ try {
   // A kanji sung on several notes, some long and some short, is filled a little further every tenth of a second, never back; what a singer of two sings alone has that singer's colour.
   const parts = [{ name: "가", color: "#FFD24A" }, { name: "나", color: "#6CC4FF" }];
   const song = { id: "aaaaaaaaaaa", title: "ひとつ", artist: "作者", from: 4, to: 9.5, shift: 0, parts };
-  const cut = cutOf(song, "", () => ({ lines: [
-    { units: [[0, 1, 4]], phrases: [[0, []]], by: "score", times: [[4, 5.6, [4, 4.2, 5, 5.3]]], voices: [0] },
-    { units: [[0, 4, 4]], phrases: [[0, []]], by: "score", times: [[6, 7, [6, 6.25, 6.5, 6.75]]], voices: [1] },
-    READ["さし"]!,
-  ] }), "[00:04.00] 脆\n[00:06.00] かきくけ\n[00:08.00]");
+  const cut = cutOf(song, "", [
+    { start: 4, end: 5.6, glyphs: [{ ch: "脆", start: 4, end: 5.6, voice: 0, via: [[4.2, 0.25], [5, 0.5], [5.3, 0.75]] }], phrases: [] },
+    { start: 6, end: 7, glyphs: [..."かきくけ"].map((ch, k) => ({ ch, start: 6 + k / 4, end: 6.25 + k / 4, voice: 1 })), phrases: [] },
+  ]);
   // Behind it runs the song's own video, here grey and from its sixth second on white, darkened: the backing began a second after it, so that is the clip's fifth.
   const clip = join(dir, "clip.mp4");
   await promisify(execFile)(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "color=gray:s=320x240:r=5:d=6,format=yuv420p", "-f", "lavfi", "-i", "color=white:s=320x240:r=5:d=8,format=yuv420p", "-filter_complex", "[0:v][1:v]concat,pad=426:240:(ow-iw)/2:0[v]", "-map", "[v]", clip]);
