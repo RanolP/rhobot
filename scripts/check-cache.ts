@@ -187,13 +187,16 @@ export function inputsOf(checkout: Checkout, trace: string): Input[] {
   return inputs;
 }
 
+/** A check that passed, and its trace. */
+export type Good = { name: string; trace: string; ms: number };
+
 /** The kept passes of the check files, under dir. */
 export class Passes {
   readonly #dir: string;
   readonly #harness: string;
   readonly #now: () => number;
 
-  /** harness: what every run depends on besides its inputs (the runner's own files, node's version). */
+  /** harness: what every run depends on besides its inputs (harness() in check-process.ts). */
   constructor(dir: string, harness: string, now: () => number = Date.now) {
     this.#dir = dir;
     this.#harness = sha(harness);
@@ -229,6 +232,18 @@ export class Passes {
       return last === undefined ? Infinity : (JSON.parse(readFileSync(last.file, "utf8")) as Pass).ms;
     } catch {
       return Infinity;
+    }
+  }
+
+  /**
+   * Keeps what passed in a run begun at started. after: made after all its checks ended, so it reads the files then: one edited
+   * since the run began (a process keeps the text it loaded for the checks after) leaves it open which text passed, and that
+   * pass is not kept.
+   */
+  keepRun(good: readonly Good[], after: Checkout, started: number): void {
+    for (const { name, trace, ms } of good) {
+      const inputs = inputsOf(after, trace);
+      if (!after.changedAfter(inputs, started)) this.keep(name, inputs, ms);
     }
   }
 

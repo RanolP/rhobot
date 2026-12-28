@@ -32,7 +32,7 @@ try {
     },
     // One that leaves something open, or ends the process, is judged on its own, and those after it run all the same.
     async () => {
-      const run = await inOne("open", [`import { createServer } from "node:net"; const s = createServer(); s.listen(0, () => setTimeout(() => s.close(), 500));`, alike]);
+      const run = await inOne("open", [`import { createServer } from "node:net"; const s = createServer(); s.listen(0, () => setTimeout(() => s.close(), 400));`, alike]);
       assert.equal(run.code, 0, run.output);
       assert.match(run.summary, /passed only on their own: 0 \(still open: .*TCPServerWrap.*\)\)$/);
     },

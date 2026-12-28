@@ -72,34 +72,39 @@ export async function gitStatus(run: Runner, repo: string, options: { fetch?: bo
     const r = await run("git", ["-C", repo, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], repo);
     return r.code === 0 ? r.output.trim() : undefined;
   };
-  status.main = await rev("refs/heads/main");
-  status.origin = await rev("refs/remotes/origin/main");
-  const marks = await Promise.all((options.marks ?? []).filter((sha) => SHA.test(sha)).map(rev));
-  const tips = [...new Set([status.main, status.origin, ...marks].filter((sha) => sha !== undefined))];
-  if (tips.length > 0) {
-    const log = await run("git", ["-C", repo, "log", "--date-order", `--max-count=${GRAPH_COMMITS}`, "--format=%H%x1f%P%x1f%s%x1f%an%x1f%aI", ...tips, "--"], repo);
-    if (log.code === 0) {
-      status.graph = log.output.split("\n").filter((l) => l.includes("\x1f")).map((l) => {
-        const [sha = "", parents = "", subject = "", author = "", at = ""] = l.split("\x1f");
-        return { sha, parents: parents.split(" ").filter(Boolean), subject, author, at };
-      });
-    }
+  // What does not wait for another's answer runs beside it.
+  const [main, origin, ...marks] = await Promise.all(["refs/heads/main", "refs/remotes/origin/main", ...(options.marks ?? []).filter((sha) => SHA.test(sha))].map(rev));
+  if (main !== undefined) status.main = main;
+  if (origin !== undefined) status.origin = origin;
+  const tips = [...new Set([main, origin, ...marks].filter((sha) => sha !== undefined))];
+  const both = main !== undefined && origin !== undefined;
+  const [log, counts] = await Promise.all([
+    tips.length > 0 ? run("git", ["-C", repo, "log", "--date-order", `--max-count=${GRAPH_COMMITS}`, "--format=%H%x1f%P%x1f%s%x1f%an%x1f%aI", ...tips, "--"], repo) : undefined,
+    both ? run("git", ["-C", repo, "rev-list", "--left-right", "--count", `${main}...${origin}`], repo) : undefined,
+  ]);
+  if (log?.code === 0) {
+    status.graph = log.output.split("\n").filter((l) => l.includes("\x1f")).map((l) => {
+      const [sha = "", parents = "", subject = "", author = "", at = ""] = l.split("\x1f");
+      return { sha, parents: parents.split(" ").filter(Boolean), subject, author, at };
+    });
   }
-  if (status.main === undefined || status.origin === undefined) {
-    status.error = status.main === undefined ? "no local main" : "no origin/main (fetch origin first)";
+  if (!both || counts === undefined) {
+    status.error = main === undefined ? "no local main" : "no origin/main (fetch origin first)";
     return status;
   }
-  const counts = await run("git", ["-C", repo, "rev-list", "--left-right", "--count", `${status.main}...${status.origin}`], repo);
   const [ahead = 0, behind = 0] = counts.output.trim().split(/\s+/).map(Number);
   status.ahead = ahead;
   status.behind = behind;
   status.relation = relationOf(ahead, behind);
-  if (ahead > 0) status.mainOnly = await commits(run, repo, `${status.origin}..${status.main}`);
-  if (behind > 0) status.originOnly = await commits(run, repo, `${status.main}..${status.origin}`);
   if (ahead > 0 || behind > 0) {
-    const stat = await run("git", ["-C", repo, "diff", "--shortstat", status.origin, status.main], repo);
+    const [mainOnly, originOnly, stat, guard] = await Promise.all([
+      ahead > 0 ? commits(run, repo, `${origin}..${main}`) : [],
+      behind > 0 ? commits(run, repo, `${main}..${origin}`) : [],
+      run("git", ["-C", repo, "diff", "--shortstat", origin, main], repo),
+      options.node === undefined ? undefined : treeCheck(run, options.node, repo, main),
+    ]);
+    Object.assign(status, { mainOnly, originOnly });
     const n = (re: RegExp) => Number(re.exec(stat.output)?.[1] ?? 0);
-    const guard = options.node === undefined ? undefined : await treeCheck(run, options.node, repo, status.main);
     status.safety = { dropped: behind, ...(guard === undefined ? {} : { guard }), files: n(/(\d+) files? changed/), insertions: n(/(\d+) insertions?/), deletions: n(/(\d+) deletions?/) };
   }
   return status;

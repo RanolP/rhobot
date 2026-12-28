@@ -45,16 +45,19 @@ export async function ensureThreadWorktree(run: Runner, repo: string, dataDir: s
   const dir = threadWorktree(dataDir, threadId);
   const branchName = threadBranch(threadId);
   const good = readState(dataDir).good;
-  const base = good ?? (await must(run, ["rev-parse", "HEAD"], repo));
-  await excludeShadows(run, repo);
+  const [base] = await Promise.all([good ?? must(run, ["rev-parse", "HEAD"], repo), excludeShadows(run, repo)]);
+  let atBase = false; // just made there: nothing to merge
   if (!existsSync(join(dir, ".git"))) {
-    await run("git", ["-C", repo, "worktree", "prune"], repo);
-    const branch = await run("git", ["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`], repo);
-    await must(run, ["-C", repo, "worktree", "add", ...(branch.code === 0 ? [dir, branchName] : ["-b", branchName, dir, base])], repo);
+    const [branch] = await Promise.all([
+      run("git", ["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`], repo),
+      run("git", ["-C", repo, "worktree", "prune"], repo),
+    ]);
+    atBase = branch.code !== 0;
+    await must(run, ["-C", repo, "worktree", "add", ...(atBase ? ["-b", branchName, dir, base] : [dir, branchName])], repo);
   }
   // A merge, not a fast-forward: the branch may hold agent commits good lacks. On a conflict the worktree stays as it was, so
   // the file tools work; selfCommit makes the same merge and hands the agent its conflict markers.
-  if ((await must(run, ["status", "--porcelain"], dir)) === "" && (await run("git", [...BOT, "merge", "-q", "--no-edit", base], dir)).code !== 0) await must(run, ["merge", "--abort"], dir);
+  if (!atBase && (await must(run, ["status", "--porcelain"], dir)) === "" && (await run("git", [...BOT, "merge", "-q", "--no-edit", base], dir)).code !== 0) await must(run, ["merge", "--abort"], dir);
   const modules = join(dir, "node_modules");
   if (good !== undefined) {
     // tsc's incremental state is shadow-shared like node_modules: a private copy of the good release's, never committed.
@@ -86,9 +89,9 @@ function sameFile(a: string, b: string): boolean {
 export async function removeThreadWorktree(run: Runner, repo: string, dataDir: string, threadId: string): Promise<void> {
   const dir = threadWorktree(dataDir, threadId);
   if (isLink(join(dir, "node_modules"))) unlinkSync(join(dir, "node_modules")); // the link, never the shared release it points at
-  await run("git", ["-C", repo, "worktree", "remove", "--force", dir], repo);
+  const removed = await run("git", ["-C", repo, "worktree", "remove", "--force", dir], repo);
   if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
-  await run("git", ["-C", repo, "worktree", "prune"], repo);
+  if (removed.code !== 0) await run("git", ["-C", repo, "worktree", "prune"], repo); // git still lists it, and would keep its branch
   await run("git", ["-C", repo, "branch", "-D", threadBranch(threadId)], repo);
 }
 

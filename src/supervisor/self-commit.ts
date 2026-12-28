@@ -19,9 +19,11 @@ export async function selfCommit(run: Runner, worktree: string, dataDir: string,
   if (unmerged.length > 0) throw new Error(`conflict markers are still in ${unmerged.join(", ")}; nothing was deployed. Resolve each with Edit, keeping both sides' intent, then call self_deploy again.`);
   await must(run, ["add", "-A"], worktree);
   await must(run, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "node_modules", TS_BUILD_INFO], worktree);
-  const staged = await run("git", ["diff", "--cached", "--quiet"], worktree);
-  const merging = (await run("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], worktree)).code === 0; // a conflict resolved since the last call
-  const committed = staged.code === 1 || merging;
+  const [staged, merging] = await Promise.all([
+    run("git", ["diff", "--cached", "--quiet"], worktree),
+    run("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], worktree), // there: a conflict resolved since the last call
+  ]);
+  const committed = staged.code === 1 || merging.code === 0;
   if (committed) await must(run, [...BOT, "commit", "-q", "-m", message], worktree);
   const good = readState(dataDir).good;
   if (good !== undefined) {
@@ -33,11 +35,11 @@ export async function selfCommit(run: Runner, worktree: string, dataDir: string,
     // No layer of this thread waits: whatever the branch holds past the running version was never deployed (a failed or
     // refused try), so it becomes one fresh commit on good. A commit the deploy gate refused (a private id, a huge blob)
     // then leaves the history once the agent edits it out, without anyone rewriting git by hand.
-    if (opts.squash === true && (await must(run, ["rev-parse", "HEAD"], worktree)) !== (await must(run, ["rev-parse", good], worktree))) {
-      await must(run, ["reset", "-q", "--soft", good], worktree);
-      await must(run, [...BOT, "commit", "-q", "--allow-empty", "-m", message], worktree);
-      return { sha: await must(run, ["rev-parse", "HEAD"], worktree), committed: true };
-    }
+    const [head = "", at] = (await must(run, ["rev-parse", "HEAD", good], worktree)).split("\n");
+    if (opts.squash !== true || head === at) return { sha: head, committed };
+    await must(run, ["reset", "-q", "--soft", good], worktree);
+    await must(run, [...BOT, "commit", "-q", "--allow-empty", "-m", message], worktree);
+    return { sha: await must(run, ["rev-parse", "HEAD"], worktree), committed: true };
   }
   return { sha: await must(run, ["rev-parse", "HEAD"], worktree), committed };
 }
