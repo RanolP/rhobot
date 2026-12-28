@@ -43,6 +43,21 @@ try {
       }
       await rm(dir, { recursive: true, force: true });
     }
+    // Regression caught: a handoff's new session was compared with the thread's old one, so its cold start was blamed on a prompt change, the TTL or nothing
+    {
+      const { cacheMisses } = await import("../../src/observers/usage-ledger.ts");
+      const t0 = Date.parse("2026-06-20T00:00:00Z");
+      const run = (min: number, promptHash: string, read: number, session?: { id: string; from?: string }) => ({ at: new Date(t0 + min * 60_000).toISOString(), kind: "agent" as const, threadId: "t1", agent: "a", costUsd: 0, durationMs: 0, numTurns: 1, models: {}, cache: { read, creation: 50, promptHash }, ...(session === undefined ? {} : { session }) });
+      const causes = (...rows: ReturnType<typeof run>[]) => cacheMisses(rows).recentMisses.map((m) => m.cause);
+      const first = run(0, "p1", 100, { id: "a" });
+      assert.deepEqual(causes(first, run(1, "p2", 0, { id: "b" })), ["new-session"], "a handoff onto a newer prompt");
+      assert.deepEqual(causes(first, run(60, "p1", 0, { id: "b" })), ["new-session"], "a handoff after a pause");
+      assert.deepEqual(causes(first, run(1, "p1", 0, { id: "b" })), ["new-session-warm"], "a handoff onto the same, still warm prompt");
+      assert.deepEqual(causes(first, run(1, "p2", 0, { id: "a", from: "a" })), ["prompt-changed"]);
+      assert.deepEqual(causes(first, run(60, "p1", 0, { id: "a", from: "a" })), ["ttl"]);
+      assert.deepEqual(causes(first, run(1, "p2", 100, { id: "b" }), run(2, "p1", 0, { id: "f", from: "a" })), ["unknown"], "a fork compares with the session it came from, not the thread's latest");
+      assert.deepEqual(causes(run(0, "p1", 100), run(1, "p2", 0)), ["prompt-changed"], "rows from before the session field");
+    }
     // Juice: content blocks of one call fold by id; a halved thinking budget at the same effort is flagged as a shift
     {
       const { CallSampler, juice } = await import("../../src/observers/usage-ledger.ts");

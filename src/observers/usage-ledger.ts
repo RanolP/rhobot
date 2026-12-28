@@ -180,13 +180,16 @@ export function firstCallOf(usage: unknown, promptHash: string, toolsHash?: stri
 const CACHE_TTL_MS = 5 * 60_000;
 
 /**
- * First-call cache misses of agent runs and their likely cause, per thread in time order. A miss is a first call that wrote more to the cache than it read
- * (the session prefix was not cached). Cause: new-session (first run seen in the thread), new-session-warm (first run, though another thread had run the
- * same agent and system prompt within the TTL: something outside the system prompt, such as per-thread tool descriptions, keeps the prefix from being shared), prompt-changed (system prompt hash differs from the thread's previous run:
- * a memory block, skill or config edit), ttl (more than 5 minutes since the previous run ended), unknown otherwise.
+ * First-call cache misses of agent runs and their likely cause, in time order. A miss is a first call that wrote more to the cache than it read
+ * (the session prefix was not cached). Cause: new-session (the run started a session: a new thread, a handoff, a fresh dispatch; there is no earlier prefix
+ * to compare with), new-session-warm (the same, though another run had used the same agent and system prompt within the TTL: something outside the system
+ * prompt, such as per-thread tool descriptions, keeps the prefix from being shared), prompt-changed (system prompt hash differs from the last run of the
+ * session it resumed or forked: a config edit, or a restart that dropped the pinned prompt), ttl (more than 5 minutes since that run ended), unknown
+ * otherwise. Rows from before the session field compare with the thread's previous run.
  */
 export function cacheMisses(rows: UsageRow[], sinceMs = 0) {
   const last = new Map<string, { endMs: number; promptHash: string }>();
+  const lastOfSession = new Map<string, { endMs: number; promptHash: string }>();
   const lastShared = new Map<string, { endMs: number; toolsHash?: string }>();
   const causes: Record<string, { misses: number; creation: number }> = {};
   let runs = 0;
@@ -197,8 +200,10 @@ export function cacheMisses(rows: UsageRow[], sinceMs = 0) {
     const threadId = r.threadId!;
     const endMs = Date.parse(r.at);
     const startMs = endMs - r.durationMs;
-    const prev = last.get(threadId);
+    const from = r.session?.from;
+    const prev = r.session === undefined ?last.get(threadId) : from === undefined ? undefined : (lastOfSession.get(from) ?? last.get(threadId));
     last.set(threadId, { endMs, promptHash: c.promptHash });
+    if (r.session !== undefined) lastOfSession.set(r.session.id, { endMs, promptHash: c.promptHash });
     // Another thread's run with the same agent and system prompt shortly before: a new session should then have found the shared prefix warm.
     const shareKey = `${r.agent ?? ""}:${c.promptHash}`;
     const sharedEnd = lastShared.get(shareKey);
