@@ -2,15 +2,16 @@
 import assert from "node:assert/strict";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { chooseTrack, makeKaraoke, shuffled } from "../../src/media/karaoke.ts";
+import { makeKaraoke, shuffled } from "../../src/media/karaoke.ts";
 import type { Song } from "../../src/media/karaoke-lyrics.ts";
+import { chooseTrack } from "../../src/media/karaoke-sources.ts";
 import { concepts, heard, newDir, songsWith, sourcesIn } from "../check-karaoke.ts";
 import { finish } from "../check-light.ts";
 
 let passed = false;
 const dir = newDir();
 try {
-  const deaf = { ...sourcesIn(dir), timing: async (_s: Song, _f: string, _n: number, lines: Parameters<typeof heard>[0]) => heard(lines, [1]) };
+  const deaf = { ...sourcesIn(dir), out: dir, timing: async (_s: Song, _f: string, _n: number, lines: Parameters<typeof heard>[0]) => heard(lines, [1]) };
   const failed = async (more: Partial<Song> = {}) => makeKaraoke(songsWith(() => more), { concept: "시험" }, deaf).then(() => "", (e: Error) => e.message);
   const [open, misfit] = await Promise.all([failed(), failed({ given: [["さし", 6, 7]] })]);
   assert.match(open, /2 of 2 songs[^]*ひとつ: .*"かきくけ" \(somewhere in [^]*ふたつ: .*"かきくけ"/);

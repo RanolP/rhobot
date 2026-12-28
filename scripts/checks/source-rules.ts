@@ -56,6 +56,7 @@ try {
     { entry: "src/threads/tools.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/windows.ts", "src/panel/desk.ts"] },
     { entry: "src/panel/panel.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/desk.ts"] },
     { entry: "src/media/karaoke.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },
+    ...[["video", "film"], ["backdrop", "film"], ["join", "join"], ["level", "sound"], ["cut", "cut"]].map(([check, name]) => ({ entry: `scripts/checks/karaoke-${check}.ts`, uses: `src/media/karaoke-${name}.ts`, heavy: ["src/media/karaoke.ts", "src/media/karaoke-sources.ts", ...(name === "cut" ? [] : ["src/media/karaoke-cut.ts"])] })),
     ...["karaoke", "karaoke-probe"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/media/karaoke-lyrics.ts", heavy: ["src/media/karaoke.ts"] })),
     { entry: "src/sources/watch.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },
     { entry: "src/config/settings.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
