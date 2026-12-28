@@ -1,11 +1,11 @@
 // The tools over the company's Slack and the daily scrum board.
 import { z } from "zod";
-import type { SlackProfile } from "../../interfaces/slack.ts";
+import type { SlackImage, SlackProfile } from "../../interfaces/slack.ts";
 import type { ScrumStore } from "../../scrum/store.ts";
 import { def, STR, type NeutralTool } from "../../threads/tool-def.ts";
 import { ToolParts } from "../../threads/tool-result.ts";
 
-export type SlackHost = { read(permalink: string, query?: string): Promise<unknown>; profile?(who: string): Promise<SlackProfile>; search?(query: string, opts?: { channel?: string; after?: number; before?: number; limit?: number }): Promise<unknown[]> };
+export type SlackHost = { read(permalink: string, query?: string): Promise<unknown>; profile?(who: string): Promise<SlackProfile>; image?(file: string, channel?: string): Promise<SlackImage>; search?(query: string, opts?: { channel?: string; after?: number; before?: number; limit?: number }): Promise<unknown[]> };
 export type ScrumHost = { store: Pick<ScrumStore, "build" | "command" | "addBatch" | "hasToday" | "carryover">; sync(): Promise<string[]> };
 
 /** The day's board; the first call of a day carries the last one over. */
@@ -29,6 +29,10 @@ export const scrumTool = (sc: ScrumHost): NeutralTool => def("scrum", "Today's s
 /** Reads through the company bot; the profile and search only where the bot may. */
 export const slackTools = (slack: SlackHost): NeutralTool[] => [
   def("slack_read", "Read a Slack message the user links (a permalink like https://<team>.slack.com/archives/C…/p…, thread_ts kept): the message and its thread replies (user, time, text), through the company Slack bot. A channel link (…/archives/C…) gives the latest 50 messages of a channel the bot is in, oldest first, with ts and replies: open a thread with …/archives/C…/p<ts without the dot>. A public channel the bot is not in is read through Slack search as the user instead (viaSearch: the message and a few around it, no full thread); query: words from the message to narrow that search (rarely needed). A private channel the bot is not in stays unreadable: ask the user to add the bot or paste the text; never join a channel on your own. Work content: never repeat it outside the company.", { url: STR, query: STR.optional() }, ({ url, query }) => slack.read(url, query)),
+  ...(slack.image ? [def("slack_image", "Look at an image posted in the company Slack. Slack text shows one as [이미지: name (slack_image F…)]; file is that F… id. When the message you answer, or the talk around it, holds an image, look at it before answering. channel: refuse the file unless it is shared there. Work content: never repeat it outside the company.", { file: STR, channel: STR.optional() }, async ({ file, channel }) => {
+    const { name, ...image } = await slack.image!(file, channel);
+    return new ToolParts([{ type: "text", text: name }, { type: "image", ...image }]);
+  })] : []),
   ...(slack.profile ? [def("slack_profile", "Look at a company Slack member's profile photo: their name, title and photo url, and the photo itself as an image. who: a user id (U…), a mention (<@U…>) or a name; when several members match, the error lists them with ids. Describe what the picture shows; never guess who a person is, or their traits, from a face. Work content: never repeat it outside the company.", { who: STR }, async ({ who }) => {
     const { user, photo } = await slack.profile!(who);
     return new ToolParts([{ type: "text", text: JSON.stringify(user) }, { type: "image", ...photo }]);

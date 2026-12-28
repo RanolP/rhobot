@@ -75,7 +75,7 @@ assert.deepEqual(backTo("@Someone - Discord"), { query: "Someone", match: "Someo
 
 // Flow against a fake driver: the window title follows the last clicked option.
 const listText = `- Discord (pid 2) "@Someone - Discord" [window_id: 1] [off-screen]structuredContent: {"windows":[{"bounds":{"height":736,"width":1164,"x":34,"y":-910}}]}`;
-const run = async (locked: boolean, otherSpace = false, blank = false, pages: string[] = [tree], markRead = false, after?: string) => {
+const run = async (locked: boolean, otherSpace = false, blank = false, pages: string[] = [tree], markRead = false, after?: string, refuse: string[] = []) => {
   const calls: string[] = [];
   let page = 0;
   let marks = 0;
@@ -88,6 +88,9 @@ const run = async (locked: boolean, otherSpace = false, blank = false, pages: st
     if (tool === "list_windows") return { text: listText, isError: false };
     if (tool === "agent_display") return { text: args["action"] === "create" ? `structuredContent: {"display_id":7,"height":900,"width":1400,"x":-1400,"y":0}` : "ok", isError: false };
     if (tool === "run_steps") {
+      // like CuaDriver, a batch holding a tool it does not allow is refused before anything runs
+      const refused = (args["steps"] as { tool: string }[]).find((s) => refuse.includes(s.tool) || !["click", "hover", "set_value", "type_text", "press_key", "scroll", "drag"].includes(s.tool));
+      if (refused) return { text: `run_steps rejected before running anything: \`${refused.tool}\` cannot run in a batch`, isError: true };
       typed = String(((args["steps"] as { args: { text?: string } }[])[1]?.args.text) ?? "");
       return { text: "ok", isError: false };
     }
@@ -126,6 +129,10 @@ if (!open.result.locked) {
 }
 assert.equal(open.calls.filter((c) => c === "agent_display").length, 2, "display created and removed");
 assert.equal(open.calls.filter((c) => c === "set_window_frame").length, 2, "window moved and put back");
+
+// a step the driver refuses is reported with its reason, not as a missing channel
+const refusedRun = await run(false, false, false, [tree], false, undefined, ["press_key"]);
+if (!refusedRun.result.locked) assert.match(refusedRun.result.channels[0]?.error ?? "", /could not open the Quick Switcher: .*cannot run in a batch/);
 
 // a window on another Space reads empty before it is moved: that is not a lock
 const space = await run(false, true);
