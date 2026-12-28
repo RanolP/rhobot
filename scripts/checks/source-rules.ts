@@ -33,6 +33,17 @@ try {
     assert.match(mainSrc, /const toolDeps = \{[^\n]*\bruleCritic\b[^\n]*\bsupersede: supersedeJudge\b/);
   }
 
+  // Regression caught: the panel loaded all of the code tasks to pass on a dev server's page, and the video tools for one still
+  // picture, so each of its checks ran again for every change to those.
+  {
+    const loaded = new Set([join(srcRoot, "src/panel/panel.ts")]);
+    for (const file of loaded) {
+      for (const [, names = "", from = ""] of readFileSync(file, "utf8").matchAll(/^(?:import|export)\s([^;"]*?)\s*from\s+"(\.[^"]+\.ts)"/gm)) if (!names.startsWith("type ")) loaded.add(join(file, "..", from));
+    }
+    assert.ok(loaded.has(join(srcRoot, "src/code/dev-proxy.ts")), "the imports of src/panel/panel.ts were not followed");
+    for (const heavy of ["src/code/code-tasks.ts", "src/media/video.ts"]) assert.ok(!loaded.has(join(srcRoot, heavy)), `src/panel/panel.ts loads ${heavy} as soon as it is imported. Fix: import it where it is used (await import), or move what the panel needs to a file of its own.`);
+  }
+
   // Every check file ends through finish (its leak check on logs and its teardown), so none passes without them.
   const checks = join(srcRoot, "scripts/checks");
   for (const f of readdirSync(checks).filter((n) => n.endsWith(".ts"))) {
