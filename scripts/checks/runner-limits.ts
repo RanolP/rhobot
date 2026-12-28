@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { finish, tmp, together } from "../check-light.ts";
-import { checkAll, crowding, runOne } from "../check-runner.ts";
+import { runOne } from "../check-process.ts";
+import { checkAll, crowding } from "../check-runner.ts";
 
 let passed = false;
 try {
