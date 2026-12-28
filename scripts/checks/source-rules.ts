@@ -76,6 +76,7 @@ try {
     ...[["self-restack", "self-restack"], ["self-discard", "self-restack"], ["worktree", "thread-worktree"], ["worktree-merge", "thread-worktree"]].map(([check, name]) => ({ entry: `scripts/checks/${check}.ts`, uses: `src/supervisor/${name}.ts`, heavy: ["src/supervisor/self-commit.ts", "src/supervisor/self-check.ts"] })),
     ...["check-git", "check-fake-git"].map((name) => ({ entry: `scripts/${name}.ts`, uses: name === "check-git" ? "src/supervisor/run.ts" : `scripts/${name}.ts`, heavy: ["scripts/check-repo.ts", `scripts/${name === "check-git" ? "check-fake-git" : "check-git"}.ts`] })),
     ...["dev-server", "task-shell"].map((name) => ({ entry: `src/code/${name}.ts`, uses: "src/supervisor/inside-dir.ts", heavy: ["src/supervisor/file-permission.ts"] })),
+    ...["measure", "measure-voice"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/media/measure-run.ts", heavy: ["src/media/measure.ts", "src/media/ff.ts", "src/media/ff-input.ts", "src/web/public-url.ts"] })),
     ...["uv", "karaoke-picture"].map((name) => ({ entry: `src/media/${name}.ts`, uses: "src/config/commands.ts", heavy: ["src/config/paths.ts"] })),
     ...["task-git", "task-sign", "task-push"].map((name) => ({ entry: `src/code/${name}.ts`, uses: "src/config/on-path.ts", heavy: ["src/config/paths.ts", "src/supervisor/releases.ts"] })),
     { entry: "src/config/settings.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },

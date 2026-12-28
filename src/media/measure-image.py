@@ -1,4 +1,4 @@
-"""Measures a picture, or a video's frames, with OpenCV. Run by measure.ts as `python -I measure-image.py <job dir>`.
+"""Measures a picture, or a video's frames, with OpenCV. Run by measure-run.ts as `python -I measure-image.py <job dir>`.
 
 The job dir holds args.json and the pictures as a.png (or a.img), b.* for diff, f0001.png... for motion. It writes result.json and
 view.jpg, the picture with what was measured drawn on it. Every coordinate is a pixel of the source, top-left origin.

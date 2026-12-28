@@ -1,10 +1,10 @@
-// Checks: image_measure against pictures whose right answer is known, and what neither measure opens (videos: measure-moving.ts; voices: measure-voice.ts). Run alone: node scripts/checks/measure.ts.
+// Checks: image_measure against pictures whose right answer is known (videos: measure-moving.ts; voices: measure-voice.ts; what is opened: measure-input.ts). Run alone: node scripts/checks/measure.ts.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { imageMeasure, voiceMeasure } from "../../src/media/measure.ts";
+import { inJob, measureImage, type ImageAsked } from "../../src/media/measure-run.ts";
 import { finish, together } from "../check-light.ts";
 
 let passed = false;
@@ -34,12 +34,14 @@ const picture = (name: string, paint: (x: number, y: number) => [number, number,
   return out;
 };
 type Row = Record<string, number & string>;
+const imageMeasure = ({ source, other, ...asked }: ImageAsked & { source: string; other?: string }) =>
+  inJob((job) => {
+    copyFileSync(source, join(job, "a.png"));
+    if (other !== undefined) copyFileSync(other, join(job, "b.png"));
+    return measureImage(job, asked);
+  });
 
 try {
-  // A playlist that names other files is no format this opens.
-  await assert.rejects(voiceMeasure({ source: (writeFileSync(join(dir, "x.wav"), "#EXTM3U\n/etc/passwd\n"), join(dir, "x.wav")) }), /Not a picture, video or sound/);
-  await assert.rejects(imageMeasure({ source: "http://127.0.0.1:1/a.png", op: "colors" }), /local/);
-
   await together(boxesToThePixel, drawnLine);
   passed = true;
 } finally {

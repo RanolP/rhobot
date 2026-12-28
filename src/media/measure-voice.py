@@ -1,4 +1,4 @@
-"""Measures a voice with Praat, through parselmouth. Run by measure.ts as `python -I measure-voice.py <job dir>`.
+"""Measures a voice with Praat, through parselmouth. Run by measure-run.ts as `python -I measure-voice.py <job dir>`.
 
 The job dir holds args.json and the sound as a.wav (mono). It writes result.json and view.jpg: the spectrogram with formants, and the
 pitch curve on a note grid with the loudness under it. Method: praat.org manual, "Sound: To Pitch (raw ac)...", "Voice 2. Jitter".
