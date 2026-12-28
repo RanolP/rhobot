@@ -125,3 +125,23 @@ export async function importNotes(
   });
   return { imported, unresolved: [...unresolved].sort() };
 }
+
+/**
+ * importNotes for whole folders too, all or nothing: check hears every note (it throws on text memory may not hold) before the
+ * first is written, and earlier notes of repo then get the links they were missing.
+ */
+export async function importRepository(
+  memory: OkfMemory,
+  github: { file(repo: string, path: string): Promise<string>; paths(repo: string, folder: string): Promise<string[]> },
+  check: (path: string, concept: MemoryConcept, body: string) => void,
+  { repo, root, type, files }: { repo: string; root: string; type: string; files: ImportFile[] },
+): Promise<Awaited<ReturnType<typeof importNotes>> & { relinked: string[]; skipped: string[] }> {
+  const passed: { path: string; concept: MemoryConcept; body: string }[] = [];
+  const all = await expandFolders(files, (folder) => github.paths(repo, folder));
+  const done = await importNotes(memory, (path) => github.file(repo, path), (path, concept, body) => {
+    check(path, concept, body);
+    passed.push({ path, concept, body });
+  }, { repo, root, type, files: all.files });
+  for (const { path, concept, body } of passed) memory.write(path, concept, body);
+  return { ...done, relinked: relinkImported(memory, repo, root), skipped: all.skipped };
+}

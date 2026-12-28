@@ -7,8 +7,7 @@ try {
   // gi. Issues drafted in a note: only the user's yes files them, #KEY becomes the number (also of an issue filed later),
   // a # line in a code block is no heading, and a failure half way names what is and is not on GitHub.
   {
-    const { GithubIssues } = await import("../../src/github/issues.ts");
-    const { githubIssuesTool } = await import("../../src/threads/note-tools.ts");
+    const { GithubIssues, parseIssues } = await import("../../src/github/issues.ts");
     const note = "---\ntype: note\n---\nintro\n\n# A. first\n\nsee #B and #59\n```sh\n# B. not a heading\n#[test]\n```\n\n# B. second\n\nplain\n";
     const run = async (choice: boolean, failAt = Infinity) => {
       const calls: string[][] = [];
@@ -17,9 +16,9 @@ try {
         calls.push(a);
         return calls.length >= failAt ? { code: 1, stdout: "", stderr: "boom" } : { code: 0, stdout: `https://github.com/o/r/issues/${++n}\n`, stderr: "" };
       } });
-      const asked: string[] = [];
-      githubIssuesTool({ requestDecision: (q: string) => (asked.push(q), { id: "q1" }) } as never, issues, { read: () => note }, "t1").run({ repo: "o/r", note: "n.md" });
-      assert.match(asked[0]!, /o\/r[^]*A\. first\nB\. second$/);
+      const drafts = parseIssues(note);
+      assert.deepEqual(drafts.map((d) => `${d.key}. ${d.title}`), ["A. first", "B. second"]);
+      issues.stage("q1", { threadId: "t1", repo: "o/r", issues: drafts });
       assert.equal(calls.length, 0);
       const filed: unknown[] = [];
       assert.equal(issues.resolve("other", true, () => undefined), undefined);
@@ -35,7 +34,6 @@ try {
     const half = (await run(true, 2)).filed[1] as { ok: boolean; created: { key: string }[]; notCreated: string[] };
     assert.deepEqual([half.ok, half.created.map((c) => c.key), half.notCreated], [false, ["A"], ["B"]]);
     // A heading with a number rewrites that issue and never makes a new one.
-    const { parseIssues } = await import("../../src/github/issues.ts");
     const calls: string[][] = [];
     const issues = new GithubIssues({ gh: async (a) => (calls.push(a), { code: 0, stdout: "https://github.com/o/r/issues/68\n", stderr: "" }) });
     issues.stage("q2", { threadId: "t1", repo: "o/r", issues: parseIssues("# #68. new title\n\nsee #70\n") });

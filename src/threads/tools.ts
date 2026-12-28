@@ -3,7 +3,6 @@ import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
 import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, type Win, WIN_IDS, WINDOWS, WORK_APPS } from "../panel/window-list.ts";
 import { projectDue } from "../memory/projects.ts";
 import type { AgentTools } from "./agent-thread.ts";
-import { githubIssuesTool, memoryImportTool, memoryRepoTool, youtubePlaylistTool } from "./note-tools.ts";
 import { blocksRefusal } from "./slack-blocks.ts";
 import { def, STR, type NeutralTool } from "./tool-def.ts";
 import { ToolImage, ToolParts } from "./tool-result.ts";
@@ -33,7 +32,7 @@ import type { DevServers } from "../code/dev-server.ts";
 import { FILE_WATCH, LOCALHOST, NETWORK_CHOICES, type RepoNetwork } from "../code/network.ts";
 import { CHART_SHAPE, renderChart } from "../media/chart.ts";
 import { inputPreview } from "../observers/tool-calls.ts";
-import { outgoingRefusal } from "../guard/outbound.ts";
+import { currentPrivateTerms, outboundOffenders, outboundRefusal, outgoingRefusal } from "../guard/outbound.ts";
 import type { RuleCritic } from "../memory/rule-critic.ts";
 import type { SupersedeJudge } from "../memory/supersede.ts";
 import { memoryCatalog, workRecall, workShareTool } from "./memory-tools.ts";
@@ -43,6 +42,7 @@ import { guestTools } from "../tools/guest/index.ts";
 import { mcpTool, ownDirectory } from "../tools/mcp/index.ts";
 import { relayTools, type Relay } from "../tools/relay/index.ts";
 import { measureTools } from "../tools/measure/index.ts";
+import { githubIssuesTool, memoryImportTool, memoryRepoTool, youtubePlaylistTool } from "../tools/notes/index.ts";
 import { webReadTool } from "../tools/web/index.ts";
 import { gitTool, lspTool, promptBenchTool, reviewBenchTool, selfMoveTool, selfRemoveTool } from "../tools/worktree/index.ts";
 import { coreTools, idsNote } from "./thread-tools.ts";
@@ -220,8 +220,8 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly N
     ...coreTools(tools, deps.memory, threadId, deps.code),
     ...visualTools(tools),
     ...remembered.shared,
-    ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root), deps.memory), youtubePlaylistTool(deps.memory, youtubePlaylists())] : []),
-    ...(allow("github") && deps.memory && deps.github ? [memoryImportTool(deps.memory, deps.github.reads)] : []),
+    ...(deps.memory ? [memoryRepoTool(new MemoryRepos(deps.memory.root), deps.memory), youtubePlaylistTool({ memory: deps.memory, playlists: youtubePlaylists(), load: () => import("../music/playlist.ts"), memoryText: () => import("./memory-text.ts"), fence: async (text) => (await import("../browser/hub.ts")).pageContent("https://www.youtube.com", text) })] : []),
+    ...(allow("github") && deps.memory && deps.github ? [memoryImportTool({ memory: deps.memory, github: deps.github.reads, load: () => import("../memory/import.ts"), memoryText: () => import("./memory-text.ts"), repoOf })] : []),
     ...remembered.recall,
     ...(deps.drive && threadId !== undefined ? driveTools(deps.drive, threadId) : []),
     ...(deps.relay && threadId !== undefined ? relayTools(deps.relay, threadId) : []),
@@ -345,7 +345,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly N
     ...(!allow("self") ? [] : [def("revng", "Reverse engineer a native binary (ELF/PE/Mach-O; x86-64, AArch64, i386, ARM, MIPS) with the rev.ng decompiler CLI (docs: https://docs.rev.ng). Static only: nothing is executed. project names a persistent working directory (the binary, revng.yml model, cache); paths in args are relative to it. input (optional): a public https URL, or a local path under ~/Downloads or the temp dir, of an ELF/PE/Mach-O binary, copied into the project first (other files are refused). args is revng's argv, e.g. [\"quick\",\"artifact\",\"emit-c-as-single-file\",\"app\"] (one-shot C of everything), [\"project\",\"init\",\"app\"] then [\"project\",\"artifact\",\"emit-c\",\"main\"] (one function), [\"project\",\"artifact\",\"disassemble\",\"main\"], [\"project\",\"artifact\",\"cross-relations\"] (call graph), [\"project\",\"analyze\",\"--help\"]. plain: true pipes the output through `revng ptml` to strip markup (use it for C and assembly). To rename functions, fix prototypes or comment, edit revng.yml with revng_file replace and ask the artifact again. Long output is saved to a project file (path returned) for revng_file. Runs in Docker (revng/revng, linux/amd64, no network, only the project dir mounted); slow on first run.", { project: STR, args: z.array(STR), input: STR.optional(), plain: z.boolean().optional() }, async ({ project, args, input, plain }) => (await import("../re/revng.ts")).runRevng({ project, args, ...(input === undefined ? {} : { input }), ...(plain === undefined ? {} : { plain }) })),
     def("revng_file", "Read or edit a text file inside a revng project dir (built-in file tools do not reach it). action list: files under path (\".\" for all). action read: path (e.g. revng.yml, out/<saved>.txt) with offset/limit in characters, or grep (a regex) for matching lines with numbers. action replace: the one exact occurrence of old_text in path becomes new_text (e.g. a function's Name or Comment in revng.yml).", { project: STR, action: z.enum(["list", "read", "replace"]), path: STR, offset: z.number().int().min(0).optional(), limit: z.number().int().positive().optional(), grep: STR.optional(), old_text: STR.optional(), new_text: STR.optional() }, async (a) => (await import("../re/revng.ts")).projectFileOp({ project: a.project, action: a.action, path: a.path, ...(a.offset === undefined ? {} : { offset: a.offset }), ...(a.limit === undefined ? {} : { limit: a.limit }), ...(a.grep === undefined ? {} : { grep: a.grep }), ...(a.old_text === undefined ? {} : { old_text: a.old_text }), ...(a.new_text === undefined ? {} : { new_text: a.new_text }) }))]),
     ...(allow("github") && deps.github ? githubTools(tools, deps.github) : []),
-    ...(allow("github") && deps.github?.issues && deps.memory && threadId !== undefined ? [githubIssuesTool(tools, deps.github.issues, deps.memory, threadId)] : []),
+    ...(allow("github") && deps.github?.issues && deps.memory && threadId !== undefined ? [githubIssuesTool({ ask: (question, options) => tools.requestDecision(question, options), memory: deps.memory, threadId, issues: deps.github.issues, load: () => import("../github/issues.ts"), guard: { currentPrivateTerms, outboundOffenders, outboundRefusal }, repoOf })] : []),
     ...(allow("github") && deps.code && threadId !== undefined ? codeTools(tools, deps.code, threadId) : []),
     ...(allow("jira") && deps.jira ? jiraTools(deps.jira, threadId ?? "") : []),
     ...(allow("self") && deps.deploy ? [...selfTools(deps.deploy), gitTool(deps.deploy), lspTool(deps.deploy, () => import("./lsp.ts")), reviewBenchTool(deps.deploy, benches), promptBenchTool(deps.deploy, benches)] : []),

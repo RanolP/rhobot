@@ -48,16 +48,13 @@ try {
     assert.ok(existsSync(join(mem.root, "personal/taste/.git/trap.md")));
     assert.ok(!existsSync(join(mem.root, "taste")));
     const cwds: string[] = [];
-    const { memoryRepoTool } = await import("../../src/threads/note-tools.ts");
-    const tool = memoryRepoTool(new MemoryRepos(mem.root, { git: async (_a, cwd) => (cwds.push(cwd), { code: 0, stdout: "", stderr: "" }) }), mem);
-    for (const prefix of ["taste", "personal/taste"]) await tool.run({ action: "status", prefix });
+    const moved = new MemoryRepos(mem.root, { git: async (_a, cwd) => (cwds.push(cwd), { code: 0, stdout: "", stderr: "" }) });
+    for (const prefix of ["taste", "personal/taste"]) await moved.status(mem.current(`${prefix}/index.md`).slice(0, -"/index.md".length));
     assert.deepEqual([...new Set(cwds)], [join(mem.root, "personal/taste")]);
     // A code project's repository is made without a memory folder; one linked by mistake is let go with its notes kept,
     // but not while a commit is only in the clone (real git, since the refusal rests on what rev-list says).
     const made: string[][] = [];
-    const creating = memoryRepoTool(new MemoryRepos(mem.root, { gh: async (a) => (made.push(a), { code: 0, stdout: "", stderr: "" }) }), mem);
-    assert.throws(() => creating.run({ action: "create", repo: "me/code", prefix: "projects/code" }), /leave prefix out/);
-    await creating.run({ action: "create", repo: "me/code" });
+    await new MemoryRepos(mem.root, { gh: async (a) => (made.push(a), { code: 0, stdout: "", stderr: "" }) }).create("me/code");
     assert.deepEqual(made, [["repo", "create", "me/code", "--private", "--add-readme"]]);
     assert.ok(!existsSync(join(mem.root, "projects")));
     const { bareRepo, cloneRepo, commitAll, git, setRef } = await import("../check-git.ts");
