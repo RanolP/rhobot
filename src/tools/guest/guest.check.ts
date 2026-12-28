@@ -11,7 +11,7 @@ try {
   for (const other of ["https://team.slack.com/archives/C0OTHER?x=/archives/C0ABC/p1797394048410839", "https://team.slack.com/archives/C0OTHER#/archives/C0ABC/p1797394048410839", "https://team.slack.com/archives/C0ABC"]) assert.equal(permalinkChannel(other), undefined);
 
   // A guest gets only the read tools and the answer: no memory, recall, agenda, schedules, files or writes, whatever the host offers.
-  const all = ["send_message", "send_file", "send_chart", "send_blocks", "schedule", "recall", "memory_write", "jira_search", "jira_move", "mail_unsubscribe", "mcp", "agenda_add", "slack_read", "slack_image", "slack_search"];
+  const all = ["send_message", "send_file", "send_chart", "send_blocks", "schedule", "recall", "memory_write", "jira_search", "jira_move", "mail_unsubscribe", "mcp", "agenda_add", "slack_read", "slack_image", "slack_reply", "slack_search"];
   const base = all.map((name): NeutralTool => ({ name, description: `${name}.`, shape: {}, run: (args) => (name === "slack_image" ? args : { read: (args as { url?: string }).url }) }));
   const names = (run: GuestRun) => guestTools(base, run).map((t) => t.name);
   assert.deepEqual(names({}), ["send_message", "send_chart", "send_blocks", "jira_search", "slack_read", "slack_image"]);
