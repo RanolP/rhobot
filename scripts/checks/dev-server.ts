@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DEV_PATH, devPage, devProfile, DevServers, forwardDev } from "../../src/code/dev-server.ts";
 import { keepIn } from "../../src/durable/kept.ts";
+import { SITE_PAGE_SCRIPT, SITE_PANEL_SCRIPT } from "../../src/panel/site-bridge.ts";
 import { runCommand } from "../../src/supervisor/releases.ts";
 import { tmp, finish } from "../check-light.ts";
 
@@ -23,6 +24,51 @@ try {
   assert.ok(fonts.includes("url(/api/dev/k/b.png)") && fonts.includes('url("/api/dev/k/f.woff2")') && fonts.includes("url(//other/x)"), fonts);
   assert.equal(DEV_PATH.exec(`/api/dev/${"a".repeat(32)}/api/list`)?.[2], "/api/list");
   assert.equal(DEV_PATH.exec("/api/dev/short/api/list"), null);
+
+  // Regression caught: through a tunnel with a login in front, a page's own requests (no cookie) were turned away: no fonts, no saving.
+  {
+    const base = `/api/dev/${"a".repeat(32)}/`, origin = "https://panel.test";
+    const asked: string[] = [];
+    let closed = false;
+    const loggedIn = async (path: string, init: RequestInit) => {
+      asked.push(`${init.method} ${path} ${init.redirect} ${init.body ? new TextDecoder().decode(init.body as ArrayBuffer) : ""}`.trim());
+      if (path.endsWith("/events")) {
+        return new Response(new ReadableStream({ start(c) { init.signal?.addEventListener("abort", () => { closed = true; c.error(init.signal?.reason); }); c.enqueue(new TextEncoder().encode("data: 1\n\nevent: x\nda")); c.enqueue(new TextEncoder().encode("ta: 2\n\n")); } }));
+      }
+      return new Response(new Uint8Array([0, 255, 128]), { status: path.endsWith("/none") ? 404 : 200 });
+    };
+    type Heard = (e: unknown) => void;
+    const inPanel: Heard[] = [], inPage: Heard[] = [];
+    const panelWindow = { postMessage: (data: unknown) => inPanel.forEach((h) => h({ data, source: pageWindow })) };
+    const pageWindow: Record<string, any> = {
+      parent: panelWindow,
+      fetch: async () => { throw new Error("asked without the login"); },
+      postMessage: (data: unknown) => inPage.forEach((h) => h({ data, source: panelWindow, stopImmediatePropagation() {} })),
+      FontFace: class { source: unknown; constructor(_: string, source: unknown) { this.source = source; } async load() { return this; } },
+    };
+    const frame = { contentWindow: pageWindow, getAttribute: () => base, isConnected: true };
+    new Function("addEventListener", "document", "location", "fetch", SITE_PANEL_SCRIPT)((_: string, h: Heard) => inPanel.push(h), { querySelectorAll: () => [frame] }, { origin }, loggedIn);
+    // Node's Request takes whole addresses only.
+    const PageRequest = class extends Request { constructor(u: string | Request, i?: RequestInit) { super(u instanceof Request ? u : new URL(u, origin + base), i); } };
+    new Function("window", "addEventListener", "location", "XMLHttpRequest", "Request", `(${SITE_PAGE_SCRIPT})(${JSON.stringify(base)})`)(pageWindow, (_: string, h: Heard) => inPage.push(h), { origin, href: origin + base }, class { open() {} }, PageRequest);
+
+    const font = await new pageWindow["FontFace"]("x", `url("${base}f.woff2")`).load();
+    assert.deepEqual([...new Uint8Array(font.source as ArrayBuffer)], [0, 255, 128]);
+    assert.equal((await pageWindow["fetch"]("/none")).status, 404);
+    await pageWindow["fetch"]("/mark?c=1", { method: "POST", body: "v" });
+    assert.deepEqual(asked, [`GET ${base}f.woff2 error`, `GET ${base}none error`, `POST ${base}mark?c=1 error v`]);
+    // The panel's cookie goes with what it asks: a page must not get at the panel through it.
+    const out = new Promise<{ failed?: string }>((r) => inPage.push((e) => { const { data } = e as { data: { devAnswer: string; failed?: string } }; if (data.devAnswer === "z") r(data); }));
+    panelWindow.postMessage({ devAsk: "z", url: `${base}../../sidebar`, method: "GET" });
+    assert.match((await out).failed ?? "", /not this server's path/);
+    assert.equal(asked.length, 3);
+    const events = new pageWindow["EventSource"]("/events");
+    const heard: string[] = [];
+    await new Promise<void>((r) => { events.onmessage = (e: MessageEvent) => heard.push(e.data); events.addEventListener("x", (e: MessageEvent) => { heard.push(`x${e.data}`); r(); }); });
+    assert.deepEqual(heard, ["1", "x2"]);
+    events.close();
+    assert.ok(closed, "the panel lets go of a closed stream");
+  }
 
   if (existsSync("/usr/bin/sandbox-exec")) {
     // Regression caught: git in a worktree under the denied ~/Library/Application Support failed ("Invalid path"), as it could not lstat that folder.

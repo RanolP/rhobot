@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { AgentCatalog, NEXUS_TASK_PROMPT, PromptStore } from "../../src/agents/agents.ts";
+import { AgentCatalog, PromptStore } from "../../src/agents/agents.ts";
 import { createConsole } from "../../src/interfaces/console.ts";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
@@ -103,27 +103,15 @@ try {
     await dhOrch.stop();
   }
 
-  // dn. Regression caught: a nexus dispatch forks the thread's session (its private conversation would leave for Fireworks),
-  // runs on the thread's own agent, or carries rhobot's prompt; or its report does not say which model answered.
+  // dn. Regression caught: a thread already open on its own agent never hears of the agent on trial, so its work never goes there.
   {
-    const dnRuns: { model?: string; prompt?: string; sessionId?: string; fork?: boolean }[] = [];
-    const dnDone: string[] = [];
-    const dnBackend: AgentBackend = {
-      async run({ prompt, sessionId, fork, agent, tools }) {
-        if (prompt.startsWith("[background task")) {
-          dnRuns.push({ ...(agent === undefined ? {} : { model: agent.model, prompt: agent.systemPrompt }), ...(sessionId === undefined ? {} : { sessionId }), ...(fork === undefined ? {} : { fork }) });
-          return { sessionId: "dn-task", text: "report", usage: {}, stats: { costUsd: 0, durationMs: 2000, numTurns: 1, models: {}, calls: [{ model: "glm-5p3", out: 1, think: 0, vis: 1 }] } };
-        }
-        // The thread is open on its own agent, so only the note on its event can send the feed's reading to the agent on trial.
-        if (sessionId !== undefined && prompt.includes("[시험 기간: nexus")) tools.delegate?.("open", "read https://example.com", false, true);
-        return { sessionId: "dn-s", text: "", usage: {} };
-      },
-    };
+    const dnPrompts: string[] = [];
+    const dnBackend: AgentBackend = { async run({ prompt }) { dnPrompts.push(prompt); return { sessionId: "dn-s", text: "", usage: {} }; } };
     const dnDir = join(tmp, "dispatch-dn");
     const dnPrompt = join(tmp, "dn-prompt.md");
-    await writeFile(dnPrompt, "private base prompt");
-    const dnAgents = new AgentCatalog({ dir: join(tmp, "agents-dn-none"), nexusReady: () => true });
-    const dnOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(dnBackend, { agents: { resolve: (id: string) => dnAgents.resolve(id, dnPrompt), trials: () => dnAgents.trials(Date.parse("2026-12-28T12:00+09:00")), prompts: new PromptStore(join(dnDir, "prompts")) }, tasks: { max: 3, done: (_threadId, r) => { dnDone.push(r.text); } } }), unspecifiedFile: join(dnDir, "u.jsonl"), dataDir: dnDir, log: (m) => logs.push(m) });
+    await writeFile(dnPrompt, "base prompt");
+    const dnAgents = new AgentCatalog({ dir: join(tmp, "agents-dn-none") });
+    const dnOrch: Orchestrator = new Orchestrator({ router: new ScriptedRouter(() => "새 스레드"), interfaces: () => [], builtinInterfaces: [createConsole(() => {})], threadHandler: createAgentThread(dnBackend, { agents: { resolve: (id: string) => dnAgents.resolve(id, dnPrompt), trials: () => [{ id: "tried", trial: { until: "2027-01-05T00:00+09:00", task: "give it the feeds" } }], prompts: new PromptStore(join(dnDir, "prompts")) }, tasks: { max: 3, done: () => {} } }), unspecifiedFile: join(dnDir, "u.jsonl"), dataDir: dnDir, log: (m) => logs.push(m) });
     dnOrch.start();
     dnOrch.submit("Console", { type: "stdin", payload: "one" });
     await dnOrch.idle();
@@ -131,9 +119,7 @@ try {
     assert.ok(dnThread);
     dnOrch.submit("Console", { type: "rss.item", payload: { link: "https://example.com" }, threadId: dnThread.id });
     await dnOrch.idle();
-    await settled();
-    assert.deepEqual(dnRuns, [{ model: "nexus", prompt: NEXUS_TASK_PROMPT }]);
-    assert.match(dnDone[0] ?? "", /^report\n\n\[nexus\] models: glm-5p3 ×1 · 2s/);
+    assert.match(dnPrompts[1] ?? "", /\[시험 기간: tried, .*\] give it the feeds/);
   }
 
   // br. Regression caught: the background review runs in the live session instead of a fork, on every turn instead of every

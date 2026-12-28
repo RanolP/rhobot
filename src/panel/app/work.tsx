@@ -10,6 +10,7 @@ import { Ara, type Pose } from "./ara.tsx";
 import { type AskGroup, Asked } from "./asks.tsx";
 import { Fold, reuse, Surface, Words } from "./messages.tsx";
 import { draftOf, onDraft } from "./composer.ts";
+import { DrawerToggle } from "./drawer.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
 import { widgetOf } from "./sidebar.tsx";
 import type { OnCanvas } from "./thread.tsx";
@@ -1088,6 +1089,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
         </Show>
       </div>
       <div class="wk-status">
+        <DrawerToggle />
         <Show when={full()}>{dock()}</Show>
         <Show when={unseen() > 0}><button type="button" class="wk-asks" title="답을 기다리는 질문으로 가기" onClick={() => openChat(false)}>답 기다림 {unseen()}</button></Show>
         <span class="wk-gap" />

@@ -75,7 +75,9 @@ const HANDS={};for(const[s,P]of[[1,Hand.POSES.letter],[-1,Hand.POSES.strap]]){co
  // 허벅지에 지는 그늘은 주름 없는 원뿔이 대신 떨군다. 주름이 떨구면 그늘 가장자리가 톱니가 된다
  {const g=M.loft(R0,{cap:[false,false]});g.skin=g.p.map(q=>{const l=.55*sm((.60-q[1])/.12),k=sm(q[0]/.05+.5);return[[BI.hips,1-l],[BI.leftUpperLeg,l*k],[BI.rightUpperLeg,l*(1-k)]]});add(g,{ghost:1})}
  const m=M.loft(R,{cap:[false,false]});m.t=m.p.map((q,i)=>[Math.min(pts[i%pts.length],.94),(q[1]-.480)/.18]);m.skin=m.p.map(q=>{const l=.55*sm((.60-q[1])/.12),k=sm(q[0]/.05+.5);return[[BI.hips,1-l],[BI.leftUpperLeg,l*k],[BI.rightUpperLeg,l*(1-k)]]});
- m.p=Body.skinPts(m.p,m.skin,G).map(q=>{const[x,y,z]=bl(q),in_=sm((118-Math.abs(x))/28)*sm((y+30)/30)*sm((200-y)/40);const lim=-40;if(z>lim&&in_>0){return V.add(q,V.mul(bn,(lim-z)*U*in_))}return q});m.skin=null;m.N=null;
+ const press=(m,lim)=>{m.p=Body.skinPts(m.p,m.skin,G).map(q=>{const[x,y,z]=bl(q),in_=sm((118-Math.abs(x))/28)*sm((y+30)/30)*sm((200-y)/40);if(z>lim&&in_>0){return V.add(q,V.mul(bn,(lim-z)*U*in_))}return q});m.skin=null;m.N=null};press(m,-40);
+ // 안감: 비스듬히 볼 때 먼 쪽 주름의 안면이 조각조각 비치는 것을 한 면으로 덮는다
+ {const g=col(M.loft(R0.map((r,j)=>r.map(([x,y,z],i)=>{const a=i/48*2*Math.PI;return[x-Math.sin(a)*.0022,y-.001*(j===0)+.004*Math.sin(a*3+.6)*(1-j/ny),z-Math.cos(a)*.0022]})),{cap:[false,false]}),'#cfd2ea');g.skin=g.p.map(q=>{const l=.55*sm((.60-q[1])/.12),k=sm(q[0]/.05+.5);return[[BI.hips,1-l],[BI.leftUpperLeg,l*k],[BI.rightUpperLeg,l*(1-k)]]});press(g,-46);add(g,{...WH,two:1,cast:0,recv:0,ow:0,sh:[1,1,1]},false)}
  add(m,{...WH,two:1,cast:0,map:tx(canvas(256,2048,(c,w,h)=>{c.fillStyle='#fcfcff';c.fillRect(0,0,w,h);const Y=v=>h*(1-(v-.480)/.18),b=(a,z,s)=>{c.fillStyle=s;c.fillRect(0,Y(z),w,Y(a)-Y(z))};b(.5085,.5120,NAVY);b(.5015,.5050,NAVY);b(.4960,.4976,TEAL);
  // 앞 주름이 다음 판에 떨군 그늘: 허리에서 0, 밑단으로 갈수록 넓다
  c.globalCompositeOperation='multiply';c.fillStyle='#d9dbee';c.beginPath();c.moveTo(0,h*.12);c.lineTo(w*.26,h);c.lineTo(0,h);c.fill()}))},false)}
@@ -155,11 +157,11 @@ let strapFront;
  lea.push(tube([bs(-36,-8,2),bs(-33,-24,-3),bs(-14,-33,-9),bs(14,-33,-9),bs(33,-24,-3),bs(36,-8,2)],()=>[.0026,.0021],{seg:36,n:10,color:'#b5704f'}));br.push(ball(bs(-36,-9,6),[3.5*U,3.5*U,3.5*U],{n:10}),ball(bs(36,-9,6),[3.5*U,3.5*U,3.5*U],{n:10}));
  // 양옆 고리: 끈이 당기는 쪽으로 선다
  for(const[s,q,fr]of[[1,RF,strapFront[3]],[-1,RB,strapFront[strapFront.length-4]]]){const a=bs(s*96,6,s>0?2:-6),d=V.norm(V.sub(fr.p,a)),w=V.norm(V.cross(d,V.norm(V.cross(d,fr.w)))),P=(x,y)=>V.add(a,V.add(V.mul(w,x*U),V.mul(d,y*U)));br.push(tube([P(-15,0),P(-14,14),P(0,24),P(14,14),P(15,0)],()=>[.0012,.0012],{seg:20,n:8}),bar(P(-15,0),P(15,0),.0011,bn));lea.push(col(box(bs(s*96,20,s>0?2:-6),V.mul(bw,3.4*U),up(18*U),V.mul(bn,9*U)),'#b5704f'));br.push(ball(bs(s*99.5,28,s>0?2:-6),[3*U,3*U,3*U],{n:8}))}
- // 가방과 허벅지 사이로 새는 빛을 막는 대역
- add(box(bg(6,84,-34),V.mul(bw,96*U),up(74*U),V.mul(bn,62*U)),{ghost:1},false);
- add(dull(merge(lea)),LE,false);add(col(merge(br),'#dcae62'),BR,false);
+ // 다리에 지는 가방 그늘은 매끈한 대역이 떨군다. 가방이 떨구면 모서리와 덮개가 계단으로 찍힌다
+ add(box(bg(6,84,-34),V.mul(bw,96*U),up(60*U),V.mul(bn,62*U)),{ghost:1},false);
+ add(dull(merge(lea)),{...LE,cast:0},false);add(col(merge(br),'#dcae62'),BR,false);
  // 꼬리표는 수직으로 늘어진다
- const tg=bs(108,64,14),m=box(tg,V.mul(bw,15*U),[0,27*U,0],V.mul(bn,1.2*U));add(m,{...WH,map:tx(canvas(128,230,(c,w,h)=>{c.fillStyle='#fbfcff';c.fillRect(0,0,w,h);for(let i=0;i<7;i++){c.fillStyle=i%2?'#e2606c':'#4a78c8';c.fillRect(4+i*18,h-30,12,18)}c.fillStyle='#8f9cc0';[90,115,140].forEach((y,i)=>c.fillRect(22,y,[70,80,46][i],6));c.fillStyle='#8d5f3a';c.beginPath();c.arc(64,34,13,0,7);c.fill()}))},false);add(col(bar(bs(104,2,8),bs(108,40,14),.0004),'#3a1c26'),{...LE,ow:0},false)}
+ const tg=bs(108,64,14),m=box(tg,V.mul(bw,15*U),[0,27*U,0],V.mul(bn,1.2*U));add(m,{...WH,cast:0,map:tx(canvas(128,230,(c,w,h)=>{c.fillStyle='#fbfcff';c.fillRect(0,0,w,h);for(let i=0;i<7;i++){c.fillStyle=i%2?'#e2606c':'#4a78c8';c.fillRect(4+i*18,h-30,12,18)}c.fillStyle='#8f9cc0';[90,115,140].forEach((y,i)=>c.fillRect(22,y,[70,80,46][i],6));c.fillStyle='#8d5f3a';c.beginPath();c.arc(64,34,13,0,7);c.fill()}))},false);add(col(bar(bs(104,2,8),bs(108,40,14),.0004),'#3a1c26'),{...LE,ow:0},false)}
 // ── 편지: 왼손 엄지와 검지 사이
 {const H=d=>Body.mv(G[BI.leftHand].R,d),r=H(oL.r),n=H(oL.n),u=H(oL.u),c=V.add(G[BI.leftHand].t,V.mul(H(oL.c),CM)),m=box(V.add(c,V.add(V.mul(u,.031-.013),V.mul(r,.006))),V.mul(r,.048),V.mul(u,.031),V.mul(n,.0006));
  LET=add(m,{...WH,map:tx(canvas(960,620,(c,w,h)=>{c.fillStyle='#fdfdff';c.fillRect(0,0,w,h);for(let i=0;i<24;i++){c.fillStyle=i%2?'#e2606c':'#4a78c8';for(const y of[0,h-30]){c.beginPath();const x=i*42;c.moveTo(x+14,y);c.lineTo(x+38,y);c.lineTo(x+24,y+30);c.lineTo(x,y+30);c.fill()}}c.fillStyle='#8f9cc0';c.fillRect(300,330,360,9);c.fillRect(300,390,280,9);c.fillStyle='#3fb0bd';c.fillRect(780,70,110,140);c.fillStyle='#fff';c.beginPath();c.arc(835,140,26,0,7);c.fill();c.strokeStyle='#5a6da0';c.lineWidth=8;c.beginPath();c.arc(700,150,60,0,7);c.stroke();c.beginPath();c.arc(700,150,42,0,7);c.stroke()}))},false);LET=st.ms[st.ms.length-1]}
@@ -199,11 +201,11 @@ const pin=[];
 function plate(c,w,bot,o={}){bot=bot.map(([u,y])=>[u,y<-.40?-.40+(y+.40)*.72:y]);
  // 끝은 얼굴 쪽으로 쓸린다: 뾰족한 자리를 앞쪽 골로 민다. 한쪽 변은 길게 휘고 다른 변은 짧게 꺾인다
  {const d=(((c+180)%360+360)%360-180)>0?-1:1;bot=bot.map((b,i)=>i&&i<bot.length-1&&b[1]<bot[i-1][1]&&b[1]<bot[i+1][1]?[b[0]+.55*(bot[i+d][0]-b[0]),b[1]]:b)}
- const{lift=0,sw=0,th=.045,nu=bot.length*7-7,nv=26,recv=1,fl=0}=o,bt=u=>{let i=0;while(i<bot.length-2&&u>bot[i+1][0])i++;const[a,b]=[bot[i],bot[i+1]],t=clamp((u-a[0])/(b[0]-a[0]));return lerp(a[1],b[1],a[1]<b[1]?Math.pow(t,1.5):1-Math.pow(1-t,1.5))},mx=Math.max(...bot.map(b=>b[1])),mn=Math.min(...bot.map(b=>b[1]));
+ const{lift=0,sw=0,th=.045,nu=bot.length*7-7,nv=26,recv=0/* 판끼리 스치는 그늘은 얼룩이 된다. 겹침은 선이 보인다 */,see=0,fl=0}=o,bt=u=>{let i=0;while(i<bot.length-2&&u>bot[i+1][0])i++;const[a,b]=[bot[i],bot[i+1]],t=clamp((u-a[0])/(b[0]-a[0]));return lerp(a[1],b[1],a[1]<b[1]?Math.pow(t,1.5):1-Math.pow(1-t,1.5))},mx=Math.max(...bot.map(b=>b[1])),mn=Math.min(...bot.map(b=>b[1]));
  // 분할점이 끝의 뾰족한 자리에 오게 u를 마디로 나눈다
  const U0=u=>{const k=u*(bot.length-1),i=Math.min(bot.length-2,Math.floor(k+1e-9));return lerp(bot[i][0],bot[i+1][0],k-i)};
  const f=s=>(u,v)=>{const x=U0(u),b=bt(x),y=lerp(TOP,b,1.25*v*v/(v+.25)),a=c+x*w+sw*v*v,g=(b-mn)/((mx-mn)||1),e=Math.min(1,(1-Math.abs(x))*4+.12)*Math.min(1,(1-v)*5+.08),L=lift*lerp(.3,1,sm((TOP-y)/.35))+.016*(1-x*x)*sm((TOP-y)/.3)-.018*g*v*v+fl*Math.pow(v,6)*(1-g);const p=he(a,y,L-(s?0:th*e)-(1-e)*.010);if(!s)p[1]-=.012;return hx(p)};
- const m=slab(nu,nv,f(1),f(0),{skin:HS});col(m,hc);add(m,{...HAIR,recv,map:tx(strands(bot))});return f(1)}
+ const m=slab(nu,nv,f(1),f(0),{skin:HS});col(m,hc);add(m,{...HAIR,recv,see,map:tx(strands(bot))});return f(1)}
 // 판에 그리는 결: 끝이 갈라진 자리마다 그늘 쐐기와 속선이 정수리 쪽으로 휘며 가늘어진다
 function strands(bot){return canvas(1024,1024,(c,w,h)=>{c.fillStyle='#fff';c.fillRect(0,0,w,h);const n=bot.length-1;for(let k=1;k<n;k++){const up=bot[k][1]>bot[k-1][1]&&bot[k][1]>bot[k+1][1];if(!up)continue;const X=k/n*w,H=h*[.66,.44,.56][k%3],mid=w/2,top=X+(mid-X)*.10,W=w/n*[.42,.28,.34][k%3],s=X<mid?1:-1;
  c.fillStyle='rgb(206,160,184)';c.beginPath();c.moveTo(X-W*.25,h);c.quadraticCurveTo(X-W*.1,h-H*.5,top,h-H);c.quadraticCurveTo(X+s*W*.9,h-H*.45,X+s*W*.8,h);c.fill();
@@ -225,15 +227,15 @@ plate(121,12,[[-1,-.16],[.3,-.47],[1,-.20]],{lift:.036,sw:9,fl:.05});plate(-118,
 // 옆 앞가닥
 plate(65,15,[[-1,-.10],[-.45,-.43],[.15,-.30],[.55,-.50],[1,-.22]],{lift:.030,sw:-3,fl:.02});plate(-65,15,[[-1,-.22],[-.55,-.50],[-.15,-.30],[.45,-.43],[1,-.10]],{lift:.030,sw:3,fl:.02});
 // 앞머리: 큰 판 셋과 옆으로 잇는 가닥 둘. 가르마는 캐릭터 왼쪽으로 조금
-plate(-36,28,[[-1,-.16],[-.62,-.10],[-.30,.03],[.12,-.09],[.45,.04],[.72,-.05],[1,.06]],{lift:.012,sw:-6,th:.04});
-const pBL=plate(40,27,[[-1,.06],[-.62,-.06],[-.30,.04],[.12,-.10],[.50,.02],[.75,-.12],[1,-.14]],{lift:.014,sw:6,th:.04});
-plate(6,17,[[-1,.06],[-.35,-.095],[.10,.035],[.50,-.06],[1,.07]],{lift:.034,sw:-6,th:.04});
+plate(-36,28,[[-1,-.16],[-.62,-.10],[-.30,.03],[.12,-.09],[.45,.04],[.72,-.05],[1,.06]],{lift:.012,sw:-6,th:.04,see:1});
+const pBL=plate(40,27,[[-1,.06],[-.62,-.06],[-.30,.04],[.12,-.10],[.50,.02],[.75,-.12],[1,-.14]],{lift:.014,sw:6,th:.04,see:1});
+plate(6,17,[[-1,.06],[-.35,-.095],[.10,.035],[.50,-.06],[1,.07]],{lift:.034,sw:-6,th:.04,see:1});
 plate(-57,9,[[-1,-.02],[.0,-.27],[1,.04]],{lift:.040,sw:-5,th:.035});plate(57,9,[[-1,.04],[.0,-.25],[1,-.02]],{lift:.040,sw:5,th:.035});
 // 바보털과 뻗친 가닥
 for(const[p,r]of[[[[.0,.50,-.05],[-.05,.64,-.04],[-.17,.67,-.02],[-.25,.58,.0]],.022],[[[.10,.48,-.10],[.20,.57,-.08],[.29,.52,-.06]],.012]]){const m=tube(p.map(hx),t=>[Math.max(.0002,r*Z*Math.pow(1-t,.7)*(.4+1.6*Math.min(1,t*2.5))),Math.max(.0002,r*.4*Z*(1-t))],{up:[0,.2,1],seg:22,n:8});m.skin=m.p.map(()=>HS);add(col(m,hc),{...HAIR,hair:0})}
 // 우표 머리핀
 {const a=pBL(.50,.70),b=pBL(.56,.70),d=pBL(.50,.76),x=V.norm(V.sub(b,a)),n=V.norm(V.cross(x,V.sub(a,d))),N=n[2]<0?V.mul(n,-1):n,y0=V.cross(N,x),r=-.35,X=V.add(V.mul(x,Math.cos(r)),V.mul(y0,Math.sin(r))),Y=V.cross(N,X),c=V.add(a,V.mul(N,.0030)),m=box(c,V.mul(X,.0088),V.mul(Y,.0112),V.mul(N,.0009));m.skin=m.p.map(()=>HS);
- add(m,{...WH,map:tx(canvas(400,510,(c,w,h)=>{c.fillStyle='#fbfcff';c.fillRect(0,0,w,h);c.fillStyle='#e09a90';for(let i=0;i<=8;i++){for(const y of[0,h]){c.beginPath();c.arc(i*50,y,15,0,7);c.fill()}}for(let i=0;i<=10;i++)for(const x of[0,w]){c.beginPath();c.arc(x,i*51,15,0,7);c.fill()}c.fillStyle='#3fb0bd';c.fillRect(60,65,280,380);c.fillStyle='#26789c';c.fillRect(240,65,100,380);c.fillStyle='#fff';c.beginPath();c.moveTo(95,300);c.lineTo(305,170);c.lineTo(235,370);c.lineTo(190,300);c.fill()}))})}
+ add(m,{...WH,cast:0,map:tx(canvas(400,510,(c,w,h)=>{c.fillStyle='#fbfcff';c.fillRect(0,0,w,h);c.fillStyle='#e09a90';for(let i=0;i<=8;i++){for(const y of[0,h]){c.beginPath();c.arc(i*50,y,15,0,7);c.fill()}}for(let i=0;i<=10;i++)for(const x of[0,w]){c.beginPath();c.arc(x,i*51,15,0,7);c.fill()}c.fillStyle='#3fb0bd';c.fillRect(60,65,280,380);c.fillStyle='#26789c';c.fillRect(240,65,100,380);c.fillStyle='#fff';c.beginPath();c.moveTo(95,300);c.lineTo(305,170);c.lineTo(235,370);c.lineTo(190,300);c.fill()}))})}
 // 헤일로: 소인
 {const c=[0,.675,-.06],E={emit:1,ow:0,cast:0,recv:0},T=(r,w)=>tube(Array.from({length:49},(_,i)=>{const a=i/48*2*Math.PI;return hx([c[0]+Math.sin(a)*r,c[1]+.03*Math.sin(a)-.10*Math.cos(a),c[2]+Math.cos(a)*r])}),()=>[w,w*.6],{seg:96,n:8,up:[0,1,0]}),L=[T(.40,.0016),T(.31,.0008)];for(let k=0;k<4;k++)L.push(tube(Array.from({length:12},(_,i)=>hx([.30+i*.032,c[1]-.03+k*.028+.008*Math.sin(i*1.3),c[2]+.09-k*.045+.012*Math.sin(i*1.3)])),()=>[.0008,.0006],{seg:40,n:6,up:[0,1,0]}));const m=merge(L);m.skin=m.p.map(()=>HS);add(col(m,'#35b6e6'),E)}
 return{face:setFace,faces:Object.keys(FACE),letter:LET,hands:HANDS,joint:b=>G[BI[b]].t,grip:GRIP.p,G,B,BM,head:V.mul(BM('head',hx([0,0,-.05])),KS),bag:V.mul(BC,KS),K:KS}}
