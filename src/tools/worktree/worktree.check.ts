@@ -42,6 +42,12 @@ async function selfMove(): Promise<void> {
   assert.deepEqual([read("src/a.ts"), read("src/new.ts")], ["one\nfour", "  two `\\n${x}`\r\nthree\n"]);
   assert.deepEqual(await move.run({ from: "src/a.ts", to: "src/b.ts", start: 2, end: 2, first: "four", last: "four" }), { moved: 1, to_line: 2 });
   assert.deepEqual([read("src/a.ts"), read("src/b.ts")], ["one\n", "head\nfour\n"]);
+  // Regression caught: a block could not start a new folder, and a refusal must leave no folder behind, nor one outside through a link.
+  await assert.rejects(async () => move.run({ ...args, from: "src/b.ts", to: "src/p/q/x.ts", start: 1, end: 1, first: "wrong", last: "head" }), /line 1 begins/);
+  await assert.rejects(async () => move.run({ ...args, from: "src/b.ts", to: "src/out/p/x.ts", start: 1, end: 1, first: "head", last: "head" }), /not under/);
+  assert.deepEqual([existsSync(join(wt, "src/p")), existsSync(join(wt, "node_modules/p"))], [false, false]);
+  assert.deepEqual(await move.run({ from: "src/b.ts", to: "src/p/q/x.ts", start: 2, end: 2, first: "four", last: "four" }), { moved: 1, to_line: 1 });
+  assert.deepEqual([read("src/b.ts"), read("src/p/q/x.ts")], ["head\n", "four\n"]);
   // A draft in a scratch folder can be moved in, but nothing is moved out to one.
   mkdirSync(join(wt, ".tmp-x"));
   writeFileSync(join(wt, ".tmp-x/d.js"), "draft\n");

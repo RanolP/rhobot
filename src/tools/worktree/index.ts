@@ -14,19 +14,20 @@ type Benches = () => Promise<{ runReviewBench: typeof runReviewBench; runPromptB
 export function selfMoveTool({ worktree, ensure }: Worktree): NeutralTool {
   return def(
     "self_move",
-    "Move whole lines from one file of your own source worktree to another, byte for byte: use it to split a file or move a long block instead of writing the text out again. from, to: paths under src, scripts, config or docs (from also under a git-ignored scratch folder .tmp-*, to keep a draft that turned out well), absolute or relative to the worktree; to is created when missing, else the lines go at its end. start, end: 1-based line numbers, both included. first, last: how line start and line end begin (after indentation), checked before anything is written, so a stale line number moves nothing. Imports and exports are yours to fix after. Returns {moved, to_line}.",
+    "Move whole lines from one file of your own source worktree to another, byte for byte: use it to split a file or move a long block instead of writing the text out again. from, to: paths under src, scripts, config or docs (from also under a git-ignored scratch folder .tmp-*, to keep a draft that turned out well), absolute or relative to the worktree; to is created when missing, with its folders, else the lines go at its end. start, end: 1-based line numbers, both included. first, last: how line start and line end begin (after indentation), checked before anything is written, so a stale line number moves nothing. Imports and exports are yours to fix after. Returns {moved, to_line}.",
     { from: STR, to: STR, start: z.number().int().min(1), end: z.number().int().min(1), first: STR.min(1), last: STR.min(1) },
     async ({ from, to, start, end, first, last }) => {
       await ensure?.();
       const { resolve, relative, sep, dirname, basename, join } = await import("node:path");
-      const { lstat, readFile, realpath, writeFile } = await import("node:fs/promises");
+      const { lstat, mkdir, readFile, realpath, writeFile } = await import("node:fs/promises");
       const refuse = (why: string): never => { throw new Error(`self_move: ${why}; nothing was moved`); };
       const root = await realpath(worktree);
       // The parent is resolved through symlinks and the file itself may not be one, so neither path leads out of the worktree.
       const locate = async (p: string, scratch = false): Promise<{ abs: string; exists: boolean; id?: string }> => {
         const given = resolve(worktree, p);
-        const parent = await realpath(dirname(given)).catch(() => refuse(`no such directory: ${p}`));
-        const abs = join(parent, basename(given));
+        // The nearest folder that is there; those under it are made with the file.
+        const real = async (dir: string): Promise<string> => realpath(dir).catch(async (error: NodeJS.ErrnoException) => (error.code === "ENOENT" && dirname(dir) !== dir ? join(await real(dirname(dir)), basename(dir)) : refuse(error.message)));
+        const abs = join(await real(dirname(given)), basename(given));
         const [top, ...rest] = relative(root, abs).split(sep);
         const allowed = ["src", "scripts", "config", "docs"].includes(top ?? "") || (scratch && (top ?? "").startsWith(".tmp-"));
         if (!allowed || rest.length === 0) refuse(`not under src, scripts, config or docs: ${p}`);
@@ -49,6 +50,7 @@ export function selfMoveTool({ worktree, ensure }: Worktree): NeutralTool {
       const head = before === "" || before.endsWith("\n") ? before : `${before}\n`;
       const block = lines.splice(start - 1, end - start + 1).join("");
       // The target first: a failure between the two writes leaves the block twice, never lost.
+      await mkdir(dirname(target.abs), { recursive: true });
       await writeFile(target.abs, head + (block.endsWith("\n") ? block : `${block}\n`));
       await writeFile(source.abs, lines.join(""));
       return { moved: end - start + 1, to_line: head.split("\n").length };
