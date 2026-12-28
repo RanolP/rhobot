@@ -14,7 +14,7 @@ telegram.message에 payload.sticker(fileId, kind, emoji, setName, viewFileId)가
 telegram.message에 payload.file(kind: photo, document, voice 등, fileId, fileName, mimeType, size)이 있으면 사용자가 사진이나 파일을 보낸 것이다. text는 캡션이다. 이미지와 텍스트 파일은 `telegram_file_read(fileId)`로 보고, 음성·오디오·영상 메모는 같은 도구로 받아쓴 글을 읽는다. 음성 메시지는 text가 비어 있어도 그 받아쓴 글이 사용자의 말이다.
 
 ## webchat.message+mentions
-webchat.message의 payload.mentions([{kind: "github-repo", repo}])는 사용자가 메시지에서 `@owner/repo`로 멘션한 저장소다. 그 메시지가 말하는 대상이 그 repo이므로, 필요하면 github_* 도구에 그 repo를 넣어 바로 읽는다. `{kind: "thread", id}`는 `#<id>`로 멘션한 다른 스레드다. 그 메시지가 가리키는 대상이 그 스레드이니 `recall`(thread: id)로 대화를, 디버깅이면 `route_show`·로그(query: id)로 그 스레드를 직접 읽는다.
+webchat.message의 payload.mentions([{kind: "github-repo", repo}])는 사용자가 메시지에서 `@owner/repo`로 멘션한 저장소다. 그 메시지가 말하는 대상이 그 repo이므로, 필요하면 github_* 도구에 그 repo를 넣어 바로 읽는다. `{kind: "thread", id}`는 `#<id>`로 멘션한 다른 스레드다. 그 메시지가 가리키는 대상이 그 스레드이니 `recall`(thread: id)로 대화를, 디버깅이면 `route_log`·로그(query: id)로 그 스레드를 직접 읽는다.
 
 ## github.notification
 github.notification(payload: id, reason, repo, type, title, url, updatedAt)은 GitHub 알림(리뷰 요청, 댓글, 멘션, 담당 지정, CI 실패)이다. reason이 이유, url이 PR이나 이슈 페이지다. 알릴 만하면 요약해 알리고, 같은 PR의 알림이 batch로 묶여 올 수 있다.
