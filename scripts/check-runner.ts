@@ -29,8 +29,10 @@ const FILE_LIMIT_MS = 90_000;
 
 /** How long a check file may take on its own. None has more: a check that got slower is made faster, or split. */
 const BUDGET_MS = 1_000;
-/** Checks that ran beside many others take two to three times as long; only a file past that is timed again on its own. */
+/** Checks that ran with every process busy take two to three times as long, with fewer less; only a file past that is timed again on its own. */
 const CROWD = 3;
+/** How many times its budget a check may take before that, with so many of the processes at work. */
+export const crowding = (working: number, processes: number) => 1 + ((CROWD - 1) * (working - 1)) / Math.max(1, processes - 1);
 
 /** Works for a moment, and says which share of it the machine gave. */
 const SPIN = `const at = performance.now(), before = process.threadCpuUsage();
@@ -199,7 +201,7 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGE
     await Promise.all(workers);
     // Too slow is a failure like any other, but a busy machine is not the check's fault: such a file runs again with no other
     // check beside it, up to three times more if that came close, and is measured against how slow the machine is then.
-    const late = outcomes.filter((o) => o.code === 0 && o.ms > budget * (ran.length > workers.length ? CROWD : 1));
+    const late = outcomes.filter((o) => o.code === 0 && o.ms > budget * crowding(workers.length, processes));
     for (const o of late) {
       let slow = 1;
       let allowed = budget;

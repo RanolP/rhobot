@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { finish, tmp, together } from "../check-light.ts";
-import { checkAll, runOne } from "../check-runner.ts";
+import { checkAll, crowding, runOne } from "../check-runner.ts";
 
 let passed = false;
 try {
@@ -54,4 +54,6 @@ async function slow(): Promise<void> {
       assert.deepEqual((await run()).ran, []);
     },
   );
+  // Regression caught: eight files in eight processes counted as running alone, and three of them ran again one by one: 5.5 s for 1.4.
+  assert.deepEqual([crowding(1, 8), crowding(8, 8), crowding(1, 1)], [1, 3, 1]);
 }
