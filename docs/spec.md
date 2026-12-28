@@ -136,7 +136,7 @@ rhobot은 봇(OpenAI dots, grokbot, muse, openbot, tabybot 같은 종류)을 호
 - 긴 스레드는 compaction(대화 요약으로 교체)하지 않는다. handoff로 이어 간다: 에이전트가 handoff 문서를 쓰고, 같은 스레드에서 새 백엔드 세션을 그 문서로 시작한다.
 - handoff는 에이전트가 직접 결정한다. 에이전트는 MCP 도구로 handoff를 시작한다.
 - 토큰 사용률은 외부 관측자가 지켜본다. 사용률에 따라 관측자가 이벤트를 넣는다. 그 이벤트도 오케스트레이터가 라우트한다.
-- 관측 기준은 컨텍스트 창의 70%이다(설정 `observer.usageThreshold`). 이벤트는 `usage.threshold`이고, 백엔드 세션마다 한 번 보낸다.
+- 관측 기준은 컨텍스트 창의 70%(설정 `observer.usageThreshold`)와 12만 토큰(`src/main.ts`의 `maxTokens`) 중 먼저 닿는 쪽이다. 이벤트는 `usage.threshold`이고, 백엔드 세션마다 한 번 보낸다.
 
 ## control panel
 

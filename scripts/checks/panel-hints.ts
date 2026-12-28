@@ -81,6 +81,23 @@ try {
     assert.deepEqual([pulled(120, false, 300), pulled(900, false, 300), pulled(-100, true, 300), pulled(50, true, 300)], [120, 300, 200, 300]);
     assert.deepEqual([staysOut(40, 300, 0.8), staysOut(260, 300, -0.8), staysOut(160, 300, 0), staysOut(140, 300, 0.1)], [true, false, true, false]);
   }
+  // Regression caught: a deploy reloaded the page under a half-written chat message (the editor is a contenteditable, not a textarea) and the message was gone.
+  {
+    const { createDrafts, holdsText } = await import("../../src/panel/app/drafts.ts");
+    const kept = new Map<string, string>();
+    const tab = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
+    const before = createDrafts(tab);
+    before.keepDraft("a", "쓰던 말");
+    before.keepDraft("b", "보낸 말");
+    before.keepDraft("b", "");
+    const after = createDrafts(tab);
+    assert.deepEqual([after.draftOf("a"), after.draftOf("b")], ["쓰던 말", ""]);
+    kept.set("rhobot.drafts", "{broken");
+    assert.equal(createDrafts(tab).draftOf("a"), "");
+    const editor = (empty: boolean) => ({ isContentEditable: true, querySelector: () => (empty ? {} : null) });
+    const field = (value: string) => ({ value, isContentEditable: false, querySelector: () => null });
+    assert.deepEqual([editor(false), editor(true), field("x"), field(" "), null].map(holdsText), [true, false, true, false, false]);
+  }
   passed = true;
 } finally {
   await finish(passed);

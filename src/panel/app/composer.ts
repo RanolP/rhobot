@@ -13,6 +13,7 @@ import { EditorState, Prec } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, MatchDecorator, placeholder, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import type { Hint } from "../feedforward.ts";
+import { draftOf, keepDraft, onDraft } from "./drafts.ts";
 import { feedforward } from "./hints.ts";
 
 // Thread candidates for #-mentions: the sidebar's live then ended threads, re-read at most every 15 seconds.
@@ -112,22 +113,6 @@ const theme = EditorView.theme({
   ".cm-tooltip-autocomplete > ul > li[aria-selected]": { background: "var(--accent)", color: "#fff" },
   ".cm-completionDetail": { opacity: "0.6", fontStyle: "normal", marginLeft: ".5em" },
 });
-
-/** Unsent text by thread ("" for a new chat), kept outside the views: it waits while another thread is shown (the box of a canvas beside a page, WorkAsk, keeps its own under "canvas:" and the id). */
-const drafts = new Map<string, string>();
-const hearing = new Set<(id: string, text: string) => void>();
-export const draftOf = (id: string) => drafts.get(id) ?? "";
-export function keepDraft(id: string, text: string) {
-  if (draftOf(id) === text) return;
-  if (text === "") drafts.delete(id);
-  else drafts.set(id, text);
-  for (const hear of [...hearing]) hear(id, text);
-}
-/** Calls hear with every change of a draft; returns what stops it. */
-export function onDraft(hear: (id: string, text: string) => void): () => void {
-  hearing.add(hear);
-  return () => void hearing.delete(hear);
-}
 
 export type Composer = {
   readonly value: string;
