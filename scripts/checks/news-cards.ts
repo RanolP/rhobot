@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { Event } from "../../src/orchestrator/event.ts";
-import { logItems } from "../../src/panel/panel.ts";
+import { logItems } from "../../src/panel/log-items.ts";
 import { finish, tmp as dir } from "../check-light.ts";
 
 let passed = false;

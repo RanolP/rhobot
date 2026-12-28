@@ -1,6 +1,7 @@
 // A panel with nothing behind it, for the checks of one page, route or stream: a check names only the deps it looks at.
 // The whole round with an orchestrator behind the panel is checks/panel-http.ts.
 import { type PanelDeps, startPanel } from "../src/panel/panel.ts";
+import { ask } from "./check-http.ts";
 import { logs } from "./check-light.ts";
 
 const nothing: PanelDeps = {
@@ -33,7 +34,7 @@ export const openPanel = (deps: Partial<PanelDeps> = {}, options: Options = {}) 
 
 const signedIn = { Cookie: "rhobot_panel=tok" };
 
-export const get = (panel: { port: number }, path: string, cookie = true) => fetch(`http://127.0.0.1:${panel.port}${path}`, { redirect: "manual", headers: cookie ? signedIn : {} });
+export const get = (panel: { port: number }, path: string, cookie = true, headers: Record<string, string> = {}) => ask(panel.port, path, { headers: { ...(cookie ? signedIn : {}), ...headers } });
 
 export const post = (panel: { port: number }, path: string, body: unknown, cookie = true) =>
-  fetch(`http://127.0.0.1:${panel.port}${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...(cookie ? signedIn : {}) }, body: JSON.stringify(body) });
+  ask(panel.port, path, { method: "POST", headers: { "Content-Type": "application/json", ...(cookie ? signedIn : {}) }, body: JSON.stringify(body) });

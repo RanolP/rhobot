@@ -27,6 +27,9 @@ export const heard = (lines: readonly Line[], deaf: number[] = []): Timing => ({
   moved: 0,
 });
 
+/** Brings the tone of sourcesIn (-21 dB) about where loudnorm does. The karaoke-video check runs that one. */
+export const LEVEL = "volume=7dB";
+
 export const newDir = (): string => mkdtempSync(join(tmpdir(), "check-karaoke-"));
 /** Twelve seconds of 440 Hz as every song's backing, the lyrics, and nothing behind the words. */
 export function sourcesIn(dir: string, sung = "[00:02.60] あいうえ\n[00:04.60] かきくけ\n[00:06.60]") {

@@ -54,6 +54,8 @@ try {
     { entry: "src/orchestrator/orchestrator.ts", uses: "src/threads/origins.ts", heavy: ["src/threads/guest.ts"] },
     { entry: "src/threads/agent-thread.ts", uses: "src/threads/origins.ts", heavy: ["src/threads/guest.ts"] },
     { entry: "src/panel/panel.ts", uses: "src/code/dev-proxy.ts", heavy: ["src/code/code-tasks.ts", "src/media/video.ts", "src/memory/transcript.ts", "src/memory/okf.ts"] },
+    ...["panel-log", "news-cards", "thread-import", "main-conversation"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/panel/log-items.ts", heavy: ["src/panel/panel.ts"] })),
+    ...["panel", "panel-rows", "scrum"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/panel/thread-list.ts", heavy: ["src/panel/panel.ts"] })),
     { entry: "src/code/dev-server.ts", uses: "src/code/task-shell.ts", heavy: ["src/code/code-tasks.ts"] },
     { entry: "src/threads/tools.ts", uses: "src/memory/okf-form.ts", heavy: ["src/memory/okf.ts", "src/memory/transcript.ts"] },
     { entry: "src/orchestrator/orchestrator.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },

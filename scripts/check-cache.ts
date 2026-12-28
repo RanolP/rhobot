@@ -37,6 +37,8 @@ export class Checkout {
   readonly #index: string | undefined;
   readonly #known = new Map<string, Known>();
   readonly #used = new Map<string, Known>();
+  /** The files read here that were written since a run of this checkout last hashed them; all of them in a new one. */
+  readonly edited: string[] = [];
 
   constructor(root: string, cacheDir?: string) {
     this.root = realpathSync(root);
@@ -117,6 +119,7 @@ export class Checkout {
     // The change time too: a program can set the other one back, not this.
     const stat = `${s.ino} ${s.size} ${s.mtimeMs} ${s.ctimeMs}`;
     const known = this.#known.get(at);
+    if (known?.[0] !== stat) this.edited.push(at);
     const entry: Known = known?.[0] === stat ? known : [stat, sha(readFileSync(at))];
     if (Date.now() - s.ctimeMs > RACY_MS) this.#used.set(at, entry);
     return entry[1];

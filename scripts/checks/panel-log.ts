@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import type { Event } from "../../src/orchestrator/event.ts";
 import type { Item, ItemOf } from "../../src/panel/log-types.ts";
-import { callGroups, describeCall, editKind, exploreSteps, groupCalls, logItems, resultView } from "../../src/panel/panel.ts";
+import { callGroups, describeCall, editKind, exploreSteps, groupCalls, logItems, resultView } from "../../src/panel/log-items.ts";
 import { finish } from "../check-light.ts";
 
 let passed = false;

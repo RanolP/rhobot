@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CodeTasks, parseVerifyBlock, type CodeDone } from "../../src/code/code-tasks.ts";
 import { pnpmVirtualStore } from "../../src/code/task-shell.ts";
 import { tmp, until, finish } from "../check-light.ts";
-import { bareRepo, cloneRepo, git, gitOnly } from "../check-git.ts";
+import { bareRepo, cloneRepo, git, gitOnceCloned } from "../check-git.ts";
 
 let passed = false;
 try {
@@ -27,7 +27,7 @@ try {
   const reviewAndClean = async (): Promise<void> => {
     const doneCode: CodeDone[] = [];
     const prompts: string[] = [];
-    const tasks = new CodeTasks({ dir: codeDir, run: gitOnly, coder: coderOf(prompts), onDone: (_t, d) => doneCode.push(d), clone });
+    const tasks = new CodeTasks({ dir: codeDir, run: gitOnceCloned, coder: coderOf(prompts), onDone: (_t, d) => doneCode.push(d), clone });
     const started = await tasks.start("t1", { repo: "acme/web", title: "fix", instructions: "fix the header" });
     await until(() => doneCode.length === 1, "the task");
     const workDir = join(codeDir, "work", started.id);
@@ -78,7 +78,7 @@ try {
   const readSources = async (): Promise<void> => {
       const goalDone: CodeDone[] = [];
       const goalPrompts: string[] = [];
-      const goalTasks = new CodeTasks({ dir: join(tmp, "code-sources"), run: gitOnly, coder: async ({ prompt }) => { goalPrompts.push(prompt); return { ok: true, text: "read" }; }, onDone: (_t, d) => goalDone.push(d), clone });
+      const goalTasks = new CodeTasks({ dir: join(tmp, "code-sources"), run: gitOnceCloned, coder: async ({ prompt }) => { goalPrompts.push(prompt); return { ok: true, text: "read" }; }, onDone: (_t, d) => goalDone.push(d), clone });
       // Sources: another repo the task reads (a migration's origin) is checked out inside the worktree, since the sandbox reads
       // nothing outside it and cannot clone a private repo; it stays out of git status and its path reaches the prompt.
       const migrated = await goalTasks.start("t2", { repo: "acme/web", title: "migrate", instructions: "copy the notes", sources: ["acme/old"] });

@@ -12,7 +12,12 @@ const dir = newDir();
 const studio = openStudio(ROUGH.fps, ROUGH.shrink);
 try {
   // The voice does not time the second line, the note does.
-  const got = await makeKaraoke(songsWith(() => ({ given: [["かきくけ", 4.6, 6.4]] })), { concept: "시험", only: ["ひとつ"], ...ROUGH }, { ...sourcesIn(dir), studio, timing: async (_s, _f, _n, lines) => heard(lines, [1]) });
+  const parts = [{ name: "가", color: "#FFD24A" }, { name: "나", color: "#6CC4FF" }];
+  const got = await makeKaraoke(songsWith(() => ({ parts, given: [["かきくけ", 4.6, 6.4]] })), { concept: "시험", only: ["ひとつ"], ...ROUGH }, {
+    ...sourcesIn(dir), studio,
+    // Both sing the first line, the second of the two the other alone.
+    timing: async (_s, _f, _n, lines) => { const timing = heard(lines, [1]); return { ...timing, lines: timing.lines.map((line, i) => (i === 1 ? { ...line, voices: [1, 1, 1, 1] } : line)) }; },
+  });
   assert.deepEqual([got.songs.map((s) => s.timing), got.left_out], [["of 2 lines 0 by the tuning file, 1 by the voice, 1 by the note"], []]);
   assert.ok(readFileSync(got.description, "utf8").includes("© 作者"));
   const frames = await framesAt(got.video, [2.2, 3.55, 5.55]);
@@ -21,8 +26,10 @@ try {
   const [left, right, before] = [share(3.55, "#FFA8FF", 262), share(3.55, "#FFA8FF", 520), share(2.2, "#FFA8FF", 262)];
   assert.ok(left > 0.08 && right < 0.02 && before < 0.02, `fill: left ${left}, right ${right}, before ${before}`);
   // The second line, sung on almost without a rest, goes on in the same row, by the note's time.
-  const [begun, open] = [share(5.55, "#FFA8FF", 810), share(5.55, "#FFA8FF", 1068)];
+  const [begun, open] = [share(5.55, "#6CC4FF", 810), share(5.55, "#6CC4FF", 1068)];
   assert.ok(begun > 0.08 && open < 0.02, `fill by the note: left ${begun}, right ${open}`);
+  // In the colour of the one who sings it alone, not the common one.
+  assert.ok(share(5.55, "#FFA8FF", 810) < 0.02, "the second singer's line has the common colour");
   // The Hangul stands in one piece under the middle of its word, not letter by letter under あ and え, and is filled along: 아이 by now, 우에 not yet.
   const read = { y: 440, width: 100, height: 70 };
   const [said, unsaid] = [share(3.55, "#FFA8FF", 394, read), share(3.55, "#FFA8FF", 522, read)];

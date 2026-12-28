@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { ffBinary } from "../../src/media/video.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
 import type { Item, ItemOf } from "../../src/panel/log-types.ts";
-import { FILE_MARK, IMAGE_MARK, logItems, saveBlob, saveUpload, STRETCH } from "../../src/panel/panel.ts";
+import { logItems } from "../../src/panel/log-items.ts";
+import { STRETCH } from "../../src/panel/panel.ts";
+import { FILE_MARK, IMAGE_MARK, saveBlob, saveUpload } from "../../src/panel/uploads.ts";
 import { finish, tmp } from "../check-light.ts";
 import { get, openPanel } from "../check-panel.ts";
 
@@ -49,7 +51,7 @@ try {
         assert.deepEqual([shown?.download?.video, typed?.download?.video], ["/api/threads/th/video?ev=v1", undefined]);
         const pv = await openPanel({ conversation: (id) => (id === "th" ? { open: true, log, ui: [] } : undefined) });
         const ask = async (range?: string, ev = "v1") => {
-          const r = await fetch(`http://127.0.0.1:${pv.port}/api/threads/th/video?ev=${ev}`, { headers: { Cookie: "rhobot_panel=tok", ...(range === undefined ? {} : { Range: range }) } });
+          const r = await get(pv, `/api/threads/th/video?ev=${ev}`, true, range === undefined ? {} : { Range: range });
           return [r.status, r.headers.get("content-range"), await r.text()];
         };
         assert.deepEqual(await ask(), [200, null, "0123456789"]);
@@ -67,7 +69,7 @@ try {
         assert.equal((await get(pv, "/api/threads/th/still?ev=v1")).status, 404);
         (await import("node:child_process")).execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=0.3:size=320x240:rate=10", "-pix_fmt", "yuv420p", "-y", film]);
         const still = await get(pv, "/api/threads/th/still?ev=v1");
-        assert.deepEqual([still.status, still.headers.get("content-type"), Buffer.from(await still.arrayBuffer()).subarray(0, 2).toString("hex")], [200, "image/jpeg", "ffd8"]);
+        assert.deepEqual([still.status, still.headers.get("content-type"), (await still.bytes()).subarray(0, 2).toString("hex")], [200, "image/jpeg", "ffd8"]);
         await pv.close();
       }
       // Any attached file is saved under its own name; a zip is also unpacked (no escaping the folder); a typed mark is stripped.

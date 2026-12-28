@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import type { Event } from "../../src/orchestrator/event.ts";
 import { followerMonth, kstToday, readDays, shiftMonth } from "../../src/panel/followers.ts";
-import { guestTalk, threadForest, titleOf } from "../../src/panel/panel.ts";
+import { guestTalk, threadForest, titleOf } from "../../src/panel/thread-list.ts";
 import { byFrequency, cadence, dayTime, frequency, monthOf, occurrences, scheduleHeadline, until as untilWords, weekOf } from "../../src/panel/schedules.ts";
 import { finish } from "../check-light.ts";
 

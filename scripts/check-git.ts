@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 import { runCommand, type Runner } from "../src/supervisor/releases.ts";
 
@@ -166,10 +166,43 @@ export async function git(args: string[], cwd: string): Promise<string> {
 /** Real git for a code task, but no list of the machine's processes: what a task leaves running is the leftovers check's. */
 export const gitOnly: Runner = async (command, args, cwd, keep) => (command === "/bin/ps" ? { code: 0, output: "" } : runCommand(command, args, cwd, keep));
 
+/** Every file of a commit whose objects are in files of their own. */
+function filesAt(shared: string, sha: string): Files {
+  const read = (object: string): Buffer => {
+    const raw = inflateSync(readFileSync(join(shared, "objects", object.slice(0, 2), object.slice(2))));
+    return raw.subarray(raw.indexOf(0) + 1);
+  };
+  const files: Files = {};
+  const walk = (tree: string, under: string) => {
+    for (let raw = read(tree); raw.length > 0; ) {
+      const end = raw.indexOf(0);
+      const [mode, name = ""] = raw.subarray(0, end).toString().split(" ", 2);
+      const object = raw.subarray(end + 1, end + 21).toString("hex");
+      if (mode === "40000") walk(object, `${under}${name}/`);
+      else files[under + name] = read(object).toString();
+      raw = raw.subarray(end + 21);
+    }
+  };
+  walk(/^tree (\w{40})/.exec(read(sha).toString())![1]!, "");
+  return files;
+}
+
+/** What `git worktree add` leaves: a checkout of sha at path, on a new branch, with its own HEAD and index in the clone's git dir. */
+function addWorktree(clone: string, path: string, branch: string, sha: string): void {
+  const { shared } = gitDirs(clone);
+  const own = join(shared, "worktrees", basename(path));
+  mkdirSync(own, { recursive: true });
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(own, "commondir"), "../..\n");
+  writeFileSync(join(own, "gitdir"), `${join(path, ".git")}\n`);
+  writeFileSync(join(path, ".git"), `gitdir: ${own}\n`);
+  checkOut(path, branch, sha, filesAt(shared, sha));
+}
+
 /**
  * gitOnly for a check about one later step of a code task: what comes before it in a clone cloneRepo made a moment ago (nothing to
- * fetch or prune, main the default) and where HEAD and the git dir are is answered from disk, the rest by real git. The code-ship
- * check runs every one of these steps with real git.
+ * fetch or prune, main the default, a worktree of it), what the base holds, that commits are not signed and where HEAD and the git
+ * dir are is answered from disk, the rest by real git. The code-ship check runs every one of these steps with real git.
  */
 export const gitOnceCloned: Runner = async (command, all, cwd, keep) => {
   const [dir, args] = all[0] === "-C" ? [all[1] ?? "", all.slice(2)] : [cwd, all];
@@ -182,6 +215,16 @@ export const gitOnceCloned: Runner = async (command, all, cwd, keep) => {
     const sha = rev(dir, args.at(-1) ?? "");
     if (sha !== undefined) return ok(`${sha}\n`);
   }
+  const base = () => rev(dir, "refs/remotes/origin/main")!;
+  if (what.startsWith("git worktree add -b ") && args[5] === "origin/main") {
+    addWorktree(dir, args[4]!, args[3]!, base());
+    return ok();
+  }
+  if (what.startsWith("git show origin/main:")) {
+    const text = filesAt(gitDirs(dir).shared, base())[args[1]!.slice("origin/main:".length)];
+    return text === undefined ? { code: 128, output: "" } : ok(text);
+  }
+  if (what === "git config --type=bool --get commit.gpgsign" && !readFileSync(join(gitDirs(dir).shared, "config"), "utf8").includes("gpgsign = true")) return ok("false\n");
   return gitOnly(command, all, cwd, keep);
 };
 

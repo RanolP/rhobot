@@ -98,7 +98,7 @@ export function callLine(e: Extract<WorkEntry, { kind: "call" }>): string {
 
 type Call = { name: string; input: unknown; result?: { text?: string; image?: string; error?: true } };
 type Turn = { key: string; at?: string; text?: string; calls: readonly Call[]; shot?: (index: number) => string };
-/** The panel's own wording of a call (panel.ts): describe names it, view says what of its result the chat shows, hidden ones are the conversation itself. */
+/** The panel's own wording of a call (log-items.ts): describe names it, view says what of its result the chat shows, hidden ones are the conversation itself. */
 type Wording = {
   tool: (name: string) => string;
   describe: (name: string, input: unknown) => { title: string; target?: string; preview?: string };

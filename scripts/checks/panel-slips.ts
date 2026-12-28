@@ -10,7 +10,7 @@ try {
   // Each on its own conversation's canvas, the shelf's beside all of them, an empty chat's gone along with its first message.
   const slip = (id: string, thread: string, more: object = {}) => ({ id: `slip-${id}-0`, thread, x: 1, y: 2, text: id, at: "2026-12-20T00:00:00.000Z", ...more });
   /** Posts and reads the answer, so its connection does not outlive the panel. */
-  const send = async (path: string, body: object) => { const got = await post(panel, path, body); await got.arrayBuffer(); return got.status; };
+  const send = async (path: string, body: object) => (await post(panel, path, body)).status;
   const put = (s: object) => send("/api/slips", { put: s });
   const on = async (thread: string) => ((await (await get(panel, `/api/slips?thread=${thread}`)).json()) as { slips: { text: string; thread: string; image?: string; file?: string }[] }).slips;
   assert.deepEqual([await put(slip("mine", "th-a")), await put(slip("other", "th-b")), await put(slip("shelf", "")), await put(slip("early", "new"))], [200, 200, 200, 200]);

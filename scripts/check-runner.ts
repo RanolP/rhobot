@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker as Thread } from "node:worker_threads";
 import { CACHE_DIR, Checkout, inputsOf, Passes } from "./check-cache.ts";
+import { stripAhead } from "./check-strip.ts";
 import type { Order, Report } from "./check-worker.ts";
 
 /**
@@ -63,7 +64,7 @@ const GIT_UNSYNCED = { GIT_CONFIG_COUNT: String(SET + 1), [`GIT_CONFIG_KEY_${SET
 const TRACE = fileURLToPath(new URL("./check-trace.ts", import.meta.url));
 const WORKER = fileURLToPath(new URL("./check-worker.ts", import.meta.url));
 /** What decides how a check runs, whatever it reads. */
-const HARNESS = ["./check-trace.ts", "./check-cache.ts", "./check-runner.ts", "./check-worker.ts"].map((f) => fileURLToPath(new URL(f, import.meta.url)));
+const HARNESS = ["./check-trace.ts", "./check-strip.ts", "./check-cache.ts", "./check-runner.ts", "./check-worker.ts"].map((f) => fileURLToPath(new URL(f, import.meta.url)));
 
 /** How a traced check runs: away from the checkout, so a program started without a folder of its own is not taken to read all of it. */
 const environment = (trace: string, root: string) => ({
@@ -152,12 +153,19 @@ class Worker {
 
 export type Run = { code: number; ran: string[]; output: string; summary: string };
 
-/** All the check files of dir, and those that have not passed yet on what they would read now (ran: checkAll runs these). */
-export function toRun(dir: string, cacheDir = CACHE_DIR): { names: string[]; passes: Passes; before: Checkout; ran: string[] } {
+/**
+ * All the check files of dir, and those that have not passed yet on what they would read now (ran: checkAll runs these).
+ * found: called at each of these, with the checkout's folder, while the others are still being looked at.
+ */
+export function toRun(dir: string, cacheDir = CACHE_DIR, found: (root: string) => void = () => {}): { names: string[]; passes: Passes; before: Checkout; ran: string[] } {
   const names = readdirSync(dir).filter((f) => f.endsWith(".ts")).sort();
   const passes = new Passes(cacheDir, [process.version, ...HARNESS.map((f) => readFileSync(f, "utf8"))].join("\n"));
   const before = new Checkout(join(dir, "..", ".."), cacheDir);
-  const ran = names.filter((name) => passes.find(name, before) === undefined);
+  const ran = names.filter((name) => {
+    if (passes.find(name, before) !== undefined) return false;
+    found(before.root);
+    return true;
+  });
   before.save();
   return { names, passes, before, ran };
 }
@@ -170,7 +178,10 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGE
   const started = Date.now();
   const root = join(dir, "..", "..");
   if (existsSync(CACHE_DIR)) for (const old of readdirSync(CACHE_DIR)) if (old.startsWith("compiled") && old !== COMPILED) rmSync(join(CACHE_DIR, old), { recursive: true, force: true });
-  const { names, passes, before, ran } = toRun(dir, cacheDir);
+  // A process takes 0.1 s to start, about as long as the rest of the looking: it starts at the first check it is needed for.
+  const waiting: Worker[] = [];
+  const { names, passes, before, ran } = toRun(dir, cacheDir, (at) => void (waiting.length < processes && waiting.push(new Worker(at))));
+  stripAhead(ran.length > 0 ? before.edited : [], join(CACHE_DIR, COMPILED)); // before any of them asks for it
   // The longest begin first, so none of them is still running when the rest are done.
   const took = new Map(ran.map((name) => [name, passes.took(name)]));
   const queue = [...ran].sort((a, b) => (took.get(a) === took.get(b) ? 0 : took.get(b)! - took.get(a)!));
@@ -180,8 +191,7 @@ export async function checkAll(dir: string, cacheDir = CACHE_DIR, budget = BUDGE
   const alone: string[] = [];
   const good: { name: string; trace: string; ms: number }[] = [];
   try {
-    const workers = Array.from({ length: Math.min(processes, queue.length) }, async () => {
-      let worker = new Worker(before.root);
+    const workers = waiting.map(async (worker) => {
       for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
         const file = join(traces, name);
         if (worker.ended) worker = new Worker(before.root);

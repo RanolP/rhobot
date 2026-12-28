@@ -1,5 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 /** The processes a release runs, each from its own entrypoint: the main one, and the web one that serves the panel's pages. */
 export const MAIN_ENTRY = "src/main.ts";
@@ -15,40 +15,35 @@ const INERT = /^(?:scripts\/checks\/|docs\/|[^/]+\.md$|config\/prompt-budget\.js
 const PROMPT = /^config\/(?:[^/]+\/)?[^/]+\.md$/;
 const PROMPTS_READER = "src/config/prompts.ts";
 
-/** Repo-relative files that entry runs, as esbuild resolves them (type-only imports left out); stop is not followed. */
-export async function filesOf(root: string, entries: readonly string[], stop?: string): Promise<Set<string>> {
-  const { build } = await import("esbuild");
-  const dir = realpathSync(root); // esbuild reports real paths
-  const result = await build({
-    absWorkingDir: dir,
-    entryPoints: [...entries],
-    outdir: "out",
-    bundle: true,
-    write: false,
-    metafile: true,
-    format: "esm",
-    platform: "node",
-    target: "esnext",
-    jsx: "preserve",
-    packages: "external",
-    logLevel: "silent",
-    plugins: [
-      {
-        name: "stop",
-        setup(b) {
-          b.onResolve({ filter: /^\./ }, (args) => (stop !== undefined && relative(dir, resolve(dirname(args.importer), args.path)) === stop ? { path: args.path, external: true } : undefined));
-        },
-      },
-    ],
-  });
-  return new Set(Object.keys(result.metafile.inputs));
+/**
+ * The files beside it a module loads, now or later (await import). tsconfig's verbatimModuleSyntax makes the text say it: only
+ * `import type` and `export type` are dropped. One named in a comment, or in a type (typeof import("./x.ts")), counts too: that
+ * replaces a process too many, never one too few.
+ */
+export function importsOf(text: string): string[] {
+  const found: string[] = [];
+  for (const [, names = "", from = ""] of text.matchAll(/^[ \t]*(?:import|export)\b([\w$\s{},*]*?)\bfrom\s*["'](\.[^"']+)["']/gm)) if (!/^\s*type\s+(?!from\b|,)/.test(names)) found.push(from);
+  for (const [, from = ""] of text.matchAll(/\bimport\s*\(?\s*["'](\.[^"']+)["']/g)) found.push(from);
+  return found;
 }
 
-/** The files either release runs in the web process, and those it runs in the main one. Bundles the sources four times over. */
-export async function unitFiles(oldDir: string, newDir: string): Promise<{ web: Set<string>; main: Set<string> }> {
-  const union = async (entries: readonly string[], stop?: string) => new Set((await Promise.all([...new Set([oldDir, newDir])].map((dir) => filesOf(dir, entries, stop)))).flatMap((files) => [...files]));
-  const [web, main] = await Promise.all([union([WEB_ENTRY, APP_ENTRY]), union([MAIN_ENTRY], FALLBACK_PAGES)]);
-  return { web, main };
+/** Repo-relative files that the entries run; stop is not followed. */
+export function filesOf(root: string, entries: readonly string[], stop?: string): Set<string> {
+  const files = new Set(entries);
+  for (const file of files) {
+    if (!/\.[jt]sx?$/.test(file)) continue;
+    for (const from of importsOf(readFileSync(join(root, file), "utf8"))) {
+      const next = join(dirname(file), from);
+      if (next !== stop && existsSync(join(root, next))) files.add(next);
+    }
+  }
+  return files;
+}
+
+/** The files either release runs in the web process, and those it runs in the main one. */
+export function unitFiles(oldDir: string, newDir: string): { web: Set<string>; main: Set<string> } {
+  const union = (entries: readonly string[], stop?: string) => new Set([...new Set([oldDir, newDir])].flatMap((dir) => [...filesOf(dir, entries, stop)]));
+  return { web: union([WEB_ENTRY, APP_ENTRY]), main: union([MAIN_ENTRY], FALLBACK_PAGES) };
 }
 
 /**
@@ -63,6 +58,6 @@ export async function unitsChanged(oldDir: string, newDir: string, changed: read
   if (changed.length === 0) return "all";
   if (![oldDir, newDir].every((dir) => existsSync(join(dir, WEB_ENTRY)))) return "all";
   if (live.length === 0) return "web";
-  const { web, main } = await files(oldDir, newDir);
+  const { web, main } = files(oldDir, newDir);
   return live.every((file) => web.has(file) && !main.has(file)) ? "web" : "all";
 }

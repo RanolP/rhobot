@@ -184,7 +184,7 @@ export class CodeTasks {
       t.finishedAt = new Date().toISOString();
       this.#save();
       const why = t.sessionId === undefined ? "before its session started" : !existsSync(t.dir) ? "and its worktree is gone" : `${restarts} times in a row`;
-      void this.#report(t, false, `rhobot restarted while this task ran (${why}), so it stopped. ${existsSync(t.dir) ? "Its worktree, commits and session remain: code_send continues it." : "Start a new code_task."}`);
+      void this.#look(t).then((seen) => this.#report(t, false, `rhobot restarted while this task ran (${why}), so it stopped. ${existsSync(t.dir) ? "Its worktree, commits and session remain: code_send continues it." : "Start a new code_task."}`, seen));
     }
   }
 
@@ -666,7 +666,7 @@ export class CodeTasks {
                 check: {
                   command: checkCommand(task.dir, task.check),
                   onResult: async (ok: boolean, output: string) => {
-                    const tree = await this.#filesTree(task);
+                    const tree = ok ? await this.#filesTree(task) : undefined;
                     task.checked = { ok, output: output.slice(-1_500), ...(tree === undefined ? {} : { tree }) };
                     this.#save();
                   },
@@ -682,9 +682,16 @@ export class CodeTasks {
         clearTimeout(timer);
         await place.then(({ shellsFile }) => this.#stopLeftovers(task, shellsFile), () => undefined);
         if (r.costUsd !== undefined) task.costUsd = (task.costUsd ?? 0) + r.costUsd;
-        // Still live here: a code_send during the signing waits as steering and is picked up just below.
+        // Still live here: a code_send during the signing or the judging waits as steering and is picked up below.
         r = { ...r, text: r.text + (await this.#signRun(task)) };
-        // Steering that arrived after the agent's last tool call never reached it (Cursor's "queued"): resume with it before reporting.
+        // Goal loop (Amp's /goal): a judge reads the report against the goal; not met, the session goes on by itself, a few rounds at most.
+        // The judge also sees what the worktree holds, so a report's claims are checked against the commits and diff rather than taken alone.
+        const goal = task.goal === undefined || task.followUp === undefined ? task.goal : followUpGoal(task.goal, task.followUp);
+        // Looked at once, for the judge and the report alike: the run and all it started are over, so nothing changes the files in between.
+        const seen = await this.#look(task);
+        let check = r.ok && goal !== undefined && this.#o.judge !== undefined && live.steer.length === 0 ? await this.#judge(goal, r.text, factsText(seen.facts)) : undefined;
+        // Steering that arrived after the agent's last tool call, up to here, never reached it (Cursor's "queued"): resume with it before
+        // reporting. Nothing is waited for between this and the task's end, so none comes too late to be seen.
         if (!abort.signal.aborted && live.steer.length > 0) {
           const text = live.steer.splice(0).join("\n\n");
           delete task.queued;
@@ -692,13 +699,8 @@ export class CodeTasks {
           this.#launch(task, `[follow-up from rhobot, sent while you were finishing]\n${text}\n\nWhen done, commit any changes as before and end with a report that covers the whole task, this message included.`);
           return;
         }
-        // Goal loop (Amp's /goal): a judge reads the report against the goal; not met, the session goes on by itself, a few rounds at most.
-        // The judge also sees what the worktree holds, so a report's claims are checked against the commits and diff rather than taken alone.
-        const goal = task.goal === undefined || task.followUp === undefined ? task.goal : followUpGoal(task.goal, task.followUp);
-        let check = r.ok && goal !== undefined && this.#o.judge !== undefined ? await this.#judge(goal, r.text, await this.#worktreeFacts(task)) : undefined;
         // The check command is a fact, not a reading of the report: whatever the judge says, unmet until it passed on these files.
-        const unchecked = r.ok && check?.blocked !== true ? await this.#unchecked(task) : undefined;
-        if (unchecked !== undefined) check = { met: false, reason: unchecked };
+        if (r.ok && check?.blocked !== true && seen.unchecked !== undefined) check = { met: false, reason: seen.unchecked };
         if (check !== undefined) task.goalCheck = check.reason;
         if (check?.met === true) task.goalMet = true;
         if (check !== undefined && !check.met && check.blocked !== true && (task.rounds ?? 0) < (this.#o.maxRounds ?? 3)) {
@@ -713,7 +715,7 @@ export class CodeTasks {
         task.finishedAt = new Date().toISOString();
         if (task.kind === "review" && r.ok) task.report = headOf(r.text, 20_000);
         this.#save();
-        await this.#report(task, r.ok, r.text, check);
+        this.#report(task, r.ok, r.text, seen, check);
       });
   }
 
@@ -770,12 +772,12 @@ export class CodeTasks {
     }
   }
 
-  /** Commits, diffstat and uncommitted files of a task's worktree against its base, for the goal judge. */
-  async #worktreeFacts(task: CodeTask): Promise<string> {
-    if (!existsSync(task.dir)) return "(worktree missing)";
+  /** Commits, diffstat and uncommitted files of a task's worktree against its base; undefined when the worktree is gone. */
+  async #worktreeFacts(task: CodeTask): Promise<WorktreeFacts | undefined> {
+    if (!existsSync(task.dir)) return undefined;
     const safe = (args: string[]) => this.#git(args, task.dir).catch((e: unknown) => `(${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
     const [commits, diffstat, status] = await Promise.all([safe(["log", "--oneline", "--no-decorate", `origin/${task.base}..HEAD`]), safe(["diff", "--stat", `origin/${task.base}...HEAD`]), safe(["status", "--porcelain"])]);
-    return `commits:\n${commits.slice(0, 3_000) || "(none)"}\ndiffstat:\n${diffstat.slice(-3_000) || "(no changes)"}\nuncommitted:\n${status.slice(0, 1_500) || "(clean)"}`;
+    return { commits, diffstat, status };
   }
 
   /** The git tree of the worktree's files as they are, committed or not (ignored ones left out): the same files give the same tree whatever the commits. Works on a copy of the index, so the agent's staging stays as it was. */
@@ -783,7 +785,10 @@ export class CodeTasks {
     const scratch = mkdtempSync(join(tmpdir(), "rhobot-index-"));
     try {
       const index = join(scratch, "index");
-      copyFileSync(resolve(task.dir, await this.#git(["rev-parse", "--git-path", "index"], task.dir)), index);
+      // The .git of a worktree is a file that names its own git dir.
+      const own = /^gitdir: (.+)$/m.exec(readFileSync(join(task.dir, ".git"), "utf8"))?.[1];
+      if (own === undefined) throw new Error(`${task.dir}/.git names no git dir`);
+      copyFileSync(resolve(task.dir, own, "index"), index);
       const onCopy = (...args: string[]) => this.#o.run("env", [`GIT_INDEX_FILE=${index}`, onPath("git"), ...args], task.dir);
       const added = await onCopy("add", "-A");
       const r = added.code === 0 ? await onCopy("write-tree") : added;
@@ -822,11 +827,15 @@ export class CodeTasks {
     return resolve(dir, await this.#git(["rev-parse", "--git-common-dir"], dir));
   }
 
-  async #report(task: CodeTask, ok: boolean, text: string, check?: GoalVerdict): Promise<void> {
-    const range = `origin/${task.base}..HEAD`;
-    const safe = (args: string[]) => this.#git(args, task.dir).catch((e: unknown) => `(${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
-    const [commits, diffstat, status] = existsSync(task.dir) ? await Promise.all([safe(["log", "--oneline", "--no-decorate", range]), safe(["diff", "--stat", `origin/${task.base}...HEAD`]), safe(["status", "--porcelain"])]) : ["", "", ""];
-    const checked = task.check === undefined ? undefined : { command: task.check, passed: (await this.#unchecked(task)) === undefined };
+  /** A task's worktree after a run: what it holds, and why its check does not count as passed there. */
+  async #look(task: CodeTask): Promise<{ facts: WorktreeFacts | undefined; unchecked: string | undefined }> {
+    const [facts, unchecked] = await Promise.all([this.#worktreeFacts(task), this.#unchecked(task)]);
+    return { facts, unchecked };
+  }
+
+  #report(task: CodeTask, ok: boolean, text: string, { facts, unchecked }: { facts: WorktreeFacts | undefined; unchecked: string | undefined }, check?: GoalVerdict): void {
+    const { commits, diffstat, status } = facts ?? { commits: "", diffstat: "", status: "" };
+    const checked = task.check === undefined ? undefined : { command: task.check, passed: unchecked === undefined };
     this.#o.onDone(task.threadId, {
       id: task.id,
       title: task.title,
@@ -847,6 +856,12 @@ export class CodeTasks {
     });
   }
 }
+
+/** Each as git prints it, or why it could not. */
+type WorktreeFacts = { commits: string; diffstat: string; status: string };
+/** What a worktree holds, for the goal judge. */
+const factsText = (facts: WorktreeFacts | undefined): string =>
+  facts === undefined ? "(worktree missing)" : `commits:\n${facts.commits.slice(0, 3_000) || "(none)"}\ndiffstat:\n${facts.diffstat.slice(-3_000) || "(no changes)"}\nuncommitted:\n${facts.status.slice(0, 1_500) || "(clean)"}`;
 
 /** The head of a text, saying so when the rest is cut: a report that just ends reads as a complete one. */
 const headOf = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}\n[cut here: ${text.length - max} more chars]` : text);

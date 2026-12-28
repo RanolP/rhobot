@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentCatalog } from "../../src/agents/agents.ts";
 import { livePrompt, usePrompts } from "../../src/config/prompts.ts";
-import { unitFiles, unitsChanged } from "../../src/supervisor/units.ts";
+import { importsOf, unitFiles, unitsChanged } from "../../src/supervisor/units.ts";
 import { eventGuides } from "../../src/threads/event-guides.ts";
 import { finish, tmp } from "../check-light.ts";
 
@@ -16,7 +16,12 @@ try {
   // panel's every tweak restarts everything.
   {
     const root = fileURLToPath(new URL("../..", import.meta.url));
-    // The sources are bundled once for all these questions: they are the same for each.
+    // What counts as running a file, in each way the sources write it. A type, or the text of a string, runs nothing.
+    assert.deepEqual(
+      importsOf(`import a, { b, type C } from "./1.ts";\nimport {\n  d,\n} from '../2.ts';\nimport * as e from "./3.ts";\nexport { f } from "./4.ts";\nexport * from "./5.ts";\nimport "./6.css";\n  const g = await import("./7.ts");\nimport type { H } from "./no.ts";\nimport type {\n  I,\n} from "./no.ts";\nexport type { J } from "./no.ts";\nimport type K from "./no.ts";\nexport type L = { m: number }\nimport { n } from "./8.ts";\nimport o from "node:path";\nconst p = "from './no.ts'";\n`).sort(),
+      ["../2.ts", "./1.ts", "./3.ts", "./4.ts", "./5.ts", "./6.css", "./7.ts", "./8.ts"],
+    );
+    // The sources are read once for all these questions: they are the same for each.
     const files = unitFiles(root, root);
     const units = (...changed: string[]) => unitsChanged(root, root, changed, () => files);
     for (const files of [["src/panel/app/main.tsx"], ["src/panel/app/api.ts", "scripts/checks/panel.ts", "docs/x.md"], ["src/panel/web.ts", "src/panel/pages.ts", "src/panel/bundle.ts"], ["src/panel/page.ts"], ["src/panel/confirm-client.ts", "src/panel/surface-client.ts"], ["scripts/checks/deploy.ts"], ["config/agent-thread.md", "config/prompt-budget.json"], ["config/models/gemini.md", "src/panel/page.ts"]]) assert.equal(await units(...files), "web", files.join());

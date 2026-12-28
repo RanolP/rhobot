@@ -188,8 +188,8 @@ export function descriptionOf(concept: string, songs: readonly { song: Song; at:
   ].join("\n");
 }
 
-/** fps and shrink: a check asks for fewer than FPS and a quarter of the size (openStudio), its sound unpacked (AAC takes FFmpeg a second for twenty); tenths of a second must stay whole frames. */
-export type KaraokeOptions = { concept: string; count?: number; seed?: number; only?: string[]; fps?: number; shrink?: number; log?: (line: string) => void };
+/** fps and shrink: a check asks for fewer than FPS and a quarter of the size (openStudio), its sound unpacked (AAC takes FFmpeg a second for twenty); tenths of a second must stay whole frames. loudness: the filter that brings a backing to its level; loudnorm, for any backing, takes as long as the rest of a rough film, so a check of a plain tone may give a quicker one. */
+export type KaraokeOptions = { concept: string; count?: number; seed?: number; only?: string[]; fps?: number; shrink?: number; loudness?: string; log?: (line: string) => void };
 /** Where the songs' sound and lyrics come from and the video goes; the check gives its own, and a studio it opened while the lyrics are read. */
 export type KaraokeSources = { studio: ReturnType<typeof openStudio>; backing: (song: Song) => Promise<string>; lyrics: (song: Song) => Promise<LyricsItem[]>; timing: (song: Song, backing: string, seconds: number, lines: Line[]) => Promise<Timing>; video: (song: Song, backing: string) => Promise<Backdrop | undefined>; out: string };
 
@@ -279,7 +279,7 @@ export async function makeKaraoke(concepts: Concept[], o: KaraokeOptions, given:
     const sound = async (c: (typeof cuts)[number], i: number) => {
       const [wav, guide] = [join(work, `${i}.wav`), join(work, `${i}-guide.wav`)];
       await writeFile(guide, guideWav(c.guide, c.seconds));
-      const mix = `[0:a]atrim=0:${c.seconds},loudnorm=I=-14:TP=-1.5,aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${c.seconds}[band];[band][1:a]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.84:level=0,afade=t=in:d=${i === 0 ? 0.4 : `${FADE}:curve=qsin`},afade=t=out:st=${n2(c.seconds - FADE)}:d=${FADE}${i === cuts.length - 1 ? "" : ":curve=qsin"},atrim=0:${c.seconds}[out]`;
+      const mix = `[0:a]atrim=0:${c.seconds},${o.loudness ?? "loudnorm=I=-14:TP=-1.5"},aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${c.seconds}[band];[band][1:a]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.84:level=0,afade=t=in:d=${i === 0 ? 0.4 : `${FADE}:curve=qsin`},afade=t=out:st=${n2(c.seconds - FADE)}:d=${FADE}${i === cuts.length - 1 ? "" : ":curve=qsin"},atrim=0:${c.seconds}[out]`;
       made(wav, await ffmpeg(["-ss", String(c.start), ...(await inputOf(c.file)), ...(await inputOf(guide)), "-filter_complex", mix, "-map", "[out]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", wav]));
     };
     // Not waited for here: the first clip's sound is made while the browser starts.

@@ -10,9 +10,9 @@ try {
       let polled = 0;
       let mcpError = "boom";
       let good = "one";
-      const live = await openPanel({ deploy: () => ({ good }), mcp: () => [{ name: "demo", state: "failed" as const, lastError: mcpError }], sources: () => [{ source: "Watch", target: "x", lastPollAt: new Date(polled++).toISOString() }] }, { beatMs: 5 });
+      const live = await openPanel({ deploy: () => ({ good }), mcp: () => [{ name: "demo", state: "failed" as const, lastError: mcpError }], sources: () => [{ source: "Watch", target: "x", lastPollAt: new Date(polled++).toISOString() }] }, { beatMs: 2 });
       const follow = async (page: string) => {
-        const r = ((await get(live, `/api/stream?page=${page}`)).body as ReadableStream<Uint8Array>).getReader();
+        const r = (await get(live, `/api/stream?page=${page}`)).stream();
         const stamps: string[] = [];
         const reading = (async () => {
           let text = "";
@@ -36,7 +36,7 @@ try {
       assert.equal((await get(live, "/api/stream?page=nope")).status, 400);
       // Several windows on screen: one stream stamps the page of each.
       assert.equal((await get(live, "/api/stream?page=status&page=nope")).status, 400);
-      const both = ((await get(live, "/api/stream?page=status&page=settings")).body as ReadableStream<Uint8Array>).getReader();
+      const both = (await get(live, "/api/stream?page=status&page=settings")).stream();
       const stamped = new Set<string>();
       for (let text = ""; stamped.size < 2; ) {
         const c = await both.read();

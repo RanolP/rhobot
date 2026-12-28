@@ -35,7 +35,6 @@ try {
   await host.idle();
   assert.equal(turns, 0);
   const refused = [await edit({ edits: [{ path: "rows", value: 1 }] }), await edit({ edits: "x" }), await edit({ surfaceId: "gone", edits: [] }), await edit({ edits: [] }, false)];
-  for (const answer of refused) await answer.arrayBuffer();
   assert.deepEqual(refused.map((answer) => answer.status), [400, 400, 404, 401]);
   const kept = host.threads.ui(maker).length;
   assert.match(say({ version: "1.0", updateComponents: { surfaceId: "plan", components: [] } }), /Nothing changed[\s\S]*window "동선"[\s\S]*"done":true/);

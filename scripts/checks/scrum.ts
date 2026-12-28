@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ScrumStore, idxToLetters, parseTable, workdaysBetween, type Item } from "../../src/scrum/store.ts";
 import { SyncError, jiraSync, prSync } from "../../src/scrum/sync.ts";
 import { tmp, finish } from "../check-light.ts";
-import { scrumThread } from "../../src/panel/panel.ts";
+import { scrumThread } from "../../src/panel/thread-list.ts";
 import { parseSubmitted, submittedReader } from "../../src/scrum/submitted.ts";
 
 let passed = false;

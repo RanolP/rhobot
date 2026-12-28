@@ -10,7 +10,7 @@ let passed = false;
 try {
   const fake = "Zq8".repeat(12);
         const root = "/Users/me/Library/Application Support/rhobot/code/work/ct_1";
-        const calls: import("../../src/panel/panel.ts").ToolCall[] = [
+        const calls: import("../../src/panel/log-items.ts").ToolCall[] = [
           { name: "Bash", input: { command: `cd "${root}"; ./go.sh ${root}/a.ts` }, result: { text: Array.from({ length: 14 }, (_, i) => `l${i}`).join("\n") } },
           { name: "Read", input: { file_path: `${root}/src/a.ts` }, result: { text: "the file's words" } },
           { name: "mcp__r__send_message", input: { text: "hi" }, result: { text: "sent" } },
@@ -60,7 +60,7 @@ try {
         asked.length = 0;
         log.length = 1;
         // The stream carries the sources only to an open pane, and pushes again when the shown work moves.
-        const r = ((await get(pw, "/api/stream?work=ct_1")).body as ReadableStream<Uint8Array>).getReader();
+        const r = (await get(pw, "/api/stream?work=ct_1")).stream();
         let text = "";
         const pushes = () => [...text.matchAll(/event: work\ndata: ([^\n]*)\n/g)].map((m) => JSON.parse(m[1] as string) as { sources: { id: string }[]; stamp?: string });
         const late = new Promise<never>((_, no) => setTimeout(() => no(new Error(`the stream pushed no more work: ${text}`)), 15_000).unref());
@@ -76,7 +76,7 @@ try {
         const many = Array.from({ length: 9 }, (_, i) => ({ id: `t${i}`, origin: { interface: "WebChat" }, lastActivity: `2026-12-20T01:00:0${9 - i}.000Z` }));
         const po = await openPanel({ threads: () => many, conversation: () => ({ open: true, log, ui: [] }), toolCalls: async () => new Map([["m1", calls]]) });
         assert.equal((await get(po, "/api/work?id=t8")).status, 200);
-        const ro = ((await get(po, "/api/stream?work=&thread=t8")).body as ReadableStream<Uint8Array>).getReader();
+        const ro = (await get(po, "/api/stream?work=&thread=t8")).stream();
         text = "";
         while (pushes().length < 1) text += new TextDecoder().decode((await ro.read()).value);
         assert.deepEqual(pushes()[0]?.sources.map((s) => s.id), ["t0", "t1", "t2", "t3", "t4", "t5", "t8"]);

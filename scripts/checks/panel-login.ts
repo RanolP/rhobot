@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { startPanel } from "../../src/panel/panel.ts";
 import { finish, logs, until } from "../check-light.ts";
+import { get, post } from "../check-panel.ts";
 
 let passed = false;
 try {
@@ -32,8 +33,8 @@ try {
     const one = mkLogin([{ id: "cloud-1", url: "https://one.atlassian.net" }]);
     const baseDeps = { inbox: () => [], threads: () => [], schedules: () => [], requests: () => [], answer: () => false, close: () => false, journal: () => [], mcp: () => [], mcpLogin: { state: () => ({ state: "idle" as const }), start: () => undefined }, sources: () => [], jira: async () => ({ state: "not-logged-in" as const }), conversation: () => undefined, uiAction: () => false, endedThreads: () => [], closeThread: () => undefined, toolCalls: async () => new Map(), composing: () => false, busy: () => new Set<string>(), chatSend: () => "" };
     const pj = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, jiraLogin: one }, log: (m) => logs.push(m) });
-    const postJ = (path: string, body: unknown, cookie = true) => fetch(`http://127.0.0.1:${pj.port}${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: "rhobot_panel=tok" } : {}) }, body: JSON.stringify(body) });
-    const stateJ = async () => ((await (await fetch(`http://127.0.0.1:${pj.port}/api/state`, { headers: { Cookie: "rhobot_panel=tok" } })).json()) as { connections: { jira: { login: { state: string; url?: string; site?: string; sites?: unknown[]; error?: string } } } }).connections.jira.login;
+    const postJ = (path: string, body: unknown, cookie = true) => post(pj, path, body, cookie);
+    const stateJ = async () => ((await (await get(pj, "/api/state")).json()) as { connections: { jira: { login: { state: string; url?: string; site?: string; sites?: unknown[]; error?: string } } } }).connections.jira.login;
     assert.equal((await postJ("/api/jira/login", {}, false)).status, 401);
     assert.equal((await stateJ()).state, "idle");
     assert.equal((await postJ("/api/jira/login", { force: true })).status, 200);
@@ -53,7 +54,7 @@ try {
 
     const many = mkLogin([{ id: "c-a", url: "https://a.atlassian.net" }, { id: "c-b", url: "https://b.atlassian.net" }]);
     const pm = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, jiraLogin: many }, log: (m) => logs.push(m) });
-    const postM = (path: string, body: unknown) => fetch(`http://127.0.0.1:${pm.port}${path}`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: "rhobot_panel=tok" }, body: JSON.stringify(body) });
+    const postM = (path: string, body: unknown) => post(pm, path, body);
     assert.equal((await postM("/api/jira/site", { siteId: "c-a" })).status, 409); // nothing to choose yet
     assert.equal((await postM("/api/jira/login", {})).status, 200);
     releaseLogin?.();
@@ -67,8 +68,8 @@ try {
     // The panel's answer buttons reach the request store: the open request takes its option, anything else is refused.
     const answered: string[] = [];
     const pa = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, threads: () => [{ id: "t1", origin: { interface: "cli" } }] as never, jiraLogin: one, requests: () => [{ id: "r1", threadId: "t1", kind: "decision" as const, question: "deploy?", options: ["deploy", "discard"] }], answer: (id, text) => id === "r1" && ["deploy", "discard"].includes(text) && answered.push(`${id}:${text}`) > 0 }, log: (m) => logs.push(m) });
-    const postA = (body: unknown) => fetch(`http://127.0.0.1:${pa.port}/api/requests/answer`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: "rhobot_panel=tok" }, body: JSON.stringify(body) });
-    assert.deepEqual(((await (await fetch(`http://127.0.0.1:${pa.port}/api/sidebar`, { headers: { Cookie: "rhobot_panel=tok" } })).json()) as { waiting: Record<string, number> }).waiting, { t1: 1 }); // the sidebar only counts; answering happens on the thread's chat page
+    const postA = (body: unknown) => post(pa, "/api/requests/answer", body);
+    assert.deepEqual(((await (await get(pa, "/api/sidebar")).json()) as { waiting: Record<string, number> }).waiting, { t1: 1 }); // the sidebar only counts; answering happens on the thread's chat page
     assert.equal((await postA({ id: "r1", text: "discard" })).status, 200);
     assert.equal((await postA({ id: "r9", text: "discard" })).status, 409);
     assert.equal((await postA({ id: "r1" })).status, 400);
@@ -77,7 +78,7 @@ try {
     // A busy thread says so in its chat view and in the sidebar; both go when the turn ends.
     const busySet = new Set<string>(["t1"]);
     const pb = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, threads: () => [{ id: "t1", origin: { interface: "cli" } }] as never, conversation: (id: string) => (id === "t1" ? { open: true, log: [] } : undefined) as never, jiraLogin: one, busy: () => busySet }, log: (m) => logs.push(m) });
-    const getB = async (path: string) => (await fetch(`http://127.0.0.1:${pb.port}${path}`, { headers: { Cookie: "rhobot_panel=tok" } })).json() as Promise<{ busy?: string[] | boolean }>;
+    const getB = async (path: string) => (await get(pb, path)).json() as Promise<{ busy?: string[] | boolean }>;
     assert.equal((await getB("/api/threads/t1/view")).busy, true);
     assert.deepEqual((await getB("/api/sidebar")).busy, ["t1"]);
     busySet.delete("t1");
@@ -87,23 +88,36 @@ try {
     // The close button reaches the store: an open request closes (200), an unknown one is refused (409).
     const closedIds: string[] = [];
     const pc = await startPanel({ port: 0, token: "tok", deps: { ...baseDeps, jiraLogin: one, close: (id) => id === "r1" && closedIds.push(id) > 0 }, log: (m) => logs.push(m) });
-    const postC = (body: unknown) => fetch(`http://127.0.0.1:${pc.port}/api/requests/close`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: "rhobot_panel=tok" }, body: JSON.stringify(body) });
+    const postC = (body: unknown) => post(pc, "/api/requests/close", body);
     assert.equal((await postC({ id: "r1" })).status, 200);
     assert.equal((await postC({ id: "r9" })).status, 409);
     assert.deepEqual(closedIds, ["r1"]);
     await pc.close();
 
-    const slow = mkLogin([{ id: "x", url: "u" }], 50);
-    slow.start(false);
-    await until(() => slow.state().state === "failed", "the login timeout");
-    assert.match((slow.state() as { error: string }).error, /in time/);
-    const undecided = mkLogin([{ id: "a", url: "a" }, { id: "b", url: "b" }], 80);
-    releaseLogin = undefined;
-    undecided.start(false);
-    await until(() => releaseLogin !== undefined, "the login to wait for its code");
-    release();
-    await until(() => undecided.state().state === "choose-site", "the choice");
-    await until(() => undecided.state().state === "failed", "the unanswered site choice to time out");
+    // Time passes when the check says so: no login waits for it, and none runs out of it on a busy machine.
+    const realTimeout = globalThis.setTimeout;
+    const limits: { ms: number; end: () => void }[] = [];
+    // Only the two limits given below: the closed panels' connections still set timers of their own.
+    globalThis.setTimeout = ((end: () => void, ms: number) => ([50, 80].includes(ms) ? (limits.push({ ms, end }), { unref() {} }) : realTimeout(end, ms))) as never;
+    try {
+      const slow = mkLogin([{ id: "x", url: "u" }], 50);
+      slow.start(false);
+      await until(() => limits.length === 1, "the login to wait for its code");
+      assert.deepEqual([slow.state().state, limits[0]?.ms], ["waiting-for-browser", 50]);
+      limits[0]?.end();
+      await until(() => slow.state().state === "failed", "the login timeout");
+      assert.match((slow.state() as { error: string }).error, /in time/);
+      const undecided = mkLogin([{ id: "a", url: "a" }, { id: "b", url: "b" }], 80);
+      undecided.start(false);
+      await until(() => limits.length === 2, "the second login to wait for its code");
+      release();
+      await until(() => undecided.state().state === "choose-site", "the choice");
+      assert.deepEqual(limits.map((x) => x.ms), [50, 80, 80]);
+      limits[2]?.end();
+      await until(() => undecided.state().state === "failed", "the unanswered site choice to time out");
+    } finally {
+      globalThis.setTimeout = realTimeout;
+    }
   }
   passed = true;
 } finally {

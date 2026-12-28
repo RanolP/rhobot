@@ -137,7 +137,7 @@ export function parseAmpTurns(md: string): AmpTurn[] {
     .map((t) => (t.role === "user" && /^\*\*Tool Result:?\*\*/.test(t.text) ? { ...t, role: "tool" as const } : t));
 }
 
-/** The panel's own tool-call item for a run of calls (panel.ts callsItem), passed in so this file needs no import of panel.ts. */
+/** The panel's own tool-call item for a run of calls (log-items.ts callsItem), passed in so this file needs no import of it. */
 export type CallsOf = (key: string, calls: AmpCall[]) => Item | undefined;
 
 /** One Amp thread as a conversation: the user's turns as sent bubbles, Amp's as replies, like a rhobot thread. */
@@ -251,7 +251,7 @@ export const ampHeader = (id: string, meta: AmpMeta = {}): HeadPart[] => {
   ];
 };
 
-/** A tool call as the rhobot chat draws one (panel.ts's ToolCall), kept structural so this file needs no import of panel.ts. */
+/** A tool call as the rhobot chat draws one (log-items.ts's ToolCall), kept structural so this file needs no import of it. */
 export type AmpCall = { name: string; input: unknown; result?: { text?: string; error?: true } };
 export type AmpItem = { kind: "user" | "assistant"; text: string } | { kind: "calls"; calls: AmpCall[] };
 

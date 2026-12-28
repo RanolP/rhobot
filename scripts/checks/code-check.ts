@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CodeTasks, checkCommand, checkOutcome, type CodeDone } from "../../src/code/code-tasks.ts";
+import type { Runner } from "../../src/supervisor/releases.ts";
 import { tmp, until, finish } from "../check-light.ts";
 import { bareRepo, cloneRepo, commitAll, gitOnceCloned } from "../check-git.ts";
 
@@ -14,8 +15,10 @@ try {
   const base = bareRepo(origin, { "README.md": "hi\n" });
   const done: CodeDone[] = [];
   const prompts: string[] = [];
+  // What a report lists of the commits is not asked here, and each of the five runs would list them twice.
+  const run: Runner = async (cmd, args, cwd, keep) => (args[0] === "log" || args[0] === "diff" ? { code: 0, output: "" } : gitOnceCloned(cmd, args, cwd, keep));
   const tasks = new CodeTasks({
-    dir: join(tmp, "code"), run: gitOnceCloned, clone: async (_repo, path) => cloneRepo(origin, path, base), onDone: (_t, d) => done.push(d),
+    dir: join(tmp, "code"), run, clone: async (_repo, path) => cloneRepo(origin, path, base), onDone: (_t, d) => done.push(d),
     coder: async ({ dir, prompt, onSession, check }) => {
       prompts.push(prompt);
       onSession("k1");

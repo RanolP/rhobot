@@ -15,7 +15,9 @@ const LINGER_MS = 200;
 const { setTimeout } = globalThis;
 const cwd = process.cwd();
 const environment = { ...process.env };
-const globals = new Map(Reflect.ownKeys(globalThis).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)!]));
+/** Only looking at one of these loads node's fetch, 15 ms of CPU in every process; a check that replaces one puts it back itself. */
+const LAZY: readonly PropertyKey[] = ["FormData", "Headers", "Request", "Response", "MessageEvent", "CloseEvent", "WebSocket", "EventSource"];
+const globals = new Map(Reflect.ownKeys(globalThis).filter((key) => !LAZY.includes(key)).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)!]));
 process.on("message", (order: Order) => void run(order).then((report) => process.send?.(report)));
 /** What an idle worker holds open: the line to the runner. */
 const idle = held().length;

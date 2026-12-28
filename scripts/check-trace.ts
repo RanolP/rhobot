@@ -9,11 +9,11 @@
 // each, under a number of their own (x.ts?2), so no check sees what another left in them, and what they read is read, and
 // written down, again. Dependencies are loaded once: a check that uses one also gets everything seen loading from it.
 import childProcess from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { registerHooks,stripTypeScriptTypes, syncBuiltinESMExports } from "node:module";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stripped } from "./check-strip.ts";
 
 /** file: its content (or that it is missing); list: a folder's names; closure: a module and all it imports; tree: every file of the repo; src: every file under src; program: an executable. */
 export type InputKind = "file" | "list" | "closure" | "tree" | "src" | "program";
@@ -28,7 +28,6 @@ function trace(target: string, root: string): void {
   let out = fs.openSync(target, "a");
   const write = fs.writeSync;
   const [exists, stat, read, open, close] = [fs.existsSync, fs.statSync, fs.readFileSync, fs.openSync, fs.closeSync];
-  const [makeDir, writeFile, rename] = [fs.mkdirSync, fs.writeFileSync, fs.renameSync];
   const seen = new Set<string>();
   const note = (kind: InputKind, path: string) => {
     const line = `${JSON.stringify([kind, path])}\n`;
@@ -80,7 +79,8 @@ function trace(target: string, root: string): void {
 
   const rootUrl = `${pathToFileURL(root).href}/`;
   const ours = (url: string) => url.startsWith(rootUrl) && !url.includes("/node_modules/");
-  const stripped = new Map<string, string>();
+  const sources = new Map<string, string>();
+  const compiled = process.env["NODE_COMPILE_CACHE"];
   /**
    * A module that names a file beside it: that file, as node would find it. Node also looks up links and the package's
    * settings on the way, for each of hundreds of modules; it still does for every other name, and to say what is missing.
@@ -114,8 +114,8 @@ function trace(target: string, root: string): void {
       if (url.endsWith("/node_modules/esbuild/lib/main.js")) return { format: "commonjs", source: `${read(fileURLToPath(url), "utf8")}\n;globalThis[Symbol.for("rhobot.check-trace.bundler")](module);`, shortCircuit: true };
       if (!/\.ts\?\d+$/.test(url) || !ours(url)) return next(url, context);
       const path = fileURLToPath(url);
-      let source = stripped.get(path);
-      if (source === undefined) stripped.set(path, (source = strip(read(path, "utf8"))));
+      let source = sources.get(path);
+      if (source === undefined) sources.set(path, (source = stripped(read(path, "utf8"), compiled)));
       return { format: "module", source, shortCircuit: true };
     },
   });
@@ -146,26 +146,6 @@ function trace(target: string, root: string): void {
       ...Object.fromEntries((["buildSync", "context"] as const).map((name) => [name, () => { throw new Error(`esbuild's ${name} does not tell check-trace.ts what it reads; use build`); }])),
     };
   });
-  /**
-   * Stripped sources are kept by content beside what node compiled: node does that only for modules it loads itself, and
-   * stripping was over half the CPU of a process's first check (0.26 of 0.47 s, 2026-12).
-   */
-  const kept = process.env["NODE_COMPILE_CACHE"] === undefined ? undefined : join(process.env["NODE_COMPILE_CACHE"], `stripped-${process.version}`);
-  const strip = (text: string): string => {
-    if (kept === undefined) return stripTypeScriptTypes(text);
-    const file = join(kept, createHash("sha1").update(text).digest("hex"));
-    try {
-      return read(file, "utf8");
-    } catch {
-      // not stripped yet
-    }
-    const source = stripTypeScriptTypes(text);
-    makeDir(kept, { recursive: true });
-    writeFile(`${file}.${process.pid}`, source);
-    rename(`${file}.${process.pid}`, file); // another process never reads half of it
-    return source;
-  };
-
   /** Replaces holder[name] by one that calls before first; its other properties (util.promisify's symbols too) stay. */
   const wrap = (holder: object, name: string, before: (args: unknown[]) => void) => {
     const original = Reflect.get(holder, name) as unknown;

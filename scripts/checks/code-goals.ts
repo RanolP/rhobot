@@ -108,6 +108,19 @@ try {
       assert.ok(goalPrompts.at(-1)?.includes("sent while you were finishing") && goalPrompts.at(-1)?.includes("and the footer"));
       await new Promise((r) => setTimeout(r, 50));
       assert.equal(goalDone.length, 3, "one code.done after the follow-up");
+      // Regression caught: what was sent while the judge read the report was dropped, though code_send had answered that it was delivered.
+      const midPrompts: string[] = [];
+      const midDone: CodeDone[] = [];
+      const midTasks: CodeTasks = new CodeTasks({
+        dir: join(tmp, "code-mid"), run: fakeGit, clone: fakeClone,
+        coder: async ({ prompt, onSession }) => { midPrompts.push(prompt); onSession("j1"); return { ok: true, text: "done" }; },
+        judge: async () => { if (midPrompts.length === 1) midTasks.send(midTasks.list("t7")[0]!.id, "and the sidebar"); return { met: true, reason: "r" }; },
+        onDone: (_t, d) => midDone.push(d),
+      });
+      await midTasks.start("t7", { repo: "acme/web", title: "mid", instructions: "small fix", goal: "it is fixed" });
+      for (let i = 0; i < 3000 && midDone.length < 1; i++) await new Promise((r) => setTimeout(r, 5));
+      assert.equal(midPrompts.length, 2);
+      assert.ok(midPrompts[1]?.includes("and the sidebar"), midPrompts[1]);
       assert.deepEqual(parseVerdict('ok {"met": false, "reason": "no tests"}'), { met: false, reason: "no tests" });
       assert.throws(() => parseVerdict("dunno"), /no verdict/);
   passed = true;

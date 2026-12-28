@@ -6,7 +6,8 @@ import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import { placeImported } from "../../src/orchestrator/threads.ts";
 import type { ThreadHandler } from "../../src/threads/thread-handler.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
-import { logItems, titleOf } from "../../src/panel/panel.ts";
+import { logItems } from "../../src/panel/log-items.ts";
+import { titleOf } from "../../src/panel/thread-list.ts";
 import { tmp, finish } from "../check-light.ts";
 
 let passed = false;

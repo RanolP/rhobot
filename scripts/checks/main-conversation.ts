@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { createConsole } from "../../src/interfaces/console.ts";
 import { isChat, ORCHESTRATOR, Orchestrator, splitPurpose } from "../../src/orchestrator/orchestrator.ts";
-import { askedHere } from "../../src/panel/panel.ts";
+import { askedHere } from "../../src/panel/log-items.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { createAgentThread, type AgentBackend } from "../../src/threads/agent-thread.ts";
 import { finish, logs, tmp } from "../check-light.ts";

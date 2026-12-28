@@ -1,10 +1,11 @@
 // Checks: runner (scripts/check-runner.ts runs again only the check files whose inputs changed). Run alone: node scripts/checks/runner.ts.
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Checkout, PASS_LIFE_MS, Passes } from "../check-cache.ts";
 import { finish, tmp } from "../check-light.ts";
 import { checkAll, toRun } from "../check-runner.ts";
+import { stripAhead, stripped } from "../check-strip.ts";
 
 const put = (root: string, path: string, text: string) => (mkdirSync(join(root, path, ".."), { recursive: true }), writeFileSync(join(root, path), text));
 const url = (path: string) => `new URL("../../${path}", import.meta.url)`;
@@ -98,6 +99,7 @@ try {
   assert.deepEqual(after(root, { "src/deep.ts": "export const n: number = 1;" }), [], "back to what had passed");
   hashes(first);
   life(first);
+  ahead(copy());
   passed = true;
 } finally {
   rmSync(join(tmp, "first/node_modules"), { force: true });
@@ -119,6 +121,21 @@ function hashes(root: string): void {
   const one = seen("one");
   assert.notEqual(seen("two"), one);
   assert.equal(seen("one"), one);
+}
+
+/** Regression caught: each of the processes stripped the edited file of its types itself, 0.2 s of CPU in every one. */
+function ahead(root: string): void {
+  const file = join(root, "src/deep.ts");
+  const text = "export const n: number = 3;";
+  put(root, "src/deep.ts", text);
+  const { edited } = toRun(join(root, "scripts/checks"), join(root, ".tmp-cache")).before;
+  assert.ok(edited.includes(realpathSync(file)), "the runner does not know what was edited");
+  const compiled = join(root, ".tmp-compiled");
+  stripAhead([...edited, join(root, "src/gone.ts"), join(root, "config/prompt.md")], compiled);
+  const kept = readdirSync(compiled, { recursive: true, encoding: "utf8" }).map((name) => join(compiled, name)).find((path) => statSync(path).isFile() && readFileSync(path, "utf8").includes("n         = 3"));
+  assert.ok(kept !== undefined, "it was not stripped");
+  writeFileSync(kept, "the kept one");
+  assert.equal(stripped(text, compiled), "the kept one");
 }
 
 /**

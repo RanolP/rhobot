@@ -1,7 +1,7 @@
 // Checks: panel. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { threadForest, titleOf, topicOf } from "../../src/panel/panel.ts";
+import { threadForest, titleOf, topicOf } from "../../src/panel/thread-list.ts";
 import { finish } from "../check-light.ts";
 
 // A split-off channel is named by its fixed topic; the conversation's own title (its first message) stays as the subtitle.
@@ -19,7 +19,7 @@ import { finish } from "../check-light.ts";
 // one thread (`amp threads markdown`) split at its role headings into user/assistant bubbles, raw HTML escaped.
 {
   const { parseAmpList, parseAmpTurns, ampLog, ampHeader, AMP_ID } = await import("../../src/panel/amp.ts");
-  const { callsItem } = await import("../../src/panel/panel.ts");
+  const { callsItem } = await import("../../src/panel/log-items.ts");
   const { formatText } = await import("../../src/panel/format.ts");
   const list = parseAmpList(JSON.stringify([{ id: "T-1", title: "old", updated: "2026-01-01T00:00:00Z" }, { id: "T-2", title: "<b>new</b>", updated: "2026-02-01T00:00:00Z" }, { title: "no id" }]));
   assert.equal(list.length, 2);
@@ -119,10 +119,10 @@ try {
     assert.ok(formatText('```ts\nconst a = "<b>";\n```', "markdown").includes('<span class="hl-k">const</span> a = <span class="hl-s">&quot;&lt;b&gt;&quot;</span>;'));
     assert.equal(formatText("<pre>const a</pre>", "telegram"), "<pre>const a</pre>");
     assert.ok(!formatText('<b class="language-x">x</b><a class="language-x">y</a>', "telegram").includes("<a"));
-    const { linkTitle } = await import("../../src/panel/panel.ts");
+    const { linkTitle } = await import("../../src/panel/link-preview.ts");
     for (const u of ["https://localhost/a/status/1", "http://127.0.0.1:4317/api/state", "http://localhost/", "file:///etc/passwd", "nope"]) assert.equal(await linkTitle(u), undefined, u);
     // A kept (translated) preview is served from disk after a restart, without fetching or translating again.
-    const { fileLinkPreviewStore } = await import("../../src/panel/panel.ts");
+    const { fileLinkPreviewStore } = await import("../../src/panel/link-preview.ts");
     const { mkdtempSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const file = `${mkdtempSync(`${tmpdir()}/linkprev-`)}/p.json`;
@@ -132,7 +132,7 @@ try {
 
   // bt1h. A handoff shows as one status line (spinner, then a check), not a generic tool card in the turn's steps.
   {
-    const { handoffItem, logItems, nowDoing } = await import("../../src/panel/panel.ts");
+    const { handoffItem, logItems, nowDoing } = await import("../../src/panel/log-items.ts");
     const call = { name: "mcp__rhobot-core__handoff", input: { document: "본 작업: x" } };
     const state = (calls: Parameters<typeof handoffItem>[1], movedOn: boolean) => { const x = handoffItem("e", calls, movedOn); return x?.kind === "handoff" ? x.state : undefined; };
     assert.deepEqual([state([call], false), state([{ ...call, result: { text: "ok" } }], false), state([call], true), state([{ name: "Read", input: {} }], false)], ["running", "done", "done", undefined]);

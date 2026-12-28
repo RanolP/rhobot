@@ -14,7 +14,7 @@ try {
       // Regression caught: a .tsx that does not compile reached a deploy.
       const panel = await openPanel();
       const appJs = await get(panel, "/app.js");
-      assert.equal(appJs.status, 200, await appJs.clone().text());
+      assert.equal(appJs.status, 200, await appJs.text());
       assert.ok((await appJs.text()).includes("rhobot:refresh"));
       const hls = await get(panel, "/hls.js");
       assert.ok(hls.status === 200 && (await hls.text()).length > 100_000, "hls.js is not served");
@@ -25,7 +25,7 @@ try {
     {
       let build: string | undefined = "one";
       const live = await openPanel({}, { webBuild: () => build, beatMs: 5 });
-      const r = ((await get(live, "/api/stream")).body as ReadableStream<Uint8Array>).getReader();
+      const r = (await get(live, "/api/stream")).stream();
       let text = "";
       const builds = () => [...text.matchAll(/event: build\ndata: ([^\n]*)\n/g)].map((m) => (JSON.parse(m[1] as string) as { id: string }).id);
       const reading = (async () => { for (let c = await r.read(); !c.done; c = await r.read()) text += new TextDecoder().decode(c.value); })();

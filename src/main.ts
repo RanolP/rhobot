@@ -76,7 +76,9 @@ import { claudeAutoMode } from "./mcp/auto-mode.ts";
 import { accountSecret } from "./agents/agent-facts.ts";
 import { AgentCatalog, PromptStore } from "./agents/agents.ts";
 import { JiraAuth } from "./jira/auth.ts";
-import { fileLinkPreviewStore, startPanel, titleOf, TOPIC_LINGER_MS, topicOf } from "./panel/panel.ts";
+import { fileLinkPreviewStore } from "./panel/link-preview.ts";
+import { startPanel } from "./panel/panel.ts";
+import { titleOf, TOPIC_LINGER_MS, topicOf } from "./panel/thread-list.ts";
 import { ReadMarks } from "./panel/read-marks.ts";
 import { claudeCards, NewsCards } from "./news/cards.ts";
 
