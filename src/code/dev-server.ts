@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { miseShimsDir } from "../config/commands.ts";
 import type { Keep, KeptMap } from "../durable/kept.ts";
 import type { Runner } from "../supervisor/run.ts";
-import { insideDir } from "../supervisor/file-permission.ts";
+import { insideDir } from "../supervisor/inside-dir.ts";
 import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, coderEnv, listableParents, taskZdotdir, withShims } from "./task-shell.ts";
 import { parsePs } from "./ps.ts";
 import { FILE_WATCH, LOCALHOST } from "./network.ts";

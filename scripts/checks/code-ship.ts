@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { CodeTasks, type CodeDone, type CodeShipped } from "../../src/code/code-tasks.ts";
 import type { Runner } from "../../src/supervisor/run.ts";
 import { tmp, until, finish } from "../check-light.ts";
-import { fakeClone, fakeGit } from "../check-git.ts";
+import { fakeClone, fakeGit } from "../check-fake-git.ts";
 
 const shaOf = (text: string): string => createHash("sha1").update(text).digest("hex");
 const BASE = shaOf("base");

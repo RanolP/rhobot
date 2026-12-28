@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { insideDir } from "../supervisor/file-permission.ts";
+import { insideDir } from "../supervisor/inside-dir.ts";
 import { NOTE_SHELL } from "./task-marks.ts";
 
 // What the shell and the file tools of a code task may reach: network, files, environment. Apart from the tasks themselves

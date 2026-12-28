@@ -7,7 +7,7 @@ import { CodeTasks, parseVerifyBlock, type CodeDone } from "../../src/code/code-
 import { pnpmVirtualStore } from "../../src/code/task-shell.ts";
 import type { Runner } from "../../src/supervisor/run.ts";
 import { tmp, until, finish } from "../check-light.ts";
-import { fakeClone, fakeGit } from "../check-git.ts";
+import { fakeClone, fakeGit } from "../check-fake-git.ts";
 
 let passed = false;
 try {

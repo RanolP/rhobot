@@ -4,7 +4,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { publishGood } from "../../src/supervisor/releases.ts";
 import { runCommand } from "../../src/supervisor/run.ts";
-import { checkOut, gitAt as git, putCommit, rev, setRef, sourceRepo } from "../check-git.ts";
+import { checkOut, putCommit, rev, setRef, sourceRepo } from "../check-repo.ts";
+import { gitAt as git } from "../check-git.ts";
 import { tmp, finish, together } from "../check-light.ts";
 
 const MAIN = "refs/heads/main";

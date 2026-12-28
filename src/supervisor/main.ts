@@ -218,7 +218,7 @@ function publish(sha: string): void {
 
 /**
  * Under the launcher, a good version whose core code differs from the running core's asks for a reload. Only the files the
- * core itself runs count: rhobot-side code that merely lives in src/supervisor (self.ts, batch.ts, deploy-route.ts) or
+ * core itself runs count: rhobot-side code that merely lives in src/supervisor (self-commit.ts, batch.ts, deploy-route.ts) or
  * src/config (secrets.ts) and package.json changes run in the child, which the deploy already switched.
  */
 const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/units.ts", "src/supervisor/releases.ts", "src/supervisor/run.ts", "src/supervisor/runaway.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/supervisor/discord-gateway.ts", "src/config/secrets.ts", "src/config/paths.ts", "src/config/on-path.ts", "src/config/settings.ts"];

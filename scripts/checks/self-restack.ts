@@ -1,11 +1,12 @@
 // Checks: a discarded middle layer of a stack. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../../src/supervisor/run.ts";
-import { ensureThreadWorktree, isAncestor, selfRestack } from "../../src/supervisor/self.ts";
+import { isAncestor } from "../../src/supervisor/bot-git.ts";
+import { selfRestack } from "../../src/supervisor/self-restack.ts";
 import { pendingLayers, restagePendingDeploy, stagePendingDeploy } from "../../src/supervisor/state.ts";
-import { commitAll, gitAt as git, rev, sourceRepo } from "../check-git.ts";
+import { commitAll, linkedCheckout, rev, sourceRepo } from "../check-repo.ts";
 import { finish, tmp, together } from "../check-light.ts";
 
 let passed = false;
@@ -20,15 +21,15 @@ try {
 async function replays(): Promise<void> {
   const repo = join(tmp, "repo");
   let files: Record<string, string> = { "a.txt": "one\n" };
-  sourceRepo(repo, files);
-  const sw = await ensureThreadWorktree(runCommand, repo, tmp, "t2");
+  const sw = join(tmp, "wt");
+  linkedCheckout(repo, sw, "thread/t2", sourceRepo(repo, files), files);
   const [l1 = "", l2 = "", l3 = ""] = ["l1.txt", "l2.txt", "l3.txt"].map((file) => commitAll(sw, file, (files = { ...files, [file]: `${file}\n` })));
   writeFileSync(join(sw, "wip.txt"), "wip\n");
   const shas = await selfRestack(runCommand, sw, { base: l1, sha: l2 }, [l3]);
   assert.equal(shas?.length, 1);
   assert.deepEqual(await Promise.all([l1, l2].map((sha) => isAncestor(runCommand, sw, sha, shas![0]!))), [true, false]);
+  assert.equal(readFileSync(join(repo, ".git/worktrees/wt/HEAD"), "utf8"), "ref: refs/heads/thread/t2\n");
   assert.equal(rev(sw, "HEAD"), shas![0]);
-  assert.equal((await git(sw, "rev-parse", "--abbrev-ref", "HEAD")).output.trim(), "rhobot/thread/t2");
   assert.deepEqual(["l1.txt", "l2.txt", "l3.txt", "wip.txt"].map((f) => existsSync(join(sw, f))), [true, false, true, true]);
 }
 

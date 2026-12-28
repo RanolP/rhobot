@@ -9,7 +9,7 @@ import { CodeTasks, type CodeDone } from "../../src/code/code-tasks.ts";
 import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "../../src/code/private-packages.ts";
 import type { Runner } from "../../src/supervisor/run.ts";
 import { finish, until } from "../check-light.ts";
-import { fakeClone, fakeGit } from "../check-git.ts";
+import { fakeClone, fakeGit } from "../check-fake-git.ts";
 
 let passed = false;
 const TOKEN ="gho_abcDEF123";

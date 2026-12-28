@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 
 /** The text of every file, by its path. */
@@ -142,6 +142,22 @@ export function cloneRepo(origin: string, path: string, sha: string, config = ""
   writeFileSync(join(git, "refs", "remotes", "origin", "main"), `${sha}\n`);
   writeFileSync(join(git, "refs", "remotes", "origin", "HEAD"), "ref: refs/remotes/origin/main\n");
   writeFileSync(join(git, "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ${JSON.stringify(origin)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n${config}`);
+}
+
+/** What `git worktree add` leaves at path for the checkout at repo: a linked worktree on branch, at sha, clean. */
+export function linkedCheckout(repo: string, path: string, branch: string, sha: string, files: Files): void {
+  const own = join(repo, ".git", "worktrees", basename(path));
+  mkdirSync(own, { recursive: true });
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(own, "commondir"), "../..\n");
+  writeFileSync(join(own, "gitdir"), `${join(path, ".git")}\n`);
+  writeFileSync(join(path, ".git"), `gitdir: ${own}\n`);
+  checkOut(path, branch, sha, files);
+}
+
+/** Whether commit a is b or one of those b came from. */
+export function carries(dir: string, b: string, a: string): boolean {
+  return a === b || [...commitText(dir, b).split("\n\n", 1)[0]!.matchAll(/^parent (\w{40})$/gm)].some(([, parent]) => carries(dir, parent!, a));
 }
 
 /** A clone at path with its working tree, main checked out and clean, of a new bare `${path}.git`. Returns its one commit's sha. */

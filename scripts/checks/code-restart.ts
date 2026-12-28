@@ -6,7 +6,7 @@ import { codeStatus } from "../../src/code/code-status.ts";
 import { CodeTasks, type CodeDone, type Coder } from "../../src/code/code-tasks.ts";
 import { splitCodeTasksLine } from "../../src/code/split.ts";
 import { tmp, until, finish } from "../check-light.ts";
-import { fakeClone, fakeGit } from "../check-git.ts";
+import { fakeClone, fakeGit } from "../check-fake-git.ts";
 
 let passed = false;
 try {

@@ -36,7 +36,7 @@ export type ClaudeAgentSdkOptions = {
   /**
    * Self-editing: the built-in file tools are offered, limited to the thread's own worktree of rhobot's own source, plus self_deploy.
    * The worktree is created lazily: ensure runs (memoized per thread) before the thread's first file tool. forkBefore / forkAfter
-   * give the thread private dependencies at the moment it modifies them (see supervisor/self.ts).
+   * give the thread private dependencies at the moment it modifies them (see supervisor/fork-modules.ts).
    */
   self?: {
     worktreeFor(threadId: string): string;

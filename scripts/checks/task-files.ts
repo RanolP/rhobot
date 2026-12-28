@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { addWorktree, filesTree, headSha, shipFacts, shippable, worktreeFacts } from "../../src/code/task-git.ts";
 import { runCommand as run } from "../../src/supervisor/run.ts";
 import { tmp, finish } from "../check-light.ts";
-import { bareRepo, cloneRepo, commitAll } from "../check-git.ts";
+import { bareRepo, cloneRepo, commitAll } from "../check-repo.ts";
 
 let passed = false;
 try {

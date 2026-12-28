@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { CodeTasks, parseVerdict, type CodeDone } from "../../src/code/code-tasks.ts";
 import { tmp, finish } from "../check-light.ts";
-import { fakeClone, fakeGit } from "../check-git.ts";
+import { fakeClone, fakeGit } from "../check-fake-git.ts";
 
 let passed = false;
 try {

@@ -145,7 +145,13 @@ import { deliverOutcomes, pendingLayers, pendingStacks, readDeployHistory, readD
 import { runCommand } from "./supervisor/run.ts";
 import { gitPush, gitShow, gitStatus } from "./panel/git.ts";
 import { SUPERVISOR_SOURCE, deployRoute } from "./supervisor/deploy-route.ts";
-import { ensureThreadWorktree, forkAfterWrite, forkBeforeWrite, removeThreadWorktree, sweepThreadWorktrees, selfCheck, checkStamp, worktreeTree, type CheckedTree,isAncestor, layerStat, selfCommitClean, selfDiscard, selfRestack, threadWorktree } from "./supervisor/self.ts";
+import { ensureThreadWorktree, removeThreadWorktree, sweepThreadWorktrees, threadWorktree } from "./supervisor/thread-worktree.ts";
+import { forkAfterWrite, forkBeforeWrite } from "./supervisor/fork-modules.ts";
+import { selfCheck, checkStamp, worktreeTree, type CheckedTree } from "./supervisor/self-check.ts";
+import { isAncestor } from "./supervisor/bot-git.ts";
+import { layerStat } from "./supervisor/layer-stat.ts";
+import { selfCommitClean } from "./supervisor/self-commit.ts";
+import { selfDiscard, selfRestack } from "./supervisor/self-restack.ts";
 
 // Under the supervisor stdout/stderr go to the release log; stamp each line so log_tail can filter by time.
 // The active process also counts the failures among them (src/drive/stress.ts); a standby one does not.

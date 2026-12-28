@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { releaseDir } from "../../src/supervisor/releases.ts";
 import { runCommand } from "../../src/supervisor/run.ts";
 import { writeState } from "../../src/supervisor/state.ts";
-import { ensureThreadWorktree, forkBeforeWrite, removeThreadWorktree, selfCommit } from "../../src/supervisor/self.ts";
-import { commitAll, gitAt as git, rev, sourceRepo } from "../check-git.ts";
+import { ensureThreadWorktree, removeThreadWorktree } from "../../src/supervisor/thread-worktree.ts";
+import { forkBeforeWrite } from "../../src/supervisor/fork-modules.ts";
+import { commitAll, rev, sourceRepo } from "../check-repo.ts";
+import { gitAt as git } from "../check-git.ts";
 import { finish, tmp, together } from "../check-light.ts";
 
 const DEP = join("node_modules", "dep", "index.js");
@@ -50,8 +52,7 @@ async function apart(): Promise<void> {
   const b = await ensure("tb");
   assert.notEqual(a, b);
   for (const [path, id] of [[a, "ta"], [b, "tb"]] as const) assert.equal((await git(path, "rev-parse", "--abbrev-ref", "HEAD")).output.trim(), `rhobot/thread/${id}`);
-  writeFileSync(join(a, "only-a.txt"), "a\n");
-  await selfCommit(runCommand, a, dir, "a only");
+  commitAll(a, "a only", { "a.txt": "one\n", "only-a.txt": "a\n" });
   assert.equal(existsSync(join(b, "only-a.txt")), false);
   // Asking again returns the same worktree, keeping the agent's commit.
   assert.equal(await ensure("ta"), a);

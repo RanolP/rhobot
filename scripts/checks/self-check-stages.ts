@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gate as deployGate, seedBuildInfo, TS_BUILD_INFO } from "../../src/supervisor/releases.ts";
 import type { Runner } from "../../src/supervisor/run.ts";
-import { selfCheck } from "../../src/supervisor/self.ts";
+import { selfCheck } from "../../src/supervisor/self-check.ts";
 import { finish, tmp } from "../check-light.ts";
 
 let passed = false;
