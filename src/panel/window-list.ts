@@ -36,7 +36,7 @@ const DECLARED = {
   browser: { name: "브라우저", icon: "M3 5h18v14H3zM3 9.500h18M6.500 7.200h.01", color: "#7fe3c0", view: "screen", tools: { "browser/*": null } },
   desktop: {
     name: "맥 화면", icon: "M3 4h18v12H3zM8 20h8M12 16v4", color: "#6fd6e8", view: "log",
-    tools: { "desktop/cua": ["앱 조작", ["tool", "args.app"]], "desktop/ego_browser": ["내 브라우저 조작", ["args"]], "desktop/discord_desktop_read": ["디스코드 읽기", ["channels.match"]], "desktop/device_run": ["기기 실행", ["name"]], "desktop/*": null },
+    tools: { "desktop/cua": ["앱 조작", ["tool", "args.app"]], "desktop/ego_browser": ["내 브라우저 조작", ["args"]], "desktop/discord_desktop_read": ["디스코드 읽기", ["channels.match"]], "desktop/device_run": ["기기 실행", ["args"]], "desktop/*": null },
   },
   web: {
     name: "자료 찾기", icon: "M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13M15.500 15.500L21 21", color: "#ffe07a", view: "feed",

@@ -17,6 +17,21 @@ export function appBundle(): Promise<string> {
   return cached;
 }
 
+let player: Promise<string> | undefined;
+/** hls.js by itself: the page takes it only when a video that has a stream is played. */
+export function hlsBundle(): Promise<string> {
+  player ??= (async () => {
+    const { build } = await import("esbuild");
+    const { outputFiles } = await build({ entryPoints: ["hls.js/light"], absWorkingDir: fileURLToPath(new URL("../..", import.meta.url)), bundle: true, write: false, format: "esm", platform: "browser", target: "es2022", minify: true, legalComments: "none", logLevel: "silent" });
+    if (outputFiles[0] === undefined) throw new Error("the hls.js bundle came out empty");
+    return outputFiles[0].text;
+  })().catch((error: unknown) => {
+    player = undefined;
+    throw error;
+  });
+  return player;
+}
+
 /** A short hash of what the browser loads (the page and the bundle): a page holding another one is out of date and reloads. */
 export async function appBuildId(page: string): Promise<string> {
   const { createHash } = await import("node:crypto");

@@ -16,6 +16,8 @@ try {
       const appJs = await get(panel, "/app.js");
       assert.equal(appJs.status, 200, await appJs.clone().text());
       assert.ok((await appJs.text()).includes("rhobot:refresh"));
+      const hls = await get(panel, "/hls.js");
+      assert.ok(hls.status === 200 && (await hls.text()).length > 100_000, "hls.js is not served");
       await panel.close();
     }
     // Regression caught: the web process changed its pages and an open panel was never told (this process did not restart), or
