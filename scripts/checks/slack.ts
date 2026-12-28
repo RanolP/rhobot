@@ -249,7 +249,12 @@ try {
           // In the owner's DM a 👌 comes before the work: the 👀 stays.
           assert.deepEqual(await react("👌", "dm:D1"), ["reactions.add 1.2 ok_hand"]);
           refused = "message_not_found";
-          assert.deepEqual(await react("🙏"), ["reactions.add 1.2 pray"]);
+          // Regression caught: a refused or unnameable reaction was swallowed, and the agent was told "Reaction sent.".
+          await assert.rejects(() => react("🙏"), /message_not_found/);
+          assert.deepEqual(calls.splice(0), ["reactions.add 1.2 pray"]);
+          await assert.rejects(() => react("🦄"), /use one of .*👌/);
+          await iface.deliver({ type: "reaction", payload: { messageId: "1.2", emoji: "🦄", front: true } } as never, { address: "guest:C1:1.0" } as never);
+          assert.deepEqual(calls.splice(0), []);
           // The same reaction asked for twice already stands: that is an answer, not a refusal.
           refused = "already_reacted";
           assert.deepEqual(await react("🙏"), ["reactions.add 1.2 pray", "reactions.remove 1.2 eyes"]);
