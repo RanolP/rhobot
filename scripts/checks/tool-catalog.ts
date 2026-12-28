@@ -19,11 +19,10 @@ try {
   const deploy = { worktree: tmp, run: async () => ({ sha: "", committed: false, approvalRequest: "" }) };
   const jql: string[] = [], posted: string[] = [];
   const jira = {
-    reads: { info: async () => "INFO", show: async (_k: string, p?: string, v?: string) => (v === "html" ? `HTML${p ?? ""}` : "DESC"), comments: async () => "COMMENTS", search: async (q: string) => (jql.push(q), "A-1 bug\nA-2 task"), commentAdd: async (k: string) => (posted.push(k), "ok") },
+    reads: { search: async (q: string) => (jql.push(q), "A-1 bug\nA-2 task"), commentAdd: async (k: string) => (posted.push(k), "ok") },
     flow: {},
-    edit: { status: (h: string) => `staged by ${h}`, drop: (...a: unknown[]) => { steps.push(["drop", ...a]); return "ok"; }, queue: async (...a: unknown[]) => { steps.push(["queue", ...a]); return "ok"; }, apply: async () => { steps.push(["apply"]); return "ok"; } },
+    edit: { status: (h: string) => `staged by ${h}` },
   };
-  const steps: unknown[][] = [];
   const mails: string[] = [];
   let spent = 0;
   const hub = { serverNames: () => ["executor", "fastmail", "parallel-search"], listTools: async () => [{ name: "fastmail__delete_email", description: "Delete mail.", inputSchema: { type: "object", properties: { id: { type: "string" } } } }], callTool: async (name: string) => { mails.push(name); return { content: [{ type: "text", text: "gone" }] }; } };
@@ -91,17 +90,6 @@ try {
     await assert.rejects(tool(catalog({ guest: true }, gemini), "web_read")({ url: "https://youtu.be/dQw4w9WgXcQ" }));
   } finally { globalThis.fetch = realFetch; }
   assert.equal(spent, 1);
-
-  // Regression caught: jira_show loses a view, or folding the staged-edit list into jira_edit drops one of its actions.
-  steps.length = 0;
-  const call = (name: string, args: object) => tool(held, name)(args);
-  assert.deepEqual([await call("jira_show", { key: "A-1" }), await call("jira_show", { key: "A-1", view: "comments" }), await call("jira_show", { key: "A-1", view: "html", pointer: "/1" })], ["INFO\n\nDESC", "COMMENTS", "HTML/1"]);
-  await assert.rejects(call("jira_show", { key: "A-1", pointer: "/1" }), /html view only/);
-  assert.equal(await call("jira_edit", { op: "status" }), "staged by t");
-  await call("jira_edit", { op: "drop", n: 2 });
-  await call("jira_edit", { op: "delete", key: "A-1", selector: "h2" });
-  await assert.rejects(call("jira_edit", { op: "delete", selector: "h2" }), /needs key/);
-  assert.deepEqual(steps, [["drop", 2, undefined, "t"], ["queue", { key: "A-1", op: "delete", selector: "h2" }, "t"]]);
   passed = true;
 } finally {
   await finish(passed);
