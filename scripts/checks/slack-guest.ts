@@ -10,7 +10,8 @@ let passed = false;
 try {
       // A guest thread gets only the read tools: no memory, recall, agenda, schedules or writes, whatever deps the host has.
       const { toolCatalog } = await import("../../src/threads/tools.ts");
-      const { GUEST_TOOLS, isGuestOrigin } = await import("../../src/threads/guest.ts");
+      const { GUEST_TOOLS, isPersonalPath } = await import("../../src/threads/guest.ts");
+      const { isGuestOrigin, isWorkOrigin } = await import("../../src/threads/origins.ts");
       assert.equal(isGuestOrigin({ interface: "Slack", address: "guest:C1:1.2" }), true);
       assert.equal(isGuestOrigin({ interface: "Slack", address: "dm:D1" }), false);
       const noop = () => { throw new Error("unused"); };
@@ -81,7 +82,6 @@ try {
         assert.ok("error" in (fourth as object));
       }
       // The user's company Slack DM is work-only: personal memory and other chats stay out, unless shared from another chat.
-      const { isWorkOrigin, isPersonalPath } = await import("../../src/threads/guest.ts");
       const { workRecall } = await import("../../src/threads/tools.ts");
       assert.equal(isWorkOrigin({ interface: "Slack", address: "dm:D1" }), true);
       assert.equal(isWorkOrigin({ interface: "Slack", address: "guest:C1:1.2" }), false);

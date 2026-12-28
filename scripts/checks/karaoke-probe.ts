@@ -1,22 +1,23 @@
 // Checks: how karaoke lyrics are read (kana, Hangul, phrases) and how heard times are put on them. Run alone: node scripts/checks/karaoke-probe.ts.
 import assert from "node:assert/strict";
 import { readScore, type Note } from "../../src/media/karaoke-score.ts";
-import { applyTiming, readLines, releasesOf, type Line } from "../../src/media/karaoke-timing.ts";
-import { parseLrc } from "../../src/media/karaoke.ts";
+import { applyTiming, readLines as readAlone, releasesOf, type Line } from "../../src/media/karaoke-timing.ts";
+import { parseLrc } from "../../src/media/karaoke-lyrics.ts";
 import { READ } from "../check-karaoke.ts";
 import { finish, together } from "../check-light.ts";
+import { readLines } from "../check-lyrics.ts";
 
 let passed = false;
 try {
   // Readings: は as a particle, kanji by the dictionary or by the note, a helping verb with its verb, and Korean spelling of っ and ん.
-  const readOf = async (texts: string[], readings = {}) => (await readLines(texts.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), readings)).lines;
+  const readOf = async (texts: string[], readings = {}, read = readLines) => (await read(texts.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), readings)).lines;
   const hangulOf = (line: Line) => line.phrases!.map((p) => p[1].map((g) => g.ch).join("")).join(" ");
   const note = (length: number, lyric: string, more = "") => `[#0001]\r\nLength=${length}\r\nLyric=${lyric}\r\nNoteNum=60\r\n${more}`;
   const sungFrom = (at: number, notes: [string, number][]) => { let t = at; return notes.map(([l, n]): Note => [t, (t += n), l, 60]); };
-  // Every reading starts Python once more: side by side.
+  // The first reading starts Python as a video does, the others share one (check-lyrics.ts): side by side.
   await together(async () => {
   const texts = ["僕は行ってしまった", "君が欲しいの don't stop", "煩い本", "とり憑かれて仕舞いたい", "千切れてく", "風強すぎて", "みたらそしたら", "君としたい"];
-  const [r1, r2, r3, r4, r5, r6, r7, r8, ...songs] = await readOf([...texts, ...Object.keys(READ)], { 煩い: "うるさい" });
+  const [r1, r2, r3, r4, r5, r6, r7, r8, ...songs] = await readOf([...texts, ...Object.keys(READ)], { 煩い: "うるさい" }, readAlone);
   // The checks of whole videos take these as read.
   assert.deepEqual(songs, Object.values(READ));
   assert.deepEqual(applyTiming(texts.map((t) => parseLrc(`[00:01.00] ${t}`)[0]!), { lines: [r1!, r2!, r3!, r4!, r5!, r6!, r7!, r8!] }).lines.map(hangulOf), ["보쿠와 잇테 시맛타", "키미가 호시이노 don't stop", "우루사이 혼", "토리츠카레테 시마이타이", "치기레테쿠", "카제 츠요스기테", "미타라 소시타라", "키미토 시타이"]);

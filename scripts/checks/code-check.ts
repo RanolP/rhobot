@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CodeTasks, checkCommand, checkOutcome, type CodeDone } from "../../src/code/code-tasks.ts";
 import { tmp, until, finish } from "../check-light.ts";
-import { bareRepo, cloneRepo, git, gitOnly } from "../check-git.ts";
+import { bareRepo, cloneRepo, commitAll, gitOnceCloned } from "../check-git.ts";
 
 let passed = false;
 try {
@@ -15,15 +15,15 @@ try {
   const done: CodeDone[] = [];
   const prompts: string[] = [];
   const tasks = new CodeTasks({
-    dir: join(tmp, "code"), run: gitOnly, clone: async (_repo, path) => cloneRepo(origin, path, base), onDone: (_t, d) => done.push(d),
+    dir: join(tmp, "code"), run: gitOnceCloned, clone: async (_repo, path) => cloneRepo(origin, path, base), onDone: (_t, d) => done.push(d),
     coder: async ({ dir, prompt, onSession, check }) => {
       prompts.push(prompt);
       onSession("k1");
       const run = prompts.length;
       if (run === 2) await check?.onResult(false, "1 test failed");
       if (run === 3) { await check?.onResult(true, "ok"); await writeFile(join(dir, "late.txt"), "x"); }
-      if (run === 4) { await check?.onResult(true, "ok"); await git(["add", "."], dir); await git(["commit", "-qm", "late"], dir); }
-      if (run === 5) { await writeFile(join(dir, "after.txt"), "x"); await git(["add", "."], dir); await git(["commit", "-qm", "after"], dir); }
+      if (run === 4) { await check?.onResult(true, "ok"); commitAll(dir, "late", { "README.md": "hi\n", "late.txt": "x" }); }
+      if (run === 5) commitAll(dir, "after", { "README.md": "hi\n", "late.txt": "x", "after.txt": "x" });
       return { ok: true, text: "all tests pass" };
     },
     judge: async () => ({ met: true, reason: "the report says so" }),

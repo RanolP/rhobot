@@ -1,18 +1,11 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { inPersonalFolder } from "../threads/guest.ts";
+import { inPersonalFolder } from "./personal-paths.ts";
+import { MEMORY_BASES, type MemoryBasis, SKILL_MAX, skillTooBig, UUID } from "./okf-form.ts";
 
 /** The concept fields this memory writes: OKF v0.1 frontmatter (type is the only required field, the rest optional). when: a to-do's time (src/todo/when.ts). */
 export type MemoryConcept = { type: string; title?: string; description?: string; tags?: string[]; when?: string; basis?: MemoryBasis; source?: string };
-
-/**
- * How a concept's claim is known (provenance label, after Ask-Forget-Repair arXiv 2611.36401: showing where a memory came
- * from cuts acting on stale or wrong memory): observed (rhobot saw it in a tool result or file), told (the user said it),
- * inferred (rhobot's own guess or summary).
- */
-export const MEMORY_BASES = ["observed", "told", "inferred"] as const;
-export type MemoryBasis = (typeof MEMORY_BASES)[number];
 
 /** tokens: rough cost of reading the whole concept (UTF-8 bytes / 4), shown so the reader can weigh which hits to open (claude-mem's progressive disclosure: show what exists and what it costs). */
 /**
@@ -960,13 +953,6 @@ const checkKind = (kind: string) => {
 
 const SKILL_DIR = "skills";
 const SKILL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
-export const SKILL_MAX = 8000;
-/**
- * A skill that outgrew the limit holds more than one responsibility. Squeezing its wording to fit loses rules and
- * keeps the mix, so the error points at a split by responsibility (a new skill the old one names) instead.
- */
-export const skillTooBig = (size: number, patch = false): string =>
-  `skill body ${patch ? "would be" : "is"} ${size} chars, over ${SKILL_MAX}: a skill this big mixes responsibilities. Do not squeeze wording to fit; move one responsibility (e.g. a sub-procedure only one step uses) into its own skill with skill_write and leave a one-line pointer to it here`;
 const skillPath = (name: string) => `${SKILL_DIR}/${name}.md`;
 const isSkillPath = (path: string) => path.replace(/^\.?\//, "").startsWith(`${SKILL_DIR}/`);
 const checkSkillName = (name: string) => {
@@ -989,9 +975,6 @@ const DEFAULT_BLOCKS: { label: string; description: string; limit: number }[] = 
   { label: "human", description: "사용자에 대해 매번 알아야 할 것: 이름·역할·일하는 맥락, 말투와 형식 취향, 싫어하는 것, 반복해서 정정받은 것. 한 번뿐인 일이나 세부 사항은 넣지 않는다.", limit: 2000 },
   { label: "rhobot", description: "rhobot 자신이 매번 알아야 할 것: 환경과 도구의 사실, 정한 규칙, 하다가 배운 함정과 그 해결. 긴 절차는 memory 노트로 두고 여기엔 경로만 남긴다.", limit: 2000 },
 ];
-
-/** A concept's lasting name, in its uuid field. */
-export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** The places a concept was moved from; a folder's ends in "/". */
 const movedFrom = (f: Record<string, unknown>): string[] => (Array.isArray(f["moved_from"]) ? (f["moved_from"] as unknown[]).map(String) : []);

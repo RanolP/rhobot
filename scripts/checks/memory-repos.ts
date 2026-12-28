@@ -48,7 +48,7 @@ try {
     assert.ok(existsSync(join(mem.root, "personal/taste/.git/trap.md")));
     assert.ok(!existsSync(join(mem.root, "taste")));
     const cwds: string[] = [];
-    const { memoryRepoTool } = await import("../../src/threads/tools.ts");
+    const { memoryRepoTool } = await import("../../src/threads/note-tools.ts");
     const tool = memoryRepoTool(new MemoryRepos(mem.root, { git: async (_a, cwd) => (cwds.push(cwd), { code: 0, stdout: "", stderr: "" }) }), mem);
     for (const prefix of ["taste", "personal/taste"]) await tool.run({ action: "status", prefix });
     assert.deepEqual([...new Set(cwds)], [join(mem.root, "personal/taste")]);

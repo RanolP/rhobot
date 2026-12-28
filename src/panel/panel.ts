@@ -29,7 +29,7 @@ import { formatWhen, parseWhen } from "../todo/when.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
 import { COOKIE, hasPanelCookie, pagesBuild, refuse, servePages } from "./pages.ts";
 import { browserHub, type BrowserInput } from "../browser/hub.ts";
-import { DEV_PATH, forwardDev } from "../code/dev-server.ts";
+import { DEV_PATH, forwardDev } from "../code/dev-proxy.ts";
 import type { LoginState } from "../jira/login.ts";
 import type { McpLoginState } from "../mcp/login.ts";
 import type { Parked } from "../orchestrator/sinks.ts";
@@ -37,15 +37,14 @@ import type { SourceStatus } from "../sources/status.ts";
 import type { DeployQueueItem, DeployRecord, DeployState } from "../supervisor/state.ts";
 import type { Dispatch } from "../threads/dispatches.ts";
 import { foldSurfaces, type Surface, type UiEntry, validateA2ui } from "../threads/a2ui.ts";
-import { isGuestOrigin } from "../threads/guest.ts";
+import { isGuestOrigin } from "../threads/origins.ts";
 import type { GitStatus } from "./git.ts";
 import { firstSentence } from "../sandbox/mcpcli.ts";
 import { placeOf, toolDirs, type ToolFile } from "./tool-fs.ts";
-import type { Layout } from "./desk.ts";
+import type { Layout } from "./window-list.ts";
 import { NEW_CHAT, ownImage, SHELF, type Slip, slipOf } from "./slips.ts";
 import { maskSecrets, slip, workEntries, type WorkLog, type WorkSource } from "./work.ts";
 import { xMedia } from "../relay/x-media.ts";
-import { firstLook } from "../media/frames.ts";
 
 type McpRow = { name: string; state: "running" | "idle" | "failed"; lastError?: string; auth?: "not-logged-in" | "ok" | "refresh-failing" };
 const MAX_BODY = 64 * 1024;
@@ -1537,7 +1536,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         const mime = videoMime(path);
         if (path === undefined || mime === undefined) return void send(res, 404, "text/plain", "no video");
         if (videoPath[2] === "video") return await sendStretch(req, res, path, mime);
-        const still = await firstLook(path);
+        const still = await (await import("../media/frames.ts")).firstLook(path);
         if (still === undefined) return void send(res, 404, "text/plain", "no picture");
         return void res.writeHead(200, { "Content-Type": "image/jpeg", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400" }).end(still);
       }

@@ -33,6 +33,40 @@ try {
     assert.match(mainSrc, /const toolDeps = \{[^\n]*\bruleCritic\b[^\n]*\bsupersede: supersedeJudge\b/);
   }
 
+  // Regression caught: the panel loaded all of the code tasks to pass on a dev server's page, and the video tools for one still
+  // picture, so each of its checks ran again for every change to those. The same way every check of the orchestrator or a
+  // thread ran for a change to the conversation archive, of which they use only the words of an event, and
+  // every check of the tools for a change to the memory store, most checks for a word in what a Slack guest is told, and the git
+  // and sips runs behind a few tools for a change to any tool.
+  for (const { entry, uses, heavy } of [
+    { entry: "src/memory/okf.ts", uses: "src/memory/personal-paths.ts", heavy: ["src/threads/guest.ts"] },
+    { entry: "src/threads/tools.ts", uses: "src/threads/guest.ts", heavy: ["src/threads/guest-prompt.ts"] },
+    ...["worktree-tools", "note-tools", "measure-tools"].map((name) => ({ entry: `src/threads/${name}.ts`, uses: "src/threads/tool-def.ts", heavy: ["src/threads/tools.ts"] })),
+    { entry: "src/threads/tools.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/windows.ts", "src/panel/desk.ts"] },
+    { entry: "src/panel/panel.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/desk.ts"] },
+    { entry: "src/media/karaoke.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },
+    ...["karaoke", "karaoke-probe"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/media/karaoke-lyrics.ts", heavy: ["src/media/karaoke.ts"] })),
+    { entry: "src/sources/watch.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },
+    { entry: "src/config/settings.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
+    { entry: "src/orchestrator/orchestrator.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
+    { entry: "src/threads/agent-thread.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
+    { entry: "src/panel/panel.ts", uses: "src/threads/origins.ts", heavy: ["src/threads/guest.ts"] },
+    { entry: "src/orchestrator/orchestrator.ts", uses: "src/threads/origins.ts", heavy: ["src/threads/guest.ts"] },
+    { entry: "src/threads/agent-thread.ts", uses: "src/threads/origins.ts", heavy: ["src/threads/guest.ts"] },
+    { entry: "src/panel/panel.ts", uses: "src/code/dev-proxy.ts", heavy: ["src/code/code-tasks.ts", "src/media/video.ts", "src/memory/transcript.ts", "src/memory/okf.ts"] },
+    { entry: "src/code/dev-server.ts", uses: "src/code/task-shell.ts", heavy: ["src/code/code-tasks.ts"] },
+    { entry: "src/threads/tools.ts", uses: "src/memory/okf-form.ts", heavy: ["src/memory/okf.ts", "src/memory/transcript.ts"] },
+    { entry: "src/orchestrator/orchestrator.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
+    { entry: "src/threads/agent-thread.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
+  ]) {
+    const loaded = new Set([join(srcRoot, entry)]);
+    for (const file of loaded) {
+      for (const [, names = "", from = ""] of readFileSync(file, "utf8").matchAll(/^(?:import|export)\s([^;"]*?)\s*from\s+"(\.[^"]+\.ts)"/gm)) if (!names.startsWith("type ")) loaded.add(join(file, "..", from));
+    }
+    assert.ok(loaded.has(join(srcRoot, uses)), `the imports of ${entry} were not followed`);
+    for (const file of heavy) assert.ok(!loaded.has(join(srcRoot, file)), `${entry} loads ${file} as soon as it is imported. Fix: import it where it is used (await import), or move what ${entry} needs to a file of its own.`);
+  }
+
   // Every check file ends through finish (its leak check on logs and its teardown), so none passes without them.
   const checks = join(srcRoot, "scripts/checks");
   for (const f of readdirSync(checks).filter((n) => n.endsWith(".ts"))) {

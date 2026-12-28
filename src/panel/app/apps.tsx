@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import type { Page } from "../desk.ts";
+import type { Page } from "../window-list.ts";
 import { BookmarksView } from "./bookmarks.tsx";
 import { FollowersView } from "./followers.tsx";
 import { NewsView } from "./info.tsx";

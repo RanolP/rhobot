@@ -1,8 +1,8 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type AppWin, atRest, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, isApp, isPage, isSheet, LEGIBLE, onDesk, outOfDock, type Page, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, type Sheet, sheetsOut, type Size, type Spot, stretch, type Win, windowPlace, writeDesk, zoomAt } from "../desk.ts";
+import { atRest, broughtUp, type ByHand, type Cam, center, CHAT_FULL, chatInSight, type Desk, fitAll, inOrder, LEGIBLE, onDesk, outOfDock, readDesks, readDock, type Rect, reveal, revealBoth, revealChat, scrollOwner, sheetsOut, type Size, type Spot, stretch, windowPlace, writeDesk, zoomAt } from "../desk.ts";
 import { groupAsks } from "../deploy.ts";
-import { WINDOWS as APPS, WORK_APPS, type WorkApp } from "../windows.ts";
+import { type AppWin, isApp, isPage, isSheet, type Page, type Sheet, type Win, WINDOWS as APPS, WORK_APPS, type WorkApp } from "../window-list.ts";
 import { askedFor, callLine, type MadeApp, pickSource, type WorkEntry, type WorkLog, type WorkSource } from "../work.ts";
 import { appLines, followWork, getJson, live, on, route, setMadeOpener } from "./api.ts";
 import { PAGES } from "./apps.tsx";
@@ -973,7 +973,7 @@ export function WorkPane(props: { chat: string | undefined; view: (id: string, c
     );
   };
 
-  /** What a tool's window has in it, by the view it is declared with (windows.ts). */
+  /** What a tool's window has in it, by the view it is declared with (window-list.ts). */
   const inside = (app: WorkApp): JSX.Element => {
     const mine = () => feeds().get(app) ?? [];
     const more = () => (log()?.more ?? 0) > 0;

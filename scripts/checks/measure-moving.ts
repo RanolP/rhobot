@@ -1,33 +1,28 @@
 // Checks: a video's motion and a voice's pitch measured against ones whose right answer is known (pictures: measure.ts). Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { imageMeasure, voiceMeasure } from "../../src/media/measure.ts";
 import { ffBinary } from "../../src/media/video.ts";
 import { finish, together } from "../check-light.ts";
+import { writeWav } from "../check-sound.ts";
 
 let passed = false;
 const dir = mkdtempSync(join(tmpdir(), "check-measure-"));
 const near = (got: unknown, want: number, within: number, what: string) => assert.ok(typeof got === "number" && Math.abs(got - want) <= within, `${what}: ${String(got)}, expected ${want}±${within}`);
 /** A 16-bit mono WAV of a harmonic tone whose pitch is hz(t). */
 const tone = (name: string, seconds: number, hz: (t: number) => number) => {
-  const rate = 44100;
-  const data = Buffer.alloc(seconds * rate * 2);
-  for (let i = 0, phase = 0; i < seconds * rate; i++) {
-    phase += (2 * Math.PI * hz(i / rate)) / rate;
+  let [phase, last] = [0, 0];
+  return writeWav(join(dir, `${name}.wav`), seconds, (t) => {
+    phase += 2 * Math.PI * hz(t) * (t - last);
+    last = t;
     let v = 0;
     for (let k = 1; k <= 8; k++) v += Math.sin(k * phase) / k;
-    data.writeInt16LE(Math.round(v * 8000), i * 2);
-  }
-  const head = Buffer.alloc(44);
-  head.write("RIFF", 0, "latin1"); head.writeUInt32LE(36 + data.length, 4); head.write("WAVEfmt ", 8, "latin1"); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
-  head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write("data", 36, "latin1"); head.writeUInt32LE(data.length, 40);
-  const out = join(dir, `${name}.wav`);
-  writeFileSync(out, Buffer.concat([head, data]));
-  return out;
+    return v / 4;
+  });
 };
 type Row = Record<string, number & string>;
 

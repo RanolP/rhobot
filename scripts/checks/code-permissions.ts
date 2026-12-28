@@ -1,7 +1,8 @@
 // Checks: code-permissions (what a code task's tools, environment and shell may reach). Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, codeToolPermission, coderEnv, fixedWait, listableParents, progressLine, withShims } from "../../src/code/code-tasks.ts";
+import { fixedWait, progressLine } from "../../src/code/code-tasks.ts";
+import { CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, codeToolPermission, coderEnv, listableParents, taskZdotdir, withShims } from "../../src/code/task-shell.ts";
 import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
@@ -23,7 +24,6 @@ try {
       // Regression caught: the shims were in the child's PATH, but the system's zsh startup files set PATH anew, so the task's shell still had no pnpm.
       {
         const { execFileSync } = await import("node:child_process");
-        const { taskZdotdir } = await import("../../src/code/code-tasks.ts");
         const env = { HOME: tmp, PATH: withShims("/usr/bin:/bin", "/m/sh ims"), ZDOTDIR: taskZdotdir(join(tmp, "zdotdir"), "/m/sh ims") };
         const path = execFileSync("/bin/zsh", ["-lc", 'source "$ZDOTDIR/.zshrc"; print -r -- "$PATH"'], { env, encoding: "utf8" }).trim();
         assert.equal(path.split(":")[0], "/m/sh ims", `the task's shell looks in the shims first: ${path}`);

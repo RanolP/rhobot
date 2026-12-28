@@ -8,7 +8,8 @@ try {
   // Regression caught: web_read opened any address, so an external page could have the agent read a local service
   // (127.0.0.1, the LAN, link-local metadata) back into the conversation, directly, by DNS, or through a redirect.
   {
-    const { assertPublicUrl, privateAddress, bodyKind } = await import("../../src/web/read.ts");
+    const { bodyKind } = await import("../../src/web/read.ts");
+    const { assertPublicUrl, privateAddress } = await import("../../src/web/public-url.ts");
     // Regression caught: a raw README (text/plain) was refused as "Not an HTML page", so its tail past the GitHub API cap
     // was readable only as an excerpt.
     assert.equal(bodyKind("text/plain; charset=utf-8"), "text");

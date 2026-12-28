@@ -3,10 +3,10 @@ import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileS
 import { join } from "node:path";
 import type { DeliveryReceipt, Interface } from "../interfaces/interface.ts";
 import type { Router } from "../router/router.ts";
-import { isFrontierModel } from "../agents/agents.ts";
+import { isFrontierModel } from "../agents/agent-facts.ts";
 import type { Front, FrontAnswer } from "../front/front.ts";
-import { isWorkOrigin } from "../threads/guest.ts";
-import { eventText } from "../memory/transcript.ts";
+import { isWorkOrigin } from "../threads/origins.ts";
+import { eventText } from "../memory/event-text.ts";
 import type { DispatchVia } from "../router/recording.ts";
 import type { ThreadContext, ThreadHandle, ThreadHandler } from "../threads/thread-handler.ts";
 import { DeliveryJournals, EventJournal, JsonlFile, type EventLocator, type EventRecord } from "../durable/journal.ts";

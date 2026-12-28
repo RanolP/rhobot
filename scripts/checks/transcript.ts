@@ -1,7 +1,8 @@
 // Checks: the conversation archive. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { eventText, Transcript } from "../../src/memory/transcript.ts";
+import { eventText } from "../../src/memory/event-text.ts";
+import { Transcript } from "../../src/memory/transcript.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
 import { finish, tmp } from "../check-light.ts";
 

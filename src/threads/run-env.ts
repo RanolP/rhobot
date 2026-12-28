@@ -1,4 +1,4 @@
-import { accountSecret } from "../agents/agents.ts";
+import { accountSecret } from "../agents/agent-facts.ts";
 
 /**
  * The token a run uses: the default one, or its agent's account's. A missing account token throws rather than falling back,

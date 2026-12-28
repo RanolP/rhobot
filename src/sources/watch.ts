@@ -6,7 +6,7 @@ import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
 import type { EventInput } from "../orchestrator/event.ts";
 import type { Rule } from "../orchestrator/pipeline.ts";
 import { decodeBody } from "../web/charset.ts";
-import { assertPublicUrl, followPublic } from "../web/read.ts";
+import { assertPublicUrl, followPublic } from "../web/public-url.ts";
 import { stripInvisible } from "./invisible.ts";
 import type { SourceStatus } from "./status.ts";
 

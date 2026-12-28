@@ -3,11 +3,11 @@
  * window for each kind of tool it used there.
  * Pure functions only: the app bundles this file too, so what needs the server's own code comes in as an argument.
  */
-import type { Layout } from "./desk.ts";
+import { type Layout, WINDOWS, type WorkApp } from "./window-list.ts";
 import type { Req } from "./log-types.ts";
 import { noteId, noteOpens } from "./notes.ts";
 import { type ToolFile, toolUse, type ToolUse } from "./tool-fs.ts";
-import { learnNames, sayCall, searchOf, type Used, usedIn, WINDOWS, type WorkApp } from "./windows.ts";
+import { learnNames, sayCall, searchOf, type Used, usedIn } from "./windows.ts";
 
 /** Tools whose output is worth watching: what was typed, and a code search's. */
 const SHELL = new Set(["Bash", "git", "self_check"]);

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { listableParents } from "../../src/code/code-tasks.ts";
+import { listableParents } from "../../src/code/task-shell.ts";
 import { miseShimsDir } from "../../src/config/paths.ts";
 import { tmp, finish } from "../check-light.ts";
 

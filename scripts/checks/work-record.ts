@@ -1,6 +1,7 @@
 // Checks: tool calls as the windows of the work pane show them, credentials covered. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { learnNames, sayCall, shellUse, usedIn, WINDOWS, WORK_APPS } from "../../src/panel/windows.ts";
+import { WINDOWS, WORK_APPS } from "../../src/panel/window-list.ts";
+import { learnNames, sayCall, shellUse, usedIn } from "../../src/panel/windows.ts";
 import { aboutCall, callLine, editDiff, maskSecrets, pickSource, workEntries as entriesOf } from "../../src/panel/work.ts";
 import { finish } from "../check-light.ts";
 

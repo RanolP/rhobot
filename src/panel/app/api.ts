@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import type { Page } from "../desk.ts";
+import type { Page } from "../window-list.ts";
 
 /** Where the app lives; every app path is BASE + the view path ("/", "/threads/x", "/status"). */
 export const BASE: string = "";

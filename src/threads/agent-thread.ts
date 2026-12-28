@@ -1,9 +1,9 @@
 import type { ThreadContext, ThreadHandler } from "./thread-handler.ts";
 import { showSurfaces } from "./a2ui.ts";
-import { isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK } from "./guest.ts";
+import { isCodeOrigin, isGuestOrigin, isWorkOrigin, SLACK } from "./origins.ts";
 import type { CodeChannelRequest } from "../interfaces/slack.ts";
 import { keepNothing, type Keep } from "../durable/kept.ts";
-import type { Column } from "../panel/desk.ts";
+import type { Column } from "../panel/window-list.ts";
 import { codeChannelTool } from "./code-channel.ts";
 import { eventGuides } from "./event-guides.ts";
 import type { ToolCallRecord } from "./tool-calls.ts";
@@ -18,9 +18,10 @@ import { chatClock, OWNER_CHAT } from "../orchestrator/chat.ts";
 import type { DeliveryReceipt } from "../interfaces/interface.ts";
 import type { Rollovers, ThreadRegistry } from "../orchestrator/threads.ts";
 import { askPayload, type Requests } from "../requests/requests.ts";
-import { handoffLine } from "../memory/transcript.ts";
+import { handoffLine } from "../memory/event-text.ts";
 import { splitCodeTasksLine, type AdoptCodeTasks } from "../code/split.ts";
-import { sameSnapshot, trialNote, type AgentSnapshot, type AgentTrial, type PromptStore, type ResolvedAgent } from "../agents/agents.ts";
+import { sameSnapshot, trialNote } from "../agents/agent-facts.ts";
+import type { AgentSnapshot, AgentTrial, PromptStore, ResolvedAgent } from "../agents/agents.ts";
 import { DRIVE_IDLE, DRIVE_PREPARE } from "../drive/drive.ts";
 
 export const BACKEND = "claude-agent-sdk";

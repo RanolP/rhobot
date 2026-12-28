@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { JsonlFile, moveInto, type EventLocator } from "../durable/journal.ts";
 import type { Event, InterfaceRef } from "./event.ts";
-import { DEFAULT_AGENT, type AgentSnapshot } from "../agents/agents.ts";
+import { DEFAULT_AGENT } from "../agents/agent-facts.ts";
+import type { AgentSnapshot } from "../agents/agents.ts";
 
 /**
  * origin: the interface that started the thread (Orchestrator when no interface did); set once, never changes.

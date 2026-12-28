@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { CodeTasks, type CodeDone, type CodeShipped } from "../../src/code/code-tasks.ts";
 import type { Runner } from "../../src/supervisor/releases.ts";
 import { tmp, until, finish } from "../check-light.ts";
-import { bareRepo, cloneRepo, git, gitOnly } from "../check-git.ts";
+import { bareRepo, cloneRepo, git, gitOnly, putCommit, rev, setRef } from "../check-git.ts";
 
 let passed = false;
 try {
@@ -15,11 +15,13 @@ try {
   const ghCalls: string[][] = [];
   const run: Runner = async (cmd, args, cwd, keep) => { if (cmd !== "gh") return gitOnly(cmd, args, cwd, keep); ghCalls.push(args); return { code: 0, output: "https://github.com/acme/web/pull/7\n" }; };
   let runs = 0;
+  const prompts: string[] = [];
   let release: () => void = () => undefined;
   const held = new Promise<void>((r) => { release = r; });
   const tasks = new CodeTasks({
     dir: join(tmp, "code"), run, clone: async (_repo, path) => cloneRepo(origin, path, base), onDone: (_t, d) => doneCode.push(d),
-    coder: async ({ dir, steer, onSession }) => {
+    coder: async ({ dir, prompt, steer, onSession }) => {
+      prompts.push(prompt);
       onSession("s");
       const n = ++runs;
       if (n === 1) await held;
@@ -41,8 +43,13 @@ try {
   assert.ok(first?.commits.includes("change 1") && first.diffstat.includes("f1.txt"), JSON.stringify(first));
   assert.ok(first?.text.includes("did 1") && first.costUsd === 0.5 && first.dirty === false);
   assert.ok((await readFile(join(workDir, "f1.txt"), "utf8")).includes("also the footer"), "steering reached the run");
+  // Regression caught: the sandbox cannot fetch a private repo, so a follow-up asking for a rebase saw the base as it was at the start.
+  const movedBase = putCommit(origin, "base moved", { "README.md": "hi\n", "moved.md": "moved\n" }, base);
+  setRef(origin, "refs/heads/main", movedBase);
   assert.deepEqual(tasks.send(started.id, "now the sidebar"), { id: started.id, delivered: "resumed" });
   await until(() => doneCode.length === 2, "the follow-up");
+  assert.equal(rev(workDir, "refs/remotes/origin/main"), movedBase, "a follow-up sees the base as it is now");
+  assert.ok(prompts[1]?.includes(`origin/main is at ${movedBase.slice(0, 7)}`) && !prompts[0]?.includes("[origin]"), prompts[1]);
   assert.ok(doneCode[1]?.commits.includes("change 2") && doneCode[1].costUsd === 1);
       // Ship: asked first; a refusal pushes nothing, an approval pushes the branch and opens the PR.
       const questions: string[] = [];

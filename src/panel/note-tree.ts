@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { type OkfMemory, UUID } from "../memory/okf.ts";
+import type { OkfMemory } from "../memory/okf.ts";
+import { UUID } from "../memory/okf-form.ts";
 import { type NoteHit, noteId, type NoteNode, noteOpens, type NotePage, notePaths, type NoteRef, noteVisible } from "./notes.ts";
 
 /** What the top folders are called for the user; a folder with an index.md is called by that document's title. */

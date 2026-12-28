@@ -2,29 +2,23 @@
 import assert from "node:assert/strict";
 import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentTools } from "../../src/threads/agent-thread.ts";
-import { CODE_RUN_TOOLS, toolCatalog } from "../../src/threads/tools.ts";
+import { gitTool, selfMoveTool, selfRemoveTool } from "../../src/threads/worktree-tools.ts";
 import { commitText, sourceRepo } from "../check-git.ts";
 import { finish, tmp, together } from "../check-light.ts";
 
-/** A tool of an agent whose own worktree is at path. */
-const toolAt = (worktree: string, name: string) =>
-  toolCatalog({ tools: {} as AgentTools, deps: { deploy: { worktree, run: async () => ({ sha: "", committed: false, approvalRequest: "" }) } } }).find((t) => t.name === name)!;
-
 let passed = false;
 try {
-  await together(gitTool, selfMove, selfRm);
+  await together(readGit, selfMove, selfRm);
   passed = true;
 } finally {
   await finish(passed);
 }
 
 /** Regression caught: the git tool accepts a writing flag, or stops reading the worktree. A repository of its own, not this checkout: asking git about the checkout would run this file again for every change in it. */
-async function gitTool(): Promise<void> {
+async function readGit(): Promise<void> {
   const repo = join(tmp, "repo");
   sourceRepo(repo, { "a.txt": "a\n" });
-  const git = toolAt(repo, "git");
-  assert.ok(git && CODE_RUN_TOOLS.has("git"));
+  const git = gitTool({ worktree: repo });
   assert.ok(String(await git.run({ command: "rev-parse", args: ["--is-inside-work-tree"] })).includes("true"));
   await assert.rejects(async () => git.run({ command: "log", args: ["--output=/tmp/x"] }), /not allowed/);
   await assert.rejects(async () => git.run({ command: "branch", args: ["newbranch"] }), /only listing/);
@@ -40,7 +34,7 @@ async function selfMove(): Promise<void> {
   writeFileSync(join(wt, "src/b.ts"), "head");
   // A second name of the same file, as src/A.ts is on a case-insensitive disk.
   linkSync(join(wt, "src/a.ts"), join(wt, "src/same.ts"));
-  const move = toolAt(wt, "self_move");
+  const move = selfMoveTool({ worktree: wt });
   const args = { from: "src/a.ts", to: "src/new.ts", start: 2, end: 3, first: "two", last: "three" };
   for (const [bad, why] of [[{ first: "three" }, /line 2 begins/], [{ end: 9 }, /not in/], [{ to: "package.json" }, /not under/], [{ to: "src/out/x.ts" }, /not under/], [{ to: "../x.ts" }, /not under/], [{ to: "src/a.ts" }, /same file/], [{ to: "src/same.ts" }, /same file/]] as const) await assert.rejects(async () => move.run({ ...args, ...bad }), why);
   assert.equal(read("src/a.ts"), "one\n  two `\\n${x}`\r\nthree\nfour", "a refusal writes nothing");
@@ -62,7 +56,7 @@ async function selfRm(): Promise<void> {
   sourceRepo(wt, { ".gitignore": "secret\n", "old.ts": "old\n" });
   writeFileSync(join(wt, "new.ts"), "new\n");
   writeFileSync(join(wt, "secret"), "s\n");
-  const remove = toolAt(wt, "self_rm");
+  const remove = selfRemoveTool({ worktree: wt });
   await assert.rejects(async () => remove.run({ paths: ["new.ts", "secret"] }), /git ignores secret/);
   assert.ok(existsSync(join(wt, "new.ts")) && existsSync(join(wt, "secret")), "a refusal removes nothing");
   const out = (await remove.run({ paths: ["old.ts", "new.ts"] })) as { removed: string[]; saved: Record<string, string> };

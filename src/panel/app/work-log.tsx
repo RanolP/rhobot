@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { aboutCall, underTurns, type WorkEntry } from "../work.ts";
-import type { WorkApp } from "../windows.ts";
+import type { WorkApp } from "../window-list.ts";
 import { Fold } from "./messages.tsx";
 import { type Follow, followEnd } from "./scroll.ts";
 

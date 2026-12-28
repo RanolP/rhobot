@@ -7,7 +7,8 @@ try {
   // Regression caught: web_read stopped at the first refusal or empty page and told the agent which tool to try next, and
   // excerpts came back looking like the full text.
   {
-    const { WebReadError, carriesKey, excerptText, paperRef, readWeb } = await import("../../src/web/read.ts");
+    const { carriesKey, excerptText, paperRef, readWeb } = await import("../../src/web/read.ts");
+    const { WebReadError } = await import("../../src/web/public-url.ts");
     const article = (word: string) => `<html><head><title>T</title></head><body><article><h1>T</h1><p>${`${word} `.repeat(400)}</p></article></body></html>`;
     const html = (body: string) => ({ kind: "html" as const, body, finalUrl: "https://a.example/x" });
     const refused = (status: number) => { throw new WebReadError(`HTTP ${status}`, { status, refused: true }); };

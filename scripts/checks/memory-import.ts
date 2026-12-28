@@ -9,7 +9,7 @@ try {
   // one target is taken or one file fails, and a credential in a note is refused like in any memory write.
   {
     const { OkfMemory } = await import("../../src/memory/okf.ts");
-    const { memoryImportTool } = await import("../../src/threads/tools.ts");
+    const { memoryImportTool } = await import("../../src/threads/note-tools.ts");
     const mem = new OkfMemory(join(tmp, "mi-memory"));
     mem.write("taste/paper/old.md", { type: "paper", source: "KB memory/wiki/논문/old.md (u-1, 17)" }, "x");
     // A note that cites the file among other sources is not the file moved.

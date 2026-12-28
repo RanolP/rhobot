@@ -6,7 +6,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { toolResult } from "../threads/tool-result.ts";
-import type { NeutralTool } from "../threads/tools.ts";
+import type { NeutralTool } from "../threads/tool-def.ts";
 
 /**
  * A local Streamable HTTP MCP server with one short-lived route per agent run (/run/<48 hex>/mcp, the token is the only

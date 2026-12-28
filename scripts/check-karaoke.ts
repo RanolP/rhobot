@@ -1,12 +1,11 @@
 // What the checks of a made karaoke video share: two songs of the same four rows over a plain tone, and who times them.
-import { execFile } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
-import { parseSongs, type KaraokeSources, type Song } from "../src/media/karaoke.ts";
+import type { KaraokeSources } from "../src/media/karaoke.ts";
+import { parseSongs, type Song } from "../src/media/karaoke-lyrics.ts";
 import type { Line, Reading, Timing } from "../src/media/karaoke-timing.ts";
-import { ffBinary } from "../src/media/video.ts";
+import { writeWav } from "./check-sound.ts";
 
 export const concepts = parseSongs("## 시험\n- 2.6-8.1 [ひとつ](https://youtu.be/aaaaaaaaaaa) 作者 | 반주 https://example.com/a.wav | 표기 © 作者\n- 2.6-8.1 [ふたつ](https://youtu.be/bbbbbbbbbbb) 作者");
 /** The songs, timed by nobody but the voice, with what the note says of each beside that. */
@@ -31,8 +30,6 @@ export const heard = (lines: readonly Line[], deaf: number[] = []): Timing => ({
 export const newDir = (): string => mkdtempSync(join(tmpdir(), "check-karaoke-"));
 /** Twelve seconds of 440 Hz as every song's backing, the lyrics, and nothing behind the words. */
 export function sourcesIn(dir: string, sung = "[00:02.60] あいうえ\n[00:04.60] かきくけ\n[00:06.60]") {
-  const tone = join(dir, "tone.wav");
-  const made = promisify(execFile)(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", tone]).then(() => tone);
-  made.catch(() => {});
-  return { backing: () => made, lyrics: async () => [{ duration: 12, syncedLyrics: `${sung}\n[00:10.60] さし` }], video: async () => undefined, out: dir } satisfies Partial<KaraokeSources>;
+  const tone = writeWav(join(dir, "tone.wav"), 12, (t) => Math.sin(2 * Math.PI * 440 * t) / 8);
+  return { backing: async () => tone, lyrics: async () => [{ duration: 12, syncedLyrics: `${sung}\n[00:10.60] さし` }], video: async () => undefined, out: dir } satisfies Partial<KaraokeSources>;
 }

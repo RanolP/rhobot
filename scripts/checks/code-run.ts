@@ -19,9 +19,14 @@ async function codeRun(): Promise<void> {
   const mem = new OkfMemory(join(tmp, "code-run-mem"));
   mem.write("notes/a.md", { type: "note" }, "alpha body");
   const cat = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem } });
-  assert.ok(!cat.some((t) => t.name === "git"), "git needs a worktree");
+  // The families kept in files of their own are in the catalog, those on the worktree only with one.
+  const deploy = { worktree: tmp, run: async () => ({ sha: "", committed: false, approvalRequest: "" }) };
+  const worktree = ["git", "lsp", "self_move", "self_rm"];
+  const offered = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem, deploy } }).map((t) => t.name);
+  assert.deepEqual([...worktree, "image_edit", "memory_repo"].filter((name) => !offered.includes(name)), []);
+  assert.deepEqual(cat.map((t) => t.name).filter((name) => worktree.includes(name)), [], "these need a worktree");
   const run = cat.find((t) => t.name === "code_run")!;
-  assert.ok(run && !CODE_RUN_TOOLS.has("send_message") && !CODE_RUN_TOOLS.has("memory_write"));
+  assert.ok(run && CODE_RUN_TOOLS.has("git") && !CODE_RUN_TOOLS.has("send_message") && !CODE_RUN_TOOLS.has("memory_write"));
   const value = async (code: string) => ((await run.run({ code })) as { value: unknown }).value;
   assert.deepEqual(await Promise.all([
     value("const r = await tools.recall({source:'memory',path:'notes/a.md'}); return String(r).includes('alpha');"),

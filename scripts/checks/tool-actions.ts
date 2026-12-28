@@ -1,30 +1,11 @@
-// Checks: the tools that do several things by an action or a missing argument (schedule, x_bookmarks, remote_task, browser_*), and image_edit.
+// Checks: the tools that do several things by an action or a missing argument (schedule, x_bookmarks, remote_task, browser_*).
 // Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import type { AgentTools } from "../../src/threads/agent-thread.ts";
-import { toolCatalog } from "../../src/threads/tools.ts";
-import { finish, tmp } from "../check-light.ts";
+import { finish } from "../check-light.ts";
 
 let passed = false;
 try {
-  // image_edit shows its result. Regression caught: only a temp path comes back (agents cannot Read there, so a cut that misses
-  // the face is sent unseen).
-  if (process.platform === "darwin") {
-    const { toolResult } = await import("../../src/threads/tool-result.ts");
-    const source = join(tmp, "dot.gif");
-    writeFileSync(source, Buffer.from("R0lGODdhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=", "base64"));
-    const edit = toolCatalog({ tools: {} as AgentTools, deps: {} }).find((t) => t.name === "image_edit")!;
-    const { content, isError } = await toolResult(() => edit.run({ source }));
-    assert.equal(isError, undefined, JSON.stringify(content));
-    const [text, image] = content;
-    assert.ok(text?.type === "text" && image?.type === "image" && image.mimeType === "image/png");
-    // The source is no PNG: sips tells its size.
-    const { path, ...sizes } = JSON.parse(text.text) as { path: string };
-    assert.deepEqual(sizes, { source: { width: 1, height: 1 }, result: { width: 1, height: 1 } });
-    assert.equal(image.data, readFileSync(path).toString("base64"));
-  }
   // w2d. Regression caught: one schedule tool for seven actions adds a reminder when it should cancel, or cancels in another thread.
   {
     const { toolCatalog } = await import("../../src/threads/tools.ts");

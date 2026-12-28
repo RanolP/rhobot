@@ -1,7 +1,8 @@
 // Checks: who approves a deploy, and what the approval shows. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { handoffLine, Transcript } from "../../src/memory/transcript.ts";
+import { handoffLine } from "../../src/memory/event-text.ts";
+import { Transcript } from "../../src/memory/transcript.ts";
 import { changedSymbols } from "../../src/supervisor/self.ts";
 import { appendOnlyFiles, areaOf, areaStreaks, classifyTier, parseReview, REVIEW_MAX_LINES, reviewApproves, reviewPrompt, tierLine, untrustedInputs } from "../../src/supervisor/tier.ts";
 import { finish, tmp } from "../check-light.ts";

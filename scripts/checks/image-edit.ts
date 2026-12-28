@@ -8,7 +8,7 @@ import { finish, tmp } from "../check-light.ts";
 
 let passed = false;
 try {
-  // The tool hands the preview on: tool-catalog.ts. Regression caught: a small result is enlarged, or the crop lands elsewhere than x, y.
+  // The tool hands the preview on: image-tool.ts. Regression caught: a small result is enlarged, or the crop lands elsewhere than x, y.
   if (process.platform === "darwin") {
     // 1600x800 blue with four single red pixels: a crop that starts on one must start red (sips cuts the centre for offset 0 0).
     const [w, h] = [1600, 800];

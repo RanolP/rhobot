@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { followPublic } from "../web/read.ts";
+import { followPublic } from "../web/public-url.ts";
 import { durationOf } from "./frames.ts";
 import { exec, uvRun } from "./uv.ts";
 import { ffBinary } from "./video.ts";

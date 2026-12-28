@@ -1,11 +1,15 @@
-import { z, type ZodRawShape } from "zod";
+import { z } from "zod";
 import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
-import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, type Win, WIN_IDS } from "../panel/desk.ts";
-import { WINDOWS, WORK_APPS } from "../panel/windows.ts";
+import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, type Win, WIN_IDS, WINDOWS, WORK_APPS } from "../panel/window-list.ts";
 import { projectDue } from "../memory/projects.ts";
 import type { AgentTools } from "./agent-thread.ts";
+import { measureTools } from "./measure-tools.ts";
+import { githubIssuesTool, memoryImportTool, memoryRepoTool, youtubePlaylistTool } from "./note-tools.ts";
+import { blocksRefusal } from "./slack-blocks.ts";
+import { def, STR, type NeutralTool } from "./tool-def.ts";
 import { resultSize, ToolImage, ToolParts } from "./tool-result.ts";
-import { GUEST_TOOLS, improveRequests, isPersonalPath, shareWithWork, slackLink, WORK_DROPPED, workHubTool } from "./guest.ts";
+import { gitTool, lspTool, promptBenchTool, reviewBenchTool, selfMoveTool, selfRemoveTool } from "./worktree-tools.ts";
+import { GUEST_TOOLS, improveRequests, isPersonalPath, permalinkChannel, shareWithWork, WORK_DROPPED, workHubTool } from "./guest.ts";
 import { nextCron } from "../scheduler/scheduler.ts";
 import type { ToolGroup } from "../agents/agents.ts";
 import type { JiraReads } from "../jira/cards.ts";
@@ -15,13 +19,12 @@ import type { JiraEdit } from "../jira/edit.ts";
 import { OPS } from "../jira/ops.ts";
 import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts";
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
-import { ISSUE_CHOICES, isRewrite, parseIssues, type GithubIssues } from "../github/issues.ts";
+import type { GithubIssues } from "../github/issues.ts";
 import { CONFIRM_CHOICES, type ElicitGate } from "../mcp/elicit.ts";
-import { MEMORY_BASES, SKILL_MAX, skillTooBig, type MemoryConcept, type OkfMemory } from "../memory/okf.ts";
+import type { MemoryConcept, OkfMemory } from "../memory/okf.ts";
+import { MEMORY_BASES, SKILL_MAX, skillTooBig } from "../memory/okf-form.ts";
 import { formatWhen, parseWhen, WHEN_FORMAT } from "../todo/when.ts";
-import { expandFolders, importNotes, relinkImported } from "../memory/import.ts";
 import { MemoryRepos } from "../memory/repos.ts";
-import { createMix, emptyPlaylist, importPlaylist, line as songLine, type Playlists } from "../music/playlist.ts";
 import { youtubePlaylists } from "../music/youtube.ts";
 import { coverage as memoryCoverage, evaluate as evaluateMemoryRanking } from "../memory/rank-eval.ts";
 import type { Transcript } from "../memory/transcript.ts";
@@ -86,19 +89,6 @@ async function writeBinary(base64: string, name: string | undefined): Promise<st
   await writeFile(path, Buffer.from(base64, "base64"));
   return path;
 }
-
-/**
- * The rhobot tools, defined once for every backend. A backend only exposes them: the Claude Agent SDK as in-process MCP tools
- * (claude-backend.ts), Codex as a local MCP route per run (codex-backend.ts). Name, description, input schema and behaviour live here.
- */
-export type NeutralTool = {
-  name: string;
-  description: string;
-  /** The zod shape of the arguments; zod.toJSONSchema gives the JSON schema a protocol needs. */
-  shape: ZodRawShape;
-  /** Parses the arguments (throws on a bad shape) and runs the tool; the value is text, or JSON for anything else. */
-  run(args: unknown): unknown;
-};
 
 /** What a run may reach: the Jira and GitHub backends, and self-deploy where the run's worktree exists. */
 export type ToolDeps = {
@@ -227,11 +217,6 @@ export type ToolDeps = {
  */
 export type ToolRun = { tools: AgentTools; deps: ToolDeps; groups?: readonly ToolGroup[]; threadId?: string };
 
-const def = <S extends ZodRawShape>(name: string, description: string, shape: S, run: (args: z.infer<z.ZodObject<S>>) => unknown): NeutralTool => {
-  const schema = z.object(shape);
-  return { name, description, shape, run: (args) => run(schema.parse(args)) };
-};
-
 /** The tool set of one run, in the order the agent sees it. Group gating: a group the agent does not name is not offered. */
 export function toolCatalog(run: ToolRun): NeutralTool[] {
   // The mcp tool reads own when it is called: by then it holds the finished tools, so a call typed there passes the same
@@ -270,12 +255,6 @@ function gatedCatalog(run: ToolRun, own: readonly NeutralTool[]): NeutralTool[] 
 }
 
 const IMPROVE_LIMIT = 3;
-
-/** The channel of a link to one Slack message; undefined for anything else, a link to a whole channel included (the owner's only). */
-export const permalinkChannel = (url: string): string | undefined => {
-  const at = slackLink(url);
-  return at?.ts === undefined ? undefined : at.channel;
-};
 
 /**
  * A guest thread's tools: the read tools, slack_read held to the channel it was asked in (the answer lands there, so it
@@ -442,25 +421,6 @@ export const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
   "jira_comment_add", "jira_move", "jira_edit_apply", "self_deploy", "self_deploy_withdraw", "inbox_resolve", "revng", "revng_file", "mail_unsubscribe", "tts_batch",
 ]);
 
-/** Blocks a Slack message cannot carry from here, each with what to do instead (docs.slack.dev/reference/block-kit/blocks). */
-const NOT_IN_MESSAGES: Record<string, string> = {
-  alert: "alert works only in modals and Home tabs; use a section with an emoji",
-  auth_provider: "auth_provider works only in modals and Home tabs",
-  file: "file cannot be posted by hand; send the file itself",
-  video: "video needs a scope and unfurl domains the app does not have; send the link",
-};
-
-/** Why these blocks cannot go, or undefined: an unsupported type at any depth, or an id that would pass for a request_decision button. */
-export function blocksRefusal(blocks: unknown): string | undefined {
-  if (Array.isArray(blocks)) return blocks.map(blocksRefusal).find((r) => r !== undefined);
-  if (typeof blocks !== "object" || blocks === null) return undefined;
-  const b = blocks as Record<string, unknown>;
-  const type = typeof b["type"] === "string" ? b["type"] : "";
-  if (Object.hasOwn(NOT_IN_MESSAGES, type)) return NOT_IN_MESSAGES[type];
-  if ([b["block_id"], b["action_id"]].some((id) => typeof id === "string" && id.startsWith("decision:"))) return "ids starting with decision: belong to request_decision; use another id";
-  return blocksRefusal(Object.values(b));
-}
-
 /** The visual sends a guest may use too: data in, message out, never a file path (send_file reads any file). */
 function visualTools(tools: AgentTools): NeutralTool[] {
   const sendBlocks = tools.sendBlocks?.bind(tools);
@@ -588,18 +548,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly N
     })] : []),
     ...(tools.inbox ? inboxTools(tools.inbox) : []),
     webReadTool(tools, deps, allow("hub")),
-    def("image_edit", "Crop, resize or convert an image (macOS sips) and save it to a new local file: source is an http(s) url or a local path; crop {x, y, width, height} in source pixels (top-left origin); resize {width, height} applied after the crop; format png (default) or jpeg. Returns {path, source size, result size} and the result as a picture (scaled down when large). Call it once without crop to see the image and its size, look at the picture of the cut before sending (is what matters inside the frame?), then send_file the path. Use it when the user wants an image cut to a shape or size (profile picture, icon, thumbnail) instead of telling them to crop it themselves.", { source: STR, crop: z.object({ x: z.number().int(), y: z.number().int(), width: z.number().int(), height: z.number().int() }).optional(), resize: z.object({ width: z.number().int(), height: z.number().int() }).optional(), format: z.enum(["png", "jpeg"]).optional() }, async (a) => {
-      const { preview, ...sizes } = await (await import("../media/image.ts")).imageEdit(a);
-      return new ToolParts([{ type: "text", text: JSON.stringify(sizes) }, { type: "image", ...preview }]);
-    }),
-    def("image_measure", "Measure a picture or a video's frame with OpenCV instead of judging it by eye: exact colours, positions, sizes, a drawn line's course, what changed. Use it when the answer depends on such a value or shape; what the thing is stays yours to see. source: a picture or video file (http(s) url or local path); at: the moment in a video, in seconds. op: colors (the palette with shares, and the exact colour at points), shapes (box, area and colour of every flat part: cells of a plan, bars, buttons; with color only the parts of that colour), curve (the line of one color across the region: its turns, highest and lowest; the y at each of points; axes, two known marks per axis, turns pixels into a chart's values), diff (what differs from other, or from the same video at other_at), motion (a video from at to to: what moved where, frame by frame). region cuts the work to one part. tolerance: how far a colour may be off (default 12). Coordinates are the source's own pixels. Returns the numbers, and a picture with them drawn on it: check there that it measured the right thing before using a number. path is that picture, for send_file.", { source: STR, op: z.enum(["colors", "shapes", "curve", "diff", "motion"]), at: z.number().min(0).optional(), to: z.number().positive().optional(), other: STR.optional(), other_at: z.number().min(0).optional(), region: z.object({ x: z.number().int(), y: z.number().int(), width: z.number().int(), height: z.number().int() }).optional(), points: z.array(z.object({ x: z.number().int(), y: z.number().int() })).max(50).optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), tolerance: z.number().min(0).max(100).optional(), min_area: z.number().int().positive().optional(), axes: z.object({ x: z.array(z.object({ px: z.number(), value: z.number() })).length(2).optional(), y: z.array(z.object({ px: z.number(), value: z.number() })).length(2).optional() }).optional() }, async (a) => {
-      const { result, picture: { path, ...image } } = await (await import("../media/measure.ts")).imageMeasure(a as import("../media/measure.ts").ImageMeasureArgs);
-      return new ToolParts([{ type: "text", text: JSON.stringify({ ...result, path }) }, { type: "image", ...image }]);
-    }),
-    def("voice_measure", "Measure a voice with Praat, since you cannot hear: the pitch curve (Hz and note names, with its turns per voiced stretch), loudness, formants, jitter, shimmer and harmonics-to-noise ratio. source: a sound or video file (http(s) url or local path); from, to: seconds, at most 180 at once; floor, ceiling: the pitch range to search in Hz, found by itself when absent. Returns the numbers with cautions, and a picture of the spectrogram and the pitch curve; path is that picture, for send_file. It is for one voice alone: with accompaniment in it the pitch follows an instrument, so give song: true for a song, which first takes the singing out with Meta's DeFormer (at most 60 seconds at once, about 3.5 seconds of waiting per second of song; vocal.path is the singing alone, for non-commercial use; share_of_loudness near 0 means hardly any singing was found). Backing vocals stay in it. It tells no words and no feeling.", { source: STR, song: z.boolean().optional(), from: z.number().min(0).optional(), to: z.number().positive().optional(), floor: z.number().min(30).max(1000).optional(), ceiling: z.number().min(100).max(3000).optional() }, async (a) => {
-      const { result, picture: { path, ...image } } = await (await import("../media/measure.ts")).voiceMeasure(a as import("../media/measure.ts").VoiceMeasureArgs);
-      return new ToolParts([{ type: "text", text: JSON.stringify({ ...result, path }) }, { type: "image", ...image }]);
-    }),
+    ...measureTools(),
     def("cua", "Computer use on this Mac through the user's CuaDriver (trycua cua-driver, already installed and granted Screen Recording and Accessibility): for native apps a browser tool cannot reach (the Discord desktop app, Finder, system dialogs). It drives apps in the background without moving the user's cursor. tool: a CuaDriver MCP tool name, args: its arguments; call with tool \"list\" first in a session to get the tool signatures (list_apps, get_window_state for an app's accessibility tree plus screenshot, click, type, etc.). Returns CuaDriver's text and images as they are.", { tool: STR, args: z.record(z.string(), z.unknown()).optional() }, async ({ tool, args }) => {
       const d = await import("../media/desktop.ts");
       if (tool === "list") return d.cuaTools();
@@ -795,85 +744,6 @@ function inboxTools(inbox: NonNullable<AgentTools["inbox"]>): NeutralTool[] {
   ];
 }
 
-/** Code navigation in the worktree through a language server (src/threads/lsp.ts), one per worktree, shared across calls. */
-function lspTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
-  return def(
-    "lsp",
-    `Read-only code navigation in rhobot's source worktree (its path is under Additional working directories in # Environment) through TypeScript's language server: definition (where a name is defined), references (every use), hover (its type and doc), diagnostics (type errors of a file, without a full self_check), symbols (a file's outline). path: relative to the worktree; line: 1-based; give symbol (the name on that line) instead of character (1-based). Faster and more exact than Grep for "who calls this" or "what type is this". The first call starts the server (a few seconds).`,
-    { action: z.enum(["definition", "references", "hover", "diagnostics", "symbols"]), path: STR, line: z.number().int().min(1).optional(), character: z.number().int().min(1).optional(), symbol: STR.optional() },
-    async (input) => {
-      await ensure?.(); // the worktree is made lazily at the first file tool; before that it is an empty directory
-      const { lspQuery } = await import("./lsp.ts");
-      return lspQuery(worktree, { action: input.action, path: input.path, ...(input.line === undefined ? {} : { line: input.line }), ...(input.character === undefined ? {} : { character: input.character }), ...(input.symbol === undefined ? {} : { symbol: input.symbol }) });
-    },
-  );
-}
-
-/** Measures the deploy reviewer: its prompt on past commits (optionally with a seeded defect) judged by Claude or an OpenAI model. */
-function reviewBenchTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
-  return def(
-    "review_bench",
-    `Experiment on the deploy reviewer: run its review prompt (no tools, one turn) on past commits of rhobot's worktree and return each verdict {safe, confidence, summary, findings} with cost and tokens. reviewer: claude:<model> (subscription, e.g. claude:opus) or openai:<model> (the promotional-credit key, secret openai-credit-api-key); reviewer "openai:models" lists the model ids that key can call instead; reviewer "openai:signin" starts Sign in with ChatGPT (Codex CLI's OAuth flow) and returns a URL the user opens in a browser on this Mac within 15 min (only when the user asked for it; finishing the sign-in is their consent): the API key it yields is stored apart as openai-chatgpt-signin-key, never over a pasted credit key, and is used only when no credit key is stored; it bills the API org the user picks at sign-in (outcome in the process log as [openai-signin]). items: [{sha, edits?: [{find, replace}] applied to the diff text to seed a defect (keep it inside a hunk's + lines), label?}], at most 12 per call. effort: reasoning effort of either vendor (default: the model's own). Nothing is committed or deployed. An openai: reviewer sends the commit messages and diffs of rhobot's own source to OpenAI: only past commits of this worktree (whose source the private-term gate keeps free of private data), and only once the user has stored the credit key or finished Sign in with ChatGPT for this experiment.`,
-    { reviewer: STR, items: z.array(z.object({ sha: STR, edits: z.array(z.object({ find: STR, replace: z.string() })).optional(), label: STR.optional() })).max(12).optional(), effort: z.enum(["low", "medium", "high", "xhigh"]).optional(), concurrency: z.number().int().min(1).max(6).optional() },
-    async (a) => {
-      await ensure?.();
-      const b = await import("../research/review-bench.ts");
-      const secrets = (await import("../config/secrets.ts"));
-      const store = secrets.keyringStore();
-      const deps = { worktree, claudeToken: () => store.get(secrets.SECRET_NAMES.claudeToken), openaiKey: async () => (await store.get(b.OPENAI_CREDIT_SECRET)) ?? store.get(b.OPENAI_SIGNIN_SECRET) };
-      if (a.reviewer === "openai:signin") {
-        const s = await import("../research/openai-signin.ts");
-        return s.startChatgptSignin((key) => store.set(b.OPENAI_SIGNIN_SECRET, key), (outcome) => console.log(`[openai-signin] ${outcome}`));
-      }
-      if (a.reviewer === "openai:models") return b.openaiModels(deps);
-      return b.reviewBench(deps, { reviewer: a.reviewer, items: a.items ?? [], ...(a.effort === undefined ? {} : { effort: a.effort }), ...(a.concurrency === undefined ? {} : { concurrency: a.concurrency }) });
-    },
-  );
-}
-
-/** Shows what a prompt edit changes: the same conversation under the prompt file before and after it. */
-function promptBenchTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
-  return def(
-    "prompt_bench",
-    `Replay a conversation under two or more versions of a prompt file of rhobot's worktree and return what the model would do next under each (tool calls it would make, message it would send), to see whether a prompt edit changes behaviour before or after self_deploy. Nothing runs or is sent: no tools, one turn, on the Claude subscription. refs: commits to compare, the old one first (e.g. ["<sha>^", "<sha>"]; commit the edit first). cases: {label, conversation}: the lines leading up to the event, ending with it, copied from recall, plus whatever facts the turn had. Take the case that caused the edit and one or two neighbours it should not change. repeat: answers per version (default 3; one alone may be chance). file: default config/agent-thread.md. Only that file is the system prompt: memory blocks and skills are absent unless written into the conversation. You read and judge the answers.`,
-    { refs: z.array(STR).min(2).max(3), cases: z.array(z.object({ label: STR, conversation: STR })).min(1).max(6), repeat: z.number().int().min(1).max(5).optional(), file: STR.optional(), model: STR.optional(), effort: z.enum(["low", "medium", "high", "xhigh"]).optional() },
-    async (a) => {
-      await ensure?.();
-      const b = await import("../research/prompt-bench.ts");
-      const secrets = await import("../config/secrets.ts");
-      const token = (await secrets.keyringStore().get(secrets.SECRET_NAMES.claudeToken))?.trim();
-      if (!token) throw new Error("Claude token is not stored");
-      const versions = await b.promptVersions(worktree, a.file ?? "config/agent-thread.md", a.refs);
-      return b.promptBench(b.claudeAsk(token, a.model ?? "opus", a.effort), versions, a.cases, a.repeat ?? 3);
-    },
-  );
-}
-
-const GIT_SUBCOMMANDS =["log", "show", "diff", "blame", "grep", "status", "ls-files", "rev-parse", "branch"] as const;
-/** Flags that write files, run programs or change the repo; refused whatever the subcommand. */
-const GIT_DENIED = /^(--output|--ext-diff|--textconv|--exec|--open-files-in-pager|-O|-c|--git-dir|--work-tree|--config|-D|-d|-m|-M|-f|--delete|--move|--force|--set-upstream|--edit)(=|$)/;
-
-/** Read-only git on rhobot's own worktree: a fixed subcommand list, no shell, writing flags refused, output capped. */
-function gitTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
-  return def("git", `Read-only git on rhobot's source worktree. command: ${GIT_SUBCOMMANDS.join(" | ")}; args: extra arguments (e.g. log: ["-n","10","--oneline","--","src/x.ts"]; blame: ["-L","10,40","--","src/x.ts"]; grep: ["-n","pattern","--","src"]). Output is capped at 100KB.`, { command: z.enum(GIT_SUBCOMMANDS), args: z.array(z.string()).optional() }, async ({ command, args }) => {
-    const rest = args ?? [];
-    for (const a of rest) if (GIT_DENIED.test(a) || (command === "branch" && !/^(--list|-l|-a|-r|-v|-vv|--show-current|--contains|--merged|--no-merged)$/.test(a) && a.startsWith("-"))) throw new Error(`git: argument not allowed: ${a}`);
-    if (command === "branch" && rest.some((a) => !a.startsWith("-") && !rest.includes("--list") && !rest.includes("--contains"))) throw new Error("git branch: only listing is allowed");
-    await ensure?.();
-    const { execFile } = await import("node:child_process");
-    return await new Promise<string>((resolve, reject) => {
-      execFile("git", ["--no-pager", "-C", worktree, command, ...rest], { maxBuffer: 100_000, timeout: 15_000 }, (err, stdout, stderr) => {
-        // git grep exits 1 with nothing on stderr when nothing matches: an answer, not a failure
-        if (err && !stdout && command === "grep" && (err as { code?: unknown }).code === 1 && !stderr) resolve("(no matches)");
-        else if (err && !stdout) reject(new Error(`git ${command} failed: ${String(stderr || err.message).slice(0, 500)}`));
-        else resolve(stdout.length >= 100_000 ? `${stdout}\n[truncated]` : stdout);
-      });
-    });
-  });
-}
-
-
-const STR = z.string();
 /**
  * A chat message id as the model copies it from a payload. The JSON schema is a plain string on purpose: with a number
  * alternative the tool client parses a Discord snowflake (above 2^53) into an unsafe integer and validation fails.
@@ -1081,94 +951,6 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string, cod
  * narrow. The guide sits in the write tools' descriptions so it is read at the moment of writing.
  */
 const RULE_TEXT_GUIDE = "Write it as a general rule, short: the mechanism (what goes wrong) and the action, in words that fit every case of that kind. Keep the case out of the body: source names, figures, message or event ids, model names and dates go to memory (a note via memory_write, pointed at by evidence), not the rule. Before adding a sentence, look for one it can replace or merge with, so the text does not only grow; if the new rule is longer than one sentence, it is probably still about the one case. Bad: \"focus gets Vercel's three questions (2026-04): …, as the Feb report caught 6.6→2.0\". Good: \"focus also asks what tests cannot show: behaviour after rollout, blast radius and rollback.\"";
-
-/** One memory folder kept as its own private GitHub repository (src/memory/repos.ts). */
-export function memoryRepoTool(repos: MemoryRepos, memory: OkfMemory): NeutralTool {
-  return def(
-    "memory_repo",
-    "Keep one folder of the shared memory (prefix, e.g. personal/taste; the name it had before a move still works) as its own GitHub repository, so that part (e.g. a taste library) lives and is shared on its own while search and memory_write still see it. action link: create repo (owner/name) as private when it does not exist and clone it into the memory folder prefix (must be absent or empty; move notes in after with memory_write). action status: uncommitted changes and unpushed commits. action pull: bring in commits made to the repository elsewhere (e.g. a shipped code task), rebasing local commits and keeping uncommitted notes. action push: commit every change under prefix with message and push. Push publishes to GitHub: call it only after the user approved that push (request_decision listing what changes), or under a standing approval the user gave for that repository. action unlink: the folder becomes ordinary memory again (files stay, GitHub untouched; refused unless GitHub has every commit of the clone). Only for a folder linked by mistake, or when the user asked to stop keeping it as a repository. action create: only a new private repository with a README, no memory folder (give repo, no prefix): use this, not link, for a code project, after the user agreed to create it.",
-    { action: z.enum(["link", "status", "pull", "push", "unlink", "create"]), prefix: STR.optional(), repo: STR.optional(), message: STR.optional() },
-    ({ action, prefix: asked, repo, message }) => {
-      if (action === "create") {
-        if (repo === undefined) throw new Error("create needs repo (owner/name)");
-        if (asked !== undefined) throw new Error("create links no memory folder: leave prefix out, or use link to keep a memory folder in the repository");
-        return repos.create(repo);
-      }
-      if (asked === undefined) throw new Error(`${action} needs prefix`);
-      const prefix = memory.current(`${asked}/index.md`).slice(0, -"/index.md".length);
-      if (action === "link") {
-        if (repo === undefined) throw new Error("link needs repo (owner/name)");
-        return repos.link(prefix, repo);
-      }
-      if (action === "status") return repos.status(prefix);
-      if (action === "pull") return repos.pull(prefix);
-      if (action === "unlink") return repos.unlink(prefix);
-      if (message === undefined) throw new Error("push needs message");
-      return repos.push(prefix, message);
-    },
-  );
-}
-
-/** Throws on text memory_write would refuse (forged tags, credentials), for a tool whose arguments do not hold the text it writes. */
-function assertMemoryText(tool: string, path: string, concept: MemoryConcept, body: string): void {
-  const offenders = outboundOffenders("memory_write", { path, concept, body });
-  if (offenders.length > 0) throw new Error(`${path}: ${outboundRefusal(tool, offenders)}`);
-  gateMemoryWrites([{ name: "memory_write", description: "", shape: {}, run: () => undefined }])[0]!.run({ path, concept, body });
-}
-
-/** The user's YouTube playlists and the music library (src/music). Titles are strangers' text, so they come fenced. */
-export function youtubePlaylistTool(memory: OkfMemory, playlists: Playlists): NeutralTool {
-  const LIST = z.string().regex(/^[\w-]{10,}$/, "a playlist id, the list= part of its address");
-  const fenced = async (note: unknown, rows: string[], max = 100) => `${JSON.stringify(note)}\n${(await import("../browser/hub.ts")).pageContent("https://www.youtube.com", [...rows.slice(0, max), ...(rows.length > max ? [`… ${rows.length - max} more`] : [])].join("\n"))}`;
-  const need = <T>(value: T | undefined, what: string): T => {
-    if (value === undefined) throw new Error(`give ${what}`);
-    return value;
-  };
-  return def(
-    "youtube_playlist",
-    "The user's YouTube playlists (through their ego lite login) and the music library (memory personal/taste/music). list: the playlist's id. action read: its songs, offset and limit (100) to page through, with the count of unavailable (private or deleted) ones. import: every playable song becomes a note with state active (a seeded note there is raised to active), after the playlist's lines are copied to a backup in the library; skip: video ids to leave out (not music). empty: takes up to limit (default 5) lines off the playlist, only of songs whose note and backup are on disk, and reads the playlist again to see that just those are gone; try a few before the rest, and only on a playlist the user said to empty. create: a new private playlist named title from songs of the library (paths of their notes, or video ids), in that order; returns its address. A playlist of thousands takes about half a minute to read, and empty reads it twice.",
-    { action: z.enum(["read", "import", "empty", "create"]), list: LIST.optional(), limit: z.number().int().min(1).max(1500).optional(), offset: z.number().int().min(0).optional(), skip: z.array(STR).optional(), title: STR.optional(), songs: z.array(STR).min(1).max(500).optional() },
-    async ({ action, list, limit, offset = 0, skip = [], title, songs }) => {
-      if (action === "create") {
-        const { rows, ...made } = await createMix(memory, playlists, need(title, "title"), need(songs, "songs"));
-        return fenced({ ...made, songs: rows.length }, rows.map(songLine), 500);
-      }
-      const from = need(list, "list");
-      if (action === "read") {
-        const rows = await playlists.read(from);
-        const playable = rows.filter((r) => r.playable);
-        const count = limit ?? 100;
-        return fenced({ rows: rows.length, unavailable: rows.length - playable.length }, playable.slice(offset, offset + count).map(songLine), count);
-      }
-      if (action === "import") {
-        const { added, refused, ...done } = await importPlaylist(memory, playlists, from, new Set(skip), (path, concept, body) => assertMemoryText("youtube_playlist", path, concept, body));
-        return fenced({ ...done, added: added.length, refused: refused.length }, [...refused.map((r) => `refused: ${r}`), ...added.map(songLine)]);
-      }
-      const { removed, lostOthers, ...done } = await emptyPlaylist(memory, playlists, from, limit ?? 5);
-      return fenced({ ...done, removed: removed.length, lostOthers: lostOthers.length }, [...lostOthers.map((r) => `also gone, not asked: ${songLine(r)}`), ...removed.map(songLine)], 20);
-    },
-  );
-}
-
-/** Notes of a GitHub repository copied into the memory word for word (src/memory/import.ts). */
-export function memoryImportTool(memory: OkfMemory, github: Pick<GithubReads, "file" | "paths">): NeutralTool {
-  return def(
-    "memory_import",
-    "Copy markdown notes of a GitHub repository the user owns (their other knowledge base) into the shared memory word for word, without you retyping them: use it to move notes in bulk. files: {from: path in the repository, to: memory path}, both .md files or both folders ending in / (every note under the folder keeps its place in it; its index.md and other files are left out and returned as skipped; a note also named on its own goes where that entry says); root: the folder its [[wikilinks]] are relative to (e.g. memory/wiki). Title and tags come from each note's frontmatter, source names the repository file, and wikilinks to notes imported now or before become memory paths. All or nothing when a target exists or a file cannot be read. Returns imported, unresolved (links left as written; a later import that brings their note points them at it), relinked (earlier notes whose links that changed) and skipped. The repository must have been read before (github_read).",
-    { repo: STR, root: z.string().optional(), type: STR.optional(), files: z.array(z.object({ from: STR, to: STR })).min(1).max(200) },
-    async ({ repo, root, type, files }) => {
-      const passed: { path: string; concept: MemoryConcept; body: string }[] = [];
-      const check = (path: string, concept: MemoryConcept, body: string) => {
-        assertMemoryText("memory_import", path, concept, body);
-        passed.push({ path, concept, body }); // written only once every note passed
-      };
-      const all = await expandFolders(files, (folder) => github.paths(repo, folder));
-      const done = await importNotes(memory, (path) => github.file(repo, path), check, { repo: repoOf(repo), root: root ?? "", type: type ?? "wiki", files: all.files });
-      for (const { path, concept, body } of passed) memory.write(path, concept, body);
-      return JSON.stringify({ ...done, relinked: relinkImported(memory, repoOf(repo), root ?? ""), skipped: all.skipped });
-    },
-  );
-}
 
 /** A to-do's time as it is stored; throws what is wrong with it. */
 function todoWhen(path: string, text: string): string {
@@ -1572,97 +1354,6 @@ function selfTools(deploy: NonNullable<ToolDeps["deploy"]>): NeutralTool[] {
   ];
 }
 
-/** Moves whole lines between two files of the self worktree byte for byte, so a long block is not written out twice (Write, then Edit) with a chance of a slip. */
-function selfMoveTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
-  return def(
-    "self_move",
-    "Move whole lines from one file of your own source worktree to another, byte for byte: use it to split a file or move a long block instead of writing the text out again. from, to: paths under src, scripts, config or docs (from also under a git-ignored scratch folder .tmp-*, to keep a draft that turned out well), absolute or relative to the worktree; to is created when missing, else the lines go at its end. start, end: 1-based line numbers, both included. first, last: how line start and line end begin (after indentation), checked before anything is written, so a stale line number moves nothing. Imports and exports are yours to fix after. Returns {moved, to_line}.",
-    { from: STR, to: STR, start: z.number().int().min(1), end: z.number().int().min(1), first: STR.min(1), last: STR.min(1) },
-    async ({ from, to, start, end, first, last }) => {
-      await ensure?.();
-      const { resolve, relative, sep, dirname, basename, join } = await import("node:path");
-      const { lstat, readFile, realpath, writeFile } = await import("node:fs/promises");
-      const refuse = (why: string): never => { throw new Error(`self_move: ${why}; nothing was moved`); };
-      const root = await realpath(worktree);
-      // The parent is resolved through symlinks and the file itself may not be one, so neither path leads out of the worktree.
-      const locate = async (p: string, scratch = false): Promise<{ abs: string; exists: boolean; id?: string }> => {
-        const given = resolve(worktree, p);
-        const parent = await realpath(dirname(given)).catch(() => refuse(`no such directory: ${p}`));
-        const abs = join(parent, basename(given));
-        const [top, ...rest] = relative(root, abs).split(sep);
-        const allowed = ["src", "scripts", "config", "docs"].includes(top ?? "") || (scratch && (top ?? "").startsWith(".tmp-"));
-        if (!allowed || rest.length === 0) refuse(`not under src, scripts, config or docs: ${p}`);
-        const s = await lstat(abs).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? undefined : refuse(error.message)));
-        if (s !== undefined && !s.isFile()) refuse(`not a file: ${p}`);
-        return { abs, exists: s !== undefined, ...(s ? { id: `${s.dev}:${s.ino}` } : {}) };
-      };
-      const [source, target] = [await locate(from, true), await locate(to)];
-      if (!source.exists) refuse(`no such file: ${from}`);
-      // By inode, not by path: src/a.ts and src/A.ts are one file on a case-insensitive disk.
-      if (source.id === target.id) refuse("from and to are the same file");
-      // Split after each newline, so the pieces joined are the file again whatever its last line ends with.
-      const lines = (await readFile(source.abs, "utf8")).split(/(?<=\n)/);
-      if (end < start || end > lines.length) refuse(`lines ${start}-${end} are not in ${from} (${lines.length} lines)`);
-      for (const [n, head] of [[start, first], [end, last]] as const) {
-        const line = lines[n - 1] ?? "";
-        if (!line.trimStart().startsWith(head.trimStart())) refuse(`line ${n} begins with ${JSON.stringify(line.trimStart().slice(0, 80))}, not ${JSON.stringify(head.slice(0, 80))}`);
-      }
-      const before = target.exists ? await readFile(target.abs, "utf8") : "";
-      const head = before === "" || before.endsWith("\n") ? before : `${before}\n`;
-      const block = lines.splice(start - 1, end - start + 1).join("");
-      // The target first: a failure between the two writes leaves the block twice, never lost.
-      await writeFile(target.abs, head + (block.endsWith("\n") ? block : `${block}\n`));
-      await writeFile(source.abs, lines.join(""));
-      return { moved: end - start + 1, to_line: head.split("\n").length };
-    },
-  );
-}
-
-/** Deletes files in the self worktree (Write and Edit cannot): files only, inside the worktree, never under .git; self_deploy commits the deletion. */
-function selfRemoveTool({ worktree, ensure }: { worktree: string; ensure?(): Promise<unknown> }): NeutralTool {
-  return def("self_rm", "Delete files from your own source worktree (Write and Edit cannot): paths are absolute or relative to the worktree, files only (no directories), none that git ignores, never under .git. The next self_deploy commits the deletion like any edit. Returns {removed}, and for files never committed saved: {path: blob}, whose text git show <blob> still gives.", { paths: z.array(STR).min(1).max(50) }, async ({ paths }) => {
-    await ensure?.();
-    const { resolve, relative, isAbsolute, sep, dirname, basename, join } = await import("node:path");
-    const { lstat, rm, realpath } = await import("node:fs/promises");
-    // Symlinks are resolved on the parent directory, so a linked directory (e.g. a shared node_modules) cannot lead outside.
-    const root = await realpath(worktree);
-    const inside = (rel: string) => rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
-    const targets: { abs: string; rel: string }[] = [];
-    for (const p of paths) {
-      const given = resolve(worktree, p);
-      if (!inside(relative(worktree, given))) throw new Error(`self_rm: outside the worktree: ${p}; nothing was removed`);
-      const parent = await realpath(dirname(given)).catch(() => undefined);
-      if (parent === undefined) throw new Error(`self_rm: no such file: ${p}; nothing was removed`);
-      const abs = join(parent, basename(given));
-      const rel = relative(root, abs);
-      if (!inside(rel)) throw new Error(`self_rm: resolves outside the worktree: ${p}; nothing was removed`);
-      const lower = rel.toLowerCase(); // macOS file systems ignore case: .GIT is .git
-      if (lower === ".git" || lower.startsWith(`.git${sep}`)) throw new Error(`self_rm: refusing .git: ${p}; nothing was removed`);
-      const s = await lstat(abs).catch(() => undefined);
-      if (s === undefined) throw new Error(`self_rm: no such file: ${rel}; nothing was removed`);
-      if (!s.isFile() && !s.isSymbolicLink()) throw new Error(`self_rm: not a file: ${rel}; nothing was removed`);
-      targets.push({ abs, rel });
-    }
-    // A deletion stays recoverable: a tracked file from history, a new one from the blob stored here first. Files git ignores
-    // (secrets, dependencies) are out of reach.
-    const { execFile } = await import("node:child_process");
-    const git = (args: string[]) => new Promise<string>((ok, fail) => {
-      execFile("git", ["-C", root, ...args], { maxBuffer: 1_000_000, timeout: 15_000 }, (err, stdout) => (err ? fail(new Error(`self_rm: git ${args[0]} failed: ${err.message}; nothing was removed`)) : ok(stdout)));
-    });
-    const listed = async (...flags: string[]) => new Set((await git(["--literal-pathspecs", "ls-files", "-z", ...flags, "--", ...targets.map((t) => t.rel)])).split("\0"));
-    const tracked = await listed();
-    const fresh = await listed("--others", "--exclude-standard");
-    const saved: Record<string, string> = {};
-    const untracked = targets.filter((t) => !tracked.has(t.rel.split(sep).join("/")));
-    const refused = untracked.filter((t) => !fresh.has(t.rel.split(sep).join("/")));
-    if (refused.length > 0) throw new Error(`self_rm: git ignores ${refused.map((t) => t.rel).join(", ")}; nothing was removed`);
-    for (const t of untracked) if (!(await lstat(t.abs)).isFile()) throw new Error(`self_rm: a new symlink cannot be kept for recovery: ${t.rel}; nothing was removed`);
-    for (const t of untracked) saved[t.rel] = (await git(["hash-object", "-w", "--no-filters", "--", t.abs])).trim();
-    for (const t of targets) await rm(t.abs);
-    return { removed: targets.map((t) => t.rel), ...(untracked.length > 0 ? { saved } : {}) };
-  });
-}
-
 function selfWithdrawTool(withdraw: NonNullable<NonNullable<ToolDeps["deploy"]>["withdraw"]>): NeutralTool {
   return def(
     "self_deploy_withdraw",
@@ -1709,29 +1400,6 @@ function githubTools(tools: AgentTools, github: NonNullable<ToolDeps["github"]>)
     def("github_search", "Read-only. GitHub code search (GitHub query syntax, without repo:/org:/user: qualifiers) inside one repository (owner/name). One row per hit: repository and path. A repository not read before needs trust.", { query: STR, repo: STR, trust: TRUST }, ({ query, repo, trust }) => call(repo, trust, () => github.reads.search(query, repo))),
     def("github_runs", "Read-only. GitHub Actions of a repository (owner/name), private ones too. Without run: the 30 latest runs (branch narrows them), to see whether a later run passed. With run (the number in .../actions/runs/<run>): its jobs, and for each failed or cancelled job the step it stopped at and the log up to the error.", { repo: STR, run: z.number().int().positive().optional(), branch: STR.optional(), trust: TRUST }, ({ repo, run, branch, trust }) => call(repo, trust, () => github.reads.runs(repo, run, branch))),
   ];
-}
-
-/** Issues drafted in a memory note, filed on the user's approval (src/github/issues.ts). */
-export function githubIssuesTool(tools: Pick<AgentTools, "requestDecision">, issues: Pick<GithubIssues, "stage">, memory: Pick<OkfMemory, "read">, threadId: string): NeutralTool {
-  return def(
-    "github_issues",
-    "File GitHub issues drafted in a memory note, or rewrite ones that exist: asks the user first (a decision with the repo and every title); on approval rhobot files them, exactly as the note read when you called this, and a github.issues_filed event (ok, created: [{key, title, url, rewritten?}], error?, notCreated?) arrives. note: its path or uuid. In the note each issue starts with a heading `# KEY. title` (KEY: capital letters, e.g. A, for a new issue; `# #68. title` replaces the title and body of issue 68) and its body runs to the next such heading, so bodies use ## and below; #KEY in a body becomes that issue's number; text before the first heading is not filed. Follow the repository's language and issue style, and give the user the note's link so they read the bodies before answering. This question is the approval: do not ask another one first.",
-    { repo: STR, note: STR },
-    ({ repo, note }) => {
-      const drafts = parseIssues(memory.read(note));
-      const offenders = outboundOffenders("code_ship", drafts);
-      if (offenders.length > 0) throw new Error(outboundRefusal("github_issues", offenders));
-      const text = JSON.stringify(drafts).toLowerCase();
-      const work = currentPrivateTerms().filter((t) => text.includes(t.toLowerCase()));
-      const warning = work.length === 0 ? "" : `\n⚠️ 업무 단어가 들어 있어: ${work.join(", ")}`;
-      const rewrites = drafts.filter(isRewrite).length;
-      const fresh = drafts.length - rewrites;
-      const what = [fresh > 0 ? `이슈 ${fresh}개를 새로 등록` : "", rewrites > 0 ? `있는 이슈 ${rewrites}개의 제목과 본문을 초안으로 교체` : ""].filter((t) => t !== "").join("하고 ");
-      const { id } = tools.requestDecision(`${repoOf(repo)}에 ${what}할까?\n${drafts.map((d) => `${d.key}. ${d.title}`).join("\n")}${warning}`, [...ISSUE_CHOICES]);
-      issues.stage(id, { threadId, repo: repoOf(repo), issues: drafts });
-      return { requestId: id };
-    },
-  );
 }
 
 /** The question a code-task grant asks (options GRANT_CHOICES; the first allows). */

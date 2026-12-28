@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { findWins, type Win } from "../desk.ts";
+import { findWins } from "../desk.ts";
+import type { Win } from "../window-list.ts";
 
 export type Found = { win: Win; name: string; icon: string; out: boolean; pinned: boolean };
 

@@ -3,7 +3,7 @@
  * with the way back to it. They belong to one conversation's canvas, or lie on the shelf at its left edge, which is the same beside every
  * conversation: what is taken out lands there, and what is to go to another conversation is carried on it.
  */
-import { isSheet, WIN_IDS, type Win } from "./desk.ts";
+import { isSheet, WIN_IDS, type Win } from "./window-list.ts";
 
 /** Where a piece was taken from: the window (and in the chat the message, ev) of a conversation. name: what that window is called. */
 export type SlipFrom = { win: Win; thread: string; ev?: string; name: string };

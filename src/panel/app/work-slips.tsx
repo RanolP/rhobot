@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { type JSX, Portal } from "@solidjs/web";
-import type { Rect, Spot, Win } from "../desk.ts";
+import type { Rect, Spot } from "../desk.ts";
+import type { Win } from "../window-list.ts";
 import { begun, NEW_CHAT, ownImage, SHELF, type Slip, type SlipFrom, slipQuote, SLIP_STEPS, type SlipStep, SLIP_TEXT, stepBack } from "../slips.ts";
 import { bookmarkTopic, getJson, live, navigate, onPage, post, setBookmarkTopic } from "./api.ts";
 
