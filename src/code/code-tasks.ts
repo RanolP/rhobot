@@ -1,12 +1,14 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { HookCallbackMatcher, HookEvent } from "@anthropic-ai/claude-agent-sdk";
 import { keepNothing, type Keep, type KeptMap } from "../durable/kept.ts";
-import { WHOLE_DIFF, type Runner } from "../supervisor/releases.ts";
-import { miseShimsDir, onPath, packageBinPath } from "../config/paths.ts";
+import type { Runner } from "../supervisor/releases.ts";
+import { miseShimsDir } from "../config/paths.ts";
+import { addSource, addWorktree, fetchBranch, fetchPr, filesTree, ghClone, gitDirOf, headSha, originAt, originFile, refreshClone, removeWorktree, shipFacts, shippable, worktreeFacts, type WorktreeFacts } from "./task-git.ts";
+import { pushTask, type ShipInput } from "./task-push.ts";
+import { signCommits } from "./task-sign.ts";
 import { sandboxNetwork } from "./network.ts";
 import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "./private-packages.ts";
 import { RUN_ENV, SHELLS_ENV, stopLeftovers } from "./leftovers.ts";
@@ -76,9 +78,6 @@ export type CodeTask = {
 };
 /** Resumes of one run after crashes before it is reported interrupted instead. */
 const MAX_RESTARTS = 3;
-/** sha: the commit the user was asked about; only that commit is pushed (absent on ships staged before it was recorded). */
-/** direct: push the commits onto the base branch as a fast-forward (a repo the user commits to directly), no PR. */
-type ShipInput = { id: string; title: string; body: string; draft: boolean; direct?: boolean; sha?: string };
 export const CODE_SHIPPED_EVENT = "code.shipped";
 export type CodeShipped = { id: string; repo: string; branch: string; ok: boolean; url?: string; error?: string };
 export type CodeDone = { id: string; title: string; repo: string; ok: boolean; text: string; branch: string; base: string; commits: string; diffstat: string; dirty: boolean; costUsd?: number; kind?: CodeTaskKind; review?: ReviewRecord; verify?: VerifyRecord; goal?: { met: boolean; reason: string; rounds: number; blocked?: boolean }; /** The check command, and whether it passed on the files as they are now. */ check?: { command: string; passed: boolean } };
@@ -127,8 +126,6 @@ export type CodeTasksOptions = {
 };
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-/** Where a task's read-only source repos are checked out, inside its worktree. */
-export const SOURCES_DIR = ".rhobot-sources";
 const ACTIVITY = 8;
 
 export class CodeTasks {
@@ -219,34 +216,26 @@ export class CodeTasks {
   async place(id: string): Promise<{ repo: string; dir: string; gitDir: string; cacheDir: string } | undefined> {
     const task = this.#tasks.get(id);
     if (task === undefined || !existsSync(task.dir)) return undefined;
-    return { repo: task.repo, dir: task.dir, gitDir: await this.#gitDir(task.dir), cacheDir: await this.#cacheDir(task) };
+    return { repo: task.repo, dir: task.dir, gitDir: await gitDirOf(this.#o.run, task.dir), cacheDir: await this.#cacheDir(task) };
   }
 
   /** The local clone of repo, made on first use and fetched every time; returns its path and the base branch (the remote default when absent). */
   async #prepare(repo: string, base: string | undefined): Promise<{ clone: string; base: string }> {
-    const clone = join(this.#o.dir, "repos", repo.replace("/", "__"));
+    const clone = this.#clonePath(repo);
     const before = this.#repoLocks.get(repo) ?? Promise.resolve();
     const work = before.catch(() => undefined).then(async () => {
       if (!existsSync(join(clone, ".git"))) {
         mkdirSync(dirname(clone), { recursive: true });
         await (this.#o.clone ?? ghClone(this.#o.run))(repo, clone);
       }
-      await this.#git(["fetch", "--prune", "origin"], clone);
-      const [remoteHead] = await Promise.all([base ?? this.#git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], clone).catch(() => "origin/main"), this.#o.run("git", ["-C", clone, "worktree", "prune"], clone)]);
-      const head = base ?? remoteHead.replace(/^origin\//, "");
-      await this.#git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${head}`], clone).catch(() => {
-        throw new Error(`${repo} has no branch ${head} on origin`);
-      });
-      return { clone, base: head };
+      return { clone, base: await refreshClone(this.#o.run, clone, repo, base) };
     });
     this.#repoLocks.set(repo, work);
     return work;
   }
 
-  async #git(args: string[], cwd: string): Promise<string> {
-    const r = await this.#o.run("git", args, cwd);
-    if (r.code !== 0) throw new Error(`git ${args.join(" ")} exited ${r.code}: ${r.output.slice(-1500)}`);
-    return r.output.trim();
+  #clonePath(repo: string): string {
+    return join(this.#o.dir, "repos", repo.replace("/", "__"));
   }
 
   /** Starts a task: clone or fetch, a fresh worktree on its own branch, then the agent in the background. */
@@ -261,25 +250,10 @@ export class CodeTasks {
     const id = `ct_${randomBytes(4).toString("hex")}`;
     const branch = `rhobot/code/${id}`;
     const dir = join(this.#o.dir, "work", id);
-    mkdirSync(dirname(dir), { recursive: true });
-    await this.#git(["-C", clone, "worktree", "add", "-b", branch, dir, `origin/${base}`], clone);
-    // Other repos the task reads from (a migration's source): the sandbox reads only the worktree, so each is checked out
-    // inside it under SOURCES_DIR (detached, at its default branch), kept out of commits by the clone's info/exclude.
+    await addWorktree(this.#o.run, clone, dir, branch, `origin/${base}`);
+    // Other repos the task reads from (a migration's source).
     const sources: Record<string, string> = {};
-    if (sourceRepos.length > 0) {
-      const exclude = join(await this.#gitDir(dir), "info", "exclude");
-      const current = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
-      if (!current.split("\n").includes(`/${SOURCES_DIR}/`)) {
-        mkdirSync(dirname(exclude), { recursive: true });
-        writeFileSync(exclude, `${current}${current === "" || current.endsWith("\n") ? "" : "\n"}/${SOURCES_DIR}/\n`);
-      }
-      for (const s of sourceRepos) {
-        const src = await this.#prepare(s, undefined);
-        const path = join(dir, SOURCES_DIR, s.replace("/", "__"));
-        await this.#git(["-C", src.clone, "worktree", "add", "--detach", path, `origin/${src.base}`], src.clone);
-        sources[s] = `${path} (origin/${src.base} at ${(await this.#git(["rev-parse", "--short", "HEAD"], path))})`;
-      }
-    }
+    for (const s of sourceRepos) sources[s] = await addSource(this.#o.run, dir, s, await this.#prepare(s, undefined));
     // The check alone is a goal too: the judge still reads the report, since only it can tell that the agent is blocked on a human.
     const goal = input.goal?.trim() || (check === undefined ? undefined : `The instructions are carried out and \`${check}\` passes.`);
     const task: CodeTask = { id, threadId, repo: input.repo, title: input.title, base, branch, dir, state: "running", startedAt: new Date().toISOString(), activity: [], ...(goal ? { goal } : {}), ...(check === undefined ? {} : { check }), ...(input.investigate === true ? { kind: "investigate" as const } : {}) };
@@ -313,18 +287,16 @@ export class CodeTasks {
     } else {
       if (input.repo === undefined || input.pr === undefined || !REPO.test(input.repo) || !Number.isInteger(input.pr) || input.pr <= 0) throw new Error("give id (a code task) or repo (owner/name) and pr (its number)");
       const { clone } = await this.#prepare(input.repo, undefined);
-      const ref = `refs/remotes/origin/pr/${input.pr}`;
-      await this.#git(["fetch", "origin", `+refs/pull/${input.pr}/head:${ref}`], clone);
+      const ref = await fetchPr(this.#o.run, clone, input.pr);
       const view = await this.#o.run("gh", ["pr", "view", String(input.pr), "--repo", input.repo, "--json", "baseRefName,title", "-q", ".baseRefName + \"\\t\" + .title"], clone);
       const [baseRef, prTitle] = view.code === 0 ? view.output.trim().split("\t") : [];
       const base = baseRef !== undefined && baseRef !== "" ? baseRef : (await this.#prepare(input.repo, undefined)).base;
-      await this.#git(["fetch", "origin", base], clone);
+      await fetchBranch(this.#o.run, clone, base);
       const dir = join(this.#o.dir, "work", id);
-      mkdirSync(dirname(dir), { recursive: true });
-      await this.#git(["-C", clone, "worktree", "add", "--detach", dir, ref], clone);
+      await addWorktree(this.#o.run, clone, dir, undefined, ref);
       task = { id, threadId, repo: input.repo, title: `review of #${input.pr}${prTitle ? ` ${prTitle}` : ""}`, base, branch: `pr/${input.pr}`, dir, state: "running", startedAt: new Date().toISOString(), activity: [], kind: "review" };
     }
-    task.sha = await this.#git(["rev-parse", "HEAD"], task.dir);
+    task.sha = await headSha(this.#o.run, task.dir);
     this.#tasks.set(id, task);
     this.#save();
     const previous = task.of === undefined ? undefined : [...this.#tasks.values()].filter((t) => t.kind === "review" && t.of === task.of && t.id !== id && t.report !== undefined).at(-1)?.report;
@@ -343,10 +315,8 @@ export class CodeTasks {
     if (this.#live.has(of.id)) throw new Error(`${of.id} is still running; verify it after its code.done`);
     if (of.sha === undefined || of.report === undefined) throw new Error(`${of.id} has no recorded snapshot or report (reviewed before verify existed, or it failed); run code_review again`);
     const id = `cv_${randomBytes(4).toString("hex")}`;
-    const clone = join(this.#o.dir, "repos", of.repo.replace("/", "__"));
     const dir = join(this.#o.dir, "work", id);
-    mkdirSync(dirname(dir), { recursive: true });
-    await this.#git(["-C", clone, "worktree", "add", "--detach", dir, of.sha], clone);
+    await addWorktree(this.#o.run, this.#clonePath(of.repo), dir, undefined, of.sha);
     const task: CodeTask = { id, threadId, repo: of.repo, title: `verify ${of.title}`, base: of.base, branch: of.branch, dir, state: "running", startedAt: new Date().toISOString(), activity: [], kind: "verify", sha: of.sha };
     this.#tasks.set(id, task);
     this.#save();
@@ -393,13 +363,13 @@ export class CodeTasks {
     // A direct ship left a commit url there: later commits of the same task (a review's fixes) ship again.
     if (task.pr !== undefined && !task.pr.includes("/commit/")) throw new Error(`${task.id} already has a pull request: ${task.pr}`);
     if (!existsSync(task.dir)) throw new Error(`the worktree of ${task.id} is gone`);
-    const [dirty, count] = await Promise.all([this.#git(["status", "--porcelain"], task.dir), this.#git(["rev-list", "--count", `origin/${task.base}..HEAD`], task.dir)]);
-    if (dirty !== "") throw new Error(`${task.id} has uncommitted changes; code_send it to commit them first`);
+    const { dirty, count } = await shippable(this.#o.run, task.dir, task.base);
+    if (dirty) throw new Error(`${task.id} has uncommitted changes; code_send it to commit them first`);
     if (count === "0") throw new Error(`${task.id} has no commits over origin/${task.base}`);
     // Signed when their run ended; this catches what could not be then, before the question, so the approved shas are the pushed ones.
-    await this.#sign(task);
-    const sha = await this.#git(["rev-parse", "HEAD"], task.dir);
-    const [log, files, unchecked] = await Promise.all([this.#git(["log", "--oneline", "--no-decorate", `origin/${task.base}..${sha}`], task.dir), this.#git(["diff", "--stat", `origin/${task.base}...${sha}`], task.dir), this.#unchecked(task)]);
+    await signCommits(this.#o.run, task.dir);
+    const sha = await headSha(this.#o.run, task.dir);
+    const [{ log, files }, unchecked] = await Promise.all([shipFacts(this.#o.run, task.dir, task.base, sha), this.#unchecked(task)]);
     const warn = unchecked === undefined ? "" : `\n⚠️ 지금 파일에서 검사 명령이 통과한 기록이 없어: ${task.check}`;
     const requestId = input.direct === true
       ? ask(`${task.repo}의 ${task.base}에 바로 push할까? (PR 없음, fast-forward만)${warn}\n커밋 ${count}개:\n${log}\n${files}`)
@@ -427,109 +397,20 @@ export class CodeTasks {
   }
 
   async #ship(task: CodeTask, input: ShipInput): Promise<string> {
-    // The approval covers the commits the question counted: a commit added after it (a code_send) needs a new question.
-    const head0 = await this.#git(["rev-parse", "HEAD"], task.dir);
-    if (input.sha !== undefined && head0 !== input.sha) throw new Error(`${task.id} has new commits since the ship question (approved ${input.sha.slice(0, 8)}, now ${head0.slice(0, 8)}); nothing was pushed, code_ship again`);
-    if (input.direct === true) {
-      // Straight onto the base: git refuses a non-fast-forward push without --force, and the explicit check names the cause.
-      await this.#git(["fetch", "origin", task.base], task.dir);
-      const behind = await this.#git(["rev-list", "--count", `${head0}..origin/${task.base}`], task.dir);
-      if (behind !== "0") throw new Error(`origin/${task.base} moved ${behind} commit(s) since the task branched; nothing was pushed. code_send ${task.id} to rebase onto origin/${task.base}, then code_ship again`);
-      await this.#git(["push", "origin", `${head0}:refs/heads/${task.base}`], task.dir);
-      const url = `https://github.com/${task.repo}/commit/${head0}`;
-      task.pr = url;
-      this.#save();
-      return url;
-    }
-    const ref = `${head0}:refs/heads/${task.branch}`;
-    // A repo the user cannot push to (an outside project) goes through their fork: the PR then comes from <login>:<branch>.
-    let head = task.branch;
-    try {
-      await this.#git(["push", "-u", "origin", ref], task.dir);
-    } catch (pushError) {
-      // Only a refused push means "not yours"; a network or other failure surfaces as it was.
-      if (!(pushError instanceof Error) || !/permission|denied|403|not allowed/i.test(pushError.message)) throw pushError;
-      const login = await this.#o.run("gh", ["api", "user", "--jq", ".login"], task.dir);
-      const user = login.output.trim().split("\n").pop() ?? "";
-      if (login.code !== 0 || !/^[A-Za-z0-9-]+$/.test(user)) throw pushError;
-      const fork = await this.#o.run("gh", ["repo", "fork", task.repo, "--clone=false"], task.dir);
-      if (fork.code !== 0) throw new Error(`push to origin failed and gh repo fork failed: ${fork.output.slice(-1000)}`);
-      const name = task.repo.split("/")[1] ?? "";
-      await this.#git(["push", `https://github.com/${user}/${name}.git`, ref], task.dir);
-      head = `${user}:${task.branch}`;
-    }
-    const body = `${input.body.trim()}\n\n---\n_rhobot code task ${task.id}_`;
-    const r = await this.#o.run("gh", ["pr", "create", "--repo", task.repo, "--head", head, "--base", task.base, "--title", input.title, "--body", body, ...(input.draft ? ["--draft"] : [])], task.dir);
-    if (r.code !== 0) throw new Error(`gh pr create failed (the branch is pushed): ${r.output.slice(-1500)}`);
-    const url = /https:\/\/github\.com\/\S+\/pull\/\d+/.exec(r.output)?.[0] ?? r.output.trim().split("\n").pop() ?? "";
+    const url = await pushTask(this.#o.run, task, input);
     task.pr = url;
     this.#save();
     return url;
-  }
-
-  /**
-   * The sandbox holds no signing key, so the agent's commits are unsigned: when the user's git config signs commits
-   * (commit.gpgsign, read here outside the sandbox, which turns it off), those not yet on the remote are written again signed,
-   * on the host, as soon as the run that made them ends, and the branch moves to them: every later step (report, review,
-   * approval, push) sees the final shas. Tree, message, author and dates stay; only the shas change. Commits already signed or
-   * committed by someone else are kept as they are, unless a parent changed. Returns old sha → signed sha; a failure throws
-   * and leaves the branch.
-   */
-  async #sign(task: CodeTask): Promise<Map<string, string>> {
-    const signed = new Map<string, string>();
-    if ((await this.#o.run("git", ["config", "--type=bool", "--get", "commit.gpgsign"], task.dir)).output.trim() !== "true") return signed;
-    const [head, email] = await Promise.all([this.#git(["rev-parse", "HEAD"], task.dir), this.#git(["config", "--get", "user.email"], task.dir)]);
-    const range = (await this.#o.run("git", ["rev-list", "--reverse", "--topo-order", head, "--not", "--remotes=origin"], task.dir, WHOLE_DIFF)).output;
-    for (const sha of range.split("\n").filter((l) => l !== "")) {
-      const raw = (await this.#o.run("git", ["cat-file", "commit", sha], task.dir, WHOLE_DIFF)).output;
-      const split = raw.indexOf("\n\n");
-      const headers = raw.slice(0, split).split("\n");
-      const tree = headers.find((l) => l.startsWith("tree "))?.slice(5);
-      const parents = headers.filter((l) => l.startsWith("parent ")).map((l) => l.slice(7));
-      const person = (role: string) => headers.map((l) => new RegExp(`^${role} (.*) <(.*)> (\\d+ [+-]\\d{4})$`).exec(l)).find((m) => m !== null);
-      const author = person("author");
-      const committer = person("committer");
-      if (split < 0 || tree === undefined || author === undefined || committer === undefined) throw new Error(`cannot read commit ${sha.slice(0, 8)} to sign it`);
-      const mine = committer[2] === email;
-      const moved = parents.some((p) => signed.has(p));
-      if (!moved && (!mine || headers.some((l) => l.startsWith("gpgsig")))) continue;
-      const env = [
-        `PATH=${packageBinPath()}`,
-        `GIT_AUTHOR_NAME=${author[1]}`, `GIT_AUTHOR_EMAIL=${author[2]}`, `GIT_AUTHOR_DATE=@${author[3]}`,
-        `GIT_COMMITTER_NAME=${committer[1]}`, `GIT_COMMITTER_EMAIL=${committer[2]}`, `GIT_COMMITTER_DATE=@${committer[3]}`,
-      ];
-      const args = ["commit-tree", ...(mine ? ["-S"] : []), ...parents.flatMap((p) => ["-p", signed.get(p) ?? p]), "-m", raw.slice(split + 2), tree];
-      const r = await this.#withinSigningTime(this.#o.run("env", [...env, onPath("git"), ...args], task.dir));
-      const made = r.code === 0 ? r.output.match(/^[0-9a-f]{40,64}$/gm)?.at(-1) : undefined;
-      if (made === undefined) throw new Error(`signing commit ${sha.slice(0, 8)} failed: ${r.output.slice(-1000)}`);
-      signed.set(sha, made);
-    }
-    const tip = signed.get(head);
-    if (tip !== undefined) await this.#git(["update-ref", "-m", "rhobot: sign", "HEAD", tip, head], task.dir);
-    return signed;
   }
 
   /** What signing a finished run's commits adds to its report: the agent wrote it with the old shas. A failure is told, not fatal: the work stands and code_ship signs again. */
   async #signRun(task: CodeTask): Promise<string> {
     if (task.kind !== undefined || !existsSync(task.dir)) return "";
     try {
-      const signed = [...(await this.#sign(task))];
+      const signed = [...(await signCommits(this.#o.run, task.dir))];
       return signed.length === 0 ? "" : `\n\n[rhobot signed the commits, so their shas changed: ${signed.map(([a, b]) => `${a.slice(0, 7)} → ${b.slice(0, 7)}`).join(", ")}]`;
     } catch (error) {
       return `\n\n[the commits are not signed yet, code_ship tries again: ${error instanceof Error ? error.message : String(error)}]`;
-    }
-  }
-
-  /** A locked key asks for its passphrase on the Mac's screen; with nobody there git would wait forever and the task never report. */
-  async #withinSigningTime<T>(work: Promise<T>): Promise<T> {
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("signing got no answer for 3 minutes (the key may be waiting for its passphrase on the Mac)")), 180_000);
-    });
-    try {
-      return await Promise.race([work, late]);
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -584,11 +465,7 @@ export class CodeTasks {
       const task = this.#tasks.get(id);
       if (task === undefined || this.#live.has(id)) continue;
       // A review of a task shares that task's worktree: only the owner (no of) removes it.
-      if (task.of === undefined && existsSync(task.dir)) {
-        const clone = join(this.#o.dir, "repos", task.repo.replace("/", "__"));
-        await this.#o.run("git", ["-C", clone, "worktree", "remove", "--force", task.dir], clone);
-        if (task.kind === undefined) await this.#o.run("git", ["-C", clone, "branch", "-D", task.branch], clone);
-      }
+      if (task.of === undefined && existsSync(task.dir)) await removeWorktree(this.#o.run, this.#clonePath(task.repo), task.dir, task.kind === undefined ? task.branch : undefined);
       if (task.of === undefined) await rm(pnpmTaskDir(await this.#cacheDir(task), task.dir), { recursive: true, force: true });
       this.#tasks.delete(id);
       removed.push(id);
@@ -625,7 +502,7 @@ export class CodeTasks {
         await this.#stopLeftovers(task, shellsFile);
         // Origin first: the package step reads the base branch from it.
         const origin = await this.#refreshOrigin(task);
-        const [gitDir, packages] = await Promise.all([this.#gitDir(task.dir), this.#privatePackages(task, cacheDir)]);
+        const [gitDir, packages] = await Promise.all([gitDirOf(this.#o.run, task.dir), this.#privatePackages(task, cacheDir)]);
         abort.signal.throwIfAborted();
         const told = [prompt, origin, packages].filter((part) => part !== "").join("\n\n");
         return this.#o.coder({
@@ -724,7 +601,7 @@ export class CodeTasks {
     if (task.kind !== undefined || task.sessionId === undefined) return "";
     try {
       const { clone } = await this.#prepare(task.repo, task.base);
-      const sha = await this.#git(["rev-parse", "--short", `refs/remotes/origin/${task.base}`], clone);
+      const sha = await originAt(this.#o.run, clone, task.base);
       return `[origin] rhobot just fetched origin for you: origin/${task.base} is at ${sha}. The sandbox has no GitHub login, so git fetch fails here in a private repo; use these refs.`;
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
@@ -734,9 +611,8 @@ export class CodeTasks {
   }
 
   /** A file as the task's base branch has it, "" when it has none. */
-  async #baseFile(task: CodeTask, path: string): Promise<string> {
-    const r = await this.#o.run("git", ["show", `origin/${task.base}:${path}`], join(this.#o.dir, "repos", task.repo.replace("/", "__")), 50_000_000);
-    return r.code === 0 ? r.output : "";
+  #baseFile(task: CodeTask, path: string): Promise<string> {
+    return originFile(this.#o.run, this.#clonePath(task.repo), task.base, path);
   }
 
   /** The cache a task's sandbox reads and writes. Every task can read the shared one, so a repo with private packages gets its owner's own. */
@@ -772,34 +648,13 @@ export class CodeTasks {
     }
   }
 
-  /** Commits, diffstat and uncommitted files of a task's worktree against its base; undefined when the worktree is gone. */
-  async #worktreeFacts(task: CodeTask): Promise<WorktreeFacts | undefined> {
-    if (!existsSync(task.dir)) return undefined;
-    const safe = (args: string[]) => this.#git(args, task.dir).catch((e: unknown) => `(${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
-    const [commits, diffstat, status] = await Promise.all([safe(["log", "--oneline", "--no-decorate", `origin/${task.base}..HEAD`]), safe(["diff", "--stat", `origin/${task.base}...HEAD`]), safe(["status", "--porcelain"])]);
-    return { commits, diffstat, status };
-  }
-
-  /** The git tree of the worktree's files as they are, committed or not (ignored ones left out): the same files give the same tree whatever the commits. Works on a copy of the index, so the agent's staging stays as it was. */
+  /** Which files the worktree holds now (filesTree); undefined, and logged, when git cannot say. */
   async #filesTree(task: CodeTask): Promise<string | undefined> {
-    const scratch = mkdtempSync(join(tmpdir(), "rhobot-index-"));
     try {
-      const index = join(scratch, "index");
-      // The .git of a worktree is a file that names its own git dir.
-      const own = /^gitdir: (.+)$/m.exec(readFileSync(join(task.dir, ".git"), "utf8"))?.[1];
-      if (own === undefined) throw new Error(`${task.dir}/.git names no git dir`);
-      copyFileSync(resolve(task.dir, own, "index"), index);
-      const onCopy = (...args: string[]) => this.#o.run("env", [`GIT_INDEX_FILE=${index}`, onPath("git"), ...args], task.dir);
-      const added = await onCopy("add", "-A");
-      const r = added.code === 0 ? await onCopy("write-tree") : added;
-      const tree = r.output.trim();
-      if (r.code === 0 && /^[0-9a-f]{40,64}$/.test(tree)) return tree;
-      throw new Error(r.output.slice(-300));
+      return await filesTree(this.#o.run, task.dir);
     } catch (error) {
       console.error(`code-task: ${task.id} files not fingerprinted: ${error instanceof Error ? error.message : String(error)}`);
       return undefined;
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
     }
   }
 
@@ -822,14 +677,9 @@ export class CodeTasks {
     }
   }
 
-  /** The common git dir of a worktree (commits write objects and refs there). */
-  async #gitDir(dir: string): Promise<string> {
-    return resolve(dir, await this.#git(["rev-parse", "--git-common-dir"], dir));
-  }
-
   /** A task's worktree after a run: what it holds, and why its check does not count as passed there. */
   async #look(task: CodeTask): Promise<{ facts: WorktreeFacts | undefined; unchecked: string | undefined }> {
-    const [facts, unchecked] = await Promise.all([this.#worktreeFacts(task), this.#unchecked(task)]);
+    const [facts, unchecked] = await Promise.all([worktreeFacts(this.#o.run, task.dir, task.base), this.#unchecked(task)]);
     return { facts, unchecked };
   }
 
@@ -857,8 +707,6 @@ export class CodeTasks {
   }
 }
 
-/** Each as git prints it, or why it could not. */
-type WorktreeFacts = { commits: string; diffstat: string; status: string };
 /** What a worktree holds, for the goal judge. */
 const factsText = (facts: WorktreeFacts | undefined): string =>
   facts === undefined ? "(worktree missing)" : `commits:\n${facts.commits.slice(0, 3_000) || "(none)"}\ndiffstat:\n${facts.diffstat.slice(-3_000) || "(no changes)"}\nuncommitted:\n${facts.status.slice(0, 1_500) || "(clean)"}`;
@@ -1055,13 +903,6 @@ export function parseReviewBlock(text: string): ReviewRecord {
   const worst = SEVERITY.find((s) => real.some((f) => f.severity === s));
   return { verdict: verdict as (typeof VERDICTS)[number], findings: real.length, candidates: items.length - real.length, ...(preExisting > 0 ? { preExisting } : {}), ...(worst === undefined ? {} : { worst }), ...(verdict === "incomplete" ? { missing: missing as string } : {}) };
 }
-
-const ghClone =
-  (run: Runner) =>
-  async (repo: string, path: string): Promise<void> => {
-    const r = await run("gh", ["repo", "clone", repo, path, "--", "--quiet"], dirname(path));
-    if (r.code !== 0) throw new Error(`gh repo clone ${repo} failed: ${r.output.slice(-1000)}`);
-  };
 
 /** Shell commands that publish (git push, gh pr/repo create or fork, gh pr merge, gh release): denied to the code agent. */
 export const PUBLISH_COMMAND = /\bgit\b[^\n;&|]*\bpush\b|\bgh\s+(?:pr\s+(?:create|merge)|repo\s+(?:create|fork)|release\s+create)\b|\bgh\s+api\b[^\n;&|]*-X\s*(?:POST|PUT|PATCH|DELETE)/i;

@@ -1,15 +1,13 @@
-// Checks: leftovers. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
+// Checks: leftovers (code-leftovers has when a task stops them). Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePs, RUN_ENV, SHELLS_ENV, stopLeftovers, taskProcesses, type Proc } from "../../src/code/leftovers.ts";
-import { CodeTasks } from "../../src/code/code-tasks.ts";
 import { taskZdotdir } from "../../src/code/task-shell.ts";
 import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
-import { finish, together } from "../check-light.ts";
-import { fakeClone, fakeGit } from "../check-git.ts";
+import { finish } from "../check-light.ts";
 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const dir = mkdtempSync(join(tmpdir(), "rhobot-leftovers-"));
@@ -34,7 +32,7 @@ const ours: Runner = (command, args, ...rest) => runCommand(command, args.flatMa
 
 let passed = false;
 try {
-  await together(stopsItsOwn, endsWithTheRun);
+  await stopsItsOwn();
   whoseProcess();
   passed = true;
 } finally {
@@ -65,21 +63,6 @@ async function stopsItsOwn(): Promise<void> {
   assert.deepEqual([plain, stubborn, node, other].map(alive), [false, false, false, true], "another task's process stays");
   assert.equal(existsSync(shellsFile), false, "the notes go with the processes");
   assert.deepEqual(await stopLeftovers({ run: ours, id: "ct_a", shellsFile, since }), []);
-}
-
-/** The task itself: what a run leaves is stopped before its code.done, also when the run fails. */
-async function endsWithTheRun(): Promise<void> {
-  let left = 0;
-  const done = new Promise<boolean>((resolve) => {
-    const tasks = new CodeTasks({
-      dir: join(dir, "code"), run: (command, ...rest) => (command === "/bin/ps" ? ours : fakeGit)(command, ...rest), clone: fakeClone,
-      coder: async ({ shellsFile: file, id }) => { [left = 0] = await shell("sleep 60 >/dev/null 2>&1 & echo $!", { [RUN_ENV]: id, [SHELLS_ENV]: file }); assert.ok(alive(left) && readFileSync(file, "utf8") !== ""); throw new Error("cut off"); },
-      onDone: () => resolve(alive(left)),
-    });
-    void tasks.start("t1", { repo: "acme/web", title: "x", instructions: "y" });
-  });
-  assert.equal(await done, false, "nothing runs on by the time the task reports");
-  assert.ok(left > 0);
 }
 
 /** Regression caught: a pid the task noted (or made up) that belongs to a program of the user's gets that program killed. */

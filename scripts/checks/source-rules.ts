@@ -71,6 +71,7 @@ try {
     { entry: "scripts/checks/video-stream.ts", uses: "src/media/hls.ts", heavy: ["src/panel/panel.ts"] },
     { entry: "scripts/checks/deploy-units.ts", uses: "src/supervisor/units.ts", heavy: ["src/config/paths.ts", "src/agents/agents.ts"] },
     { entry: "src/code/dev-server.ts", uses: "src/code/task-shell.ts", heavy: ["src/code/code-tasks.ts"] },
+    ...[["task-git", "task-git"], ["task-files", "task-git"], ["code-sign", "task-sign"], ["code-push", "task-push"], ["leftovers", "leftovers"]].map(([check, name]) => ({ entry: `scripts/checks/${check}.ts`, uses: `src/code/${name}.ts`, heavy: ["src/code/code-tasks.ts"] })),
     { entry: "src/threads/tools.ts", uses: "src/memory/okf-form.ts", heavy: ["src/memory/okf.ts", "src/memory/transcript.ts"] },
     { entry: "src/orchestrator/orchestrator.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
     { entry: "src/threads/agent-thread.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
@@ -80,6 +81,9 @@ try {
     assert.ok(loaded.has(join(srcRoot, uses)), `the imports of ${entry} were not followed`);
     for (const file of heavy) assert.ok(!loaded.has(join(srcRoot, file)), `${entry} loads ${file} as soon as it is imported. Fix: import it where it is used (await import), or move what ${entry} needs to a file of its own.`);
   }
+
+  // The checks of code-tasks.ts answer for git, so a git command line written there is one no check runs.
+  assert.doesNotMatch(textOf(join(srcRoot, "src/code/code-tasks.ts")), /\(\s*"git"/, "src/code/code-tasks.ts runs git itself. Fix: put the command in src/code/task-git.ts and a case with real git in scripts/checks/task-git.ts.");
 
   // Every check file ends through finish (its leak check on logs and its teardown), so none passes without them.
   const checks = join(srcRoot, "scripts/checks");

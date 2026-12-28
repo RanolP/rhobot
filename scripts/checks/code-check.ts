@@ -1,32 +1,42 @@
-// Checks: code-check (a code task's check command decides whether it is done, against real git: the files it passed on). Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
+// Checks: code-check (a code task's check command decides whether it is done: the files it passed on). Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CodeTasks, checkCommand, checkOutcome, type CodeDone } from "../../src/code/code-tasks.ts";
 import type { Runner } from "../../src/supervisor/releases.ts";
 import { tmp, until, finish } from "../check-light.ts";
-import { bareRepo, cloneRepo, commitAll, gitOnceCloned } from "../check-git.ts";
+import { fakeClone, fakeGit } from "../check-git.ts";
 
 let passed = false;
 try {
   // Regression caught: a report that says the tests pass was enough. With a check, the command itself must have passed on the
   // final files: never run, failed, or passed before a later edit all go on, whatever the judge says; a commit changes no file.
-  const origin = join(tmp, "origin.git");
-  const base = bareRepo(origin, { "README.md": "hi\n" });
   const done: CodeDone[] = [];
   const prompts: string[] = [];
-  // What a report lists of the commits is not asked here, and each of the five runs would list them twice.
-  const run: Runner = async (cmd, args, cwd, keep) => (args[0] === "log" || args[0] === "diff" ? { code: 0, output: "" } : gitOnceCloned(cmd, args, cwd, keep));
+  // A worktree with an index, whose tree is made of the names in it (task-git has the real one, which a commit does not change).
+  const run: Runner = async (cmd, args, cwd, keep) => {
+    if (cmd === "env") return { code: 0, output: args.includes("write-tree") ? `${createHash("sha1").update(readdirSync(cwd).join()).digest("hex")}\n` : "" };
+    if (args[0] === "rev-list") return { code: 0, output: "1\n" };
+    const answer = await fakeGit(cmd, args, cwd, keep);
+    if (args.includes("worktree") && args.includes("add")) {
+      const own = join(tmp, "own");
+      mkdirSync(own, { recursive: true });
+      writeFileSync(join(own, "index"), "");
+      writeFileSync(join(args.at(-2)!, ".git"), `gitdir: ${own}\n`);
+    }
+    return answer;
+  };
   const tasks = new CodeTasks({
-    dir: join(tmp, "code"), run, clone: async (_repo, path) => cloneRepo(origin, path, base), onDone: (_t, d) => done.push(d),
+    dir: join(tmp, "code"), run, clone: fakeClone, onDone: (_t, d) => done.push(d),
     coder: async ({ dir, prompt, onSession, check }) => {
       prompts.push(prompt);
       onSession("k1");
       const run = prompts.length;
       if (run === 2) await check?.onResult(false, "1 test failed");
-      if (run === 3) { await check?.onResult(true, "ok"); await writeFile(join(dir, "late.txt"), "x"); }
-      if (run === 4) { await check?.onResult(true, "ok"); commitAll(dir, "late", { "README.md": "hi\n", "late.txt": "x" }); }
-      if (run === 5) commitAll(dir, "after", { "README.md": "hi\n", "late.txt": "x", "after.txt": "x" });
+      if (run === 3) { await check?.onResult(true, "ok"); writeFileSync(join(dir, "late.txt"), "x"); }
+      if (run === 4) await check?.onResult(true, "ok");
+      if (run === 5) writeFileSync(join(dir, "after.txt"), "x");
       return { ok: true, text: "all tests pass" };
     },
     judge: async () => ({ met: true, reason: "the report says so" }),
