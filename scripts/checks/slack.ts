@@ -242,10 +242,12 @@ try {
           if (method.startsWith("reactions.")) calls.push(`${method} ${String(body["timestamp"])} ${String(body["name"])}`);
           return new Response(JSON.stringify(refused ? { ok: false, error: "no_reaction" } : { ok: true, messages: [] }));
         }) as typeof fetch;
-        const react = async (emoji: string) => { await iface.deliver({ type: "reaction", payload: { messageId: "1.2", emoji } } as never, { address: "guest:C1:1.0" } as never); return calls.splice(0); };
+        const react = async (emoji: string, address = "guest:C1:1.0") => { await iface.deliver({ type: "reaction", payload: { messageId: "1.2", emoji } } as never, { address } as never); return calls.splice(0); };
         try {
           assert.deepEqual(await react("🙏"), ["reactions.add 1.2 pray", "reactions.remove 1.2 eyes"]);
           assert.deepEqual(await react("👀"), ["reactions.add 1.2 eyes"]);
+          // In the owner's DM a 👌 comes before the work: the 👀 stays.
+          assert.deepEqual(await react("👌", "dm:D1"), ["reactions.add 1.2 ok_hand"]);
           refused = true;
           assert.deepEqual(await react("🙏"), ["reactions.add 1.2 pray"]);
         } finally {
