@@ -1235,7 +1235,10 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       for (const m of whole === undefined ? raw : raw.reverse()) {
         const user = typeof m["user"] === "string" ? await nameOf(m["user"]) : String(m["username"] ?? m["bot_id"] ?? "?");
         const ts = String(m["ts"] ?? "");
-        messages.push({ user, at: new Date(Number(ts) * 1000).toISOString(), ...(ts === at.ts ? { linked: true } : {}), ...(whole === undefined ? {} : { ts, ...(typeof m["reply_count"] === "number" ? { replies: m["reply_count"] } : {}) }), text: slackSaid(m, undefined) });
+        // "eyes 2 (one mine)": the bot's own marks are told apart, so what it left on a message can be checked.
+        const reactions = (Array.isArray(m["reactions"]) ? m["reactions"] : []).filter(isRecord)
+          .map((x) => `${String(x["name"])} ${String(x["count"])}${botId !== undefined && Array.isArray(x["users"]) && x["users"].includes(botId) ? " (one mine)" : ""}`);
+        messages.push({ user, at: new Date(Number(ts) * 1000).toISOString(), ...(ts === at.ts ? { linked: true } : {}), ...(whole === undefined ? {} : { ts, ...(typeof m["reply_count"] === "number" ? { replies: m["reply_count"] } : {}) }), text: slackSaid(m, undefined), ...(reactions.length === 0 ? {} : { reactions }) });
       }
       return { channel: at.channel, messages };
     },

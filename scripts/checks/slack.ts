@@ -301,11 +301,11 @@ try {
         const asked: string[] = [];
         globalThis.fetch = (async (url: unknown) => {
           asked.push(String(url).split("/").pop() ?? "");
-          return new Response(JSON.stringify({ ok: true, messages: [{ ts: "2.0", username: "b", text: "둘" }, { ts: "1.0", username: "a", text: "하나", reply_count: 3 }] }));
+          return new Response(JSON.stringify({ ok: true, messages: [{ ts: "2.0", username: "b", text: "둘" }, { ts: "1.0", username: "a", text: "하나", reply_count: 3, reactions: [{ name: "white_check_mark", count: 2, users: ["U1", "U2"] }] }] }));
         }) as typeof fetch;
         try {
-          const got = (await slack.read("https://team.slack.com/archives/C0ABC")) as { messages: { text: string; ts?: string; replies?: number }[] };
-          assert.deepEqual(got.messages.map((m) => [m.text, m.ts, m.replies]), [["하나", "1.0", 3], ["둘", "2.0", undefined]]);
+          const got = (await slack.read("https://team.slack.com/archives/C0ABC")) as { messages: { text: string; ts?: string; replies?: number; reactions?: string[] }[] };
+          assert.deepEqual(got.messages.map((m) => [m.text, m.ts, m.replies, m.reactions]), [["하나", "1.0", 3, ["white_check_mark 2"]], ["둘", "2.0", undefined, undefined]]);
           await slack.read("https://team.slack.com/archives/C0ABC/p1797394048410839");
           assert.deepEqual(asked, ["conversations.history", "conversations.replies"]);
         } finally {
