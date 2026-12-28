@@ -68,6 +68,27 @@ try {
       await readWeb({ url: asked }, { fetch: async (u) => { opened = u; return json(); } });
       assert.equal(opened, read);
     }
+    // Regression caught: a site that had begun to refuse every page (GeekNews, asked too fast) was asked for page after page, a browser each time.
+    {
+      let asked = 0;
+      let clock = 0;
+      const now = () => clock;
+      const at = (host: string, n: number, status: number) => readWeb({ url: `https://${host}/${n}` }, { now, fetch: async () => { asked++; return refused(status); }, render: shown("", "", status) });
+      const asks = async (host: string, n: number, status: number) => { asked = 0; await assert.rejects(at(host, n, status), /Could not read/); return asked; };
+      for (const n of [1, 1, 1, 2, 3]) assert.equal(await asks("busy.example", n, 403), 2, "the same page again is no sign of a block");
+      await assert.rejects(at("busy.example", 4, 403), /not asked: busy\.example refused the last 3 pages.*15 more min/);
+      assert.equal(await asks("busy.example", 4, 403), 0);
+      assert.equal(await asks("other.example", 1, 403), 2, "only that site is left alone");
+      assert.match(String(await readWeb({ url: "https://busy.example/5" }, { now, fetch: no, render: no, excerpts: async () => "part" })), /^\[EXCERPTS/);
+      clock = 15 * 60_000;
+      assert.equal(await asks("busy.example", 4, 403), 2, "asked again after the wait");
+      // A page read in between clears it, and pages that only want a login (401) never count.
+      for (const n of [1, 2]) await asks("fine.example", n, 403);
+      await readWeb({ url: "https://fine.example/ok" }, { now, fetch: async () => html(article("fine")), render: no });
+      assert.equal(await asks("fine.example", 3, 403), 2);
+      assert.equal(await asks("fine.example", 4, 403), 2);
+      for (const n of [1, 2, 3, 4]) assert.equal(await asks("login.example", n, 401), 2);
+    }
     const { withScheme } = await import("../../src/web/read.ts");
     assert.equal(paperRef(withScheme("arxiv.org/abs/2401.12345")), "https://arxiv.org/abs/2401.12345");
     for (const p of ["math.AG/0601001", "10.1145/3292500.3330701", "arXiv:2401.12345v2", "http://a.example/", "file:///etc/passwd", "그냥 글"]) assert.equal(withScheme(p), p);
