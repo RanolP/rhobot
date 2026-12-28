@@ -21,6 +21,8 @@ JOB = Path(sys.argv[1])
 CFG = json.loads((JOB / "config.json").read_text())
 ROWS = [json.loads(line) for line in (JOB / "data.jsonl").read_text().splitlines() if line.strip()]
 
+LINE_WEIGHT = 4.0  # what a row's whole line weighs in the loss, in label tokens
+
 
 def log(*args):
     print(time.strftime("%H:%M:%S"), *args, flush=True)
@@ -73,6 +75,17 @@ class Inkling:
         model_input, weights = self.adapt.training_example_to_tinker_model_input_and_weights(example)
         tokens = to_list(model_input.to_ints())
         weights = [float(w) for w in to_list(weights)]
+        if "\n" in answer:
+            # A line has some 30 tokens and the label one: unscaled, the line takes nearly all of the loss and the labels get worse.
+            label = answer.split("\n", 1)[0]
+            alone = self.renderer.render_for_sft(self._msgs(user, label))[-1]
+            alone_tokens = to_list(self.adapt.training_example_to_tinker_model_input_and_weights(alone)[0].to_ints())
+            n = next((i for i, (a, b) in enumerate(zip(tokens, alone_tokens)) if a != b), min(len(tokens), len(alone_tokens)))
+            if self.tokenizer.decode(tokens[n - 1 : n]).strip() != label:
+                raise ValueError(f"the label is not a token of its own before the line: {self.tokenizer.decode(tokens[max(0, n - 3) : n + 3])!r}")
+            tail = sum(weights[n:])
+            if tail > LINE_WEIGHT:
+                weights = weights[:n] + [w * LINE_WEIGHT / tail for w in weights[n:]]
         return types.Datum(
             model_input=types.ModelInput.from_ints(tokens[:-1]), loss_fn_inputs={"target_tokens": tokens[1:], "weights": weights[1:]}
         )
@@ -158,6 +171,9 @@ async def main():
     base = await service.create_sampling_client(base_model=CFG["base_model"])
     tuned = await service.create_sampling_client(model_path=ckpt.path)
 
+    # The checkpoint in use, asked with the same instruction and rows: scores from runs with another instruction are not comparable.
+    current = await service.create_sampling_client(model_path=CFG["compare"]) if CFG.get("compare") else None
+
     async def predict(client, row, max_tokens):
         prompt, parser = ink.prompt(user_text(row))
         res = await client.sample(
@@ -172,12 +188,15 @@ async def main():
     for split_name, split in (("test", test), ("dev", dev)):
         base_preds = await asyncio.gather(*[predict(base, r, 512) for r in split])
         tuned_preds = await asyncio.gather(*[predict(tuned, r, tuned_tokens) for r in split])
+        current_preds = await asyncio.gather(*[predict(current, r, 300) for r in split]) if current else [None] * len(split)
         result["eval"][split_name] = {
             "base": metrics([(r["label"], b[0]) for r, b in zip(split, base_preds)]),
             "lora": metrics([(r["label"], t[0]) for r, t in zip(split, tuned_preds)]),
+            **({"compare": metrics([(r["label"], c[0]) for r, c in zip(split, current_preds)])} if current else {}),
         }
-        for r, b, t in zip(split, base_preds, tuned_preds):
-            result["rows"].append({"split": split_name, "title": r["title"], "gold": r["label"], "base": b[0], "lora": t[0], "baseTail": b[1] if b[0] is None else None, **({"line": t[2]} if t[2] else {})})
+        for r, b, t, c in zip(split, base_preds, tuned_preds, current_preds):
+            compared = {"compare": c[0], **({"compareLine": c[2]} if c[2] else {})} if c else {}
+            result["rows"].append({"split": split_name, "title": r["title"], "gold": r["label"], "base": b[0], "lora": t[0], "baseTail": b[1] if b[0] is None else None, **({"line": t[2]} if t[2] else {}), **compared})
         log(split_name, json.dumps(result["eval"][split_name]))
     result["seconds"] = round(time.time() - started)
     (JOB / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))

@@ -42,7 +42,7 @@ export function rowsFromNotes(texts: string[], defaults: Partial<LabelRow> = {})
   return { rows, skipped };
 }
 
-export type TrainArgs = { notes: string[]; system: string; name: string; epochs?: number; learning_rate?: number; rank?: number; batch_size?: number; drop_reasons?: string[]; defaults?: Partial<LabelRow> };
+export type TrainArgs = { notes: string[]; system: string; name: string; epochs?: number; learning_rate?: number; rank?: number; batch_size?: number; compare?: string; drop_reasons?: string[]; defaults?: Partial<LabelRow> };
 
 const jobsDir = () => join(defaultPaths().dataDir, "tinker-jobs");
 const SCRIPT = fileURLToPath(new URL("../../scripts/tinker/sft_classify.py", import.meta.url));
@@ -75,7 +75,7 @@ export async function startTrain(memoryRoot: string, key: string | undefined, ar
   const dir = join(jobsDir(), id);
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, "data.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
-  const config = { base_model: TINKER_FREE_MODEL, name: id, system: args.system, epochs: args.epochs ?? 3, learning_rate: args.learning_rate ?? 2e-4, rank: args.rank ?? 16, batch_size: args.batch_size ?? 32 };
+  const config = { base_model: TINKER_FREE_MODEL, name: id, system: args.system, epochs: args.epochs ?? 3, learning_rate: args.learning_rate ?? 2e-4, rank: args.rank ?? 16, batch_size: args.batch_size ?? 32, ...(args.compare === undefined ? {} : { compare: args.compare }) };
   await writeFile(join(dir, "config.json"), JSON.stringify(config, null, 2));
   const log = openSync(join(dir, "log.txt"), "a");
   const child = spawn(uv.cmd, [...uv.args, "run", "--no-project", "--python", "3.12", "--with", "tinker", "--with", "tml-renderers", "--with", "torch>=2.11", "python", SCRIPT, dir], {
