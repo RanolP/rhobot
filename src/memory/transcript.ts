@@ -18,6 +18,8 @@ export type TranscriptEntry = {
   requestId?: string;
   /** An out message that only showed the work's progress (a draft replaced by the next one), not an answer. */
   progress?: true;
+  /** The thread the entry was copied from later (thread_import): said and answered there, not here. */
+  importedFrom?: string;
 };
 
 /** A later line for an out entry: the message ids its delivery got. Merged into the entry on read. */
@@ -115,7 +117,7 @@ export class Transcript {
   }
 
   /** Records an event of the thread once (a redelivery is a no-op); housekeeping types are skipped. */
-  record(threadId: string, direction: "in" | "out", event: Event): void {
+  record(threadId: string, direction: "in" | "out", event: Event, importedFrom?: string): void {
     if (!this.#valid(threadId) || TRANSCRIPT_SKIP.has(event.type)) return;
     const h = this.#handle(threadId);
     const key = `${direction}:${event.id}`;
@@ -125,7 +127,7 @@ export class Transcript {
     const own = direction === "in" ? ids : ids.replyTo === undefined ? {} : { replyTo: ids.replyTo };
     const asked = direction === "out" ? (event.payload as { request?: { id?: unknown } } | null | undefined)?.request?.id : undefined;
     const progress = direction === "out" && (event.payload as { progress?: unknown } | null | undefined)?.progress !== undefined;
-    const entry: TranscriptEntry = { at: event.createdAt, threadId, direction, type: event.type, eventId: event.id, text: eventText(event), ...own, ...(typeof asked === "string" ? { requestId: asked } : {}), ...(progress ? { progress } : {}) };
+    const entry: TranscriptEntry = { at: event.createdAt, threadId, direction, type: event.type, eventId: event.id, text: eventText(event), ...own, ...(typeof asked === "string" ? { requestId: asked } : {}), ...(progress ? { progress } : {}), ...(importedFrom === undefined ? {} : { importedFrom }) };
     h.file.append(entry);
     h.seen.add(key);
   }
@@ -230,7 +232,7 @@ export class Transcript {
     const channels = new Map<string, Stats>();
     const slowest: { threadId: string; channel: string; at: string; replySec: number }[] = [];
     for (const id of this.#threads()) {
-      const all = this.#read(id).filter((e) => e.at >= since).sort((a, b) => a.at.localeCompare(b.at));
+      const all = this.#read(id).filter((e) => e.at >= since && e.importedFrom === undefined).sort((a, b) => a.at.localeCompare(b.at));
       let open: { at: number; iso: string; acked: boolean; channel: string } | undefined;
       // The task a burst asked for runs until the last message back before the user speaks again: the first reply is often
       // only an acknowledgement, and the result (or a deploy outcome) comes later.
