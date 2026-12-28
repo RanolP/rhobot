@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RESUME_PROMPT, type AgentTools } from "../../src/threads/agent-thread.ts";
 import { geminiAppBackend } from "../../src/threads/gemini-app-backend.ts";
+import { def, STR } from "../../src/threads/tool-def.ts";
 import type { ToolDeps } from "../../src/threads/tools.ts";
 import { finish, tmp } from "../check-light.ts";
 
@@ -17,7 +18,7 @@ try {
     let suspend: (() => void) | undefined;
     let since: (() => number | undefined) | undefined;
     const backend = geminiAppBackend({
-      sessionsDir: join(tmp, `gemini-suspend-${during}`), systemPromptFile: fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), deps: {} as ToolDeps,
+      sessionsDir: join(tmp, `gemini-suspend-${during}`), systemPromptFile: fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), deps: {} as ToolDeps, catalog: ({ tools }) => [def("send_message", "", { text: STR }, ({ text }) => tools.sendMessage(text))],
       fetch: async () => (async (_url: unknown, init?: RequestInit) => {
         bodies.push((JSON.parse(String(init?.body)) as { messages: { role: string; content: string | null }[] }).messages);
         const reply = (message: unknown) => new Response(JSON.stringify({ choices: [{ message }] }));

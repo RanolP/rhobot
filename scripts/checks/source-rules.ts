@@ -53,6 +53,7 @@ try {
     { entry: "src/memory/okf.ts", uses: "src/memory/personal-paths.ts", heavy: ["src/threads/guest.ts"] },
     { entry: "src/threads/tools.ts", uses: "src/threads/guest.ts", heavy: ["src/threads/guest-prompt.ts"] },
     ...["worktree-tools", "note-tools", "measure-tools"].map((name) => ({ entry: `src/threads/${name}.ts`, uses: "src/threads/tool-def.ts", heavy: ["src/threads/tools.ts"] })),
+    ...[["gemini-app", "gemini-app-backend"], ["gemini-suspend", "gemini-app-backend"], ["pile", "gemini-app-backend"], ["codex-turn", "codex-turn"]].map(([check, name]) => ({ entry: `scripts/checks/${check}.ts`, uses: `src/threads/${name}.ts`, heavy: ["src/threads/tools.ts"] })),
     { entry: "src/threads/tools.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/windows.ts", "src/panel/desk.ts"] },
     { entry: "src/panel/panel.ts", uses: "src/panel/window-list.ts", heavy: ["src/panel/desk.ts"] },
     { entry: "src/media/karaoke.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },

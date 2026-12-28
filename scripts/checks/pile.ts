@@ -6,6 +6,7 @@ import { Transcript } from "../../src/memory/transcript.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
 import { createAgentThread } from "../../src/threads/agent-thread.ts";
 import { geminiAppBackend } from "../../src/threads/gemini-app-backend.ts";
+import { def, STR } from "../../src/threads/tool-def.ts";
 import type { ToolDeps } from "../../src/threads/tools.ts";
 import { finish, tmp } from "../check-light.ts";
 
@@ -54,7 +55,7 @@ try {
       const before: number = sent.length;
       const asked: { role: string; content: string | null }[][] = [];
       const gemini = createAgentThread(geminiAppBackend({
-        sessionsDir: join(tmp, `gemini-pile-${again}`), systemPromptFile: fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), deps: {} as ToolDeps,
+        sessionsDir: join(tmp, `gemini-pile-${again}`), systemPromptFile: fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), deps: {} as ToolDeps, catalog: ({ tools }) => [def("send_message", "", { text: STR }, ({ text }) => tools.sendMessage(text))],
         fetch: async () => (async (_url: unknown, init?: RequestInit) => {
           asked.push((JSON.parse(String(init?.body)) as { messages: { role: string; content: string | null }[] }).messages);
           const call = again && asked.length === 2;

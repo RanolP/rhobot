@@ -21,7 +21,7 @@ try {
     {
       const bodies: { messages: Message[] }[] = [];
       const gemini = geminiAppBackend({
-        sessionsDir: join(tmp, "gemini-now"), systemPromptFile: fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), deps: {} as ToolDeps,
+        sessionsDir: join(tmp, "gemini-now"), systemPromptFile: fileURLToPath(new URL("../../config/agent-thread.md", import.meta.url)), deps: {} as ToolDeps, catalog: () => [],
         fetch: async () => (async (_url: unknown, init?: RequestInit) => {
           bodies.push(JSON.parse(String(init?.body)) as { messages: Message[] });
           return new Response(JSON.stringify({ choices: [{ message: { content: "" } }] }));
