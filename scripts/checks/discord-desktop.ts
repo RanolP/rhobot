@@ -190,6 +190,19 @@ assert.equal(up.read.more, undefined);
 const old = await visit(0, [[1, 2].map(at).join("\n")], key(1), at(1));
 assert.deepEqual(old.read.messages.map((m) => m.key), [key(2)], "a channel that showed nothing new is looked at again");
 assert.deepEqual(old.marksAt, [2], "it is marked read only after the second look");
+// a page can open in the middle of one author's run, with no date on screen: the date comes from the message above, not from today
+const run2 = `- AXGroup "U1 , more , 오전 1:02"\n  - AXGroup "U1 , more , 오전 1:02"\n    - AXStaticText = "more"`;
+const run2Key = "U1 2026. 12. 20. 오전 1:02";
+const down = await run(false, false, false, [at(1), run2]);
+if (!down.result.locked) assert.equal(down.result.channels[0]?.last, run2Key, "paging down, the message above is the last one read");
+const mid = await visit(1, [`${at(1)}\n${run2}`, `${run2}\n${at(3)}`], run2Key);
+assert.deepEqual(mid.read.messages, [{ key: key(3), text: "U3 , m3 , 2026. 12. 20. 오전 1:03" }], "paging up, a guessed date is corrected and the last key is found");
+assert.equal(mid.read.more, undefined);
+// the guess carries over to the next page down, and is settled for the whole run
+const run3 = run2.replaceAll("1:02", "1:03");
+const chain = await visit(1, [`${at(1)}\n${run2}`, run2, run3], key(1));
+assert.deepEqual(chain.read.messages.map((m) => m.key), [run2Key, "U1 2026. 12. 20. 오전 1:03"], "a run read over two pages below its heading gets the heading's date");
+assert.equal(chain.read.last, "U1 2026. 12. 20. 오전 1:03");
 passed = true;
 } finally {
   await finish(passed);
