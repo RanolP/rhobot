@@ -34,9 +34,24 @@ export function absoluteKey(key: string, now: Date): string {
   return /\d{4}\. \d{1,2}\. \d{1,2}\./.test(key) ? key : key.replace(/(^|\s)(오전|오후) (\d{1,2}:\d{2})$/, (_m, pre: string, ap: string, t: string) => `${pre}${date(0)} ${ap} ${t}`);
 }
 
-/** before: the key of the message read just above this page, for a page that opens in the middle of one author's run. guess: that message was not known, so the date is only assumed to be today. */
-export function parseMessages(tree: string, now: Date = new Date(), before?: string): { key: string; text: string; guess?: true }[] {
-  const out: { key: string; text: string; guess?: true }[] = [];
+/** guess: the message above was not known, so the date is only assumed to be today. */
+type Message = { key: string; text: string; guess?: true };
+
+/** Pure: once the message above a guessed one is read, the guessed one and the run below it take its author and date. */
+export function settleDates(all: Message[]): Message[] {
+  const out: Message[] = [];
+  const time = /(?:오전|오후) \d{1,2}:\d{2}$/;
+  for (const m of all) {
+    const above = out[out.length - 1];
+    const at = time.exec(m.key)?.[0];
+    out.push(m.guess && above && !above.guess && at ? { key: above.key.replace(time, at), text: m.text } : m);
+  }
+  return out;
+}
+
+/** before: the message read just above this page, for a page that opens in the middle of one author's run. */
+export function parseMessages(tree: string, now: Date = new Date(), before?: Message): Message[] {
+  const out: Message[] = [];
   const re = /- AXGroup "((?:(?!\n\s*- AX)[\s\S])*?)"(?: \[[^\n]*\])?(?=\n|$)/g;
   const found = [...tree.matchAll(re)];
   // A reply shows the quoted message before its own heading, so look for the "author time" heading anywhere up to the next group.
@@ -61,9 +76,9 @@ export function parseMessages(tree: string, now: Date = new Date(), before?: str
       // A follow-up by the same author has no heading, only a time: author and date come from the message above.
       const time = /(?:오전|오후) \d{1,2}:\d{2}$/;
       const at = time.exec(body)?.[0];
-      const above = out[out.length - 1]?.key ?? before;
-      guess = above === undefined || out[out.length - 1]?.guess === true;
-      if (at) key = above && time.test(above) ? above.replace(time, at) : absoluteKey(`${body.split(" , ")[0]} ${at}`, now);
+      const above = out[out.length - 1] ?? before;
+      guess = above === undefined || above.guess === true;
+      if (at) key = above && time.test(above.key) ? above.key.replace(time, at) : absoluteKey(`${body.split(" , ")[0]} ${at}`, now);
     }
     if (key === "") continue;
     if (out.some((o) => o.key === key && o.text === body)) continue;
@@ -97,7 +112,7 @@ export function sinceKey(messages: { key: string; text: string }[], after: strin
 }
 
 /** Pure: append the next page's messages; pages overlap, and the label (author, body, time) tells the ones already read. */
-export function mergePage(all: { key: string; text: string }[], page: { key: string; text: string }[]): { key: string; text: string }[] {
+export function mergePage(all: Message[], page: Message[]): Message[] {
   const seen = new Set(all.map((m) => m.text));
   return [...all, ...page.filter((m) => !seen.has(m.text))];
 }
@@ -155,7 +170,7 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
         const at = await go(spec);
         if (at.error) return { query: spec.query, messages: [], error: at.error };
         // No query: CuaDriver filters the tree line by line, which cuts every multi-line message after its first line.
-        let all: { key: string; text: string; guess?: true }[] = [];
+        let all: Message[] = [];
         for (let i = 0; i < 3 && all.length === 0; i++) {
           if (i > 0) await sleep(800);
           const tree = await call("get_window_state", { ...w, max_elements: 2000, include_screenshot: false });
@@ -169,7 +184,7 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
           await call("scroll", { ...w, direction: "down", by: "page", amount: 1 });
           await sleep(still > 0 ? 1200 : 500);
           const tree = await call("get_window_state", { ...w, max_elements: 2000, include_screenshot: false });
-          const merged = mergePage(all, parseMessages(tree.text, new Date(), all[all.length - 1]?.key));
+          const merged = mergePage(all, parseMessages(tree.text, new Date(), all[all.length - 1]));
           still = merged.length === all.length ? still + 1 : 0;
           all = merged;
         }
@@ -183,9 +198,7 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
           const tree = await call("get_window_state", { ...w, max_elements: 2000, include_screenshot: false });
           const older = parseMessages(tree.text);
           const seen = new Set(all.map((m) => m.text));
-          // A message whose date was guessed gets its real one once the message above it is on screen.
-          const known = new Map(older.filter((m) => !m.guess).map((m) => [m.text, m]));
-          all = [...older.filter((m) => !seen.has(m.text)), ...all.map((m) => (m.guess ? known.get(m.text) ?? m : m))];
+          all = settleDates([...older.filter((m) => !seen.has(m.text)), ...all]);
           const now = older.map((m) => m.text).join("\n");
           same = now === before ? same + 1 : 0;
           before = now;
