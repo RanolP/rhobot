@@ -34,8 +34,9 @@ export function absoluteKey(key: string, now: Date): string {
   return /\d{4}\. \d{1,2}\. \d{1,2}\./.test(key) ? key : key.replace(/(^|\s)(오전|오후) (\d{1,2}:\d{2})$/, (_m, pre: string, ap: string, t: string) => `${pre}${date(0)} ${ap} ${t}`);
 }
 
-export function parseMessages(tree: string, now: Date = new Date()): { key: string; text: string }[] {
-  const out: { key: string; text: string }[] = [];
+/** before: the key of the message read just above this page, for a page that opens in the middle of one author's run. guess: that message was not known, so the date is only assumed to be today. */
+export function parseMessages(tree: string, now: Date = new Date(), before?: string): { key: string; text: string; guess?: true }[] {
+  const out: { key: string; text: string; guess?: true }[] = [];
   const re = /- AXGroup "((?:(?!\n\s*- AX)[\s\S])*?)"(?: \[[^\n]*\])?(?=\n|$)/g;
   const found = [...tree.matchAll(re)];
   // A reply shows the quoted message before its own heading, so look for the "author time" heading anywhere up to the next group.
@@ -55,16 +56,18 @@ export function parseMessages(tree: string, now: Date = new Date()): { key: stri
     const { body } = g;
     if (!body.includes(" , ")) continue;
     let key = g.heading === undefined ? "" : absoluteKey(g.heading, now);
+    let guess = false;
     if (g.heading === undefined && nested) {
       // A follow-up by the same author has no heading, only a time: author and date come from the message above.
       const time = /(?:오전|오후) \d{1,2}:\d{2}$/;
       const at = time.exec(body)?.[0];
-      const above = out[out.length - 1]?.key;
+      const above = out[out.length - 1]?.key ?? before;
+      guess = above === undefined || out[out.length - 1]?.guess === true;
       if (at) key = above && time.test(above) ? above.replace(time, at) : absoluteKey(`${body.split(" , ")[0]} ${at}`, now);
     }
     if (key === "") continue;
     if (out.some((o) => o.key === key && o.text === body)) continue;
-    out.push({ key, text: body.length > BODY_MAX ? `${body.slice(0, BODY_MAX)}…` : body });
+    out.push({ key, text: body.length > BODY_MAX ? `${body.slice(0, BODY_MAX)}…` : body, ...(guess ? { guess } : {}) });
   }
   return out;
 }
@@ -152,7 +155,7 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
         const at = await go(spec);
         if (at.error) return { query: spec.query, messages: [], error: at.error };
         // No query: CuaDriver filters the tree line by line, which cuts every multi-line message after its first line.
-        let all: { key: string; text: string }[] = [];
+        let all: { key: string; text: string; guess?: true }[] = [];
         for (let i = 0; i < 3 && all.length === 0; i++) {
           if (i > 0) await sleep(800);
           const tree = await call("get_window_state", { ...w, max_elements: 2000, include_screenshot: false });
@@ -166,7 +169,7 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
           await call("scroll", { ...w, direction: "down", by: "page", amount: 1 });
           await sleep(still > 0 ? 1200 : 500);
           const tree = await call("get_window_state", { ...w, max_elements: 2000, include_screenshot: false });
-          const merged = mergePage(all, parseMessages(tree.text));
+          const merged = mergePage(all, parseMessages(tree.text, new Date(), all[all.length - 1]?.key));
           still = merged.length === all.length ? still + 1 : 0;
           all = merged;
         }
@@ -180,7 +183,9 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
           const tree = await call("get_window_state", { ...w, max_elements: 2000, include_screenshot: false });
           const older = parseMessages(tree.text);
           const seen = new Set(all.map((m) => m.text));
-          all = [...older.filter((m) => !seen.has(m.text)), ...all];
+          // A message whose date was guessed gets its real one once the message above it is on screen.
+          const known = new Map(older.filter((m) => !m.guess).map((m) => [m.text, m]));
+          all = [...older.filter((m) => !seen.has(m.text)), ...all.map((m) => (m.guess ? known.get(m.text) ?? m : m))];
           const now = older.map((m) => m.text).join("\n");
           same = now === before ? same + 1 : 0;
           before = now;
@@ -192,7 +197,7 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
         // Escape is Discord's "mark channel as read". Only a channel read with no gap gets it: marking hides what was missed.
         const escape = markRead && !stale && !more && still >= 2 ? await call("press_key", { ...w, key: "escape" }) : undefined;
         if (escape?.isError) notes.push(`"${spec.query}" not marked read: ${escape.text.slice(0, 200)}`);
-        return { query: spec.query, ...(at.title ? { title: at.title } : {}), messages, last: all[all.length - 1]!.key, ...(more ? { more } : {}), ...(still < 2 ? { rest: true } : {}), ...(escape && !escape.isError ? { markSent: true } : {}) };
+        return { query: spec.query, ...(at.title ? { title: at.title } : {}), messages: messages.map(({ key, text }) => ({ key, text })), last:all[all.length - 1]!.key, ...(more ? { more } : {}), ...(still < 2 ? { rest: true } : {}), ...(escape && !escape.isError ? { markSent: true } : {}) };
       } catch (error) {
         return { query: spec.query, messages: [], error: error instanceof Error ? error.message : String(error) };
       }
