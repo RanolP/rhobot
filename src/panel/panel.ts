@@ -1124,7 +1124,7 @@ export function logItems(log: { direction: "in" | "out"; event: Event; importedF
       const files = dir === "in" && text !== undefined ? [...text.matchAll(FILE_MARK)].map((m) => /\[파일: (.+?) \(\d+ bytes\)/.exec(m[0])?.[1]?.split("/").pop() ?? "파일") : [];
       const sent = count > 0 ? undefined : eventFile(dir, e);
       const at = (route: string) => `/api/threads/${encodeURIComponent(view?.id ?? "")}/${route}?ev=${encodeURIComponent(e.id)}`;
-      const download = sent === undefined ? undefined : { name: sent.name, href: at("file"), ...(videoMime(sent.path) === undefined ? {} : { video: at("video"), still: at("still") }) };
+      const download = sent === undefined ? undefined : { name: sent.name, href: at("file"), ...(videoMime(sent.path) === undefined ? {} : { video: at("video"), still: at("still"), stream: `/api/threads/${encodeURIComponent(view?.id ?? "")}/hls/${encodeURIComponent(e.id)}/master.m3u8` }) };
       let words = download !== undefined ? (typeof payload["caption"] === "string" ? payload["caption"] : "") : text ?? (count > 0 && typeof payload["caption"] === "string" ? payload["caption"] : undefined);
       if (dir === "in" && words !== undefined) words = (count > 0 ? words.replace(IMAGE_MARK, "") : words).replace(FILE_MARK, "");
       // Another thread's message shown here (a mail thread asking in the main conversation) links to where it came from.
@@ -1539,6 +1539,17 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         const still = await (await import("../media/frames.ts")).firstLook(path);
         if (still === undefined) return void send(res, 404, "text/plain", "no picture");
         return void res.writeHead(200, { "Content-Type": "image/jpeg", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400" }).end(still);
+      }
+      // The same video cut for streaming, once it is made (media/hls.ts); until then 404, and the player takes the file.
+      const streamPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/hls\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+      if (req.method === "GET" && streamPath) {
+        const [, id, ev, name] = streamPath as unknown as [string, string, string, string];
+        const entry = options.deps.conversation(id)?.log.find((x) => x.event.id === decodeURIComponent(ev));
+        const path = entry && eventFile(entry.direction, entry.event)?.path;
+        const { STREAM_FILE, streamOf } = await import("../media/hls.ts");
+        const dir = path === undefined || videoMime(path) === undefined || !STREAM_FILE.test(name) ? undefined : streamOf(path);
+        if (dir === undefined || !existsSync(join(dir, name))) return void send(res, 404, "text/plain", "no stream");
+        return await sendStretch(req, res, join(dir, name), name.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp4");
       }
       const viewPath = /^\/api\/threads\/([A-Za-z0-9_-]+)\/view$/.exec(url.pathname);
       if (req.method === "GET" && viewPath) {

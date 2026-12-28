@@ -858,6 +858,8 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string, cod
       if (a.content_base64 !== undefined && (a.path !== undefined || a.content !== undefined)) throw new Error("give only one of path, content and content_base64");
       const path = a.content_base64 !== undefined ? await writeBinary(a.content_base64, a.file_name) : a.path !== undefined && a.content === undefined ? await keepSent(a.path) : a.path;
       const sent = await tools.sendFile({ ...(path === undefined ? {} : { path }), ...(a.content === undefined ? {} : { content: a.content }), ...(a.file_name === undefined ? {} : { fileName: a.file_name }), ...(a.caption === undefined ? {} : { caption: a.caption }), ...(a.as_photo === undefined ? {} : { asPhoto: a.as_photo }), ...(a.reply_to === undefined ? {} : { replyTo: a.reply_to }) });
+      // Begun now, a long video is likely cut for streaming by the time it is played.
+      if (path !== undefined && /\.(mp4|m4v|mov|webm)$/i.test(path)) void import("../media/hls.ts").then((m) => m.makeStream(path)).catch(() => {});
       return `File sent.${idsNote(sent)}`;
     }),
     def("react", "React to the user's message with an emoji (Telegram: one reaction per message for a non-Premium bot). Use the messageId from the event payload as it is (a number on Telegram, a string on Discord). A reaction alone can answer the user without a text reply; it also acknowledges a request before work that takes several tool calls.", { message_id: MESSAGE_ID, emoji: STR }, async ({ message_id, emoji }) => {

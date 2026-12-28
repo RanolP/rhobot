@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { appBuildId, appBundle } from "./bundle.ts";
+import { appBuildId, appBundle, hlsBundle } from "./bundle.ts";
 import { appPage } from "./page.ts";
 
 export const COOKIE = "rhobot_panel";
@@ -52,9 +52,9 @@ export async function servePages(req: IncomingMessage, res: ServerResponse, path
   }
   // Links to the app's former home under /app keep working.
   if (path === "/app" || path.startsWith("/app/")) return redirect(path.slice(4) || "/"), true;
-  if (path !== "/app.js") return false;
-  const js = await appBundle().catch((error: unknown) => {
-    log(`panel: app bundle failed: ${error instanceof Error ? error.stack : String(error)}`);
+  if (path !== "/app.js" && path !== "/hls.js") return false;
+  const js = await (path === "/app.js" ? appBundle() : hlsBundle()).catch((error: unknown) => {
+    log(`panel: ${path} failed to build: ${error instanceof Error ? error.stack : String(error)}`);
     return undefined;
   });
   if (js === undefined) send(500, "text/plain", "the panel app did not build; see the log");
