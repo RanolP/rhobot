@@ -11,8 +11,8 @@ try {
       const { htmlToSlack, slackRichText,slackToPlain, slackRule, slackButtons, slackDecision, loungeCron, seoulClock, missingScopes } = await import("../../src/interfaces/slack.ts");
       // A restart names every missing scope at once: the token seen on the day the lounge could not join lacked these two.
       const seenScopes = "app_mentions:read,chat:write,im:write,reactions:write,im:history,im:read,channels:history,groups:history,users:read";
-      assert.deepEqual(missingScopes(seenScopes, true), ["chat:write.customize", "files:write", "code_channels:manage", "channels:join", "channels:read"]);
-      assert.deepEqual(missingScopes(seenScopes, false), ["chat:write.customize", "files:write", "code_channels:manage"]);
+      assert.deepEqual(missingScopes(seenScopes, true), ["chat:write.customize", "files:write", "files:read", "code_channels:manage", "channels:join", "channels:read"]);
+      assert.deepEqual(missingScopes(seenScopes, false), ["chat:write.customize", "files:write", "files:read", "code_channels:manage"]);
       // A code channel is one lasting guest thread: its next message goes on in the open one, its answers land in the channel
       // itself, and only a real mention elsewhere is offered a new channel.
       {
@@ -339,6 +339,53 @@ try {
         } finally {
           globalThis.fetch = realFetch;
         }
+      }
+      // An image in Slack: its message (subtype file_share) is heard, its text names the file, and slack_image opens it. Before, a picture was dropped without a word.
+      {
+        const { createSlack, slackImageUrl } = await import("../../src/interfaces/slack.ts");
+        const [realFetch, realSocket] = [globalThis.fetch, globalThis.WebSocket];
+        const png = { id: "F1", name: "chart.png", mimetype: "image/png", size: 10, url_private: "https://files.slack.com/F1.png", channels: ["C1"] };
+        let hear: ((msg: { data: string }) => void) | undefined;
+        let page = false;
+        const auth: unknown[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { headers?: Record<string, string> }) => {
+          if (String(url).startsWith("https://files.slack.com/")) {
+            auth.push(init?.headers?.["Authorization"]);
+            return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": page ? "text/html" : "image/png" } });
+          }
+          return new Response(JSON.stringify({ ok: true, url: "wss://x.test/", user_id: "UBOT", file: png, messages: [{ ts: "1.0", username: "a", text: "이거", files: [png, { id: "F2", name: "a.pdf", mimetype: "application/pdf" }] }] }));
+        }) as typeof fetch;
+        globalThis.WebSocket = class {
+          addEventListener(type: string, fn: (msg: { data: string }) => void) {
+            if (type === "message") hear = fn;
+          }
+          send() {}
+          close() {}
+        } as unknown as typeof WebSocket;
+        const slack = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
+        try {
+          const got: { type: string; payload?: unknown }[] = [];
+          await slack.start(((_s: string, e: { type: string; payload?: unknown }) => void got.push(e)) as never);
+          hear?.({ data: JSON.stringify({ type: "events_api", payload: { event: { type: "message", subtype: "file_share", channel_type: "im", channel: "D1", user: "U1", ts: "2.0", text: "", files: [png] } } }) });
+          await new Promise((r) => setTimeout(r, 10));
+          assert.deepEqual(got.map((e) => [e.type, (e.payload as { text: string }).text]), [["slack.message", "[이미지: chart.png (slack_image F1)]"]]);
+          const read = (await slack.read("https://team.slack.com/archives/C1/p1797394048410839")) as { messages: { text: string }[] };
+          assert.equal(read.messages[0]?.text, "이거\n[이미지: chart.png (slack_image F1)]\n[파일: a.pdf]");
+          assert.deepEqual(await slack.image("F1", "C1"), { name: "chart.png", data: "AQID", mimeType: "image/png" });
+          assert.deepEqual(auth, ["Bearer t"]);
+          await assert.rejects(slack.image("F1", "C2"), /not shared in this channel/);
+          page = true;
+          await assert.rejects(slack.image("F1"), /text\/html/);
+        } finally {
+          slack.stop();
+          globalThis.fetch = realFetch;
+          globalThis.WebSocket = realSocket;
+        }
+        // Too large or a type no model takes: Slack's own copy. The token never goes to another host.
+        const thumb = "https://files.slack.com/t.png";
+        assert.equal(slackImageUrl({ ...png, original_w: 4000, thumb_1024: thumb }), thumb);
+        assert.equal(slackImageUrl({ ...png, mimetype: "image/heic", thumb_720: thumb }), thumb);
+        assert.equal(slackImageUrl({ ...png, url_private: "https://evil.test/slack.com/x.png" }), undefined);
       }
       // The owner's DM hands out the search token under assistant_thread, a mention at the top: with only the top read, links to channels the bot is not in failed right after a DM.
       {

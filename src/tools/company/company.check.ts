@@ -34,6 +34,9 @@ try {
   const profile = await slack[1]!.run({ who: "U1" });
   assert.ok(profile instanceof ToolParts);
   assert.deepEqual(profile.parts, [{ type: "text", text: '{"name":"U1"}' }, { type: "image", data: "AA", mimeType: "image/png" }]);
+  const image = await slackTools({ read, image: async (file, channel) => ({ name: `${file} ${channel}`, data: "AA", mimeType: "image/png" }) })[1]!.run({ file: "F1", channel: "C1" });
+  assert.ok(image instanceof ToolParts);
+  assert.deepEqual(image.parts, [{ type: "text", text: "F1 C1" }, { type: "image", data: "AA", mimeType: "image/png" }]);
   passed = true;
 } finally {
   await finish(passed);
