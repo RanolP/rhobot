@@ -112,16 +112,37 @@ async function previewsOf(song: { title: string; artist: string }, seconds: numb
   return releasesOf(found, song, seconds);
 }
 
-/** Times of the lines (given in the backing's time) by the song's published preview; kept in store. */
-export async function timeLines(song: { id: string; title: string; artist: string }, backing: string, seconds: number, lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][], store: string, log: (s: string) => void = () => {}): Promise<Timing> {
+/** The singing alone as its author published it, running with the backing from its first second, and the stretch of it to listen to. */
+export type Singing = { files: string[]; from: number; to: number };
+
+/** Times of the lines (given in the backing's time) by the song's published singing, or else by its preview; kept in store. */
+export async function timeLines(song: { id: string; title: string; artist: string }, backing: string, seconds: number, lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][], store: string, log: (s: string) => void = () => {}, singing?: Singing): Promise<Timing> {
   await mkdir(store, { recursive: true });
   const script = await readFile(new URL("karaoke-lyrics.py", import.meta.url), "utf8");
-  const tracks = (await previewsOf(song, seconds, store)).slice(0, 3);
+  const tracks = singing ? [] : (await previewsOf(song, seconds, store)).slice(0, 3);
   // What it was timed by is part of it: a note that names the artist otherwise may find a preview where there was none.
-  const key = createHash("sha256").update(JSON.stringify([script, backing, lines, readings, scores, tracks.map((t) => t.trackId)])).digest("hex").slice(0, 16);
+  const key = createHash("sha256").update(JSON.stringify([script, backing, lines, readings, scores, singing ?? tracks.map((t) => t.trackId)])).digest("hex").slice(0, 16);
   const kept = join(store, `${song.id}-${key}.json`);
   if (existsSync(kept)) return JSON.parse(await readFile(kept, "utf8")) as Timing;
   let best: Timing | undefined;
+  if (singing) best = await inJob(async (dir) => {
+    const [band, voice, mix] = ["backing.wav", "vocals.wav", "excerpt.wav"].map((f) => join(dir, f)) as [string, string, string];
+    await writeFile(join(dir, "published"), "");
+    const wav = ["-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le"];
+    made(band, await ffmpeg([...(await inputOf(backing)), "-vn", ...wav, band]));
+    const all = (n: number, out: string) => `${Array.from({ length: n }, (_, i) => `[${i}:a]`).join("")}amix=inputs=${n}:normalize=0,alimiter=limit=0.9:level=0${out}`;
+    const cut = ["-ss", String(singing.from), "-to", String(singing.to)];
+    const parts = (await Promise.all(singing.files.map(async (f) => [...cut, ...(await inputOf(f))]))).flat();
+    made(voice, await ffmpeg([...parts, "-filter_complex", all(singing.files.length, "[out]"), "-map", "[out]", ...wav, voice]));
+    // Each singer is heard alone too: who sings at the same time hides the other's words.
+    if (singing.files.length > 1) await Promise.all(singing.files.map(async (f, i) => {
+      const alone = join(dir, `singer${i}.wav`);
+      made(alone, await ffmpeg([...cut, ...(await inputOf(f)), "-vn", ...wav, alone]));
+    }));
+    // With the band under it, it is found in the backing as a preview is.
+    made(mix, await ffmpeg([...cut, ...(await inputOf(band)), ...(await inputOf(voice)), "-filter_complex", all(2, "[out]"), "-map", "[out]", ...wav, mix]));
+    return lyricsPy(dir, lines, readings, scores, VOICE_PACKAGES);
+  });
   for (const track of tracks) {
     const got = await inJob(async (dir) => {
       const { res } = await followPublic(track.previewUrl!, { signal: AbortSignal.timeout(60_000) });

@@ -2,6 +2,7 @@
 
 args.json: {lines: [{text, start, end}], readings: {surface: kana}} with the times of the backing track. With vocals.wav (the voice of a short
 excerpt), excerpt.wav (the excerpt itself) and backing.wav in the dir, the excerpt is found in the backing and every line it holds is aligned.
+A file named published says that the voice is the author's own singing, not one separated from the band; singer<n>.wav are then its voices one by one.
 scores in args, the voices of a tuning file as [[start, end, lyric, pitch]], give the times of the lines that fit them; the voice then only says where that file lies.
 result.json: {lines: [{units: [[from, to, morae]], phrases: [[from, syllables in Hangul (spell)]], ruby: [[from, to, kana] over kanji],
 times?: [[start, end, [start or null per mora; by a tuning file only where a note begins]?, [[start, end] of each note at another pitch its sounds go on to]?] per unit], voices?: [which of scores sings it, or null, per unit], score?, heard?: [[[start, end] or null per unit] by the voice, its score] where the tuning file gives times}], melody?: [[start, end, pitch]], offset?, peak?, moved?}.
@@ -177,15 +178,15 @@ def find(excerpt, backing, rate):
     return (at - len(a)) / rate, float(lags[at] / (np.std(lags) + 1e-12))
 
 
-def listen(voice, mix):
-    """What letters are heard when: in the voice alone and, for what the separation lost, with the band. With the letters' numbers and the length."""
+def listen(voice, *others):
+    """What letters are heard when: in the voice alone, for what the separation lost with the band, and in each singer alone where they are published so. With the letters' numbers and the length."""
     import torch
     import torchaudio
 
     bundle = torchaudio.pipelines.MMS_FA
     model = bundle.get_model(with_star=True).eval()
     with torch.inference_mode():
-        return [model(x[None] / (x.abs().max() + 1e-6))[0] for x in (voice, mix)], bundle.get_dict(star="*"), len(voice) / bundle.sample_rate
+        return [model(x[None] / (x.abs().max() + 1e-6))[0] for x in (voice, *others)], bundle.get_dict(star="*"), len(voice) / bundle.sample_rate
 
 
 def align(lines, read, offset, heard, letters, length):
@@ -202,14 +203,52 @@ def align(lines, read, offset, heard, letters, length):
             if alone and (i not in out or alone[1] > out[i][1]):
                 out[i] = alone
     # A line is believed when it fits well, or far better than the same words backwards do: a fast or doubled voice fits nothing well.
-    for i in [i for i in out if out[i][1] < 0.25]:
-        units = [(a, b, "".join(reversed(morae(k))) or k[::-1]) for a, b, k in reversed(read[i][0])]
-        chance = max(place([moved[i]], [(units, [])], offset, e, letters, length, 0.7).get(0, (None, 0))[1] for e in heard)
-        if out[i][1] < 1.7 * chance or out[i][1] < 0.05:
-            del out[i]
+    for i in [i for i in out if not believed(out[i][1], moved[i], read[i][0], offset, heard, letters, length, 0.7)]:
+        del out[i]
     # Nor is one that lands far from where the written lines put it: that is another line with the same words.
     out = {i: x for i, x in out.items() if not x[0][0] or abs(x[0][0][0] - moved[i]["start"]) < 0.8}
     return out, agreed(lines, out)
+
+
+def believed(score, line, units, offset, heard, letters, length, margin):
+    """Whether words laid on the voice are really heard there: they fit well, or far better than other words do."""
+    if score >= 0.25:
+        return True
+    if (JOB / "published").exists():
+        # The author's own singing has the words where they are written, and nothing else: they only have to fit better than other sounds. Backwards, a word said over and over is the same.
+        basic, far = [k for k in KANA if len(k) == 1 and k not in SMALL], 1.3
+        others = [(a, b, "".join(basic[(basic.index(m) + 7) % len(basic)] if m in basic else m for m in morae(k)) or k[::-1]) for a, b, k in units]
+    else:
+        others, far = [(a, b, "".join(reversed(morae(k))) or k[::-1]) for a, b, k in reversed(units)], 1.7
+    chance = max(place([line], [(others, [])], offset, e, letters, length, margin).get(0, (None, 0))[1] for e in heard)
+    return score >= 0.05 and score >= far * chance
+
+
+def mend(lines, read, placed, whole, shift, offset, heard, letters, length):
+    """Asks the voice for the words of a timed line that have no time, each only where it can be: between those before and after it. whole: the lines as the voice alone places them."""
+    for i, (times, *_) in placed.items():
+        units = read[i][0]
+        latin = [re.search("[A-Za-z]", k) is not None for _, _, k in units]
+        lost = [not t or not latin[u] and not any(x is not None for x in t[2:3] and t[2] or []) for u, t in enumerate(times)]
+        u = 0
+        while u < len(units):
+            v = next((x for x in range(u, len(units)) if not lost[x]), len(units))
+            run = units[u:v]
+            # A sound that goes on in the note before it is no word of its own (gapsOf in karaoke-timing.ts).
+            if any(latin[u:v]) or sum(weight(k) for *_, k in run) >= 3 or sum(m not in "っんーあいうえお" for *_, k in run for m in morae(k)) >= 2:
+                lo = next((t[1] for t in reversed(times[:u]) if t), lines[i]["start"] + shift - 1)
+                hi = next((t[0] for t in times[v:] if t), lines[i]["end"] + shift + 1)
+                room = {"start": lo, "end": hi}
+                # A line heard well as a whole tells more than its words alone.
+                said, fit = whole.get(i, ([], 0))
+                if fit >= 0.25 and all(t is None and not any(tokens(k)) or t and lo - 0.2 <= t[0] and t[1] <= hi + 0.2 for t, (*_, k) in zip(said[u:v], run)):
+                    times[u:v] = said[u:v]
+                    u = v + 1
+                    continue
+                got = max((place([room], [(run, [])], offset, e, letters, length, 0.05).get(0, ([], 0)) for e in heard), key=lambda x: x[1])
+                if got[0] and all(t or not any(tokens(k)) for t, (*_, k) in zip(got[0], run)) and believed(got[1], room, run, offset, heard, letters, length, 0.05):
+                    times[u:v] = got[0]
+            u = v + 1
 
 
 def agreed(lines, placed):
@@ -322,6 +361,8 @@ def held(sounds):
 def spelled(s):
     """The letters of a Latin word or of a romanized sound, those one language hears for the other's written alike."""
     s = re.sub("[^a-z]", "", s.lower())
+    # Ah, ooh: the h only lengthens.
+    s = re.sub("(?<=[aeiou])h$", "", s)
     for a, b in (("th", "s"), ("ph", "h"), ("sh", "s"), ("ch", "t"), ("ts", "t"), ("ck", "k"), ("x", "ks"), ("c", "k"), ("q", "k"), ("l", "r"), ("v", "b"), ("f", "h")):
         s = s.replace(a, b)
     return s[:1] + s[1:].replace("y", "i")
@@ -339,6 +380,9 @@ def likeness(a, b, soft=False, hold=False):
         return 2
     if a[:-1] and a[:-1] == b[:-1]:
         return -0.3
+    # Tuners bend a bare vowel towards the next one (会おう as お お): between its neighbours the note is its own.
+    if a in "aiueo" and b in "aiueo" and not soft and not hold:
+        return 0.8 if {a, b} in ({"o", "u"}, {"e", "i"}) else 0.1
     if "q" in (a, b) or a[-1] != b[-1] and {a, b} not in ({"o", "u"}, {"e", "i"}):
         return -1.5
     return 0.8 if a in "aiueo" and b in "aiueo" else 0.2
@@ -566,7 +610,7 @@ def sing(lines, read, tracks, other=None, known=None):
             if c == theirs or edge and c != ours and len(c) > 1 and (theirs[-len(c) :] if before is None else theirs[: len(c)]) == c:
                 return k
         # They also bend sounds for the voice's sake (bu as mu): what is still like our reading is no other one, unless the dictionary knows it.
-        if within(ours, theirs) or alike(ours, theirs) >= 0.5 * max(len(ours), len(theirs)):
+        if within(ours, theirs) or len(ours) == len(theirs) == 1 and ours[0] in "aiueo" and theirs[0] in "aiueo" or alike(ours, theirs) >= 0.5 * max(len(ours), len(theirs)):
             return None
         if edge and len(theirs) > len(ours) + 1 or len(got) > 5 * len(kanji(lines[i]["text"][a:b])) or not all(s in KANA_OF for s in got):
             return None
@@ -586,20 +630,30 @@ def sing(lines, read, tracks, other=None, known=None):
             hi = min((t[0] for t in times[v:] if t), default=lines[i]["end"] + lag + 1.5)
             asked = [(c, w) for w in range(u, v) for c in spelled(units[w][2])]
             hard = sum(c not in "aiueo" for c, _ in asked)
+            # The sound sung when the word before begins its last unit.
+            last = next((s for w, s, _ in said[i] if begun is not None and times[w] and times[w][0] == begun), None)
             best = None
             for notes in sung:
                 # Another voice may come in while the word before is still held.
-                since = lo if begun is None or any(abs(n[0] - begun) < 0.04 for n in notes) else begun + 0.05
+                there = [n[2] for n in notes if begun is not None and abs(n[0] - begun) < 0.04]
+                since = begun - 0.04 if there and last is not None and last not in there else lo if begun is None or there else begun + 0.05
                 near = [n for n in notes if since <= n[0] < hi and not n[3] and n[2] != "q"]
                 letters = [(c, j) for j, n in enumerate(near) for c in spelled(n[2])]
                 pairs = lay([(c, c in "aiueo") for c, _ in asked], [(c, False) for c, _ in letters], True, same_letter)
                 got = sum(asked[a][0] not in "aiueo" for a, _ in pairs)
-                if len(pairs) < 2 or got < 0.6 * hard or {asked[a][1] for a, _ in pairs} != set(range(u, v)) or best and got <= best[0]:
+                if len(pairs) < min(2, len(asked)) or got < 0.6 * hard or best and got <= best[0]:
                     continue
                 spans = {}
                 for a, b in pairs:
                     w, j = asked[a][1], letters[b][1]
                     spans[w] = [min(j, spans[w][0]) if w in spans else j, j]
+                # A little word may be sung on the last of the notes of the one before it (look at: ru ke).
+                for w in range(u + 1, v):
+                    if w not in spans and w - 1 in spans and spans[w - 1][0] < spans[w - 1][1] and len(spelled(units[w][2])) <= 2:
+                        spans[w] = [spans[w - 1][1]] * 2
+                        spans[w - 1][1] -= 1
+                if set(spans) != set(range(u, v)):
+                    continue
                 # A word that begins with a vowel may be sung from a note before the letter that was found (I: a-i).
                 for w, (a, _) in spans.items():
                     if a > 0 and spelled(units[w][2])[0] in "aiueo" and near[a][0] - near[a - 1][1] < 0.05 and all(a - 1 > s[1] for x, s in spans.items() if x < w):
@@ -673,8 +727,13 @@ def sing(lines, read, tracks, other=None, known=None):
             cuts = [0, *(x for x in range(1, len(near)) if notes[near[x]][0] - notes[near[x - 1]][1] > LONG_REST), len(near)]
             for part in [near[a:b] for a, b in zip(cuts, cuts[1:]) if a < b]:
                 tries.append([(k, j + part[0]) for k, j in lay([x[1:] for x in said[i]], [(notes[j][2], notes[j][3]) for j in part], True)])
-            found += [fit(i, pairs, notes) for pairs in tries if pairs]
-        found.sort(key=lambda x: -x[0])
+            theirs = {notes[j][0] for x, pairs in by.items() if x != i for _, j in pairs}
+            for got in [fit(i, pairs, notes) for pairs in tries if pairs]:
+                at = [t for t in got[1] if t]
+                own = 2 * sum(t[0] in theirs for t in at) <= len(at)
+                # Of places that fit as well (an echo, words said again) it is the one no other line has, the nearest to where it is written, the one sung without a break.
+                found.append((*got, (not own, abs(at[0][0] - lag - l["start"]), at[-1][1]) if at else (True, 0, 0)))
+        found.sort(key=lambda x: (-x[0], x[5]))
         if not found or found[0][0] < 0.6:
             continue
         times = found[0][1]
@@ -682,7 +741,7 @@ def sing(lines, read, tracks, other=None, known=None):
         odd = [[lines[i]["text"][a:b], k, got] for a, b, k, got in found[0][2]]
         if other is not None and found[0][4]:
             other[i] = found[0][4]
-        for _, second, _, sure, _ in found[1:]:
+        for _, second, _, sure, *_ in found[1:]:
             for u, t in enumerate(second):
                 before = max((x[0] for x in times[:u] if x), default=0)
                 after = min((x[0] for x in times[u + 1 :] if x), default=1e9)
@@ -691,6 +750,10 @@ def sing(lines, read, tracks, other=None, known=None):
         foreign(i, times, lag)
         fill(i, times)
         out[i] = (times, round(found[0][0], 2), odd, voices(i, times))
+    # A line the file leaves out may find some of its words in the next one: notes another line fits better are not its own.
+    begins = {i: {x for t in o[0] if t and len(t) > 2 for x in t[2] if x is not None} for i, o in out.items()}
+    for i in [i for i in out if begins[i] and any(out[j][1] > out[i][1] and 2 * len(begins[i] & begins[j]) >= len(begins[i]) for j in out)]:
+        del out[i]
     return out, lag
 
 
@@ -880,8 +943,9 @@ def main():
         rate = 11025
         offset, peak = find(load("excerpt.wav", rate), load("backing.wav", rate), rate)
         result.update(offset=round(offset, 3), peak=round(peak, 1))
-        heard = listen(load("vocals.wav", 16000), load("excerpt.wav", 16000))
+        heard = listen(*(load(f, 16000) for f in ["vocals.wav", "excerpt.wav", *sorted(p.name for p in JOB.glob("singer*.wav"))]))
         placed, _ = align(lines, read, offset, *heard)
+    voiced = dict(placed)
     if args.get("scores"):
         tuned, result["tuned"], result["melody"] = tune(lines, read, args["scores"], placed, offset, heard)
         for i, (times, score, odd, voices) in tuned.items():
@@ -890,7 +954,10 @@ def main():
                 result["lines"][i]["heard"] = [[t and t[:2] for t in placed[i][0]], placed[i][1]]
             placed[i] = (times, score)
             result["lines"][i].update(by="score", odd=odd, voices=voices)
-    result["moved"] = round(agreed(lines, placed), 3)
+    shift = agreed(lines, placed)
+    result["moved"] = round(shift, 3)
+    if heard:
+        mend(lines, read, placed, voiced, shift, offset, *heard)
     for i, (times, score) in placed.items():
         result["lines"][i].update(times=times, score=score)
     (JOB / "result.json").write_text(json.dumps(result, ensure_ascii=False))
