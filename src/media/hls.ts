@@ -23,7 +23,8 @@ const QUALITIES = [[1920, 4500], [1280, 2000], [854, 900]] as const;
 const making = new Map<string, Promise<string | undefined>>();
 let last: Promise<unknown> = Promise.resolve();
 
-const home = (path: string): string | undefined => {
+/** Where the stream of a video, as it is now, is kept. */
+export const streamHome = (path: string): string | undefined => {
   try {
     const { size, mtimeMs } = statSync(path);
     return join(tmpdir(), "rhobot-hls", createHash("sha1").update(`${path}\n${size}\n${mtimeMs}`).digest("hex").slice(0, 20));
@@ -34,7 +35,7 @@ const home = (path: string): string | undefined => {
 
 /** The folder of a video's stream once it is made; asking for one that is not there yet starts making it. */
 export function streamOf(path: string, from = STREAM_FROM): string | undefined {
-  const dir = home(path);
+  const dir = streamHome(path);
   if (dir === undefined) return undefined;
   if (existsSync(join(dir, MASTER))) return dir;
   void makeStream(path, from);
@@ -43,7 +44,7 @@ export function streamOf(path: string, from = STREAM_FROM): string | undefined {
 
 /** Makes the stream of a video, one video at a time. Undefined for one that needs none or that FFmpeg cannot cut (not tried again by this process). */
 export function makeStream(path: string, from = STREAM_FROM): Promise<string | undefined> {
-  const dir = home(path);
+  const dir = streamHome(path);
   if (dir === undefined || statSync(path).size < from) return Promise.resolve(undefined);
   if (existsSync(join(dir, MASTER))) return Promise.resolve(dir);
   let made = making.get(dir);

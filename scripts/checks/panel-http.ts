@@ -167,7 +167,7 @@ try {
     const settings = await pageOf<SettingsPage>("settings");
     assert.deepEqual([settings.mcp[0]?.lastError, settings.jira.login.state], ["boom", "idle"]);
     assert.ok((await pageOf<{ records: string[] }>("journal")).records.some((r) => r.includes('"dropped"')));
-    // Every view path serves the one app page (that the app itself builds: panel-app.ts).
+    // Every view path serves the one app page (that the app itself builds: panel-bundle.ts).
     for (const path of ["/", "/status", "/settings", "/journal", `/threads/${target.id}`]) {
       const html = await (await get(panel2, path)).text();
       assert.ok(html.includes('<div id="root">') && html.includes('src="/app.js"'), `${path}: ${html.slice(0, 200)}`);

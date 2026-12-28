@@ -8,14 +8,25 @@ import { finish } from "../check-light.ts";
 let passed = false;
 try {
   // x. Regression caught: a setting read from the process environment creeps back in (only paths.ts and the SDK env line may read it).
-  const { readdirSync, readFileSync, statSync } = await import("node:fs");
+  const { readdirSync, readFileSync } = await import("node:fs");
   const srcRoot = fileURLToPath(new URL("../..", import.meta.url));
+  // The rules below ask about the same few hundred files again and again: each is read, and searched for its imports, once.
+  const once = <T>(find: (file: string) => T) => {
+    const found = new Map<string, T>();
+    return (file: string): T => {
+      if (!found.has(file)) found.set(file, find(file));
+      return found.get(file) as T;
+    };
+  };
+  const textOf = once((file) => readFileSync(file, "utf8"));
+  /** The files a module loads as soon as it is imported. */
+  const importedBy = once((file) => [...textOf(file).matchAll(/^(?:import|export)\s([^;"]*?)\s*from\s+"(\.[^"]+\.ts)"/gm)].filter(([, names = ""]) => !names.startsWith("type ")).map(([, , from = ""]) => join(file, "..", from)));
   const hits: string[] = [];
   const walk = (dir: string) => {
-    for (const name of readdirSync(dir)) {
-      const p = join(dir, name);
-      if (statSync(p).isDirectory()) walk(p);
-      else if (p.endsWith(".ts") && readFileSync(p, "utf8").split("\n").some((line) => line.includes("process.env") && !/^\s*(\/\/|\*|\/\*)/.test(line))) hits.push(p.slice(srcRoot.length));
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, entry.name);
+      if (entry.isDirectory()) walk(p);
+      else if (p.endsWith(".ts") && textOf(p).includes("process.env") && textOf(p).split("\n").some((line) => line.includes("process.env") && !/^\s*(\/\/|\*|\/\*)/.test(line))) hits.push(p.slice(srcRoot.length));
     }
   };
   walk(join(srcRoot, "src"));
@@ -56,15 +67,16 @@ try {
     { entry: "src/panel/panel.ts", uses: "src/code/dev-proxy.ts", heavy: ["src/code/code-tasks.ts", "src/media/video.ts", "src/memory/transcript.ts", "src/memory/okf.ts"] },
     ...["panel-log", "news-cards", "thread-import", "main-conversation"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/panel/log-items.ts", heavy: ["src/panel/panel.ts"] })),
     ...["panel", "panel-rows", "scrum"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/panel/thread-list.ts", heavy: ["src/panel/panel.ts"] })),
+    { entry: "scripts/checks/panel-bundle.ts", uses: "src/panel/bundle.ts", heavy: ["src/panel/panel.ts"] },
+    { entry: "scripts/checks/video-stream.ts", uses: "src/media/hls.ts", heavy: ["src/panel/panel.ts"] },
+    { entry: "scripts/checks/deploy-units.ts", uses: "src/supervisor/units.ts", heavy: ["src/config/paths.ts", "src/agents/agents.ts"] },
     { entry: "src/code/dev-server.ts", uses: "src/code/task-shell.ts", heavy: ["src/code/code-tasks.ts"] },
     { entry: "src/threads/tools.ts", uses: "src/memory/okf-form.ts", heavy: ["src/memory/okf.ts", "src/memory/transcript.ts"] },
     { entry: "src/orchestrator/orchestrator.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
     { entry: "src/threads/agent-thread.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
   ]) {
     const loaded = new Set([join(srcRoot, entry)]);
-    for (const file of loaded) {
-      for (const [, names = "", from = ""] of readFileSync(file, "utf8").matchAll(/^(?:import|export)\s([^;"]*?)\s*from\s+"(\.[^"]+\.ts)"/gm)) if (!names.startsWith("type ")) loaded.add(join(file, "..", from));
-    }
+    for (const file of loaded) for (const next of importedBy(file)) loaded.add(next);
     assert.ok(loaded.has(join(srcRoot, uses)), `the imports of ${entry} were not followed`);
     for (const file of heavy) assert.ok(!loaded.has(join(srcRoot, file)), `${entry} loads ${file} as soon as it is imported. Fix: import it where it is used (await import), or move what ${entry} needs to a file of its own.`);
   }

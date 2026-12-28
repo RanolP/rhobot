@@ -1,12 +1,12 @@
 // Checks: files in a conversation: pasted, uploaded, sent, played. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { ffBinary } from "../../src/media/video.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
 import type { Item, ItemOf } from "../../src/panel/log-types.ts";
 import { logItems } from "../../src/panel/log-items.ts";
 import { STRETCH } from "../../src/panel/panel.ts";
 import { FILE_MARK, IMAGE_MARK, saveBlob, saveUpload } from "../../src/panel/uploads.ts";
+import { FILM } from "../check-film.ts";
 import { finish, tmp } from "../check-light.ts";
 import { get, openPanel } from "../check-panel.ts";
 
@@ -67,7 +67,7 @@ try {
         assert.equal((await ask("bytes=5-"))[1], `bytes 5-${STRETCH + 4}/${STRETCH + 10}`);
         assert.equal((await ask(`bytes=${STRETCH}-`))[1], `bytes ${STRETCH}-${STRETCH + 9}/${STRETCH + 10}`);
         assert.equal((await get(pv, "/api/threads/th/still?ev=v1")).status, 404);
-        (await import("node:child_process")).execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=0.3:size=320x240:rate=10", "-pix_fmt", "yuv420p", "-y", film]);
+        (await import("node:fs")).writeFileSync(film, FILM);
         const still = await get(pv, "/api/threads/th/still?ev=v1");
         assert.deepEqual([still.status, still.headers.get("content-type"), (await still.bytes()).subarray(0, 2).toString("hex")], [200, "image/jpeg", "ffd8"]);
         await pv.close();
