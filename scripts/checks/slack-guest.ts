@@ -82,7 +82,7 @@ try {
         assert.ok("error" in (fourth as object));
       }
       // The user's company Slack DM is work-only: personal memory and other chats stay out, unless shared from another chat.
-      const { workRecall } = await import("../../src/threads/tools.ts");
+      const { workRecall } = await import("../../src/threads/memory-tools.ts");
       assert.equal(isWorkOrigin({ interface: "Slack", address: "dm:D1" }), true);
       assert.equal(isWorkOrigin({ interface: "Slack", address: "guest:C1:1.2" }), false);
       assert.equal(isWorkOrigin({ interface: "Telegram", address: "dm:D1" }), false);
