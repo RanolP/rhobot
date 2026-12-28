@@ -178,7 +178,7 @@ let strapFront;
 // 눈 위쪽 머리통을 눌러 폭과 높이를 비슷하게 맞춘다
 // 표정: 눈썹 세 점(안쪽부터), 눈(없으면 웃느라 감음), 입. 얼굴 그림만 갈아 끼운다
 let faceMat,browMat;const FT={};function setFace(e){const t=FT[e]=FT[e]||[tx(faceTex(e)),tx(browTex(e))];faceMat.map=t[0];browMat.map=t[1]}
-const MO=(c,dot,top,rest,{tongue,fang}={})=>{const{ink,shape,fill,path}=K,m=shape(top,rest),line='#8c3f56';fill(c,m,'#b04a60');c.save();c.clip(path(m));if(tongue)dot(...tongue,'#f59a98');if(fang){const[x,y]=fang;c.fillStyle='#fffdfb';c.beginPath();c.moveTo(x-5,y-4);c.lineTo(x+5,y-5);c.lineTo(x+.5,y+7);c.fill()}c.restore();return line};
+const MO=(c,dot,top,rest,{tongue,fang,teeth}={})=>{const{ink,shape,fill,path}=K,m=shape(top,rest),line='#8c3f56';fill(c,m,'#b04a60');c.save();c.clip(path(m));if(tongue)dot(...tongue,'#f59a98');if(teeth){c.fillStyle='#fffdfb';c.fillRect(-40,80,80,teeth-80)}if(fang){const[x,y]=fang;c.fillStyle='#fffdfb';c.beginPath();c.moveTo(x-5,y-4);c.lineTo(x+5,y-5);c.lineTo(x+.5,y+7);c.fill()}c.restore();return line};
 const FACE={
  '기본':{brow:[[38,-28],[68,-34],[98,-23]],eye:{},mouth:(c,dot)=>{const col=MO(c,dot,[[-17,104],[0,109],[17,104]],[[17,104],[15,115],[8,124],[0,126],[-8,124],[-15,115],[-17,104]],{tongue:[0,125,13,9]});K.ink(c,[[-22,102],[-12,107],[0,109],[12,107],[22,102]],2.4,{col,a:.4,b:.4,e:.25})}},
  // 눈썹이 들려 둥글고, 입은 윗선이 얕게 처진 큰 반달
@@ -186,7 +186,15 @@ const FACE={
  // 눈꺼풀이 홍채에서 떨어져 흰자가 두르고, 홍채와 동공은 작아진다. 입은 아래가 넓은 둥근 네모
  '놀람':{brow:[[36,-46],[66,-56],[96,-44]],eye:{lid:-.10,iris:.74,pupil:.62,gy:.10},mouth:(c,dot)=>{const T=[[-11,103],[0,101],[11,103]],R=[[11,103],[17,112],[17,124],[9,131],[-9,131],[-17,124],[-17,112],[-11,103]],col=MO(c,dot,T,R,{tongue:[0,133,14,9]});K.ink(c,T,2.4,{col,a:.8,b:.8});K.ink(c,R,2.4,{col,a:.8,b:.8})}},
  // 눈썹 안쪽이 올라가고, 윗꺼풀이 내려와 홍채를 자르며, 시선은 아래. 입은 작게 처진 선
- '시무룩':{brow:[[33,-46],[58,-33],[94,-20]],eye:{lid:.36,tilt:.24,gy:.26,iris:.94},mouth:(c)=>{K.ink(c,[[-14,117],[-8,111],[0,109],[8,111],[14,118]],3,{col:'#8c3f56',a:.5,b:.5,e:.25});K.ink(c,[[-5,125],[0,126],[5,125]],1.8,{col:'#dca0a0',a:.2,b:.2})}}};
+ '시무룩':{brow:[[33,-46],[58,-33],[94,-20]],eye:{lid:.36,tilt:.24,gy:.26,iris:.94},mouth:(c)=>{K.ink(c,[[-14,117],[-8,111],[0,109],[8,111],[14,118]],3,{col:'#8c3f56',a:.5,b:.5,e:.25});K.ink(c,[[-5,125],[0,126],[5,125]],1.8,{col:'#dca0a0',a:.2,b:.2})}},
+ // 눈썹 안쪽이 내려와 모이고 눈꼬리가 들린다. 입은 시옷 모양으로 다문다
+ '화남':{brow:[[33,-17],[62,-31],[96,-40]],eye:{lid:.24,tilt:-.16,iris:.92,gy:.04},mouth:(c)=>{K.ink(c,[[-17,119],[-9,112],[0,109],[9,112],[17,119]],3.4,{col:'#8c3f56',a:.5,b:.5,e:.25})}},
+ '편안':{brow:[[38,-26],[68,-31],[98,-18]],blink:1,mouth:(c)=>{K.ink(c,[[-15,106],[-8,111],[0,112.5],[8,111],[15,106]],3,{col:'#8c3f56',a:.5,b:.5,e:.25})}}};
+// 눈만 바꾸는 것과 입만 바꾸는 것. 얼굴 그림에서 눈 띠와 입 띠를 따로 골라 겹친다
+const LIDS={'깜빡':{brow:[[38,-25],[68,-31],[98,-20]],blink:1},'반쯤':{brow:[[38,-27],[68,-33],[98,-22]],eye:{lid:.6}},'왼눈':{brow:FACE['기본'].brow,wink:1},'오른눈':{brow:FACE['기본'].brow,wink:-1}};
+const say=(T,R,o)=>(c,dot)=>{const col=MO(c,dot,T,R,o);K.ink(c,T,2.5,{col,a:.7,b:.7});K.ink(c,R,2.1,{col,a:.8,b:.8})},round=(rx,ry,y,o)=>say([[-rx,y],[-rx*.6,y-ry*.8],[0,y-ry],[rx*.6,y-ry*.8],[rx,y]],[[rx,y],[rx*.72,y+ry*.74],[0,y+ry],[-rx*.72,y+ry*.74],[-rx,y]],o);
+const SAY={'아':say([[-19,104],[-9,100],[0,99],[9,100],[19,104]],[[19,104],[18,119],[10,132],[0,135],[-10,132],[-18,119],[-19,104]],{tongue:[0,136,14,12]}),'이':say([[-22,104],[0,107],[22,104]],[[22,104],[15,115],[0,118.5],[-15,115],[-22,104]],{teeth:112.5}),'우':round(6.5,6,112),'에':say([[-19,103],[0,105],[19,103]],[[19,103],[15,117],[0,123],[-15,117],[-19,103]],{tongue:[0,125,12,7]}),'오':round(10.5,12,113,{tongue:[0,126,8,6]})};
+const lids=(e,s)=>{const E=FACE[e]||LIDS[e];return E.wink?s===E.wink?LIDS['깜빡']:FACE['기본']:E};
 const Z=.1567,hx=q=>[q[0]*Z*1.07,.9193+(q[1]>-.05?-.05+(q[1]+.05)*.85:q[1])*Z,q[2]*Z-.010],HS=[[BI.head,1]];
 const HT=table([[-.455,.016,.275,.23],[-.432,.068,.312,.15],[-.366,.163,.333,.02],[-.278,.246,.345,-.12],[-.18,.293,.352,-.24],[-.08,.311,.356,-.33],[.05,.320,.362,-.385],[.16,.324,.372,-.405],[.28,.302,.345,-.40],[.38,.248,.27,-.34],[.46,.162,.16,-.235],[.505,.07,.045,-.12],[.515,.008,-.03,-.05]]);
 const hs=(a,y,o=0)=>{const[w,f,b]=HT(y),c=lerp(b,f,.48),s=Math.sin(a*D),k=Math.cos(a*D),e=k>0?.88:1;return[Math.sign(s)*Math.pow(Math.abs(s),e)*(w+o),y,c+(k>0?Math.pow(k,e)*(f-c+o):k*(c-b+o))]};
@@ -194,13 +202,15 @@ const hs=(a,y,o=0)=>{const[w,f,b]=HT(y),c=lerp(b,f,.48),s=Math.sin(a*D),k=Math.c
  const m=M.loft(R,{});m.t=m.p.map(q=>[(q[0]+.45)/.9,(q[1]+.5)/.9]);const cN=m.p.map(q=>V.norm(V.sub(q,[0,-.05,-.12]))),nn=m.n.map((n,i)=>V.norm(V.lerp(n,cN[i],.82)));m.p=m.p.map(hx);m.skin=m.p.map(()=>HS);const q=put(m,G,KS);q.n=nn.map(n=>BD('head',n));st.add(q,{...SK,map:0,recv:0,th:.36,soft:.02});rigged({p:m.p,skin:m.skin});faceMat=st.ms[st.ms.length-1].mat;/* 앞면만. 뒤통수에도 같은 그림이 투영된다 */const fi=[];for(let i=0;i<q.idx.length;i+=3){const f=q.idx.slice(i,i+3);if(f.every(k=>cN[k][2]>.15))fi.push(...f)}st.add({...q,idx:fi},{over:.62,map:0,ow:0,cast:0});browMat=st.ms[st.ms.length-1].mat;setFace('기본');
  for(const s of[1,-1]){const e=tube([[s*.300,-.05,-.03],[s*.345,-.12,-.05],[s*.300,-.21,-.02]].map(hx),t=>[.0075*Math.sin(Math.PI*clamp(t,.12,.88)),.003],{up:[s,0,0],n:10,color:'#fff0e7'});e.skin=e.p.map(()=>HS);add(e,SK)}}
 // 앞머리 위로 비치는 눈썹. 표정의 절반은 눈썹이 정하는데 앞머리가 이마를 덮으면 하나도 안 보인다
-function browTex(e){return canvas(1024,1024,c=>{const S=.00246*1024/.9;c.setTransform(S,0,0,S,512,.461*1024/.9);brows(c,FACE[e])})}
+function browTex(e){return canvas(1024,1024,c=>{const S=.00246*1024/.9;c.setTransform(S,0,0,S,512,.461*1024/.9);brows(c,FACE[e]||LIDS[e])})}
+// 표준 파일에는 스텐실이 없다. 눈썹을 앞머리 겉면 바로 앞으로 옮긴 얇은 막에 그린다(q: 얼굴 위의 점, 키 단위)
+const overBangs=q=>{const y0=(q[1]-.9193)/Z,y=y0>-.05?(y0+.05)/.85-.05:y0,x=q[0]/Z/1.07,o=.062,w=he(90,y,o)[0],a=Math.asin(Math.pow(Math.min(1,Math.abs(x)/w),1/.9))/D;return hx(he(Math.sign(x)*a,y,o))};
 function brows(c,E){for(const s of[1,-1])K.ink(c,E.brow.map(([x,y])=>[s*x,y]),4.4,{col:'#8a4258',a:.4,b:.1})}
-function faceTex(e){return canvas(2048,2048,(c)=>{const{ink,shape,fill,path,grad,rgrad}=K,P=2048/.9,E=FACE[e];c.fillStyle='#fff0e7';c.fillRect(0,0,2048,2048);const S=.00246*P;c.setTransform(S,0,0,S,1024,(.4+.061)*P);
+function faceTex(e,mouth=e,brow=true){return canvas(2048,2048,(c)=>{const{ink,shape,fill,path,grad,rgrad}=K,P=2048/.9,E=FACE[e]||LIDS[e];c.fillStyle='#fff0e7';c.fillRect(0,0,2048,2048);const S=.00246*P;c.setTransform(S,0,0,S,1024,(.4+.061)*P);
  const dot=(x,y,rx,ry,s,r=0)=>{c.fillStyle=s;c.beginPath();c.ellipse(x,y,rx,ry,r,0,7);c.fill()};
  c.fillStyle=grad(c,[0,-60],[0,6],['rgba(240,178,180,.9)','rgba(240,178,180,0)']);c.fillRect(-200,-190,400,196);
- for(const s of[1,-1]){c.save();c.translate(s*82,82);c.scale(1,.46);dot(0,0,34,34,rgrad(c,0,0,34,['rgba(250,130,138,.55)','rgba(250,130,138,0)']));c.restore();for(let i=0;i<3;i++)ink(c,[[s*84+i*9-10,87],[s*84+i*9-5,77]],1.8,{col:'rgba(222,96,112,.55)',a:.6,b:.6});E.eye?K.eyeBA(c,s*63,36,41,35,s,0,E.eye):K.eyeShut(c,s*63,40,41,35,s)}
- brows(c,E);ink(c,[[-2,71],[2,74],[-1,77]],2.6,{col:'#c8707c',a:.5,b:.3});dot(-5,67,3,2.2,'#fffdfb');E.mouth(c,dot)})}
+ for(const s of[1,-1]){c.save();c.translate(s*82,82);c.scale(1,.46);dot(0,0,34,34,rgrad(c,0,0,34,['rgba(250,130,138,.55)','rgba(250,130,138,0)']));c.restore();for(let i=0;i<3;i++)ink(c,[[s*84+i*9-10,87],[s*84+i*9-5,77]],1.8,{col:'rgba(222,96,112,.55)',a:.6,b:.6});const L=lids(e,s);L.eye?K.eyeBA(c,s*63,36,41,35,s,0,L.eye):L.blink?K.eyeBlink(c,s*63,36,41,35,s):K.eyeShut(c,s*63,40,41,35,s)}
+ if(brow)brows(c,E);ink(c,[[-2,71],[2,74],[-1,77]],2.6,{col:'#c8707c',a:.5,b:.3});dot(-5,67,3,2.2,'#fffdfb');(SAY[mouth]||FACE[mouth].mouth)(c,dot)})}
 // ── 머리카락: 두상을 감싸는 큰 판. 끝선만 들쭉날쭉하고 색은 하나
 // 머리 전체의 겉모양: 정수리는 반구, 옆은 턱 높이에서 가장 넓고, 뒤는 뒤통수에서 나왔다 목덜미로 들어간 뒤 끝이 뻗친다
 const TOP=.62,HE=table([[-.66,.570,.30,-.500],[-.56,.535,.30,-.455],[-.46,.500,.315,-.430],[-.34,.478,.35,-.445],[-.20,.464,.40,-.478],[-.04,.450,.44,-.502],[.12,.432,.455,-.510]]);
@@ -252,6 +262,6 @@ for(const[p,r]of[[[[.0,.50,-.05],[-.05,.64,-.04],[-.17,.67,-.02],[-.25,.58,.0]],
  add(m,{...WH,cast:0,map:tx(canvas(400,510,(c,w,h)=>{c.fillStyle='#fbfcff';c.fillRect(0,0,w,h);c.fillStyle='#e09a90';for(let i=0;i<=8;i++){for(const y of[0,h]){c.beginPath();c.arc(i*50,y,15,0,7);c.fill()}}for(let i=0;i<=10;i++)for(const x of[0,w]){c.beginPath();c.arc(x,i*51,15,0,7);c.fill()}c.fillStyle='#3fb0bd';c.fillRect(60,65,280,380);c.fillStyle='#26789c';c.fillRect(240,65,100,380);c.fillStyle='#fff';c.beginPath();c.moveTo(95,300);c.lineTo(305,170);c.lineTo(235,370);c.lineTo(190,300);c.fill()}))})}
 // 헤일로: 소인
 {const c=[0,.675,-.06],E={emit:1,ow:0,cast:0,recv:0},T=(r,w)=>tube(Array.from({length:49},(_,i)=>{const a=i/48*2*Math.PI;return hx([c[0]+Math.sin(a)*r,c[1]+.03*Math.sin(a)-.10*Math.cos(a),c[2]+Math.cos(a)*r])}),()=>[w,w*.6],{seg:96,n:8,up:[0,1,0]}),L=[T(.40,.0016),T(.31,.0008)];for(let k=0;k<4;k++)L.push(tube(Array.from({length:12},(_,i)=>hx([.30+i*.032,c[1]-.03+k*.028+.008*Math.sin(i*1.3),c[2]+.09-k*.045+.012*Math.sin(i*1.3)])),()=>[.0008,.0006],{seg:40,n:6,up:[0,1,0]}));const m=merge(L);m.skin=m.p.map(()=>HS);add(col(m,'#35b6e6'),E)}
-return{face:setFace,faces:Object.keys(FACE),faceTex,faceMat,headRest:hx([0,0,-.05]),chains:CHAINS,
+return{face:setFace,faces:Object.keys(FACE),faceTex,browTex,overBangs,faceMat,headRest:hx([0,0,-.05]),chains:CHAINS,
  // 사슬이 뚫고 들어가지 못하는 공과 캡슐: [뼈, T포즈의 시작점, 반지름, 끝점]
  colliders:{head:[['head',hx([0,-.02,-.04]),.38*Z],['neck',Body.bones[BI.neck].p,.028,Body.bones[BI.head].p]],legs:['left','right'].map(s=>[s+'UpperLeg',V.add(Body.bones[BI[s+'UpperLeg']].p,[0,0,.008]),.054,V.add(Body.bones[BI[s+'LowerLeg']].p,[0,0,.010])])/* 앞 허벅지 살까지 덮어야 무릎을 굽힐 때 치마를 뚫지 않는다 */},letter:LET,hands:HANDS,handPose:{1:Hand.POSES.letter,[-1]:Hand.POSES.strap},joint:b=>G[BI[b]].t,grip:GRIP.p,G,B,BM,head:V.mul(BM('head',hx([0,0,-.05])),KS),bag:V.mul(BC,KS),K:KS}}
