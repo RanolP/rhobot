@@ -39,6 +39,7 @@ try {
   // every check of the tools for a change to the memory store.
   for (const { entry, uses, heavy } of [
     { entry: "src/panel/panel.ts", uses: "src/code/dev-proxy.ts", heavy: ["src/code/code-tasks.ts", "src/media/video.ts", "src/memory/transcript.ts", "src/memory/okf.ts"] },
+    { entry: "src/code/dev-server.ts", uses: "src/code/task-shell.ts", heavy: ["src/code/code-tasks.ts"] },
     { entry: "src/threads/tools.ts", uses: "src/memory/okf-form.ts", heavy: ["src/memory/okf.ts", "src/memory/transcript.ts"] },
     { entry: "src/orchestrator/orchestrator.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
     { entry: "src/threads/agent-thread.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },

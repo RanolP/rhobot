@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { CodeTasks, parseVerifyBlock, pnpmVirtualStore, type CodeDone } from "../../src/code/code-tasks.ts";
+import { CodeTasks, parseVerifyBlock, type CodeDone } from "../../src/code/code-tasks.ts";
+import { pnpmVirtualStore } from "../../src/code/task-shell.ts";
 import { tmp, until, finish } from "../check-light.ts";
 import { bareRepo, cloneRepo, git, gitOnly } from "../check-git.ts";
 
