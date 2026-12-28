@@ -141,7 +141,9 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
   const reads: ChannelRead[] = [];
 
   const go = async (spec: ChannelSpec): Promise<{ title?: string; error?: string }> => {
-    await call("run_steps", { ...w, steps: [{ tool: "hotkey", args: { keys: ["cmd", "k"] } }, { tool: "type_text", args: { text: spec.query } }] });
+    const typed = await call("run_steps", { ...w, steps: [{ tool: "press_key", args: { key: "k", modifiers: ["cmd"] } }, { tool: "type_text", args: { text: spec.query } }] });
+    // A refused step (CuaDriver changes its tools between versions) is told as it is, not as a channel that was not found.
+    if (typed.isError) return { error: `could not open the Quick Switcher: ${typed.text.slice(0, 300)}` };
     await sleep(600);
     const qs = await call("get_window_state", { ...w, query: "qs-option", max_elements: 20, include_screenshot: false });
     const options = parseOptions(qs.text);
