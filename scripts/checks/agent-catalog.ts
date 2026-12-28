@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { AgentCatalog, NEXUS_TOOLS, isFrontierModel, nexusModelId, parseAgent, trialNote } from "../../src/agents/agents.ts";
+import { AgentCatalog, parseAgent, trialNote } from "../../src/agents/agents.ts";
 import { quotaPool } from "../../src/orchestrator/orchestrator.ts";
-import { runEnv, tokenFor } from "../../src/threads/run-env.ts";
+import { tokenFor } from "../../src/threads/run-env.ts";
 import { finish, tmp } from "../check-light.ts";
 
 let passed = false;
@@ -27,36 +27,22 @@ try {
     assert.notEqual(quotaPool("opus", "work"), quotaPool("opus"));
   }
 
-  // ag-nexus. Regression caught: the Nexus agent is offered before the Fireworks key exists, its run goes to Anthropic (no
-  // base URL or key header) or sends "nexus" as the model id, a missing key silently runs the turn on Claude, or a Claude
-  // model picks up the Nexus environment.
+  // ag-trial. Regression caught: an agent on trial waits to be picked and is never used, or its trial goes on after its date
+  // or without its account.
   {
-    let key: string | undefined;
-    const cat = new AgentCatalog({ dir: join(tmp, "agents-nexus-none"), nexusReady: () => key !== undefined });
-    assert.equal(cat.list().some((a) => a.id === "nexus"), false, "nexus hidden without a key");
-    key = "fw_test";
-    assert.equal(cat.list().some((a) => a.id === "nexus"), true, "nexus offered once the key is stored");
-    assert.equal(isFrontierModel("nexus"), false, "nexus never faces the user");
-    assert.deepEqual(cat.get("nexus")?.tools, ["web"], "nexus cannot open mail, Jira, GitHub, the hub or rhobot's source");
-    assert.equal(nexusModelId("nexus"), "auto");
-    assert.equal(nexusModelId("nexus-kimi-k3"), "kimi-k3");
-    const env = runEnv({ CLAUDE_CODE_OAUTH_TOKEN: "me" }, "nexus", () => " fw_test\n");
-    assert.equal(env.ANTHROPIC_BASE_URL, "https://api.fireworks.ai/inference");
-    assert.equal(env.ANTHROPIC_AUTH_TOKEN, "fw_test");
-    assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined, "the Claude login never leaves for Fireworks");
-    assert.deepEqual([...NEXUS_TOOLS].filter((t) => /recall|memory|agenda|schedule|mcp|delegate/.test(t)), [], "no private reader on Nexus");
-    assert.throws(() => runEnv({}, "nexus", () => undefined), /no key/);
-    assert.equal(runEnv({ A: "1" }, "opus", () => "fw_test").ANTHROPIC_BASE_URL, undefined);
-    assert.equal(quotaPool("nexus"), "nexus");
-    // Regression caught: an agent on trial waits to be picked and is never used, or its trial goes on after the plan or the key is gone.
-    const during = Date.parse("2026-12-28T12:00+09:00");
+    const dir = join(tmp, "agents-trial");
+    await mkdir(join(dir, "tried"), { recursive: true });
+    await writeFile(join(dir, "tried", "AGENT.md"), "---\nmodel: x\naccount: lab\ntrial_until: 2027-01-05T00:00+09:00\ntrial_task: give it the feeds\n---\n");
+    let ready = true;
+    const cat = new AgentCatalog({ dir, accountReady: () => ready });
+    const during = Date.parse("2027-01-04T12:00+09:00");
     const trials = cat.trials(during);
-    assert.deepEqual(trials.map((t) => t.id), ["nexus"]);
-    assert.match(trialNote({ type: "batch", payload: { events: [{ type: "rss.item" }] } }, trials), /시험 기간: nexus.*delegate_task\(nexus: true\)/s);
+    assert.deepEqual(trials.map((t) => t.id), ["tried"]);
+    assert.match(trialNote({ type: "batch", payload: { events: [{ type: "rss.item" }] } }, trials), /시험 기간: tried.*give it the feeds/s);
     assert.equal(trialNote({ type: "deploy.succeeded" }, trials), "");
-    assert.deepEqual(cat.trials(Date.parse("2026-12-29T09:00+09:00")), [], "over at its date");
-    key = undefined;
-    assert.deepEqual(cat.trials(during), [], "over without the key");
+    assert.deepEqual(cat.trials(Date.parse("2027-01-05T00:01+09:00")), [], "over at its date");
+    ready = false;
+    assert.deepEqual(cat.trials(during), [], "over without its account");
     assert.deepEqual(parseAgent("t1", "---\nmodel: x\ntrial_until: 2027-01-05T00:00+09:00\ntrial_task: do it\n---\n").trial, { until: "2027-01-05T00:00+09:00", task: "do it" });
     assert.throws(() => parseAgent("t2", "---\nmodel: x\ntrial_until: 2027-01-05T00:00+09:00\n---\n"), /go together/);
     assert.throws(() => parseAgent("t3", "---\nmodel: x\ntrial_until: 2027-01-05\ntrial_task: do it\n---\n"), /offset/);
