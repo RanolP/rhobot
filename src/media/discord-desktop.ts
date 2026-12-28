@@ -13,6 +13,7 @@ type Call = (tool: string, args: Record<string, unknown>) => Promise<{ text: str
 
 const BODY_MAX = 600;
 const MAX_PAGES = 40;
+const MAX_PAGES_UP = 60;
 const realSleep = (ms: number): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const defaultCall: Call = async (tool, args) => {
@@ -146,13 +147,10 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
     const moved = await call("set_window_frame", { ...w, x: Number(d[2]), y: Number(d[3]), width: 1400, height: 900 });
     if (/no matching AXWindow/.test(moved.text)) return { locked: true, reason: moved.text.slice(0, 300) };
     await sleep(1000);
-    for (const spec of channels) {
+    const readChannel = async (spec: ChannelSpec, again: boolean): Promise<ChannelRead> => {
       try {
         const at = await go(spec);
-        if (at.error) {
-          reads.push({ query: spec.query, messages: [], error: at.error });
-          continue;
-        }
+        if (at.error) return { query: spec.query, messages: [], error: at.error };
         // No query: CuaDriver filters the tree line by line, which cuts every multi-line message after its first line.
         let all: { key: string; text: string }[] = [];
         for (let i = 0; i < 3 && all.length === 0; i++) {
@@ -161,10 +159,7 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
           all = parseMessages(tree.text);
         }
         // Nothing readable is a failed read, not "no new messages".
-        if (all.length === 0) {
-          reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages: [], error: "no messages could be read on screen" });
-          continue;
-        }
+        if (all.length === 0) return { query: spec.query, ...(at.title ? { title: at.title } : {}), messages: [], error: "no messages could be read on screen" };
         // Discord opens a channel at its first unread message, not at the newest: page down until nothing new shows.
         let still = 0;
         for (let page = 0; page < MAX_PAGES && still < 2; page++) {
@@ -175,14 +170,37 @@ export async function discordScan(channels: ChannelSpec[], call: Call = defaultC
           still = merged.length === all.length ? still + 1 : 0;
           all = merged;
         }
+        // A channel already read opens at its newest message: page up until the last run's key shows, so nothing between is lost.
+        // Pages already read come first on the way up, so the top is told by an unchanged page, not by nothing new.
+        let same = 0;
+        let before = "";
+        for (let page = 0; page < MAX_PAGES_UP && same < 2 && sinceKey(all, spec.after).more; page++) {
+          await call("scroll", { ...w, direction: "up", by: "page", amount: 2 });
+          await sleep(same > 0 ? 1200 : 800);
+          const tree = await call("get_window_state", { ...w, max_elements: 2000, include_screenshot: false });
+          const older = parseMessages(tree.text);
+          const seen = new Set(all.map((m) => m.text));
+          all = [...older.filter((m) => !seen.has(m.text)), ...all];
+          const now = older.map((m) => m.text).join("\n");
+          same = now === before ? same + 1 : 0;
+          before = now;
+        }
         const { messages, more } = sinceKey(all, spec.after);
+        // Nothing new on the first look may be Discord's old copy of the channel (it shows that until it has caught up after a
+        // long lock), so such a channel is looked at again after the others and not marked read before that.
+        const stale = !again && spec.after !== undefined && messages.length === 0;
         // Escape is Discord's "mark channel as read". Only a channel read with no gap gets it: marking hides what was missed.
-        const escape = markRead && !more && still >= 2 ? await call("press_key", { ...w, key: "escape" }) : undefined;
+        const escape = markRead && !stale && !more && still >= 2 ? await call("press_key", { ...w, key: "escape" }) : undefined;
         if (escape?.isError) notes.push(`"${spec.query}" not marked read: ${escape.text.slice(0, 200)}`);
-        reads.push({ query: spec.query, ...(at.title ? { title: at.title } : {}), messages, last: all[all.length - 1]!.key, ...(more ? { more } : {}), ...(still < 2 ? { rest: true } : {}), ...(escape && !escape.isError ? { markSent: true } : {}) });
+        return { query: spec.query, ...(at.title ? { title: at.title } : {}), messages, last: all[all.length - 1]!.key, ...(more ? { more } : {}), ...(still < 2 ? { rest: true } : {}), ...(escape && !escape.isError ? { markSent: true } : {}) };
       } catch (error) {
-        reads.push({ query: spec.query, messages: [], error: error instanceof Error ? error.message : String(error) });
+        return { query: spec.query, messages: [], error: error instanceof Error ? error.message : String(error) };
       }
+    };
+    for (const spec of channels) reads.push(await readChannel(spec, false));
+    for (const [i, spec] of channels.entries()) {
+      const first = reads[i]!;
+      if (spec.after !== undefined && first.error === undefined && first.messages.length === 0) reads[i] = await readChannel(spec, true);
     }
     const back = backTo(original);
     if (back) {

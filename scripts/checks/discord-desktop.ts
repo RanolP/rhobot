@@ -155,6 +155,41 @@ assert.equal((await run(false, false, false, [tree], true, "gone")).marks, 0, "a
 assert.equal((await run(false, false, true, [tree], true)).marks, 0, "an unreadable channel is not marked");
 const endless = Array.from({ length: 60 }, (_, i) => `- AXGroup "U , m${i} , 2026. 12. 20. 오전 1:00"\n  - AXHeading "U 2026. 12. 20. 오전 1:00"`);
 assert.equal((await run(false, false, false, endless, true)).marks, 0, "a channel not read to the newest message is not marked");
+
+// two behaviours of the real app that a page list alone cannot show: where a channel opens, and an old copy shown first
+const visit = async (opens: number, pages: string[], after: string, stalePage?: string) => {
+  let visits = 0;
+  let page = opens;
+  let title = "@Someone - Discord";
+  let typed = "";
+  const marksAt: number[] = [];
+  const result = await discordScan([{ query: "news", match: "Acme", after }], async (tool, args) => {
+    const ok = (text: string) => ({ text, isError: false });
+    if (tool === "list_windows") return ok(listText);
+    if (tool === "agent_display") return ok(`{"display_id":7,"height":900,"width":1400,"x":-1400,"y":0}`);
+    if (tool === "run_steps") typed = String((args["steps"] as { args: { text?: string } }[])[1]?.args.text);
+    if (tool === "scroll") page = Math.max(0, Math.min(pages.length - 1, page + (args["direction"] === "up" ? -1 : 1)));
+    if (tool === "press_key" && title.startsWith("#news")) marksAt.push(visits);
+    if (tool === "click") {
+      title = typed === "news" ? "#news | Acme - Discord" : "@Someone - Discord";
+      if (typed === "news") visits++;
+      page = opens;
+    }
+    if (tool !== "get_window_state") return ok("ok");
+    if (args["query"] === "qs-option") return ok(`snapshot_id=s1\n- [4] AXStaticText = "${typed === "news" ? "news, 공지 채널, Acme" : "Someone, 사용자"}" [id=qs-option-0 actions=[press]]`);
+    if (args["query"] !== undefined) return ok(`- [0] AXWindow "${title}"`);
+    return ok(stalePage !== undefined && visits === 1 ? stalePage : pages[page]!);
+  }, async () => {}, true);
+  if (result.locked) throw new Error("not locked");
+  return { read: result.channels[0]!, marksAt };
+};
+const key = (n: number) => `U${n} 2026. 12. 20. 오전 1:0${n}`;
+const up = await visit(2, [[1, 2], [3, 4], [5, 6]].map((p) => p.map(at).join("\n")), key(1));
+assert.deepEqual(up.read.messages.map((m) => m.key), [2, 3, 4, 5, 6].map(key), "a channel opened at its newest message is read back up to the last key");
+assert.equal(up.read.more, undefined);
+const old = await visit(0, [[1, 2].map(at).join("\n")], key(1), at(1));
+assert.deepEqual(old.read.messages.map((m) => m.key), [key(2)], "a channel that showed nothing new is looked at again");
+assert.deepEqual(old.marksAt, [2], "it is marked read only after the second look");
 passed = true;
 } finally {
   await finish(passed);

@@ -5,7 +5,8 @@ import { GEMINI_APP_BACKEND, RESUME_PROMPT, type AgentBackend, type AgentRun, ty
 import { withBlocks } from "./system-prompt.ts";
 import type { ToolCallRecord } from "./tool-calls.ts";
 import { toolResult } from "./tool-result.ts";
-import { toolCatalog, type ToolDeps } from "./tools.ts";
+import type { NeutralTool } from "./tool-def.ts";
+import type { ToolDeps, ToolRun } from "./tools.ts";
 import type { ResolvedAgent } from "../agents/agents.ts";
 import { livePrompt } from "../config/prompts.ts";
 import type { OkfMemory } from "../memory/okf.ts";
@@ -30,6 +31,8 @@ export type GeminiAppBackendOptions = {
   systemPromptFile: string;
   /** The shared tools' backends (the same as Claude's). */
   deps: ToolDeps;
+  /** The tools of a run (toolCatalog of tools.ts), handed in so that reading this backend does not read every tool. */
+  catalog: (run: ToolRun) => NeutralTool[];
   memory?: Pick<OkfMemory, "renderBlocks">;
   /** Most model calls in one turn before it stops. Default 40. */
   maxSteps?: number;
@@ -226,7 +229,7 @@ export function geminiAppBackend(options: GeminiAppBackendOptions): AgentBackend
         ...given, sendMessage: mark(given.sendMessage), sendFile: mark(given.sendFile), react: mark(given.react), sendSticker: mark(given.sendSticker),
         exit: markDone(given.exit), handoff: markDone(given.handoff),
       };
-      const catalog = toolCatalog({ tools, deps: options.deps, threadId, ...(agent?.tools === undefined ? {} : { groups: agent.tools }) });
+      const catalog = options.catalog({ tools, deps: options.deps, threadId, ...(agent?.tools === undefined ? {} : { groups: agent.tools }) });
       const declared = catalog.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description, parameters: z.toJSONSchema(z.object(t.shape)) } })).slice(0, 256);
       // The system prompt is built every turn, so the memory blocks are fresh (the transcript keeps no system message).
       const system = withBlocks(agent?.systemPrompt ?? readFileSync(livePrompt(options.systemPromptFile), "utf8"), options.memory);

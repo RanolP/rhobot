@@ -647,7 +647,7 @@ const activate = async () => {
   // Codex agents (a gpt-*/o-series model): their own working directory, the only place Codex may write.
   const codex = await codexBackend({ cwd: `${dataDir}/codex-cwd`, systemPromptFile: settings.prompts.agentThread, deps: toolDeps });
   // Gemini app agents (model gemini-app*): rhobot runs the tool loop itself over that protocol (src/threads/gemini-app-backend.ts).
-  const geminiAppAgents = geminiAppBackend({ fetch: geminiApp.fetch, turn: geminiApp.turn, usage: geminiApp.usage, sessionsDir: `${dataDir}/gemini-app-sessions`, systemPromptFile: settings.prompts.agentThread, deps: toolDeps, memory });
+  const geminiAppAgents = geminiAppBackend({ fetch: geminiApp.fetch, turn: geminiApp.turn, usage: geminiApp.usage, sessionsDir: `${dataDir}/gemini-app-sessions`, systemPromptFile: settings.prompts.agentThread, deps: toolDeps, catalog: toolCatalog, memory });
   let repoCache: { at: number; repos: string[] } | undefined;
   // Background tasks in flight (delegate_task), for the /status board.
   const runningTasks = new Map<string, RunningTask>();
