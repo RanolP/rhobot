@@ -78,6 +78,8 @@ try {
     { entry: "scripts/checks/video-stream.ts", uses: "src/media/hls.ts", heavy: ["src/panel/panel.ts"] },
     { entry: "scripts/checks/deploy-units.ts", uses: "src/supervisor/units.ts", heavy: ["src/config/paths.ts", "src/agents/agents.ts"] },
     { entry: "src/code/dev-server.ts", uses: "src/code/task-shell.ts", heavy: ["src/code/code-tasks.ts", "src/code/leftovers.ts"] },
+    { entry: "scripts/checks/memory-cap.ts", uses: "src/code/task-processes.ts", heavy: ["src/code/leftovers.ts"] },
+    { entry: "scripts/checks/leftovers.ts", uses: "src/code/task-processes.ts", heavy: ["src/code/memory-cap.ts"] },
     { entry: "src/threads/tools.ts", uses: "src/drive/stress-signature.ts", heavy: ["src/drive/stress.ts"] },
     ...[["task-git", "task-git"], ["task-files", "task-git"], ["code-sign", "task-sign"], ["code-push", "task-push"], ["leftovers", "leftovers"]].map(([check, name]) => ({ entry: `scripts/checks/${check}.ts`, uses: `src/code/${name}.ts`, heavy: ["src/code/code-tasks.ts"] })),
     { entry: "src/threads/tools.ts", uses: "src/memory/okf-form.ts", heavy: ["src/memory/okf.ts", "src/memory/transcript.ts"] },
