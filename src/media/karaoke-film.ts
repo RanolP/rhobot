@@ -5,7 +5,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { openShell } from "../browser/shell.ts";
 import { videoInput } from "./karaoke-picture.ts";
-import { ffBinary } from "./video.ts";
+import { ffBinary } from "./ff.ts";
 
 export const [WIDTH, HEIGHT, FPS] = [1920, 1080, 30];
 /** From `at` on the screen shows, at x and y, what lies on the sheet at x and `sheetY`. Later ones in the list lie over earlier ones. */

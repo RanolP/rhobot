@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ffBinary } from "./video.ts";
+import { ffBinary } from "./ff.ts";
 
 const GRID = 3;
 const FRAMES = GRID * GRID;

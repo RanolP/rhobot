@@ -9,7 +9,7 @@ try {
       const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
       const { tmpdir } = await import("node:os");
       const { join } = await import("node:path");
-      const { ffBinary } = await import("../../src/media/video.ts");
+      const { ffBinary } = await import("../../src/media/ff.ts");
       const { readWeb } = await import("../../src/web/read.ts");
       const dir = mkdtempSync(join(tmpdir(), "check-frames-"));
       try {

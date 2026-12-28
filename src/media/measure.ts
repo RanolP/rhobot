@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { followPublic } from "../web/public-url.ts";
 import { durationOf } from "./frames.ts";
 import { exec, uvRun } from "./uv.ts";
-import { ffBinary } from "./video.ts";
+import { ffBinary } from "./ff.ts";
 import { vocalOf } from "./vocals.ts";
 
 const PACKAGES = ["numpy==2.2.6", "opencv-python-headless==4.13.0.92", "praat-parselmouth==0.4.7"];

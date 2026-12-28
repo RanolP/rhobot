@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { placeOf } from "../../src/media/karaoke-picture.ts";
-import { ffBinary } from "../../src/media/video.ts";
+import { ffBinary } from "../../src/media/ff.ts";
 import { finish, tmp } from "../check-light.ts";
 
 let passed = false;

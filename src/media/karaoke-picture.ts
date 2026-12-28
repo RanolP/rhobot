@@ -8,7 +8,7 @@ import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { miseExec } from "../config/paths.ts";
 import { inputOf, keptAnswer } from "./karaoke-timing.ts";
-import { ffBinary } from "./video.ts";
+import { ffBinary } from "./ff.ts";
 
 /** A video file and how much later than it the backing runs, in seconds. */
 export type Backdrop = { file: string; later: number };

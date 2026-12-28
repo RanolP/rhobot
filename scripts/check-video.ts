@@ -1,7 +1,7 @@
 // What checks of a made video share: its frames and its sound, each decoded once however many moments are looked at (an FFmpeg
 // start and seek per moment, or a Python per picture, cost more than making the video).
 import { execFile } from "node:child_process";
-import { ffBinary } from "../src/media/video.ts";
+import { ffBinary } from "../src/media/ff.ts";
 
 /** The checks film at 10 frames a second and a quarter of the size: a fiftieth of a real film's work. karaoke-film.ts is a moment of a real one. */
 export const ROUGH = { fps: 10, shrink: 4 };

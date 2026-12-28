@@ -1,7 +1,8 @@
 // Checks: basics. Run alone: node scripts/checks/<file>.ts; all of them: node scripts/check.ts.
 import assert from "node:assert/strict";
 import { resultParts, toParts } from "../../src/media/desktop.ts";
-import { ffBinary, HYPERFRAMES_SPEC, projectPathProblem, snapshotPaths } from "../../src/media/video.ts";
+import { ffBinary } from "../../src/media/ff.ts";
+import { HYPERFRAMES_SPEC, projectPathProblem, snapshotPaths } from "../../src/media/video.ts";
 import { WRANGLER_SPEC } from "../../src/relay/deploy.ts";
 import { appTokenMismatch, socketAppId } from "../../src/interfaces/slack.ts";
 import { readFileSync as readWorkspaceFile } from "node:fs";

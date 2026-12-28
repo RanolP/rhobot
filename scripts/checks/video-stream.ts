@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { firstLook } from "../../src/media/frames.ts";
 import { makeStream, STREAM_FILE, streamHome, streamOf } from "../../src/media/hls.ts";
-import { ffBinary } from "../../src/media/video.ts";
+import { ffBinary } from "../../src/media/ff.ts";
 import { finish, tmp, together } from "../check-light.ts";
 
 const film = (name: string, ...args: string[]) => {

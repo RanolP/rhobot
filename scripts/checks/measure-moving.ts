@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { imageMeasure, voiceMeasure } from "../../src/media/measure.ts";
-import { ffBinary } from "../../src/media/video.ts";
+import { ffBinary } from "../../src/media/ff.ts";
 import { finish, together } from "../check-light.ts";
 import { writeWav } from "../check-sound.ts";
 

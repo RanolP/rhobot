@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { durationOf } from "./frames.ts";
 import type { Cut } from "./karaoke-cut.ts";
 import { openStudio } from "./karaoke-film.ts";
-import { clipSheet, n2 } from "./karaoke-sheet.ts";
+import { clipSheet } from "./karaoke-sheet.ts";
 import { clipSound, FADE } from "./karaoke-sound.ts";
 import { ffmpeg, inputOf, made } from "./karaoke-timing.ts";
+import { n2 } from "./round.ts";
 
 /** The pictures change over in the middle of the fade, faster: two screens of text over each other cannot be read. */
 const DISSOLVE = 1;

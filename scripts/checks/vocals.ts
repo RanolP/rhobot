@@ -25,7 +25,7 @@ try {
 
 /** How much of a sound is the voice alone, from 0 to 1: in what the model takes out of a mix, and in the mix. */
 async function separated(): Promise<{ out: number; before: number }> {
-  const [{ ffBinary }, { vocalOf }] = await Promise.all([import("../../src/media/video.ts"), import("../../src/media/vocals.ts")]);
+  const [{ ffBinary }, { vocalOf }] = await Promise.all([import("../../src/media/ff.ts"), import("../../src/media/vocals.ts")]);
   const [spoken, alone, mixed] = ["say.aiff", "alone.wav", "mix.wav"].map((n) => join(tmp, n)) as [string, string, string];
   execFileSync("/usr/bin/say", ["-o", spoken, "The quick brown fox jumps over the lazy dog, and then it sings a little song."]);
   const ff = (args: string[]) => execFileSync(ffBinary("ffmpeg")!, ["-loglevel", "error", ...args]);

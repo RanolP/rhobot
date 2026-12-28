@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { openStudio } from "../../src/media/karaoke-film.ts";
 import { barsOff } from "../../src/media/karaoke-picture.ts";
 import { clipSheet } from "../../src/media/karaoke-sheet.ts";
-import { ffBinary } from "../../src/media/video.ts";
+import { ffBinary } from "../../src/media/ff.ts";
 import { blockAt, blocks } from "../check-blocks.ts";
 import { cutOf, newDir, READ } from "../check-karaoke.ts";
 import { finish } from "../check-light.ts";

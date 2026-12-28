@@ -2,6 +2,7 @@
 import { HEIGHT, WIDTH, type Sheet, type Show, type Sweep } from "./karaoke-film.ts";
 import type { Song } from "./karaoke-lyrics.ts";
 import { later, type Glyph, type Line, type Phrase } from "./karaoke-timing.ts";
+import { n2 } from "./round.ts";
 
 /** Seconds the title card stands, of those before the first word (LEAD in karaoke-lyrics.ts). */
 const CARD = 3.8;
@@ -106,7 +107,6 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 const SUNG = "#FFA8FF";
 /** Dark ground, two lights on it, and the title card's two ends. */
 const LOOKS = [["#0B1730", "#2E6FA8", "#7A4FC0", "#1F6FA8", "#7A4FC0"], ["#22101E", "#B0486E", "#5B3FA0", "#B25A10", "#B0404A"], ["#0A201C", "#2C8C74", "#2F5FA0", "#1E7A62", "#2F6FA8"], ["#170F2C", "#6A48C8", "#B0487A", "#5A3FB0", "#B0487A"], ["#24140A", "#B8692A", "#8A2F4A", "#A8561A", "#A03A50"]] as const;
-export const n2 = (n: number) => Number(n.toFixed(3));
 
 /** Where the two rows stand on the screen: the room of one with its ruby and Hangul, beside the count. In it, from its top, what of a letter's kind is filled. All in eights (copy in karaoke-film.ts). */
 const [SLOT_X, SLOT_H, SLOT_TOPS] = [240, 296, [232, 584]] as const;

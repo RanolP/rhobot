@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { durationOf } from "./frames.ts";
-import { ffBinary } from "./video.ts";
+import { ffBinary } from "./ff.ts";
 
 /** A smaller file arrives soon enough whole. */
 export const STREAM_FROM = 20 * 1024 * 1024;
