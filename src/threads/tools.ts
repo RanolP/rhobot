@@ -3,12 +3,10 @@ import { CHANNEL_WIDGETS } from "../orchestrator/threads.ts";
 import { COLUMN_WIDTHS, columnsFault, PAGE_IDS, type Win, WIN_IDS, WINDOWS, WORK_APPS } from "../panel/window-list.ts";
 import { projectDue } from "../memory/projects.ts";
 import type { AgentTools } from "./agent-thread.ts";
-import { measureTools } from "./measure-tools.ts";
 import { githubIssuesTool, memoryImportTool, memoryRepoTool, youtubePlaylistTool } from "./note-tools.ts";
 import { blocksRefusal } from "./slack-blocks.ts";
 import { def, STR, type NeutralTool } from "./tool-def.ts";
 import { ToolImage, ToolParts } from "./tool-result.ts";
-import { gitTool, lspTool, promptBenchTool, reviewBenchTool, selfMoveTool, selfRemoveTool } from "./worktree-tools.ts";
 import { improveRequests, WORK_DROPPED, workHubTool } from "./guest.ts";
 import type { ToolGroup } from "../agents/agents.ts";
 import type { JiraReads } from "../jira/cards.ts";
@@ -44,7 +42,9 @@ import { gated } from "../tools/gate/index.ts";
 import { guestTools } from "../tools/guest/index.ts";
 import { mcpTool, ownDirectory } from "../tools/mcp/index.ts";
 import { relayTools, type Relay } from "../tools/relay/index.ts";
+import { measureTools } from "../tools/measure/index.ts";
 import { webReadTool } from "../tools/web/index.ts";
+import { gitTool, lspTool, promptBenchTool, reviewBenchTool, selfMoveTool, selfRemoveTool } from "../tools/worktree/index.ts";
 import { coreTools, idsNote } from "./thread-tools.ts";
 
 /** What a run may reach: the Jira and GitHub backends, and self-deploy where the run's worktree exists. */
@@ -280,7 +280,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly N
     })] : []),
     ...(tools.inbox ? inboxTools(tools.inbox) : []),
     webReadTool({ guest: tools.guest === true, work: tools.work === true, hubAllowed: allow("hub"), geminiFetch: deps.geminiFetch, hub: deps.hub, reader: () => import("../web/read.ts"), app: () => import("../research/youtube.ts") }),
-    ...measureTools(),
+    ...measureTools({ image: () => import("../media/image.ts"), measure: () => import("../media/measure.ts") }),
     def("cua", "Computer use on this Mac through the user's CuaDriver (trycua cua-driver, already installed and granted Screen Recording and Accessibility): for native apps a browser tool cannot reach (the Discord desktop app, Finder, system dialogs). It drives apps in the background without moving the user's cursor. tool: a CuaDriver MCP tool name, args: its arguments; call with tool \"list\" first in a session to get the tool signatures (list_apps, get_window_state for an app's accessibility tree plus screenshot, click, type, etc.). Returns CuaDriver's text and images as they are.", { tool: STR, args: z.record(z.string(), z.unknown()).optional() }, async ({ tool, args }) => {
       const d = await import("../media/desktop.ts");
       if (tool === "list") return d.cuaTools();
@@ -348,7 +348,7 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly N
     ...(allow("github") && deps.github?.issues && deps.memory && threadId !== undefined ? [githubIssuesTool(tools, deps.github.issues, deps.memory, threadId)] : []),
     ...(allow("github") && deps.code && threadId !== undefined ? codeTools(tools, deps.code, threadId) : []),
     ...(allow("jira") && deps.jira ? jiraTools(deps.jira, threadId ?? "") : []),
-    ...(allow("self") && deps.deploy ? [...selfTools(deps.deploy), gitTool(deps.deploy), lspTool(deps.deploy), reviewBenchTool(deps.deploy), promptBenchTool(deps.deploy)] : []),
+    ...(allow("self") && deps.deploy ? [...selfTools(deps.deploy), gitTool(deps.deploy), lspTool(deps.deploy, () => import("./lsp.ts")), reviewBenchTool(deps.deploy, benches), promptBenchTool(deps.deploy, benches)] : []),
   ];
 }
 
@@ -582,6 +582,8 @@ function telegramTools(telegram: NonNullable<ToolDeps["telegram"]>): NeutralTool
     }),
   ];
 }
+
+const benches = () => import("../research/bench-run.ts");
 
 function selfTools(deploy: NonNullable<ToolDeps["deploy"]>): NeutralTool[] {
   const check = deploy.check;

@@ -10,7 +10,7 @@ import { finish } from "../check-light.ts";
 /** What every package may load: small files that load nothing of src themselves. */
 const BASE = ["src/threads/tool-def.ts", "src/threads/tool-result.ts"];
 /** What a package's check may load besides. */
-const FOR_CHECKS = ["scripts/check-light.ts"];
+const FOR_CHECKS = ["scripts/check-light.ts", "scripts/check-repo.ts"];
 
 /** The files a text names, relative to the checkout; runs: whether it loads that one, now or later, or only takes its types. */
 export function named(file: string, text: string): { path: string; runs: boolean }[] {
@@ -31,7 +31,7 @@ export function faults(files: ReadonlyMap<string, string>): string[] {
   const wrong = packages.filter((dir) => !files.has(`${dir}/index.ts`)).map((dir) => `${dir} has a check but no index.ts. Fix: name there what others may use of it.`);
   for (const [file, text] of files) {
     const owner = ownerOf(file);
-    const isBase = BASE.includes(file);
+    const isBase = BASE.includes(file) || FOR_CHECKS.includes(file);
     if (owner === undefined && !isBase && packages.length === 0) continue;
     for (const { path, runs } of named(file, text)) {
       const to = ownerOf(path);
@@ -58,6 +58,7 @@ try {
   assert.deepEqual(faultsOf({ "src/p/p.check.ts": `import { b } from "../big.ts";` }), ["src/p/p.check.ts loads src/big.ts from outside its package."]);
   assert.deepEqual(faultsOf({ "src/q/index.ts": "", "src/q/q.check.ts": `import { a } from "../p/index.ts";` }), ["src/q/q.check.ts loads src/p/index.ts from outside its package."]);
   assert.deepEqual(faultsOf({ "src/threads/tool-def.ts": `import { b } from "../big.ts";` }), ["src/threads/tool-def.ts loads src/big.ts, and with it every package does."]);
+  assert.deepEqual(faultsOf({ "scripts/check-light.ts": `import { b } from "../src/big.ts";` }), ["scripts/check-light.ts loads src/big.ts, and with it every package does."]);
   assert.deepEqual(faultsOf({ "src/r/r.check.ts": "" }), ["src/r has a check but no index.ts."]);
 
   const root = fileURLToPath(new URL("../..", import.meta.url));

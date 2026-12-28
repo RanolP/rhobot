@@ -1,6 +1,6 @@
 // Checks: image_edit. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
 import { imageEdit, type ImageEditArgs } from "../../src/media/image.ts";
@@ -8,7 +8,7 @@ import { finish, tmp } from "../check-light.ts";
 
 let passed = false;
 try {
-  // The tool hands the preview on: image-tool.ts. Regression caught: a small result is enlarged, or the crop lands elsewhere than x, y.
+  // The tool hands the preview on: src/tools/measure. Regression caught: a small result is enlarged, or the crop lands elsewhere than x, y.
   if (process.platform === "darwin") {
     // 1600x800 blue with four single red pixels: a crop that starts on one must start red (sips cuts the centre for offset 0 0).
     const [w, h] = [1600, 800];
@@ -36,7 +36,16 @@ try {
       const pixel = inflateSync(Buffer.concat(idat)); // the first pixel is stored as it is under every PNG filter
       return { result, shown: [png.readUInt32BE(16), png.readUInt32BE(20)], red: pixel[1]! > pixel[3]! };
     };
+    // The source is no PNG: sips tells its size. The picture shown is the file made.
+    const dot = async () => {
+      const gif = join(tmp, "dot.gif");
+      await writeFile(gif, Buffer.from("R0lGODdhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=", "base64"));
+      const { path, preview, ...sizes } = await imageEdit({ source: gif });
+      assert.deepEqual(sizes, { source: { width: 1, height: 1 }, result: { width: 1, height: 1 } });
+      assert.deepEqual(preview, { data: (await readFile(path)).toString("base64"), mimeType: "image/png" });
+    };
     await Promise.all([
+      dot(),
       look({}).then(({ red: _, ...whole }) => assert.deepEqual(whole, { result: { width: 1600, height: 800 }, shown: [768, 384] })),
       ...[[1000, 500], [1000, 0], [0, 500], [0, 0]].map(async ([x = 0, y = 0]) => assert.deepEqual(await look({ crop: { x, y, width: 16, height: 16 } }), { result: { width: 16, height: 16 }, shown: [16, 16], red: true }, `crop at ${x},${y}`)),
     ]);

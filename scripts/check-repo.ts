@@ -1,0 +1,153 @@
+// Git repositories for check files, written straight to disk: a git process costs 15 to 50 ms and a repository made with git five
+// of them. So repositories, commits and checkouts are written, and refs read, here; real git runs only where it is what the
+// check is about (check-git.ts). It imports nothing of src: a package's check may use it.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { deflateSync, inflateSync } from "node:zlib";
+
+/** The text of every file, by its path. */
+type Files = Record<string, string>;
+
+/** Where the checkout or bare repository at dir keeps its HEAD (own) and its objects and refs (shared; another place for a linked worktree). */
+function gitDirs(dir: string): { own: string; shared: string } {
+  const at = join(dir, ".git");
+  if (!existsSync(at)) return { own: dir, shared: dir };
+  if (statSync(at).isDirectory()) return { own: at, shared: at };
+  const own = resolve(dir, readFileSync(at, "utf8").replace(/^gitdir: /, "").trim());
+  return { own, shared: resolve(own, readFileSync(join(own, "commondir"), "utf8").trim()) };
+}
+
+function putObject(shared: string, type: string, body: Buffer): string {
+  const raw = Buffer.concat([Buffer.from(`${type} ${body.length}\0`), body]);
+  const sha = createHash("sha1").update(raw).digest("hex");
+  const file = join(shared, "objects", sha.slice(0, 2), sha.slice(2));
+  if (existsSync(file)) return sha;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, deflateSync(raw));
+  return sha;
+}
+
+function putTree(shared: string, files: Files): string {
+  const entries = new Map<string, { mode: string; sha: string }>(); // by the name git sorts it under: a folder's ends in /
+  const folders = new Map<string, Files>();
+  for (const [path, text] of Object.entries(files)) {
+    const slash = path.indexOf("/");
+    if (slash < 0) entries.set(path, { mode: "100644", sha: putObject(shared, "blob", Buffer.from(text)) });
+    else folders.set(path.slice(0, slash), { ...folders.get(path.slice(0, slash)), [path.slice(slash + 1)]: text });
+  }
+  for (const [name, inside] of folders) entries.set(`${name}/`, { mode: "40000", sha: putTree(shared, inside) });
+  const sorted = [...entries].sort(([a], [b]) => (a < b ? -1 : 1));
+  return putObject(shared, "tree", Buffer.concat(sorted.map(([name, e]) => Buffer.concat([Buffer.from(`${e.mode} ${name.replace(/\/$/, "")}\0`), Buffer.from(e.sha, "hex")]))));
+}
+
+/** A commit in the repository at dir whose whole tree is files, on no branch yet (setRef). Returns its sha. */
+export function putCommit(dir: string, message: string, files: Files, ...parents: string[]): string {
+  const { shared } = gitDirs(dir);
+  const who = "t <t@t> 1700000000 +0000";
+  return putObject(shared, "commit", Buffer.from(`tree ${putTree(shared, files)}\n${parents.map((p) => `parent ${p}\n`).join("")}author ${who}\ncommitter ${who}\n\n${message}\n`));
+}
+
+/** Points a ref (refs/heads/main) at sha, or HEAD at a ref. */
+export function setRef(dir: string, ref: string, to: string): void {
+  const { own, shared } = gitDirs(dir);
+  const file = join(ref === "HEAD" ? own : shared, ref);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, to.startsWith("refs/") ? `ref: ${to}\n` : `${to}\n`);
+}
+
+/** What `git rev-parse` answers for HEAD, a full ref name or a sha, a ^ after it for its first parent; undefined for a ref that is not there. */
+export function rev(dir: string, name: string): string | undefined {
+  const { own, shared } = gitDirs(dir);
+  if (name.endsWith("^")) {
+    const sha = rev(dir, name.slice(0, -1));
+    assert.ok(sha !== undefined, `${name}: nothing there`);
+    return /\nparent (\w{40})/.exec(commitText(dir, sha))?.[1];
+  }
+  if (/^[0-9a-f]{40}$/.test(name)) return name;
+  const file = join(name === "HEAD" ? own : shared, name);
+  if (existsSync(file)) {
+    const text = readFileSync(file, "utf8").trim();
+    return text.startsWith("ref: ") ? rev(dir, text.slice(5)) : text;
+  }
+  const packed = join(shared, "packed-refs");
+  return existsSync(packed) ? new RegExp(`^(\\w{40}) ${name}$`, "m").exec(readFileSync(packed, "utf8"))?.[1] : undefined;
+}
+
+/** A commit as `git cat-file commit` prints it, one still in an object file of its own (git packs only on a big push or gc). */
+export function commitText(dir: string, sha: string): string {
+  const raw = inflateSync(readFileSync(join(gitDirs(dir).shared, "objects", sha.slice(0, 2), sha.slice(2))));
+  return raw.subarray(raw.indexOf(0) + 1).toString();
+}
+
+/** Commits files, the whole tree, on the branch the checkout at path is on, and leaves it clean there. Returns the commit's sha. */
+export function commitAll(path: string, message: string, files: Files): string {
+  const branch = readFileSync(join(gitDirs(path).own, "HEAD"), "utf8").trim().replace("ref: refs/heads/", "");
+  const parent = rev(path, "HEAD");
+  const sha = putCommit(path, message, files, ...(parent === undefined ? [] : [parent]));
+  checkOut(path, branch, sha, files);
+  return sha;
+}
+
+/** Leaves the checkout at path on branch, at sha, clean: files, written with the index that `git switch` would. */
+export function checkOut(path: string, branch: string, sha: string, files: Files): void {
+  setRef(path, `refs/heads/${branch}`, sha);
+  setRef(path, "HEAD", `refs/heads/${branch}`);
+  const { own, shared } = gitDirs(path);
+  const names = Object.keys(files).sort();
+  const head = Buffer.alloc(12);
+  head.write("DIRC");
+  head.writeUInt32BE(2, 4);
+  head.writeUInt32BE(names.length, 8);
+  const entries = names.map((name) => {
+    const file = join(path, name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, files[name] ?? "");
+    const s = lstatSync(file, { bigint: true });
+    const entry = Buffer.alloc((62 + Buffer.byteLength(name) + 8) & ~7);
+    const stat = [s.ctimeNs / 1_000_000_000n, s.ctimeNs % 1_000_000_000n, s.mtimeNs / 1_000_000_000n, s.mtimeNs % 1_000_000_000n, s.dev, s.ino, 0o100644n, s.uid, s.gid, s.size];
+    stat.forEach((n, i) => entry.writeUInt32BE(Number(BigInt.asUintN(32, n)), i * 4));
+    Buffer.from(putObject(shared, "blob", Buffer.from(files[name] ?? "")), "hex").copy(entry, 40);
+    entry.writeUInt16BE(Buffer.byteLength(name), 60);
+    entry.write(name, 62);
+    return entry;
+  });
+  const body = Buffer.concat([head, ...entries]);
+  writeFileSync(join(own, "index"), Buffer.concat([body, createHash("sha1").update(body).digest()]));
+}
+
+/** A bare repository at dir whose main holds one commit ("init") of files. Returns that commit's sha. */
+export function bareRepo(dir: string, files: Files): string {
+  mkdirSync(join(dir, "refs", "heads"), { recursive: true });
+  mkdirSync(join(dir, "objects"), { recursive: true });
+  const sha = putCommit(dir, "init", files);
+  writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(dir, "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = true\n");
+  writeFileSync(join(dir, "refs", "heads", "main"), `${sha}\n`);
+  return sha;
+}
+
+/**
+ * What `git clone` of a bareRepo leaves, without its working tree. The host's own git config may sign commits: no check may
+ * reach the user's key, so signing is off here, and config (more lines) may set it again with a signer of the check's.
+ */
+export function cloneRepo(origin: string, path: string, sha: string, config = ""): void {
+  const git = join(path, ".git");
+  mkdirSync(join(git, "refs", "heads"), { recursive: true });
+  mkdirSync(join(git, "refs", "remotes", "origin"), { recursive: true });
+  cpSync(join(origin, "objects"), join(git, "objects"), { recursive: true });
+  writeFileSync(join(git, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(git, "refs", "heads", "main"), `${sha}\n`);
+  writeFileSync(join(git, "refs", "remotes", "origin", "main"), `${sha}\n`);
+  writeFileSync(join(git, "refs", "remotes", "origin", "HEAD"), "ref: refs/remotes/origin/main\n");
+  writeFileSync(join(git, "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ${JSON.stringify(origin)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n${config}`);
+}
+
+/** A clone at path with its working tree, main checked out and clean, of a new bare `${path}.git`. Returns its one commit's sha. */
+export function sourceRepo(path: string, files: Files): string {
+  const sha = bareRepo(`${path}.git`, files);
+  cloneRepo(`${path}.git`, path, sha);
+  checkOut(path, "main", sha, files);
+  return sha;
+}

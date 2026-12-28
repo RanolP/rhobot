@@ -1,14 +1,14 @@
-// Checks: the tools on the agent's own worktree. Run alone: node scripts/checks/<file>.ts.
+// Checks: the tools on the agent's own worktree. Run alone: node src/tools/worktree/worktree.check.ts.
 import assert from "node:assert/strict";
 import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gitTool, selfMoveTool, selfRemoveTool } from "../../src/threads/worktree-tools.ts";
-import { commitText, sourceRepo } from "../check-git.ts";
-import { finish, tmp, together } from "../check-light.ts";
+import { finish, tmp, together } from "../../../scripts/check-light.ts";
+import { commitText, sourceRepo } from "../../../scripts/check-repo.ts";
+import { gitTool, lspTool, promptBenchTool, reviewBenchTool, selfMoveTool, selfRemoveTool } from "./index.ts";
 
 let passed = false;
 try {
-  await together(readGit, selfMove, selfRm);
+  await together(readGit, selfMove, selfRm, handedOn);
   passed = true;
 } finally {
   await finish(passed);
@@ -62,4 +62,21 @@ async function selfRm(): Promise<void> {
   const out = (await remove.run({ paths: ["old.ts", "new.ts"] })) as { removed: string[]; saved: Record<string, string> };
   assert.deepEqual([out.removed, Object.keys(out.saved), existsSync(join(wt, "old.ts")), existsSync(join(wt, "new.ts"))], [["old.ts", "new.ts"], ["new.ts"], false, false]);
   assert.equal(commitText(wt, out.saved["new.ts"]!), "new\n");
+}
+
+/** Regression caught: a tool runs before its worktree is made, or drops an argument on the way to what does the work. */
+async function handedOn(): Promise<void> {
+  const did: unknown[] = [];
+  const at = { worktree: "/w", ensure: async () => did.push("made") };
+  const note = (name: string) => async (...args: unknown[]) => { did.push([name, ...args]); return name; };
+  const benches = async () => ({ runReviewBench: note("review"), runPromptBench: note("prompt") });
+  const lsp = lspTool(at, async () => ({ lspQuery: note("lsp") }));
+  assert.equal(await lsp.run({ action: "hover", path: "src/a.ts", line: 3, symbol: "x" }), "lsp");
+  assert.equal(await reviewBenchTool(at, benches).run({ reviewer: "openai:models" }), "review");
+  assert.equal(await promptBenchTool(at, benches).run({ refs: ["a", "b"], cases: [{ label: "l", conversation: "c" }], effort: "low" }), "prompt");
+  assert.deepEqual(did, [
+    "made", ["lsp", "/w", { action: "hover", path: "src/a.ts", line: 3, symbol: "x" }],
+    "made", ["review", "/w", { reviewer: "openai:models", items: [] }],
+    "made", ["prompt", "/w", { refs: ["a", "b"], cases: [{ label: "l", conversation: "c" }], repeat: 3, file: "config/agent-thread.md", model: "opus", effort: "low" }],
+  ]);
 }
