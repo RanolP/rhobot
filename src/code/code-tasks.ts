@@ -623,9 +623,11 @@ export class CodeTasks {
       .then(async ({ cacheDir, shellsFile }) => {
         // First what a run cut off by a restart left: its end never came.
         await this.#stopLeftovers(task, shellsFile);
+        // Origin first: the package step reads the base branch from it.
+        const origin = await this.#refreshOrigin(task);
         const [gitDir, packages] = await Promise.all([this.#gitDir(task.dir), this.#privatePackages(task, cacheDir)]);
         abort.signal.throwIfAborted();
-        const told = packages === "" ? prompt : `${prompt}\n\n${packages}`;
+        const told = [prompt, origin, packages].filter((part) => part !== "").join("\n\n");
         return this.#o.coder({
           id: task.id,
           shellsFile,
@@ -713,6 +715,20 @@ export class CodeTasks {
         this.#save();
         await this.#report(task, r.ok, r.text, check);
       });
+  }
+
+  /** Fetches origin before a task goes on and returns what to tell the agent: its sandbox has no GitHub login, so in a private repo it cannot fetch and would rebase onto the base as it was when the task started. A failure is told, not fatal. */
+  async #refreshOrigin(task: CodeTask): Promise<string> {
+    if (task.kind !== undefined || task.sessionId === undefined) return "";
+    try {
+      const { clone } = await this.#prepare(task.repo, task.base);
+      const sha = await this.#git(["rev-parse", "--short", `refs/remotes/origin/${task.base}`], clone);
+      return `[origin] rhobot just fetched origin for you: origin/${task.base} is at ${sha}. The sandbox has no GitHub login, so git fetch fails here in a private repo; use these refs.`;
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      console.log(`code-task: ${task.id} origin not fetched: ${why}`);
+      return `[origin] rhobot could not fetch origin just now, so origin/${task.base} may be out of date: ${why.slice(0, 500)}`;
+    }
   }
 
   /** A file as the task's base branch has it, "" when it has none. */
