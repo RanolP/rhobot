@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePs, RUN_ENV, SHELLS_ENV, stopLeftovers, taskProcesses, type Proc } from "../../src/code/leftovers.ts";
+import { capMemory, parseTop } from "../../src/code/memory-cap.ts";
 import { taskZdotdir } from "../../src/code/task-shell.ts";
 import { runCommand, type Runner } from "../../src/supervisor/releases.ts";
 import { finish } from "../check-light.ts";
@@ -32,7 +33,7 @@ const ours: Runner = (command, args, ...rest) => runCommand(command, args.flatMa
 
 let passed = false;
 try {
-  await stopsItsOwn();
+  await Promise.all([stopsItsOwn(), staysUnderTheCap()]);
   whoseProcess();
   passed = true;
 } finally {
@@ -63,6 +64,26 @@ async function stopsItsOwn(): Promise<void> {
   assert.deepEqual([plain, stubborn, node, other].map(alive), [false, false, false, true], "another task's process stays");
   assert.equal(existsSync(shellsFile), false, "the notes go with the processes");
   assert.deepEqual(await stopLeftovers({ run: ours, id: "ct_a", shellsFile, since }), []);
+}
+
+/**
+ * Regression caught: test runs of several tasks filled the user's memory, since nothing counted them together. Two tasks each
+ * under the limit go over it together: the larger process is stopped, the smaller one and another task's stay.
+ */
+async function staysUnderTheCap(): Promise<void> {
+  const since = Date.now() / 1000;
+  const MB = 1024 ** 2;
+  const hold = (id: string, mb: number) => shell(`'${process.execPath}' -e 'const b = Buffer.alloc(${mb} * 1048576, 1); setTimeout(() => b.length, 60000); console.log("ready")' > '${join(dir, id)}.out' 2>&1 & echo $!; until [ -s '${join(dir, id)}.out' ]; do sleep 0.05; done`, { [RUN_ENV]: id, [SHELLS_ENV]: join(dir, id) });
+  const [[large = 0], [small = 0], [other = 0]] = await Promise.all([hold("ct_large", 200), hold("ct_small", 80), hold("ct_other", 240)]);
+  const tasks = ["ct_large", "ct_small"].map((id) => ({ id, shellsFile: join(dir, id), since }));
+  assert.equal(await capMemory({ run: ours, tasks, limit: 2_000 * MB }), undefined, "under the limit nothing is stopped");
+  assert.ok(alive(large));
+  const stopped = await capMemory({ run: ours, tasks, limit: 270 * MB });
+  assert.deepEqual([stopped?.id, stopped?.pid], ["ct_large", large]);
+  assert.ok((stopped?.bytes ?? 0) >= 200 * MB && (stopped?.total ?? 0) >= 280 * MB, "measured, not guessed");
+  for (const end = Date.now() + 2_000; Date.now() < end && alive(large); ) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual([large, small, other].map(alive), [false, true, true]);
+  assert.deepEqual([...parseTop("PID    MEM\n12   8192K+\n7*   1.5G-\n3 40M\nProcesses: 3 total\n")], [[12, 8192 * 1024], [7, 1.5 * 1024 ** 3], [3, 40 * MB]]);
 }
 
 /** Regression caught: a pid the task noted (or made up) that belongs to a program of the user's gets that program killed. */

@@ -39,6 +39,7 @@ import { stackLog, statusBoard, type RunningTask } from "./observers/status.ts";
 import { UsageLedger } from "./observers/usage-ledger.ts";
 import { ToolCallLedger } from "./observers/tool-calls.ts";
 import { probeQuota } from "./observers/quota-probe.ts";
+import { totalmem } from "node:os";
 import { dirname } from "node:path";
 import { type LogQuery, recentLogs, stampOutput, tailLog } from "./observers/process-log.ts";
 import { silenceWarnings } from "./observers/quiet-warnings.ts";
@@ -506,7 +507,7 @@ const activate = async () => {
   const deployReviewer = claudeDeployReviewer({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "deploy.review", ...stats }) });
   const ruleCritic = claudeRuleCritic({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "rule.critic", ...stats }) });
   const supersedeJudge = claudeSupersedeJudge({ oauthToken, onStats: (stats) => usageLedger.record({ kind: "classifier", eventType: "memory.supersede", ...stats }) });
-  const codeTasks = new CodeTasks({ keep, dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
+  const codeTasks = new CodeTasks({ keep, memoryLimit: totalmem() / 3, dir: `${dataDir}/code`, run: runCommand, coder: claudeCoder({ env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] }), judge: claudeJudge({ env: sdkEnv(oauthToken) }), network: (repo) => codeNetwork.domains(repo), onDone: (threadId, done) => toThread(threadId, CODE_DONE_EVENT, done) });
   const devServers = new DevServers({ keep, run: runCommand, place: codeTasks.place.bind(codeTasks), network: (repo) => codeNetwork.domains(repo), env: sdkEnv(oauthToken), privateDirs: [configDir, dataDir] });
   const codeDeps = { start: codeTasks.start.bind(codeTasks), send: codeTasks.send.bind(codeTasks), stop: codeTasks.stop.bind(codeTasks), list: codeTasks.list.bind(codeTasks), stageShip: codeTasks.stageShip.bind(codeTasks), review: codeTasks.review.bind(codeTasks), verify: codeTasks.verify.bind(codeTasks), stageCleanup: codeTasks.stageCleanup.bind(codeTasks), grants: codeGrants, network: codeNetwork, dev: devServers };
   // X search through the user's Grok Bot (src/relay/x-search.ts): a routine webhook out, its result back through the relay's /x/done.

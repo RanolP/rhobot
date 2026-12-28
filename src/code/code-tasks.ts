@@ -12,6 +12,7 @@ import { signCommits } from "./task-sign.ts";
 import { sandboxNetwork } from "./network.ts";
 import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "./private-packages.ts";
 import { RUN_ENV, SHELLS_ENV, stopLeftovers } from "./leftovers.ts";
+import { capMemory } from "./memory-cap.ts";
 import { CODE_NETWORK, CODE_SECRET_PATHS, CODE_TOOLCHAIN_PATHS, codeToolPermission, coderEnv, listableParents, pnpmTaskDir, pnpmVirtualStore, secretEnvNames, taskZdotdir, withShims } from "./task-shell.ts";
 
 /**
@@ -123,15 +124,19 @@ export type CodeTasksOptions = {
   network?: (repo: string) => string[];
   /** Where an open cleanup question outlives a restart. */
   keep?: Keep;
+  /** Bytes the processes of all running tasks may hold together (memory-cap.ts); without it nothing is measured. */
+  memoryLimit?: number;
 };
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ACTIVITY = 8;
+/** Between two measurements of the tasks' memory. */
+const MEMORY_POLL_MS = 5_000;
 
 export class CodeTasks {
   readonly #o: CodeTasksOptions;
   readonly #tasks = new Map<string, CodeTask>();
-  readonly #live = new Map<string, { abort: AbortController; steer: string[] }>();
+  readonly #live = new Map<string, { abort: AbortController; steer: string[]; shellsFile?: string }>();
   /** One clone/fetch per repo at a time. */
   readonly #repoLocks = new Map<string, Promise<unknown>>();
 
@@ -487,8 +492,9 @@ export class CodeTasks {
 
   #launch(task: CodeTask, prompt: string): void {
     const abort = new AbortController();
-    const live = { abort, steer: [] as string[] };
+    const live: { abort: AbortController; steer: string[]; shellsFile?: string } = { abort, steer: [] };
     this.#live.set(task.id, live);
+    void this.#watchMemory();
     const timer = setTimeout(() => abort.abort("stopped at the time limit; code_send continues it"), this.#o.timeoutMs ?? TASK_TIMEOUT_MS);
     const network = this.#o.network?.(task.repo) ?? [];
     const place = this.#cacheDir(task).then((cacheDir) => {
@@ -500,6 +506,7 @@ export class CodeTasks {
       .then(async ({ cacheDir, shellsFile }) => {
         // First what a run cut off by a restart left: its end never came.
         await this.#stopLeftovers(task, shellsFile);
+        live.shellsFile = shellsFile;
         // Origin first: the package step reads the base branch from it.
         const origin = await this.#refreshOrigin(task);
         const [gitDir, packages] = await Promise.all([gitDirOf(this.#o.run, task.dir), this.#privatePackages(task, cacheDir)]);
@@ -638,6 +645,39 @@ export class CodeTasks {
     return privatePackagesNote(fetched);
   }
 
+  #watchingMemory = false;
+  /** While any task runs, keeps what they hold together under memoryLimit; the task whose process was stopped is told at its next tool call. */
+  async #watchMemory(): Promise<void> {
+    const limit = this.#o.memoryLimit;
+    if (limit === undefined || this.#watchingMemory) return;
+    this.#watchingMemory = true;
+    let failed = "";
+    while (this.#live.size > 0) {
+      const tasks = [...this.#live].flatMap(([id, { shellsFile }]) => (shellsFile === undefined ? [] : [{ id, shellsFile, since: Date.parse(this.#tasks.get(id)?.startedAt ?? "") / 1000 }]));
+      try {
+        const stopped = tasks.length === 0 ? undefined : await capMemory({ run: this.#o.run, tasks, limit });
+        if (stopped !== undefined) {
+          const gb = (bytes: number) => (bytes / 1024 ** 3).toFixed(1);
+          console.log(`code-task: ${stopped.id} ${stopped.name} (pid ${stopped.pid}) held ${gb(stopped.bytes)} GB, all tasks ${gb(stopped.total)} of ${gb(limit)} GB: stopped`);
+          const live = this.#live.get(stopped.id);
+          const task = this.#tasks.get(stopped.id);
+          if (live !== undefined && task !== undefined) {
+            live.steer.push(`rhobot killed your process ${stopped.name} (pid ${stopped.pid}): it held ${gb(stopped.bytes)} GB, and the running code tasks together held ${gb(stopped.total)} GB of the ${gb(limit)} GB they may use on the user's machine. Its failure is not a test result. Do not run it again as it was: find what holds the memory, or run less at once, and put it in the report.`);
+            task.queued = [...live.steer];
+            this.#save();
+          }
+        }
+        failed = "";
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        if (why !== failed) console.error(`code-task: memory not measured: ${why}`);
+        failed = why;
+      }
+      await new Promise((r) => setTimeout(r, MEMORY_POLL_MS).unref());
+    }
+    this.#watchingMemory = false;
+  }
+
   /** A failure is logged, not fatal: the task's work and report stand without it. */
   async #stopLeftovers(task: CodeTask, shellsFile: string): Promise<void> {
     try {
@@ -742,7 +782,7 @@ const freshClock = (timeoutMs: number): string =>
 
 /** In every task's prompt: each shell command has its own sandbox, so the agent cannot stop a process an earlier one left. rhobot does when the run ends (leftovers.ts), which may be hours later. */
 const NO_LEFTOVERS =
-  "This is the user's own machine, and each shell command gets its own sandbox: a later command cannot see or stop a process an earlier one left running. So a process you start with & must end inside the same command: set trap 'kill $(jobs -p) 2>/dev/null' EXIT before starting it, and put a time limit on it. Do not load the CPU, memory or disk on purpose (yes, stress loops) to see how code behaves on a busy machine; reason from the measured time and the limit instead.";
+  "This is the user's own machine, and each shell command gets its own sandbox: a later command cannot see or stop a process an earlier one left running. So a process you start with & must end inside the same command: set trap 'kill $(jobs -p) 2>/dev/null' EXIT before starting it, and put a time limit on it. Do not load the CPU, memory or disk on purpose (yes, stress loops) to see how code behaves on a busy machine; reason from the measured time and the limit instead. Memory is shared with the user and the other tasks, and rhobot kills the largest process when the tasks together hold too much: never raise a heap limit to get past an out-of-memory failure, find what holds the memory. Do not write tests that generate random programs or inputs without end; keep the case that found the bug as a small fixed test.";
 
 /** In every task's prompt: the user sees only what the agent says while it runs, and a fixed sleep hides the end of what it waits for. */
 const WAIT_AND_TELL = [
