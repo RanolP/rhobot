@@ -3,6 +3,7 @@ import type { SettingsPage, StatusPage } from "../panel.ts";
 import { ago, kst } from "../time.ts";
 import { issueParts, markdown, type WhatsNewIssue } from "../whats-new.ts";
 import { getJson, live, onPage, post, refresh, tellLine } from "./api.ts";
+import { DrawerToggle } from "./drawer.tsx";
 import { BOX, GitCard } from "./git.tsx";
 import { Fold } from "./messages.tsx";
 import { Schedules } from "./schedules.tsx";
@@ -361,7 +362,7 @@ export function InfoView(props: { page: string }) {
   const as = <T,>(of: string) => (name === of ? (data() as T | undefined) : undefined);
   return (
     <div class="chat">
-      <header><h1>{page.title}</h1></header>
+      <header><DrawerToggle /><h1>{page.title}</h1></header>
       <main id="content">
         <Switch fallback={<Waiting failed={failed()} />}>
           <Match when={as<StatusPage>("status")}>{(d) => <Status data={d()} now={now()} />}</Match>

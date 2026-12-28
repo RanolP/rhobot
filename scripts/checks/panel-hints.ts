@@ -74,6 +74,13 @@ try {
     state = state.update({ changes: { from: state.doc.toString().indexOf("들"), to: state.doc.toString().indexOf("들") + 1 } }).state;
     assert.deepEqual(quotes(), ["다음 주"]);
   }
+  // The phone's side drawer: a finger going right pulls it out, one going down scrolls the chat; let go, it goes where it was flicked or to the nearer side.
+  {
+    const { intent, pulled, staysOut } = await import("../../src/panel/app/drawer-drag.ts");
+    assert.deepEqual([intent(2, 1, false), intent(12, 3, false), intent(-12, 3, false), intent(-12, 3, true), intent(8, 9, false)], [undefined, "pull", "other", "pull", "other"]);
+    assert.deepEqual([pulled(120, false, 300), pulled(900, false, 300), pulled(-100, true, 300), pulled(50, true, 300)], [120, 300, 200, 300]);
+    assert.deepEqual([staysOut(40, 300, 0.8), staysOut(260, 300, -0.8), staysOut(160, 300, 0), staysOut(140, 300, 0.1)], [true, false, true, false]);
+  }
   passed = true;
 } finally {
   await finish(passed);

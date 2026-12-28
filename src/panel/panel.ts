@@ -27,7 +27,7 @@ import { deployCard, foldDeploys, type Layer } from "./deploy.ts";
 import type { CalendarEvent, Todo } from "../todo/todos.ts";
 import { formatWhen, parseWhen } from "../todo/when.ts";
 import type { CallGroup, EventCard, Field, FileRow, HeadPart, Item, Log, Part, Step, SysDetail, Tone } from "./log-types.ts";
-import { COOKIE, hasPanelCookie, pagesBuild, servePages } from "./pages.ts";
+import { COOKIE, hasPanelCookie, pagesBuild, refuse, servePages } from "./pages.ts";
 import { browserHub, type BrowserInput } from "../browser/hub.ts";
 import { DEV_PATH, forwardDev } from "../code/dev-server.ts";
 import type { LoginState } from "../jira/login.ts";
@@ -1403,7 +1403,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
         if (at === undefined) return void send(res, 404, "text/plain", "no such dev server");
         return forwardDev(req, res, { port: at, base: `/api/dev/${dev[1]}/`, path: `${dev[2]}${url.search}` });
       }
-      if (!hasPanelCookie(req, token)) return void send(res, 401, "text/plain", "unauthorized");
+      if (!hasPanelCookie(req, token)) return refuse(req, res);
       const began = performance.now();
       if (options.answered) res.on("finish", () => options.answered?.(url.pathname, performance.now() - began));
       if (await servePages(req, res, url.pathname, log)) return;

@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { keyringStore, SECRET_NAMES } from "../config/secrets.ts";
-import { hasPanelCookie, pagesBuild, servePages } from "./pages.ts";
+import { hasPanelCookie, pagesBuild, refuse, servePages } from "./pages.ts";
 
 // The panel's web process: an entrypoint of its own beside src/main.ts, launched by the supervisor, which sends it the page
 // and bundle requests. It holds no state, so it is replaced in an instant and a change to the pages cuts no running turn.
@@ -21,7 +21,7 @@ const server = createServer(async (req, res) => {
     // A rebinding page reaches 127.0.0.1 under its own hostname; only our own host names pass.
     if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host ?? "")) return text(403, "bad host");
     if (req.method === "GET" && pathname === "/healthz") return text(200, "ok");
-    if (!hasPanelCookie(req, token)) return text(401, "unauthorized");
+    if (!hasPanelCookie(req, token)) return refuse(req, res);
     if (!(await servePages(req, res, pathname, log))) text(404, "not found");
   } catch (error) {
     log(`${req.method} ${req.url}: ${error instanceof Error ? error.stack : String(error)}`);
