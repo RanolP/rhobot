@@ -17,7 +17,8 @@ import { GithubGrantNeeded, repoOf, type GithubReads } from "../github/reads.ts"
 import { GRANT_CHOICES, type GithubGrants } from "../github/grants.ts";
 import { ISSUE_CHOICES, isRewrite, parseIssues, type GithubIssues } from "../github/issues.ts";
 import { CONFIRM_CHOICES, type ElicitGate } from "../mcp/elicit.ts";
-import { MEMORY_BASES, SKILL_MAX, skillTooBig, type MemoryConcept, type OkfMemory } from "../memory/okf.ts";
+import type { MemoryConcept, OkfMemory } from "../memory/okf.ts";
+import { MEMORY_BASES, SKILL_MAX, skillTooBig } from "../memory/okf-form.ts";
 import { formatWhen, parseWhen, WHEN_FORMAT } from "../todo/when.ts";
 import { expandFolders, importNotes, relinkImported } from "../memory/import.ts";
 import { MemoryRepos } from "../memory/repos.ts";

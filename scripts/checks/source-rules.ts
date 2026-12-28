@@ -35,9 +35,11 @@ try {
 
   // Regression caught: the panel loaded all of the code tasks to pass on a dev server's page, and the video tools for one still
   // picture, so each of its checks ran again for every change to those. The same way every check of the orchestrator or a
-  // thread ran for a change to the conversation archive, of which they use only the words of an event.
+  // thread ran for a change to the conversation archive, of which they use only the words of an event, and
+  // every check of the tools for a change to the memory store.
   for (const { entry, uses, heavy } of [
-    { entry: "src/panel/panel.ts", uses: "src/code/dev-proxy.ts", heavy: ["src/code/code-tasks.ts", "src/media/video.ts", "src/memory/transcript.ts"] },
+    { entry: "src/panel/panel.ts", uses: "src/code/dev-proxy.ts", heavy: ["src/code/code-tasks.ts", "src/media/video.ts", "src/memory/transcript.ts", "src/memory/okf.ts"] },
+    { entry: "src/threads/tools.ts", uses: "src/memory/okf-form.ts", heavy: ["src/memory/okf.ts", "src/memory/transcript.ts"] },
     { entry: "src/orchestrator/orchestrator.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
     { entry: "src/threads/agent-thread.ts", uses: "src/memory/event-text.ts", heavy: ["src/memory/transcript.ts"] },
   ]) {
