@@ -23,6 +23,11 @@ try {
         const rx = { id: "r1", type: "reaction", source: "a", createdAt: new Date(0).toISOString(), payload: { messageId: 0, emoji: "👌" } } as unknown as Event;
         const out = logItems([{ direction: "in", event: u }, { direction: "out", event: rx }], new Map([["u1", [{ name: "mcp__r__react", input: { emoji: "👌" } }]]])).log;
         assert.deepEqual(out.map((x) => (x.kind === "msg" ? x.reacts : x.kind)), ["day", ["👌"]]);
+        // A web chat reaction names the message's event: it stays on that message when another one came in before it.
+        const u2 = { ...u, id: "u2" } as Event;
+        const named = { ...rx, payload: { messageId: "u1", emoji: "👌" } } as Event;
+        const two = logItems([{ direction: "in", event: u }, { direction: "in", event: u2 }, { direction: "out", event: named }]).log;
+        assert.deepEqual(two.flatMap((x) => (x.kind === "msg" ? [[x.id, x.reacts?.length ?? 0]] : [])), [["u1", 1], ["u2", 0]]);
       }
       // Looking around the code (no edits): a line per search, reads in a row folded into one line.
       {

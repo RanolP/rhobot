@@ -841,7 +841,7 @@ export function handoffItem(key: string, calls: ToolCall[], movedOn: boolean): I
 
 /**
  * A reaction the thread sent is drawn as a reaction, a badge on the message it answers: the user message with the same
- * messageId, else the nearest user message before it (the web chat has no message ids). Returns the badges per event id
+ * messageId or event id (the web chat has no message ids), else the nearest user message before it. Returns the badges per event id
  * and the reaction events themselves, which then get no row of their own.
  */
 export function reactionsOf(log: { direction: "in" | "out"; event: Event }[]): { on: Map<string, string[]>; consumed: Set<string> } {
@@ -851,7 +851,7 @@ export function reactionsOf(log: { direction: "in" | "out"; event: Event }[]): {
     const p = event.payload as { emoji?: unknown; messageId?: unknown } | null;
     if (direction !== "out" || event.type !== "reaction" || typeof p?.emoji !== "string") return;
     const users = log.slice(0, i).filter((x) => x.direction === "in" && USER_TYPES.has(x.event.type));
-    const target = users.find((x) => (x.event.payload as { messageId?: unknown } | null)?.messageId === p.messageId) ?? users[users.length - 1];
+    const target = users.find((x) => x.event.id === p.messageId || (x.event.payload as { messageId?: unknown } | null)?.messageId === p.messageId) ?? users[users.length - 1];
     if (target === undefined) return;
     consumed.add(event.id);
     const list = on.get(target.event.id) ?? [];
