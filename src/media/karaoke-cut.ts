@@ -5,7 +5,9 @@ import { guideLine, smoothed, type GuideNote } from "./karaoke-guide.ts";
 import { chorusOf, pickLyrics, shifted, type LyricsItem, type Song } from "./karaoke-lyrics.ts";
 import { barsOff, type Backdrop } from "./karaoke-picture.ts";
 import { n2 } from "./round.ts";
-import { applyTiming, ffmpeg, gapsOf, giveTimes, inputOf, looseOf, strayOf, type Given, type Line, type Timing } from "./karaoke-timing.ts";
+import { ffmpeg, inputOf } from "./ff-run.ts";
+import type { Given, Line, Timing } from "./karaoke-lines.ts";
+import { applyTiming, gapsOf, giveTimes, looseOf, strayOf } from "./karaoke-timing.ts";
 
 export type SongSources = { backing: (song: Song) => Promise<string>; lyrics: (song: Song) => Promise<LyricsItem[]>; timing: (song: Song, backing: string, seconds: number, lines: Line[]) => Promise<Timing>; video: (song: Song, backing: string) => Promise<Backdrop | undefined> };
 /** start and seconds are of the backing in file; guide counts from the cut's beginning. */

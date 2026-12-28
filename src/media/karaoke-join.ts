@@ -7,7 +7,7 @@ import type { Cut } from "./karaoke-cut.ts";
 import type { openStudio } from "./karaoke-film.ts";
 import { clipSheet } from "./karaoke-sheet.ts";
 import { clipSound, FADE } from "./karaoke-sound.ts";
-import { ffmpeg, inputOf, made } from "./karaoke-timing.ts";
+import { ffmpeg, inputOf, made } from "./ff-run.ts";
 import { n2 } from "./round.ts";
 
 /** The pictures change over in the middle of the fade, faster: two screens of text over each other cannot be read. */

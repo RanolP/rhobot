@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import type { Cut } from "./karaoke-cut.ts";
 import { guideWav } from "./karaoke-guide.ts";
 import { n2 } from "./round.ts";
-import { ffmpeg, inputOf, made } from "./karaoke-timing.ts";
+import { ffmpeg, inputOf, made } from "./ff-run.ts";
 
 /** Seconds a song dies away in while the next one comes up. */
 export const FADE = 2.2;

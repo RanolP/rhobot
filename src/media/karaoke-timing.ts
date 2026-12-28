@@ -8,55 +8,24 @@
  * Results and what was fetched for them are kept by song, so the same note gives the same video.
  */
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { followPublic } from "../web/public-url.ts";
-import { formatOf } from "./measure.ts";
-import type { GuideNote } from "./karaoke-guide.ts";
+import { ffmpeg, inputOf, made } from "./ff-run.ts";
+import { bareTitle, plain, type Given, type Glyph, type Line, type Phrase, type Reading, type Syllable, type Timing } from "./karaoke-lines.ts";
 import type { Note } from "./karaoke-score.ts";
+import { keptAnswer } from "./kept-answer.ts";
 import { uvRun } from "./uv.ts";
-import { ffBinary } from "./ff.ts";
 import { vocalOf } from "./vocals.ts";
 
-/** via: [time, share] where a character sung on several notes is part way through. ruby: the reading over this character and the `over - 1` after it. voice: which voice of the tuning files sings it alone. */
-export type Glyph = { ch: string; start: number; end: number; voice?: number; via?: [number, number][]; ruby?: { kana: Glyph[]; over: number } };
-/** A phrase of a line: its first character and its reading in Hangul. */
-export type Phrase = [number, Glyph[]];
-/** A letter of the Hangul reading, or っ, ん, ー as they are: the unit and the share of it where its sound begins, and those where it ends. */
-type Syllable = [string, number, number, number, number];
-/** A sung line: its glyphs with the time each is sung, and its phrases once it is read. */
-export type Line = { start: number; end: number; glyphs: Glyph[]; phrases?: Phrase[] };
-/** units: [from, to, how many morae] of characters read together. times are theirs [start, end, the start of each mora, null where no note begins with it, the notes at another pitch its sounds go on to], by the tuning file (by: "score"), the note (by: "given") or the voice. heard: what the voice says of a line the tuning file times, and how well it fits. odd: [characters, our reading, what the tuning file sings]. voices: the voice that sings each unit, null for several. */
-export type Reading = { voices?: (number | null)[];units: [number, number, number][]; phrases: [number, Syllable[]][]; ruby?: [number, number, string][]; times?: ([number, number, (number | null)[]?, [number, number][]?] | null)[]; score?: number; heard?: [([number, number] | null)[], number]; by?: "score" | "given"; odd?: [string, string, string][] };
-/** offset: where the preview lies in the backing, found with peak. moved: how much later than written the voice is, where the heard lines agree. melody: the tuning file's notes in the backing's time.
- * tuned: how the tuning file was laid on the backing. pairs: how many units the voice was asked for, how many of them agree on one shift, and that shift. band: [by how much, how far the sounds that set in there stand above a usual shift]; fits: how much later than that they set in with the notes too; quarters: how far each quarter of the song is off that. */
-export type Timing = { lines: Reading[]; offset?: number; peak?: number; moved?: number; tuned?: { why?: string; by?: string; pairs?: [number, number, number]; band?: [number, number]; fits?: number[]; quarters?: number[] }; melody?: GuideNote[] };
 
 const TEXT_PACKAGES = ["fugashi==1.5.2", "unidic-lite==1.0.8"];
 const VOICE_PACKAGES = [...TEXT_PACKAGES, "numpy==2.2.6", "torch==2.11.0", "torchaudio==2.11.0", "soundfile==0.14.0"];
 /** The found place of the preview stands out of all others by this many deviations when it is the same recording's band. */
 const SURE_PEAK = 20;
 
-export const ffmpeg = async (args: string[]): Promise<string> => {
-  const bin = ffBinary("ffmpeg");
-  if (bin === undefined) throw new Error("FFmpeg is not installed");
-  return new Promise((resolve) => execFile(bin, ["-hide_banner", "-nostdin", ...args], { timeout: 600_000, maxBuffer: 20_000_000 }, (_e, _out, err) => resolve(String(err))));
-};
-/** The track as FFmpeg input: its demuxer is named and it may open no other file. */
-export const inputOf = async (file: string): Promise<string[]> => {
-  const head = Buffer.alloc(16);
-  const h = await open(file);
-  await h.read(head, 0, 16, 0).finally(() => h.close());
-  const format = formatOf(head);
-  if (format === undefined || format === "image") throw new Error(`not a sound file this opens: ${file}`);
-  return ["-protocol_whitelist", "file", "-f", format, "-i", file];
-};
-export const made = (file: string, err: string) => {
-  if (!existsSync(file)) throw new Error(`FFmpeg: ${err.trim().split("\n").slice(-3).join(" ")}`);
-};
 
 async function inJob<T>(work: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), "karaoke-timing-"));
@@ -80,9 +49,6 @@ async function lyricsPy(dir: string, lines: readonly Line[], readings: Record<st
 export const readLines = (lines: readonly Line[], readings: Record<string, string>, scores: readonly Note[][] = [], run = uvRun): Promise<Timing> => inJob((dir) => lyricsPy(dir, lines, readings, scores, TEXT_PACKAGES, run));
 
 type Track = { trackId: number; trackName: string; artistName: string; trackTimeMillis: number; previewUrl?: string };
-const plain = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[\s!?！？.・♪☆★'’"]/g, "");
-/** A track's name without who sings it: a remix or another version keeps its mark and so its difference. */
-export const bareTitle = (name: string): string => plain(name.replace(/【.*?】/g, "").replace(/\s*[（(]?(feat|with)\b.*$/i, ""));
 
 /** The releases that may be this recording: its title, by its author; the closest length first. A backing may have a longer lead or tail than its release: whether the preview is in it, its sound tells. */
 export function releasesOf(tracks: readonly Track[], song: { title: string; artist: string }, seconds: number): Track[] {
@@ -92,15 +58,6 @@ export function releasesOf(tracks: readonly Track[], song: { title: string; arti
     .sort((a, b) => off(a) - off(b));
 }
 
-/** A search's answer, kept once it has something in it: catalogues change, and the same note must go on giving the same video. */
-export async function keptAnswer<T>(dir: string, asked: string, ask: () => Promise<T[]>): Promise<T[]> {
-  await mkdir(dir, { recursive: true });
-  const file = join(dir, `${createHash("sha256").update(asked).digest("hex").slice(0, 16)}.json`);
-  if (existsSync(file)) return JSON.parse(await readFile(file, "utf8")) as T[];
-  const got = await ask();
-  if (got.length > 0) await writeFile(file, JSON.stringify(got));
-  return got;
-}
 
 async function previewsOf(song: { title: string; artist: string }, seconds: number, store: string): Promise<Track[]> {
   const url = `https://itunes.apple.com/search?country=jp&entity=song&limit=25&term=${encodeURIComponent(`${song.title} ${song.artist}`)}`;
@@ -172,12 +129,6 @@ export async function timeLines(song: { id: string; title: string; artist: strin
   return best;
 }
 
-/** A character, with its reading, sung `by` seconds later. */
-export const later = (g: Glyph, by: number): Glyph => ({
-  ...g, start: g.start + by, end: g.end + by,
-  ...(g.via ? { via: g.via.map(([t, share]): [number, number] => [t + by, share]) } : {}),
-  ...(g.ruby ? { ruby: { ...g.ruby, kana: g.ruby.kana.map((k) => later(k, by)) } } : {}),
-});
 
 const HANGUL = 0xac00;
 const isOpen = (ch: string) => /^[가-힣]$/.test(ch) && (ch.charCodeAt(0) - HANGUL) % 28 === 0;
@@ -244,8 +195,6 @@ function roomOf(line: Line, read: Reading, from: number, to: number, moved: numb
   return [before ? before[1] - 0.2 : line.start + moved - 3, after ? after[0] + 0.2 : line.end + moved + 3];
 }
 
-/** When the note itself says a word is sung: [the word, from, to] in seconds of the backing. */
-export type Given = [string, number, number];
 
 /** The timing with the note's own times put on words nothing else times, and those of them that found no such word. */
 export function giveTimes(lines: readonly Line[], timing: Timing, given: readonly Given[]): { timing: Timing; unused: Given[] } {

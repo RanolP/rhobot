@@ -11,7 +11,9 @@ import type { SongSources } from "./karaoke-cut.ts";
 import type { LyricsItem, Song } from "./karaoke-lyrics.ts";
 import { backdropOf } from "./karaoke-picture.ts";
 import { readScore, type Note } from "./karaoke-score.ts";
-import { ffmpeg, inputOf, keptAnswer, timeLines } from "./karaoke-timing.ts";
+import { ffmpeg, inputOf } from "./ff-run.ts";
+import { timeLines } from "./karaoke-timing.ts";
+import { keptAnswer } from "./kept-answer.ts";
 import { formatOf } from "./measure.ts";
 
 const MAX_BACKING_BYTES = 1_000_000_000;

@@ -61,6 +61,8 @@ try {
     ...["backdrop", "join"].map((name) => ({ entry: `scripts/checks/karaoke-${name}.ts`, uses: "src/media/karaoke-frame.ts", heavy: ["src/media/karaoke-still.ts"] })),
     { entry: "src/media/karaoke-sheet.ts", uses: "src/media/karaoke-size.ts", heavy: ["src/media/karaoke-frame.ts"] },
     ...[["video", "still"], ["backdrop", "film"], ["join", "join"], ["level", "sound"], ["cut", "cut"]].map(([check, name]) => ({ entry: `scripts/checks/karaoke-${check}.ts`, uses: `src/media/karaoke-${name}.ts`, heavy: ["src/media/karaoke.ts", "src/media/karaoke-sources.ts", ...(name === "cut" ? [] : ["src/media/karaoke-cut.ts"])] })),
+    // Nor does a change to how lyrics are read or timed run one of the picture or the sound.
+    ...[["video", "still"], ["backdrop", "film"], ["join", "join"], ["level", "sound"], ["place", "picture"], ["film", "film"]].map(([check, name]) => ({ entry: `scripts/checks/karaoke-${check}.ts`, uses: `src/media/karaoke-${name}.ts`, heavy: ["src/media/karaoke-timing.ts", "src/media/karaoke-lyrics.ts"] })),
     ...["cut", "level"].map((name) => ({ entry: `scripts/checks/karaoke-${name}.ts`, uses: "src/media/round.ts", heavy: ["src/media/karaoke-sheet.ts", "src/media/karaoke-film.ts"] })),
     ...["frames", "hls", "measure", "karaoke"].map((name) => ({ entry: `src/media/${name}.ts`, uses: "src/media/ff.ts", heavy: ["src/media/video.ts"] })),
     ...["karaoke", "karaoke-probe"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/media/karaoke-lyrics.ts", heavy: ["src/media/karaoke.ts"] })),

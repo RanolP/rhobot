@@ -4,7 +4,8 @@ import { chorusOf, parseLrc, parseLyricsfile, parseSongs, pickLyrics } from "../
 import { readingOf, rowsOf } from "../../src/media/karaoke-sheet.ts";
 import { readScore } from "../../src/media/karaoke-score.ts";
 import { smoothed } from "../../src/media/karaoke-guide.ts";
-import { applyTiming, gapsOf, looseOf, strayOf, type Glyph, type Line } from "../../src/media/karaoke-timing.ts";
+import type { Glyph, Line } from "../../src/media/karaoke-lines.ts";
+import { applyTiming, gapsOf, looseOf, strayOf } from "../../src/media/karaoke-timing.ts";
 import { finish, together } from "../check-light.ts";
 import { readLines } from "../check-lyrics.ts";
 
