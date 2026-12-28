@@ -129,7 +129,9 @@ export function juice(rows: UsageRow[], now = Date.now(), recentDays = 3, baseli
       const out = { recent: Math.round(median(g.recentOut)), baseline: Math.round(median(g.baseOut)) };
       const outChange = pct(out.recent, out.baseline);
       const enough = g.recent.length >= MIN && g.base.length >= MIN;
-      const shifted = enough && [change, outChange].some((x) => x !== undefined && Math.abs(x) >= 33);
+      // A few dozen estimated tokens swing by 100% on calibration noise alone, so a thinking shift counts only when it is also a real part of the output.
+      const thinkMoved = Math.abs(recent - base) >= out.baseline / 5;
+      const shifted = enough && [thinkMoved ? change : undefined, outChange].some((x) => x !== undefined && Math.abs(x) >= 33);
       return [
         key,
         {
