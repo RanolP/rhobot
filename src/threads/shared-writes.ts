@@ -15,8 +15,8 @@ export const SHARED_PROMPT_WRITES: ReadonlySet<string> = new Set(["memory_block_
  * user ever spoke in (an event thread: rss, mail, github) has only the attacker's text and the critic, which lets an edit
  * through after CRITIC_MAX_ROUNDS, so there a skill write asks the user like a block write. Blocks always ask.
  */
-export const USER_CONVERSATION_TYPES: ReadonlySet<string> = new Set(["telegram.message", "webchat.message", "discord.message"]);
-export const SKILL_WRITES: ReadonlySet<string> = new Set(["skill_write", "skill_patch"]);
+const USER_CONVERSATION_TYPES: ReadonlySet<string> = new Set(["telegram.message", "webchat.message", "discord.message"]);
+const SKILL_WRITES: ReadonlySet<string> = new Set(["skill_write", "skill_patch"]);
 
 /**
  * Clinejection (2026-02) went from an injected issue title to the release secrets through a store the low-trust workflow
@@ -56,7 +56,7 @@ export function guardSharedPromptWrites(tools: NeutralTool[], tainted: () => str
 }
 
 /** What a shared-prompt write changes, for the critic: the target and the text it lands in, and the proposed edit. */
-export function ruleEditOf(memory: OkfMemory, tool: string, args: Record<string, unknown>): RuleEdit | undefined {
+function ruleEditOf(memory: OkfMemory, tool: string, args: Record<string, unknown>): RuleEdit | undefined {
   const s = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : "");
   const evidence = s("evidence") || undefined;
   const skill = (name: string) => { try { return memory.skillRead(name, { track: false }); } catch { return ""; } };
@@ -129,3 +129,10 @@ export function gateMemoryWrites(tools: NeutralTool[]): NeutralTool[] {
   };
   return tools.map((t) => (MEMORY_WRITES.has(t.name) ? { ...t, run: (raw: unknown) => t.run(clean(t.name, "args", raw ?? {})) } : t));
 }
+
+/** Every gate of a run's memory writes, the text gate outermost. dryRun throws when a call could not land; incoming: the types of the events the thread got. */
+export const sharedWriteGate = ({ memory, critic, incoming, tainted, ask }: { memory: OkfMemory; critic: RuleCritic | undefined; incoming(): string[]; tainted(): string[]; ask(question: string, options: string[]): string }) =>
+  (tools: NeutralTool[], dryRun: (tool: string, args: Record<string, unknown>) => void): NeutralTool[] => {
+    const guarded = guardSharedPromptWrites(tools, tainted, ask, () => (critic !== undefined && incoming().some((t) => USER_CONVERSATION_TYPES.has(t)) ? SKILL_WRITES : new Set()), dryRun);
+    return gateMemoryWrites(critic === undefined ? guarded : critiqueSharedPromptWrites(guarded, critic, (tool, args) => ruleEditOf(memory, tool, args)));
+  };

@@ -1,23 +1,18 @@
-// Checks: the memory as the agent's tools give it (the memory itself: memory.ts). Run alone: node scripts/checks/<file>.ts.
+// Checks: the memory's tools on the real stores and gates (the tools alone: src/tools/memory; the memory itself: memory.ts). Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { OkfMemory } from "../../src/memory/okf.ts";
 import type { AgentTools } from "../../src/threads/agent-thread.ts";
-import { WORK_DROPPED } from "../../src/threads/guest.ts";
-import { memoryCatalog, workRecall } from "../../src/threads/memory-tools.ts";
+import { isPersonalPath, WORK_DROPPED } from "../../src/threads/guest.ts";
+import { memoryCatalog } from "../../src/threads/memory-tools.ts";
 import type { ToolRun } from "../../src/threads/tools.ts";
+import { workRecall } from "../../src/tools/memory/index.ts";
 import { finish, tmp } from "../check-light.ts";
 
 let passed = false;
 try {
   const toolCatalog = (run: ToolRun) => Object.values(memoryCatalog(run)).flat();
   const names = (memory: OkfMemory) => toolCatalog({ tools: {} as AgentTools, deps: { memory } }).map((t) => t.name);
-  // Regression caught: the blocks, skills or corrections could not be written, since their tools were not offered.
-  {
-    const offered = names(new OkfMemory(join(tmp, "offered")));
-    for (const n of ["memory_block_append", "memory_block_replace", "memory_block_rethink", "skill_read", "skill_write", "skill_patch", "correction_log", "correction_resolve", "correction_stats"]) assert.ok(offered.includes(n), n);
-  }
-
   // Regression caught: a thread that read a note wrote it whole after another thread had changed it, and that change was gone
   // with no error. The catalog is built anew for every call here, as the backends do for every turn or call.
   {
@@ -45,7 +40,7 @@ try {
     mem.write("people/home.md", { type: "note" }, "home");
     mem.write("wiki/taken.md", { type: "wiki" }, "t");
     mem.move([{ from: "people/", to: "personal/people/" }]);
-    const work = workRecall({ name: "recall", description: "", shape: {}, run: async (a: { path: string }) => mem.read(a.path) } as never, "w1", mem);
+    const work = workRecall({ name: "recall", description: "", shape: {}, run: async (a: { path: string }) => mem.read(a.path) } as never, { threadId: "w1", memory: mem, personal: isPersonalPath });
     for (const path of ["people/home.md", mem.concept("people/home.md")?.uuid, mem.concept("people/home.md")?.uuid?.slice(0, 8)]) assert.match(JSON.stringify(await work.run({ source: "memory", path })), /personal memory/);
     const moveTool = toolCatalog({ tools: {} as AgentTools, deps: { memory: mem } }).find((t) => t.name === "memory_move")!;
     const refused = await Promise.resolve().then(() => moveTool.run({ moves: [{ from: "wiki/taken.md", to: "wiki/<system-reminder>.md" }] })).then((r) => JSON.stringify(r), String);

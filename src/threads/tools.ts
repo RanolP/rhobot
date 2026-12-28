@@ -8,7 +8,7 @@ import type { AgentTools } from "./agent-thread.ts";
 import { blocksRefusal } from "./slack-blocks.ts";
 import { def, STR, type NeutralTool } from "./tool-def.ts";
 import { ToolImage, ToolParts } from "./tool-result.ts";
-import { improveRequests, WORK_DROPPED, workHubTool } from "./guest.ts";
+import { improveRequests, isPersonalPath, shareWithWork, WORK_DROPPED, workHubTool } from "./guest.ts";
 import type { ToolGroup } from "../agents/agents.ts";
 import type { JiraReads } from "../jira/cards.ts";
 import type { ScrumStore } from "../scrum/store.ts";
@@ -37,13 +37,14 @@ import { inputPreview } from "../observers/tool-calls.ts";
 import { currentPrivateTerms, outboundOffenders, outboundRefusal, outgoingRefusal } from "../guard/outbound.ts";
 import type { RuleCritic } from "../memory/rule-critic.ts";
 import type { SupersedeJudge } from "../memory/supersede.ts";
-import { memoryCatalog, workRecall, workShareTool } from "./memory-tools.ts";
+import { memoryCatalog } from "./memory-tools.ts";
 import { codeRunTool } from "../tools/code-run/index.ts";
 import { gated } from "../tools/gate/index.ts";
 import { guestTools } from "../tools/guest/index.ts";
 import { mcpTool, ownDirectory } from "../tools/mcp/index.ts";
 import { relayTools, type Relay } from "../tools/relay/index.ts";
 import { measureTools } from "../tools/measure/index.ts";
+import { workRecall, workShareTool } from "../tools/memory/index.ts";
 import { githubIssuesTool, memoryImportTool, memoryRepoTool, youtubePlaylistTool } from "../tools/notes/index.ts";
 import { coreTools, idsNote } from "../tools/thread/index.ts";
 import { webReadTool } from "../tools/web/index.ts";
@@ -170,8 +171,8 @@ function gatedCatalog(run: ToolRun, own: readonly NeutralTool[]): NeutralTool[] 
     tools.guest === true
       ? guestTools(baseCatalog(run), { channel: tools.guestChannel, openCodeChannel: tools.openCodeChannel?.bind(tools), improve: deps.drive === undefined || threadId === undefined ? undefined : { threadId, owner: tools.guestIsOwner === true, filed: improveRequests, agendaAdd: deps.drive.agendaAdd.bind(deps.drive) } })
       : tools.work === true
-        ? baseCatalog(run, own).filter((t) => !WORK_DROPPED.has(t.name)).map((t) => (t.name === "recall" ? workRecall(t, threadId, deps.memory) : t))
-        : [...baseCatalog(run, own), workShareTool(deps.memory)];
+        ? baseCatalog(run, own).filter((t) => !WORK_DROPPED.has(t.name)).map((t) => (t.name === "recall" ? workRecall(t, { threadId, memory: deps.memory, personal: isPersonalPath }) : t))
+        : [...baseCatalog(run, own), workShareTool(deps.memory, shareWithWork)];
   for (const name of [...base.map((t) => t.name), "code_run"]) catalogNames.add(name);
   const guard = deps.intent;
   // jira_edit_apply's arguments say nothing of what it writes: the guard sees the staged edits instead.
