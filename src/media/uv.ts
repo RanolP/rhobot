@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cliBin, miseExec, userCliEnv } from "../config/paths.ts";
+import { cliBin, miseExec, userCliEnv } from "../config/commands.ts";
 
 export type Ran = { ok: boolean; out: string; err: string };
 export const exec = (cmd: string, args: string[], cwd: string, timeout: number, env?: NodeJS.ProcessEnv): Promise<Ran> =>

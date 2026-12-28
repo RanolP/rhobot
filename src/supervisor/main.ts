@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childSpawnEnv, defaultPaths, supervisorCoreEnv, supervisorCoreSpawnEnv } from "../config/paths.ts";
 import { loadSettings } from "../config/settings.ts";
-import { prepareRelease, publishGood, releaseDir, releaseLog, runCommand } from "./releases.ts";
+import { prepareRelease, publishGood, releaseDir, releaseLog } from "./releases.ts";
+import { runCommand } from "./run.ts";
 import { readState, recordNotice, writeOutcome } from "./state.ts";
 import { startProxy } from "./proxy.ts";
 import { keyringStore } from "../config/secrets.ts";
@@ -201,7 +202,7 @@ function publish(sha: string): void {
  * core itself runs count: rhobot-side code that merely lives in src/supervisor (self.ts, batch.ts, deploy-route.ts) or
  * src/config (secrets.ts) and package.json changes run in the child, which the deploy already switched.
  */
-const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/units.ts","src/supervisor/releases.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/supervisor/discord-gateway.ts", "src/config/secrets.ts", "src/config/paths.ts", "src/config/settings.ts"];
+const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/units.ts", "src/supervisor/releases.ts", "src/supervisor/run.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/supervisor/discord-gateway.ts", "src/config/secrets.ts", "src/config/paths.ts", "src/config/on-path.ts", "src/config/settings.ts"];
 let reload = false;
 async function supervisorChanged(sha: string): Promise<boolean> {
   if (!coreEnv.core || coreSha === undefined) return false;

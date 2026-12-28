@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { runCommand, type Runner } from "../src/supervisor/releases.ts";
+import { runCommand, type Runner } from "../src/supervisor/run.ts";
 
 export * from "./check-repo.ts";
 

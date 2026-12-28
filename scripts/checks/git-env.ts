@@ -2,16 +2,15 @@
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { unquoteGitPaths } from "../../src/config/paths.ts";
 import { withUnquotedGitPaths } from "../../src/git-env.ts";
-import { runCommand } from "../../src/supervisor/releases.ts";
+import { runCommand } from "../../src/supervisor/run.ts";
 import { tmp, finish } from "../check-light.ts";
 
 let passed = false;
 try {
   // Regression caught: a code_ship approval listed Korean file names as octal escapes ("eden\354\227\220-13454.md"),
   // because git quotes non-ASCII paths by default. Every git child of rhobot shows them as written.
-  unquoteGitPaths();
+  withUnquotedGitPaths();
   {
     const repo = await mkdtemp(join(tmp, "quotepath-"));
     const git = (...args: string[]) => runCommand("git", ["-c", "commit.gpgsign=false", "-c", "user.name=u", "-c", "user.email=u@l", ...args], repo);

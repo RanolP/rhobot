@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CodeTasks, checkCommand, checkOutcome, type CodeDone } from "../../src/code/code-tasks.ts";
-import type { Runner } from "../../src/supervisor/releases.ts";
+import type { Runner } from "../../src/supervisor/run.ts";
 import { tmp, until, finish } from "../check-light.ts";
 import { fakeClone, fakeGit } from "../check-git.ts";
 

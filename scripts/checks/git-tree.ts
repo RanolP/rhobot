@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
-import { gate as deployGate, publishGood, runCommand } from "../../src/supervisor/releases.ts";
+import { gate as deployGate, publishGood } from "../../src/supervisor/releases.ts";
+import { runCommand } from "../../src/supervisor/run.ts";
 import { contentOffenders, objectOffenders } from "../../src/supervisor/tree-guard.ts";
 import { recordNotice } from "../../src/supervisor/state.ts";
 import { putCommit, rev, setRef, sourceRepo } from "../check-git.ts";

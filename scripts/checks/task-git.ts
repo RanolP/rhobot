@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { addSource, addWorktree, fetchPr, gitDirOf, originAt, originFile, refreshClone, removeWorktree, worktreeFacts } from "../../src/code/task-git.ts";
-import { runCommand as run } from "../../src/supervisor/releases.ts";
+import { runCommand as run } from "../../src/supervisor/run.ts";
 import { tmp, finish, together } from "../check-light.ts";
 import { bareRepo, cloneRepo, commitAll, putCommit, rev, setRef } from "../check-git.ts";
 

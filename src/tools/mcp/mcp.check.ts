@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { finish } from "../../../scripts/check-light.ts";
 import { ToolImage } from "../../threads/tool-result.ts";
-import { mcpTool, ownDirectory, type McpRun } from "./index.ts";
+import { driveUnzipTool, mcpTool, ownDirectory, type McpRun } from "./index.ts";
 
 let passed = false;
 try {
@@ -56,6 +56,12 @@ try {
   assert.equal(await run("jira__search"), '{"found":2}');
   assert.deepEqual((await run("browser__read") as { parts: unknown[] }).parts, [{ type: "image", data: "BB", mimeType: "image/jpeg" }]);
   assert.deepEqual(["jira_search", "github_read", "browser_open", "code_task", "code_run", "send_message", "recall"].map(ownDirectory), ["jira", "github", "browser", "code", undefined, undefined, undefined]);
+
+  // The unzip calls the Drive server through the hub itself, and only names what the agent gave.
+  calls.length = 0;
+  const unzip = driveUnzipTool(hub, async () => ({ driveUnzip: async (call, input) => { await call("drive__get", { id: input.fileId }); return input as never; } }));
+  assert.deepEqual(await unzip.run({ file_id: "z", parent_id: "p" }), { fileId: "z", parentId: "p" });
+  assert.deepEqual([await unzip.run({ file_id: "z", parent_id: "p", folder_title: "f" }), calls], [{ fileId: "z", parentId: "p", folderTitle: "f" }, [["drive__get", { id: "z" }], ["drive__get", { id: "z" }]]]);
   passed = true;
 } finally {
   await finish(passed);

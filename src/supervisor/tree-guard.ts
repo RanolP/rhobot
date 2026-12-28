@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultPaths, onPath } from "../config/paths.ts";
+import { defaultPaths } from "../config/paths.ts";
+import { onPath } from "../config/on-path.ts";
 
 /**
  * The hard stop for node_modules and huge files in a commit (2026-12-07: node_modules with a 366 MB SDK binary got into a

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { onPath } from "../config/paths.ts";
-import { treeCheck, type Runner } from "../supervisor/releases.ts";
+import { onPath } from "../config/on-path.ts";
+import { treeCheck } from "../supervisor/releases.ts";
+import type { Runner } from "../supervisor/run.ts";
 import type { GraphCommit } from "./git-graph.ts";
 
 /**

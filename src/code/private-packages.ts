@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { miseExec } from "../config/paths.ts";
-import type { Runner } from "../supervisor/releases.ts";
+import { miseExec } from "../config/commands.ts";
+import type { Runner } from "../supervisor/run.ts";
 
 /**
  * A repo's own private packages on GitHub Packages, for a sandbox that holds no token: the host downloads them into the pnpm

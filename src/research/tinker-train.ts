@@ -10,7 +10,8 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultPaths, miseExec, miseShim, userCliEnv } from "../config/paths.ts";
+import { defaultPaths } from "../config/paths.ts";
+import { miseExec, miseShim, userCliEnv } from "../config/commands.ts";
 import { TINKER_FREE_MODEL } from "./tinker.ts";
 
 export type LabelRow = { title: string; feed?: string; label: number; split: "train" | "test"; source?: string; reason?: string; line?: string; synthetic?: boolean; link?: string };

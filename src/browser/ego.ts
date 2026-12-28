@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { userCliEnv } from "../config/paths.ts";
+import { userCliEnv } from "../config/commands.ts";
 
 /** Runs the ego-browser CLI (the user's own ego lite browser, with their logins); script is its stdin. 120s limit. */
 export function runEgo(args: string[], script?: string): Promise<string> {

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { gate, prepareRelease, pruneReleases, releaseDir, releaseLog, seedBuildInfo, treeCheck, WHOLE_DIFF, type Runner } from "./releases.ts";
+import { gate, prepareRelease, pruneReleases, releaseDir, releaseLog, seedBuildInfo, treeCheck } from "./releases.ts";
+import { WHOLE_DIFF, type Runner } from "./run.ts";
 import { claimRequest, finishRequest, readState, recordDeploy, takeInflight, writeOutcome, writeState, type DeployRequest, type DeployState, type DeployStep } from "./state.ts";
 import { unitsChanged, WEB_ENTRY } from "./units.ts";
 

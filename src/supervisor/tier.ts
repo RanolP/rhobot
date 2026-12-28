@@ -1,4 +1,4 @@
-import type { Runner } from "./releases.ts";
+import type { Runner } from "./run.ts";
 
 /**
  * Review tiers for a self-deploy (risk-tiered review: Meta RADAR, arXiv 2605.30208; Corridor AUTO-APPROVE.md; AWS gated

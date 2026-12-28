@@ -31,7 +31,7 @@ try {
   };
   walk(join(srcRoot, "src"));
   // The message is written for the agent that trips it: it says how to fix, not just what differs.
-  const mayRead = ["src/config/paths.ts", "src/threads/claude-backend.ts", "src/threads/sdk-env.ts"];
+  const mayRead = ["src/config/commands.ts", "src/config/on-path.ts", "src/config/paths.ts", "src/git-env.ts", "src/threads/claude-backend.ts", "src/threads/sdk-env.ts"];
   assert.deepEqual(hits.sort(), mayRead, `process.env read outside src/config/paths.ts in ${hits.filter((h) => !mayRead.includes(h)).join(", ") || "(none; an allowed file stopped reading it, update this list)"}. Fix: add a small reader next to backupEnv()/supervisorCoreEnv() in src/config/paths.ts (or a field on resolvePaths()), and pass its value in through the caller's deps instead of reading process.env.`);
 
   // Regression caught: a tool gated on a ToolDeps field (deps.X ? ...) never reached Claude sessions because claude-backend.ts did not forward that field.
@@ -69,6 +69,10 @@ try {
     ...["frames", "hls", "measure", "karaoke"].map((name) => ({ entry: `src/media/${name}.ts`, uses: "src/media/ff.ts", heavy: ["src/media/video.ts"] })),
     ...["karaoke", "karaoke-probe"].map((name) => ({ entry: `scripts/checks/${name}.ts`, uses: "src/media/karaoke-lyrics.ts", heavy: ["src/media/karaoke.ts"] })),
     { entry: "src/sources/watch.ts", uses: "src/web/public-url.ts", heavy: ["src/web/read.ts"] },
+    // Where the data lies, where commands are found and how a release is made are read apart: each was in one file that a third of all checks read.
+    { entry: "scripts/check-git.ts", uses: "src/supervisor/run.ts", heavy: ["src/config/paths.ts", "src/config/commands.ts", "src/supervisor/releases.ts"] },
+    ...["uv", "karaoke-picture"].map((name) => ({ entry: `src/media/${name}.ts`, uses: "src/config/commands.ts", heavy: ["src/config/paths.ts"] })),
+    ...["task-git", "task-sign", "task-push"].map((name) => ({ entry: `src/code/${name}.ts`, uses: "src/config/on-path.ts", heavy: ["src/config/paths.ts", "src/supervisor/releases.ts"] })),
     { entry: "src/config/settings.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
     { entry: "src/orchestrator/orchestrator.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },
     { entry: "src/threads/agent-thread.ts", uses: "src/agents/agent-facts.ts", heavy: ["src/agents/agents.ts"] },

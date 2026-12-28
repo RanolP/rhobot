@@ -1,5 +1,5 @@
 // Sends an approved code task to GitHub (code-tasks.ts asks the user first and calls this only on a yes).
-import type { Runner } from "../supervisor/releases.ts";
+import type { Runner } from "../supervisor/run.ts";
 import { fetchBranch, gitOut, headSha } from "./task-git.ts";
 
 /** sha: the commit the user was asked about; only that commit is pushed (absent on ships staged before it was recorded). */

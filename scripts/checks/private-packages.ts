@@ -4,10 +4,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { miseCandidates } from "../../src/config/paths.ts";
+import { miseCandidates } from "../../src/config/commands.ts";
 import { CodeTasks, type CodeDone } from "../../src/code/code-tasks.ts";
 import { fetchPrivatePackages, pinnedPackages, privatePackagesNote, usesPrivatePackages } from "../../src/code/private-packages.ts";
-import type { Runner } from "../../src/supervisor/releases.ts";
+import type { Runner } from "../../src/supervisor/run.ts";
 import { finish, until } from "../check-light.ts";
 import { fakeClone, fakeGit } from "../check-git.ts";
 

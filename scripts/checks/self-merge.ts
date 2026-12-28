@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runCommand } from "../../src/supervisor/releases.ts";
+import { runCommand } from "../../src/supervisor/run.ts";
 import { ensureThreadWorktree, isAncestor, selfCommit } from "../../src/supervisor/self.ts";
 import { writeState } from "../../src/supervisor/state.ts";
 import { checkOut, gitAt as git, putCommit, rev, setRef, sourceRepo } from "../check-git.ts";

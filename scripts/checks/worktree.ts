@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { releaseDir, runCommand } from "../../src/supervisor/releases.ts";
+import { releaseDir } from "../../src/supervisor/releases.ts";
+import { runCommand } from "../../src/supervisor/run.ts";
 import { writeState } from "../../src/supervisor/state.ts";
 import { ensureThreadWorktree, forkBeforeWrite, removeThreadWorktree, selfCommit } from "../../src/supervisor/self.ts";
 import { commitAll, gitAt as git, rev, sourceRepo } from "../check-git.ts";

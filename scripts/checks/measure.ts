@@ -1,4 +1,4 @@
-// Checks: image_measure against pictures whose right answer is known, and what neither measure opens (videos and voices: measure-moving.ts). Run alone: node scripts/checks/measure.ts.
+// Checks: image_measure against pictures whose right answer is known, and what neither measure opens (videos: measure-moving.ts; voices: measure-voice.ts). Run alone: node scripts/checks/measure.ts.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

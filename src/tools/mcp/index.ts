@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { createMcpCli } from "../../cli/index.ts";
+import type * as Unzip from "../../mcp/drive-unzip.ts";
 import { def, STR, type NeutralTool } from "../../threads/tool-def.ts";
 import { ToolImage, ToolParts } from "../../threads/tool-result.ts";
 
@@ -61,4 +62,12 @@ export function mcpTool(hub: Servers, { cli, visible, refusal, own }: McpRun): N
     ], [...new Set([...servers, ...own.map((t) => ownDirectory(t.name) as string)])])(line, input);
     return images.length === 0 ? text : new ToolParts([...(text === "" ? [] : [{ type: "text" as const, text }]), ...images]);
   })];
+}
+
+/** Moves bytes between two calls of the Drive server without the model seeing them (src/mcp/drive-unzip.ts). */
+export function driveUnzipTool(hub: Pick<Servers, "callTool">, load: () => Promise<Pick<typeof Unzip, "driveUnzip">>): NeutralTool {
+  return def("drive_unzip", "Unzip a .zip file in Google Drive into a new Drive folder, without the bytes passing through your context (a base64 download of a large zip would fill it). file_id: the zip; parent_id: where the new folder goes; folder_title: its name (default: the zip's name without Drive's \"-20261212T084849Z-1-001\" download suffix). A single top folder inside the zip is flattened. Files keep their names inside the zip; rename them afterwards with update_file if needed. The zip is left in place. Returns the folder id, counts, and any files that failed to upload.", { file_id: STR, parent_id: STR, folder_title: STR.optional() }, async ({ file_id, parent_id, folder_title }) => {
+    const { driveUnzip } = await load();
+    return driveUnzip((name, args) => hub.callTool(name, args), { fileId: file_id, parentId: parent_id, ...(folder_title === undefined ? {} : { folderTitle: folder_title }) });
+  });
 }

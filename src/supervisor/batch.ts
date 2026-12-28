@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
-import type { Runner } from "./releases.ts";
+import type { Runner } from "./run.ts";
 import { BATCH_PREFIX, pendingStacks, readBatch, readDeployHistory, readDeployQueue, readState, recordDeploy, requeue, restagePendingDeploy, takeQueued, writeBatch, writeOutcome, type BatchMember } from "./state.ts";
 
 /**

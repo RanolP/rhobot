@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { onPath, resolvePaths } from "../../src/config/paths.ts";
+import { onPath } from "../../src/config/on-path.ts";
+import { resolvePaths } from "../../src/config/paths.ts";
 import { addMcpServer, loadSettings, readMcpServers } from "../../src/config/settings.ts";
 import { finish, tmp } from "../check-light.ts";
 
