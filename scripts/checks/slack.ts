@@ -228,6 +228,30 @@ try {
         }, "C1", "1.2");
         assert.deepEqual([[...on], fewest], [["white_check_mark"], 1]);
       }
+      // A message answered with a reaction alone kept its 👀 for good, as if still being worked on. A refused reaction leaves the 👀.
+      {
+        const { createSlack } = await import("../../src/interfaces/slack.ts");
+        const { iface } = createSlack({ botToken: "t", appToken: "a", ownerId: "U1", log: () => {} });
+        const realFetch = globalThis.fetch;
+        let refused = false;
+        const calls: string[] = [];
+        globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+          const method = String(url).split("/").pop() ?? "";
+          const raw = String(init?.body);
+          const body = raw.startsWith("{") ? (JSON.parse(raw) as Record<string, unknown>) : Object.fromEntries(new URLSearchParams(raw));
+          if (method.startsWith("reactions.")) calls.push(`${method} ${String(body["timestamp"])} ${String(body["name"])}`);
+          return new Response(JSON.stringify(refused ? { ok: false, error: "no_reaction" } : { ok: true, messages: [] }));
+        }) as typeof fetch;
+        const react = async (emoji: string) => { await iface.deliver({ type: "reaction", payload: { messageId: "1.2", emoji } } as never, { address: "guest:C1:1.0" } as never); return calls.splice(0); };
+        try {
+          assert.deepEqual(await react("🙏"), ["reactions.add 1.2 pray", "reactions.remove 1.2 eyes"]);
+          assert.deepEqual(await react("👀"), ["reactions.add 1.2 eyes"]);
+          refused = true;
+          assert.deepEqual(await react("🙏"), ["reactions.add 1.2 pray"]);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+      }
       // The lounge speaks on its own only on the plain cron: weekdays 15:00 Seoul, the news on Wednesday, nothing otherwise.
       const at = (iso: string) => Date.parse(iso);
       assert.equal(loungeCron(at("2026-12-21T06:00:00Z")), "chatter"); // Mon 15:00 KST

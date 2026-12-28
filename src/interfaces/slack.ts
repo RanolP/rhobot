@@ -669,7 +669,13 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
         const ts = isRecord(p) ? p["messageId"] : undefined;
         const name = isRecord(p) && typeof p["emoji"] === "string" ? REACTIONS[p["emoji"]] : undefined;
         if (typeof ts !== "string" || name === undefined) return { where: "slack: reaction skipped (no message ts or no Slack name for the emoji)" };
-        await call("reactions.add", { channel, timestamp: ts, name }).catch((e: unknown) => options.log(`slack: reaction failed: ${e instanceof Error ? e.message : String(e)}`));
+        try {
+          await call("reactions.add", { channel, timestamp: ts, name });
+          // The reaction now says the message landed, and may be the whole answer: the 👀 gives way to it. An answer in words still brings its ✅.
+          if (name !== "eyes") await call("reactions.remove", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
+        } catch (e) {
+          options.log(`slack: reaction failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
         return { where: `slack ${channel}` };
       }
       let text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
