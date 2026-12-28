@@ -58,6 +58,10 @@ export type CodeTask = {
   followUp?: string;
   /** The judge's last reason. */
   goalCheck?: string;
+  /** A command that must exit 0 on the final files before the task counts as done; the agent runs it in its sandbox, rhobot reads the result. */
+  check?: string;
+  /** The check's last run and the git tree of the worktree's files right after it. */
+  checked?: { ok: boolean; output: string; tree?: string };
   /** review / verify: the commit the review looked at (a verify reproduces there). */
   sha?: string;
   /** review: its last report, for a verify of it. */
@@ -74,7 +78,7 @@ const MAX_RESTARTS = 3;
 type ShipInput = { id: string; title: string; body: string; draft: boolean; direct?: boolean; sha?: string };
 export const CODE_SHIPPED_EVENT = "code.shipped";
 export type CodeShipped = { id: string; repo: string; branch: string; ok: boolean; url?: string; error?: string };
-export type CodeDone = { id: string; title: string; repo: string; ok: boolean; text: string; branch: string; base: string; commits: string; diffstat: string; dirty: boolean; costUsd?: number; kind?: CodeTaskKind; review?: ReviewRecord; verify?: VerifyRecord; goal?: { met: boolean; reason: string; rounds: number; blocked?: boolean } };
+export type CodeDone = { id: string; title: string; repo: string; ok: boolean; text: string; branch: string; base: string; commits: string; diffstat: string; dirty: boolean; costUsd?: number; kind?: CodeTaskKind; review?: ReviewRecord; verify?: VerifyRecord; goal?: { met: boolean; reason: string; rounds: number; blocked?: boolean }; /** The check command, and whether it passed on the files as they are now. */ check?: { command: string; passed: boolean } };
 
 /** One run of the coding agent: a new session, or resume continues sessionId; steer hands it messages that arrived meanwhile. */
 export type Coder = (input: {
@@ -94,6 +98,8 @@ export type Coder = (input: {
   steer: () => string | undefined;
   onActivity: (line: string) => void;
   onSession: (sessionId: string) => void;
+  /** The task's check: told each time the agent has run exactly this command, before it can go on. */
+  check?: { command: string; onResult: (ok: boolean, output: string) => Promise<void> };
 }) => Promise<{ text: string; ok: boolean; costUsd?: number }>;
 
 export type CodeTasksOptions = {
@@ -240,8 +246,11 @@ export class CodeTasks {
   }
 
   /** Starts a task: clone or fetch, a fresh worktree on its own branch, then the agent in the background. */
-  async start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; investigate?: boolean; sources?: string[] }): Promise<{ id: string; branch: string; base: string; sources?: Record<string, string> }> {
+  async start(threadId: string, input: { repo: string; title: string; instructions: string; base?: string; goal?: string; check?: string; investigate?: boolean; sources?: string[] }): Promise<{ id: string; branch: string; base: string; sources?: Record<string, string> }> {
     if (!REPO.test(input.repo)) throw new Error(`repo must be owner/name, got ${JSON.stringify(input.repo)}`);
+    const check = input.check?.trim() || undefined;
+    if (check !== undefined && /[\n#]|&\s*$/.test(check)) throw new Error("check must be one foreground command line, without comments");
+    if (check !== undefined && input.investigate === true) throw new Error("check is for a change; an investigation has none");
     const sourceRepos = [...new Set(input.sources ?? [])].filter((s) => s !== input.repo);
     for (const s of sourceRepos) if (!REPO.test(s)) throw new Error(`sources must be owner/name, got ${JSON.stringify(s)}`);
     const { clone, base } = await this.#prepare(input.repo, input.base);
@@ -267,8 +276,9 @@ export class CodeTasks {
         sources[s] = `${path} (origin/${src.base} at ${(await this.#git(["rev-parse", "--short", "HEAD"], path))})`;
       }
     }
-    const goal = input.goal?.trim();
-    const task: CodeTask = { id, threadId, repo: input.repo, title: input.title, base, branch, dir, state: "running", startedAt: new Date().toISOString(), activity: [], ...(goal ? { goal } : {}), ...(input.investigate === true ? { kind: "investigate" as const } : {}) };
+    // The check alone is a goal too: the judge still reads the report, since only it can tell that the agent is blocked on a human.
+    const goal = input.goal?.trim() || (check === undefined ? undefined : `The instructions are carried out and \`${check}\` passes.`);
+    const task: CodeTask = { id, threadId, repo: input.repo, title: input.title, base, branch, dir, state: "running", startedAt: new Date().toISOString(), activity: [], ...(goal ? { goal } : {}), ...(check === undefined ? {} : { check }), ...(input.investigate === true ? { kind: "investigate" as const } : {}) };
     this.#tasks.set(id, task);
     this.#save();
     const sourceNote = Object.keys(sources).length === 0 ? "" : `\n\nRead-only source repositories (checked out inside this worktree, ignored by git; read them, never edit or commit them):\n${Object.entries(sources).map(([r, p]) => `- ${r}: ${p}`).join("\n")}`;
@@ -277,7 +287,7 @@ export class CodeTasks {
       this.#launch(task, investigatePrompt(task, input.instructions + sourceNote));
       return out;
     }
-    const instructions = input.instructions + sourceNote;
+    const instructions = input.instructions + sourceNote + (check === undefined ? "" : `\n\n${checkNote(dir, check)}`);
     this.#launch(task, codePrompt(task, goal ? `${instructions}\n\nDone when: ${goal}\nIn your report, show the evidence (commands you ran and what they printed) that this holds.` : instructions));
     return out;
   }
@@ -385,10 +395,11 @@ export class CodeTasks {
     // Signed when their run ended; this catches what could not be then, before the question, so the approved shas are the pushed ones.
     await this.#sign(task);
     const sha = await this.#git(["rev-parse", "HEAD"], task.dir);
-    const [log, files] = await Promise.all([this.#git(["log", "--oneline", "--no-decorate", `origin/${task.base}..${sha}`], task.dir), this.#git(["diff", "--stat", `origin/${task.base}...${sha}`], task.dir)]);
+    const [log, files, unchecked] = await Promise.all([this.#git(["log", "--oneline", "--no-decorate", `origin/${task.base}..${sha}`], task.dir), this.#git(["diff", "--stat", `origin/${task.base}...${sha}`], task.dir), this.#unchecked(task)]);
+    const warn = unchecked === undefined ? "" : `\n⚠️ 지금 파일에서 검사 명령이 통과한 기록이 없어: ${task.check}`;
     const requestId = input.direct === true
-      ? ask(`${task.repo}의 ${task.base}에 바로 push할까? (PR 없음, fast-forward만)\n커밋 ${count}개:\n${log}\n${files}`)
-      : ask(`PR 올릴까?${input.draft ? " (draft)" : ""}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}\n(push 권한이 없는 레포면 네 계정에 fork를 만들어 거기서 올려)`);
+      ? ask(`${task.repo}의 ${task.base}에 바로 push할까? (PR 없음, fast-forward만)${warn}\n커밋 ${count}개:\n${log}\n${files}`)
+      : ask(`PR 올릴까?${input.draft ? " (draft)" : ""}${warn}\n${task.repo}: ${task.branch} → ${task.base}, 커밋 ${count}개\n제목: ${input.title}\n(push 권한이 없는 레포면 네 계정에 fork를 만들어 거기서 올려)`);
     this.#ships()[requestId] = { ...input, sha };
     this.#saveShips();
     return { requestId };
@@ -639,6 +650,18 @@ export class CodeTasks {
               this.#save();
             }
           },
+          ...(task.check === undefined
+            ? {}
+            : {
+                check: {
+                  command: checkCommand(task.dir, task.check),
+                  onResult: async (ok: boolean, output: string) => {
+                    const tree = await this.#filesTree(task);
+                    task.checked = { ok, output: output.slice(-1_500), ...(tree === undefined ? {} : { tree }) };
+                    this.#save();
+                  },
+                },
+              }),
         });
       })
       .then(
@@ -662,7 +685,10 @@ export class CodeTasks {
         // Goal loop (Amp's /goal): a judge reads the report against the goal; not met, the session goes on by itself, a few rounds at most.
         // The judge also sees what the worktree holds, so a report's claims are checked against the commits and diff rather than taken alone.
         const goal = task.goal === undefined || task.followUp === undefined ? task.goal : followUpGoal(task.goal, task.followUp);
-        const check = r.ok && goal !== undefined && this.#o.judge !== undefined ? await this.#judge(goal, r.text, await this.#worktreeFacts(task)) : undefined;
+        let check = r.ok && goal !== undefined && this.#o.judge !== undefined ? await this.#judge(goal, r.text, await this.#worktreeFacts(task)) : undefined;
+        // The check command is a fact, not a reading of the report: whatever the judge says, unmet until it passed on these files.
+        const unchecked = r.ok && check?.blocked !== true ? await this.#unchecked(task) : undefined;
+        if (unchecked !== undefined) check = { met: false, reason: unchecked };
         if (check !== undefined) task.goalCheck = check.reason;
         if (check?.met === true) task.goalMet = true;
         if (check !== undefined && !check.met && check.blocked !== true && (task.rounds ?? 0) < (this.#o.maxRounds ?? 3)) {
@@ -728,6 +754,27 @@ export class CodeTasks {
     return `commits:\n${commits.slice(0, 3_000) || "(none)"}\ndiffstat:\n${diffstat.slice(-3_000) || "(no changes)"}\nuncommitted:\n${status.slice(0, 1_500) || "(clean)"}`;
   }
 
+  /** The git tree of the worktree's files as they are, committed or not (ignored ones left out): the same files give the same tree whatever the commits. Works on a copy of the index, so the agent's staging stays as it was. */
+  async #filesTree(task: CodeTask): Promise<string | undefined> {
+    const script = 'i=$(mktemp) && cp "$(git rev-parse --git-path index)" "$i" && export GIT_INDEX_FILE="$i" && git add -A 2>/dev/null && git write-tree; s=$?; rm -f "$i"; exit $s';
+    const r = await this.#o.run("/bin/sh", ["-c", script], task.dir);
+    const tree = r.output.trim();
+    if (r.code === 0 && /^[0-9a-f]{40,64}$/.test(tree)) return tree;
+    console.error(`code-task: ${task.id} files not fingerprinted: ${r.output.slice(-300)}`);
+    return undefined;
+  }
+
+  /** Why the task's check does not count as passed on its files as they are now; undefined when it did, or the task has none. */
+  async #unchecked(task: CodeTask): Promise<string | undefined> {
+    if (task.check === undefined) return undefined;
+    const run = task.checked;
+    const command = checkCommand(task.dir, task.check);
+    if (run === undefined) return `the check command was never run exactly as given: ${command}`;
+    if (!run.ok) return `the check command failed the last time it ran (${command}):\n${run.output}`;
+    const tree = existsSync(task.dir) ? await this.#filesTree(task) : undefined;
+    return tree !== undefined && tree === run.tree ? undefined : `files changed after the check command last passed; run it again as the last thing: ${command}`;
+  }
+
   async #judge(goal: string, report: string, worktree: string): Promise<GoalVerdict | undefined> {
     try {
       return await this.#o.judge?.(goal, report, worktree);
@@ -745,6 +792,7 @@ export class CodeTasks {
     const range = `origin/${task.base}..HEAD`;
     const safe = (args: string[]) => this.#git(args, task.dir).catch((e: unknown) => `(${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
     const [commits, diffstat, status] = existsSync(task.dir) ? await Promise.all([safe(["log", "--oneline", "--no-decorate", range]), safe(["diff", "--stat", `origin/${task.base}...HEAD`]), safe(["status", "--porcelain"])]) : ["", "", ""];
+    const checked = task.check === undefined ? undefined : { command: task.check, passed: (await this.#unchecked(task)) === undefined };
     this.#o.onDone(task.threadId, {
       id: task.id,
       title: task.title,
@@ -761,12 +809,32 @@ export class CodeTasks {
       ...(task.kind === "review" && ok ? { review: parseReviewBlock(text) } : {}),
       ...(task.kind === "verify" && ok ? { verify: parseVerifyBlock(text) } : {}),
       ...(check === undefined ? {} : { goal: { met: check.met, reason: check.reason, rounds: task.rounds ?? 0, ...(check.blocked === true ? { blocked: true } : {}) } }),
+      ...(checked === undefined ? {} : { check: checked }),
     });
   }
 }
 
 /** The head of a text, saying so when the rest is cut: a report that just ends reads as a complete one. */
 const headOf = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}\n[cut here: ${text.length - max} more chars]` : text);
+
+/** The exact line that counts as the check: from the worktree's root, since the agent's shell keeps its last cd. */
+export const checkCommand = (dir: string, check: string): string => `cd '${dir.replaceAll("'", "'\\''")}' && (${check})`;
+
+const checkNote = (dir: string, check: string): string =>
+  `Check: rhobot takes this task as done only when the line below has exited 0 on the final files, and it reads the result itself, not your report. Run it exactly as written, alone in one foreground Bash call with timeout 600000 (no pipe, no redirect, nothing added). Any file changed after it passed needs a new run; committing does not. Do not weaken what it checks to make it pass.\n${checkCommand(dir, check)}`;
+
+/** What a finished Bash call says about the check: undefined when it was another command. Moved to the background or cut off is no pass, and neither is a nonzero exit the CLI does not count as an error (grep's 1). */
+export function checkOutcome(command: string, input: { hook_event_name: string; tool_name?: string; tool_input?: unknown; tool_response?: unknown; error?: string }): { ok: boolean; output: string } | undefined {
+  if (input.tool_name !== "Bash" || String((input.tool_input as { command?: unknown } | undefined)?.command ?? "").trim() !== command) return undefined;
+  if (input.hook_event_name === "PostToolUseFailure") return { ok: false, output: input.error ?? "" };
+  if (input.hook_event_name !== "PostToolUse") return undefined;
+  const r = (typeof input.tool_response === "object" && input.tool_response !== null ? input.tool_response : {}) as { stdout?: unknown; stderr?: unknown; interrupted?: unknown; backgroundTaskId?: unknown; returnCodeInterpretation?: unknown };
+  const output = [r.stdout, r.stderr].filter((s): s is string => typeof s === "string" && s !== "").join("\n");
+  if (r.interrupted !== false) return { ok: false, output: `it was cut off, or its result could not be read\n${output}` };
+  if (r.backgroundTaskId !== undefined) return { ok: false, output: "it went to the background (or past its timeout), so its exit code is unknown" };
+  if (r.returnCodeInterpretation !== undefined) return { ok: false, output: `nonzero exit: ${String(r.returnCodeInterpretation)}\n${output}` };
+  return { ok: true, output };
+}
 
 /** How long one session of a task may run before it is stopped; the coding agent is told, since it gets whole problems and paces itself. */
 const TASK_TIMEOUT_MS = 2 * 3_600_000;
@@ -1028,7 +1096,11 @@ export function codeToolPermission(dir: string, name: string, input: Record<stri
 /** The real coder over the Claude Agent SDK: file tools and sandboxed Bash in the worktree, the repo's own settings not loaded. */
 /** env: the SDK child's environment with the token (threads/sdk-env.ts). privateDirs: rhobot's own config and data (memory, tokens), unreadable to sandboxed commands except the task's own dirs. */
 export function claudeCoder(options: { env: Record<string, string | undefined>; model?: string; privateDirs?: string[] }): Coder {
-  return async ({ id, shellsFile, dir, gitDir, cacheDir, prompt, readOnly, network, resume, signal, steer, onActivity, onSession }) => {
+  return async ({ id, shellsFile, dir, gitDir, cacheDir, prompt, readOnly, network, resume, signal, steer, onActivity, onSession, check }) => {
+    const seeCheck = async (input: Parameters<typeof checkOutcome>[1]) => {
+      const seen = check === undefined ? undefined : checkOutcome(check.command, input);
+      if (seen !== undefined) await check?.onResult(seen.ok, seen.output);
+    };
     const abort = new AbortController();
     signal.addEventListener("abort", () => abort.abort(), { once: true });
     const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
@@ -1047,7 +1119,9 @@ export function claudeCoder(options: { env: Record<string, string | undefined>; 
         }
         return {};
       }] }],
+      PostToolUseFailure: [{ hooks: [async (input) => { await seeCheck(input); return {}; }] }],
       PostToolUse: [{ hooks: [async (input) => {
+        await seeCheck(input);
         const text = steer();
         return input.hook_event_name === "PostToolUse" && text !== undefined ? { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext: text } } : {};
       }] }],

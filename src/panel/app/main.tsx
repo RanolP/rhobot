@@ -3,12 +3,16 @@ import { createEffect, createMemo, Match, Show, Switch } from "solid-js";
 import { isPage, type Page } from "../desk.ts";
 import { getJson, navigate, replaceView, route, VIEW, viewOf } from "./api.ts";
 import { PAGES } from "./apps.tsx";
+import { DrawerEdge } from "./drawer.tsx";
 import { InfoView } from "./info.tsx";
 import { installPlayer } from "./player.ts";
 import { channelOf, listed, mainView, Sidebar, widgetOf } from "./sidebar.tsx";
 import { ThreadView } from "./thread.tsx";
 import { openApp, showWork, WorkPane, workOpen } from "./work.tsx";
 import { installZoom } from "./zoom.ts";
+
+// The mark of a link's second try (pages.ts refuse): copied along with the address it would refuse the next first try.
+if (new URLSearchParams(location.search).has("again")) history.replaceState(history.state, "", location.origin + location.pathname + location.hash);
 
 installZoom();
 installPlayer();
@@ -88,6 +92,7 @@ function App() {
   return (
     <>
       <Sidebar />
+      <DrawerEdge />
       <Show when={onCanvas() === undefined}>
       <Switch fallback={<ThreadView />}>
         <Match when={screen()}>

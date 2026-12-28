@@ -30,6 +30,11 @@ def user_text(row):
     return f"feed: {row.get('feed') or '?'}\ntitle: {row['title']}"
 
 
+def answer_text(row):
+    """What the model learns to say: the label, and under it the row's line when it has one (src/mail/secretary.ts reads this format)."""
+    return f"{row['label']}\n{row['line']}" if row.get("line") else str(row["label"])
+
+
 def to_list(x):
     return x.tolist() if hasattr(x, "tolist") else list(x)
 
@@ -121,7 +126,8 @@ async def main():
     service = tinker.ServiceClient(display_name=CFG["name"])
     trainer = await service.create_lora_training_client(base_model=CFG["base_model"], rank=CFG["rank"])
     ink = Inkling(CFG["system"])
-    data = [ink.datum(user_text(r), str(r["label"])) for r in train]
+    data = [ink.datum(user_text(r), answer_text(r)) for r in train]
+    tuned_tokens = 300 if any(r.get("line") for r in train) else 64
     d0 = data[0]
     trained = [t for t, w in zip(d0.loss_fn_inputs["target_tokens"].tolist(), d0.loss_fn_inputs["weights"].tolist()) if w > 0]
     log("example trained tokens:", trained, repr(ink.tokenizer.decode(trained)))
@@ -159,18 +165,19 @@ async def main():
         )
         tokens = list(res.sequences[0].tokens)
         text = ink.answer_text(parser, tokens)
-        return parse_label(text), (text or ink.tokenizer.decode(tokens))[-120:]
+        line = text.split("\n", 1)[1].strip() if "\n" in text else None
+        return parse_label(text), (text or ink.tokenizer.decode(tokens))[-120:], line
 
     result = {"checkpoint": ckpt.path, "config": {k: v for k, v in CFG.items() if k != "system"}, "losses": losses, "eval": {}, "rows": []}
     for split_name, split in (("test", test), ("dev", dev)):
         base_preds = await asyncio.gather(*[predict(base, r, 512) for r in split])
-        tuned_preds = await asyncio.gather(*[predict(tuned, r, 64) for r in split])
+        tuned_preds = await asyncio.gather(*[predict(tuned, r, tuned_tokens) for r in split])
         result["eval"][split_name] = {
             "base": metrics([(r["label"], b[0]) for r, b in zip(split, base_preds)]),
             "lora": metrics([(r["label"], t[0]) for r, t in zip(split, tuned_preds)]),
         }
         for r, b, t in zip(split, base_preds, tuned_preds):
-            result["rows"].append({"split": split_name, "title": r["title"], "gold": r["label"], "base": b[0], "lora": t[0], "baseTail": b[1] if b[0] is None else None})
+            result["rows"].append({"split": split_name, "title": r["title"], "gold": r["label"], "base": b[0], "lora": t[0], "baseTail": b[1] if b[0] is None else None, **({"line": t[2]} if t[2] else {})})
         log(split_name, json.dumps(result["eval"][split_name]))
     result["seconds"] = round(time.time() - started)
     (JOB / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
