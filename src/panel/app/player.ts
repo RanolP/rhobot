@@ -5,6 +5,8 @@
  * opens in the same window, where the user has it. Dragged by any part of the picture, sized by a corner.
  * Keys, while it has the focus: space, arrows (5 s, volume), [ ] (speed), m, f, Escape (closes).
  */
+import type Hls from "hls.js";
+
 const HIDE = 1800;
 const MARGIN = 8;
 const MIN = 260;
@@ -54,12 +56,20 @@ export function installPlayer() {
     const link = (e.target as Element | null)?.closest?.("a.film");
     if (!(link instanceof HTMLAnchorElement) || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
-    watch(link.href, link.dataset["name"] ?? "");
+    watch(link.href, link.dataset["name"] ?? "", link.dataset["stream"]);
   });
 }
 
-let shown: { load: (src: string, name: string) => void } | undefined;
-const watch = (src: string, name: string) => (shown ??= build()).load(src, name);
+let shown: { load: (src: string, name: string, stream: string | undefined) => void } | undefined;
+const watch = (src: string, name: string, stream: string | undefined) => (shown ??= build()).load(src, name, stream);
+
+/** hls.js, once the host says the video is cut for streaming. Undefined: play the file itself. */
+async function streamer(stream: string | undefined): Promise<typeof Hls | undefined> {
+  if (stream === undefined || !(await fetch(stream).then((r) => r.ok, () => false))) return undefined;
+  const at: string = "/hls.js";
+  const lib = await (import(at) as Promise<{ default: typeof Hls }>).then((m) => m.default, () => undefined);
+  return lib?.isSupported() === true ? lib : undefined;
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, ...inside: Node[]): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -220,6 +230,41 @@ function build() {
     video.src = src;
     if (cut?.playing !== false) void video.play().catch(() => {});
   };
+  /** The video in the window, by the address of its file: while it streams, video.src is not that. */
+  let current: string | undefined;
+  let hls: Hls | undefined;
+  const unstream = () => {
+    hls?.destroy();
+    hls = undefined;
+  };
+  const open = async (src: string, stream: string | undefined) => {
+    unstream();
+    clearTimeout(retry);
+    video.pause();
+    said.textContent = "받는 중…";
+    const lib = await streamer(stream);
+    // Closed, or another video, meanwhile.
+    if (current !== src) return;
+    if (lib === undefined || stream === undefined) return start(src);
+    // A restart of the host is waited out by asking again; the default gives up on a piece sooner than that.
+    const again = { maxNumRetry: 8, retryDelayMs: 500, maxRetryDelayMs: 4000 };
+    const it = (hls = new lib({ startPosition: cut?.at ?? -1, backBufferLength: 60, fragLoadPolicy: { default: { maxTimeToFirstByteMs: 10_000, maxLoadTimeMs: 60_000, timeoutRetry: again, errorRetry: again } } }));
+    let mended = false;
+    it.on(lib.Events.MANIFEST_PARSED, () => { if (cut?.playing !== false) void video.play().catch(() => {}); });
+    it.on(lib.Events.ERROR, (_, e) => {
+      if (!e.fatal || hls !== it) return;
+      if (e.type === lib.ErrorTypes.MEDIA_ERROR && !mended) {
+        mended = true;
+        return it.recoverMediaError();
+      }
+      // What the stream cannot do the file may, and its own errors tell the user what is wrong.
+      cut = { at: video.currentTime, playing: !video.paused };
+      unstream();
+      start(src);
+    });
+    it.loadSource(stream);
+    it.attachMedia(video);
+  };
   // A restart of the host (each deploy) breaks the connection: the video is taken up again where it was.
   const revive = async (fresh: boolean) => {
     const src = video.src;
@@ -233,6 +278,8 @@ function build() {
     wake();
   };
   video.addEventListener("error", () => {
+    // hls.js tells of its own errors.
+    if (hls !== undefined) return;
     cut ??= { at: video.currentTime, playing: !video.paused };
     broke = cut.at;
     void revive(true);
@@ -300,6 +347,8 @@ function build() {
     clearTimeout(idle);
     clearTimeout(retry);
     removeEventListener("resize", resized);
+    current = undefined;
+    unstream();
     video.pause();
     // Lets go of the connection, which else goes on filling the buffer.
     video.removeAttribute("src");
@@ -310,16 +359,17 @@ function build() {
     dispatchEvent(new Event("film-closed"));
   };
   return {
-    load: (src: string, name: string) => {
+    load: (src: string, name: string, stream: string | undefined) => {
       title.textContent = name;
       box.setAttribute("aria-label", name === "" ? "영상" : name);
       if (!box.isConnected) document.body.append(box);
-      const other = video.src !== src;
-      if (other || video.error !== null) {
+      const other = current !== src;
+      current = src;
+      if (other || (video.error !== null && hls === undefined)) {
         // The same video after it broke goes on from where it was.
         cut = other || cut === undefined ? undefined : { ...cut, playing: true };
         judge.reset();
-        start(src);
+        void open(src, stream);
         fit();
       } else void video.play().catch(() => {});
       for (const t of [tell, tellSound, tellSpeed, tellPlay]) t();

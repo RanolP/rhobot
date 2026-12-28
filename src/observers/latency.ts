@@ -1,4 +1,5 @@
-import { monitorEventLoopDelay } from "node:perf_hooks";
+import { availableParallelism, loadavg } from "node:os";
+import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 
 /**
  * How long the panel's answers take, watched by rhobot itself so the user is not the one to notice: when the 99th percentile
@@ -36,9 +37,14 @@ export class Latency {
     if (this.#answers.length > KEEP) this.#answers.shift();
   }
 
-  /** heldMs: the 99th percentile of how long the thread was held since the last check. */
-  check(heldMs: number): void {
-    if (heldMs > HELD_LIMIT_MS) this.#slow("held", `rhobot's one thread was held ${Math.round(heldMs)}ms at the 99th percentile of the last ${CHECK_MS / 60_000} minutes (limit ${HELD_LIMIT_MS}ms)`);
+  /**
+   * heldMs: the 99th percentile of how long the thread was held since the last check. use: what the thread did in that time,
+   * as shares of it. A busy loop with little processor time was not computing: it waited for a processor or for a blocking
+   * call, and no code of ours that computes is to blame.
+   */
+  check(heldMs: number, use: { cpu: number; active: number; load: number; cores: number }): void {
+    const percent = (share: number) => `${Math.round(share * 100)}%`;
+    if (heldMs > HELD_LIMIT_MS) this.#slow("held", `rhobot's one thread was held ${Math.round(heldMs)}ms at the 99th percentile of the last ${CHECK_MS / 60_000} minutes (limit ${HELD_LIMIT_MS}ms); it was busy ${percent(use.active)} of that time and on a processor ${percent(use.cpu)} (much less than busy: it waited for a processor or a blocking call), machine load ${use.load.toFixed(1)} on ${use.cores} cores`);
     this.#answers = this.#answers.filter((a) => this.#now() - a.at < KEEP_MS);
     if (this.#answers.length < ENOUGH) return;
     const at = p99(this.#answers.map((a) => a.ms));
@@ -51,10 +57,18 @@ export class Latency {
 
   start(): void {
     this.#held.enable();
+    let at = performance.now();
+    let cpu = process.threadCpuUsage();
+    let loop = performance.eventLoopUtilization();
     this.#timer = setInterval(() => {
       const held = this.#held.percentile(99) / 1e6;
       this.#held.reset();
-      this.check(held);
+      const used = process.threadCpuUsage(cpu);
+      const use = { cpu: (used.user + used.system) / 1000 / (performance.now() - at), active: performance.eventLoopUtilization(loop).utilization, load: loadavg()[1] ?? 0, cores: availableParallelism() };
+      at = performance.now();
+      cpu = process.threadCpuUsage();
+      loop = performance.eventLoopUtilization();
+      this.check(held, use);
     }, CHECK_MS);
     this.#timer.unref();
   }

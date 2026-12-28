@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DeliveryReceipt, Interface } from "../interfaces/interface.ts";
+import { WEB_CHAT } from "../interfaces/web-chat.ts";
 import type { Router } from "../router/router.ts";
 import { isFrontierModel } from "../agents/agent-facts.ts";
 import type { Front, FrontAnswer } from "../front/front.ts";
@@ -1299,6 +1300,10 @@ export class Orchestrator {
     }
     const origin = this.threads.origin(threadId) ?? { interface: ORCHESTRATOR };
     const messageId = payloadOf(event)["messageId"];
+    // The web chat gives its messages no id of their own: there the reaction names the message's event, which the panel draws it on.
+    const reactTo = typeof messageId === "number" || typeof messageId === "string" ? messageId : origin.interface === WEB_CHAT ? event.id : undefined;
+    // A reaction that cannot be shown was not made: the worker must not read it as "already acknowledged".
+    if (answer !== undefined && reactTo === undefined) answer = { ...answer, react: "" };
     const say = (suffix: string, input: EventInput) => {
       const id = `${event.id}.${suffix}`;
       const out = this.#enter(this.#threadHandler?.name ?? ORCHESTRATOR, input, id);
@@ -1306,8 +1311,8 @@ export class Orchestrator {
       this.#transcribe(threadId, "out", out);
     };
     try {
-      if (answer !== undefined && answer.react !== "" && (typeof messageId === "number" || typeof messageId === "string")) {
-        say("front-react", { type: "reaction", threadId, target: origin, payload: { messageId, emoji: answer.react, front: true } });
+      if (answer !== undefined && answer.react !== "") {
+        say("front-react", { type: "reaction", threadId, target: origin, payload: { messageId: reactTo, emoji: answer.react, front: true } });
       }
       if (answer !== undefined && answer.reply !== "") {
         say("front", { type: "message", threadId, target: origin, payload: { text: answer.reply, ...(typeof messageId === "number" ? { replyTo: messageId } : {}), front: true } });

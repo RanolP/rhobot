@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
+import { createWebChat } from "../../src/interfaces/web-chat.ts";
 import type { Event } from "../../src/orchestrator/event.ts";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import { ScriptedRouter } from "../../src/router/scripted.ts";
@@ -128,6 +129,22 @@ try {
     await o.idle();
     assert.match(given[0]?.status ?? "", /^현재 시각: \d{4}-\d\d-\d\d \d\d:\d\d KST\n/);
     assert.match(given[0]?.recent ?? "", /2026-01-02 16:46 KST \[telegram\.message\] 이따 미팅/);
+    await o.stop();
+  }
+
+  // bv2y. Regression caught: the main session's reaction to a web chat message (which has no messageId) was dropped, yet the
+  // worker was told it had been made, so the user saw nothing until the worker's first answer.
+  for (const [iface, shown] of [["WebChat", true], ["Console", false]] as const) {
+    const dir = await mkdtemp(join(tmp, "front-react-"));
+    const seenY: Event[] = [];
+    const o = new Orchestrator({ router: new ScriptedRouter(() => "Null"), interfaces: () => [createWebChat().iface], threadHandler: { name: "threads", receive(e) { seenY.push(e); } }, front: async () => ({ reply: "", react: "👌", forward: true, stop: false }), unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m) });
+    o.start();
+    const { id } = await o.openThread({ interface: iface }, undefined);
+    const said = o.submit("WebChat", { type: "webchat.message", threadId: id, payload: { text: "이거 고쳐 줘" } });
+    await o.idle();
+    const reactions = o.threadLog(id)!.log.filter((l) => l.event.type === "reaction").map((l) => (l.event.payload as { messageId?: unknown }).messageId);
+    assert.deepEqual(reactions, shown ? [said.id] : [], `${iface}: the reaction names the message's event`);
+    assert.deepEqual((seenY.at(-1)?.payload as { front?: unknown }).front, shown ? { react: "👌" } : undefined, `${iface}: the worker hears only of a reaction that was shown`);
     await o.stop();
   }
 

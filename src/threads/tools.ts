@@ -858,6 +858,8 @@ function coreTools(tools: AgentTools, memory?: OkfMemory, threadId?: string, cod
       if (a.content_base64 !== undefined && (a.path !== undefined || a.content !== undefined)) throw new Error("give only one of path, content and content_base64");
       const path = a.content_base64 !== undefined ? await writeBinary(a.content_base64, a.file_name) : a.path !== undefined && a.content === undefined ? await keepSent(a.path) : a.path;
       const sent = await tools.sendFile({ ...(path === undefined ? {} : { path }), ...(a.content === undefined ? {} : { content: a.content }), ...(a.file_name === undefined ? {} : { fileName: a.file_name }), ...(a.caption === undefined ? {} : { caption: a.caption }), ...(a.as_photo === undefined ? {} : { asPhoto: a.as_photo }), ...(a.reply_to === undefined ? {} : { replyTo: a.reply_to }) });
+      // Begun now, a long video is likely cut for streaming by the time it is played.
+      if (path !== undefined && /\.(mp4|m4v|mov|webm)$/i.test(path)) void import("../media/hls.ts").then((m) => m.makeStream(path)).catch(() => {});
       return `File sent.${idsNote(sent)}`;
     }),
     def("react", "React to the user's message with an emoji (Telegram: one reaction per message for a non-Premium bot). Use the messageId from the event payload as it is (a number on Telegram, a string on Discord). A reaction alone can answer the user without a text reply; it also acknowledges a request before work that takes several tool calls.", { message_id: MESSAGE_ID, emoji: STR }, async ({ message_id, emoji }) => {
@@ -1106,8 +1108,8 @@ function watchTools(watch: NonNullable<ToolDeps["watch"]>): NeutralTool[] {
 }
 
 /**
- * Debugging the orchestrator's routing from inside: route_log lists what was placed where and why (newest first), route_show
- * gives one record's full recorded input, route_replay re-runs a recorded choice (with the live prompt or a candidate one).
+ * Debugging the orchestrator's routing from inside: route_log lists what was placed where and why (newest first) and,
+ * by id, gives one record's full recorded input; route_replay re-runs a recorded choice (with the live prompt or a candidate one).
  */
 function routingTools(routing: NonNullable<ToolDeps["routing"]>, threadId: string | undefined): NeutralTool[] {
   const { label, evaluate } = routing;
@@ -1116,7 +1118,7 @@ function routingTools(routing: NonNullable<ToolDeps["routing"]>, threadId: strin
       ? [
           def(
             "route_label",
-            "Teacher label for the router (the student): say an event this thread received was routed wrong and where it belonged. Use it the moment you see a misroute: a message that continues another thread's conversation landed here (or opened a new thread), a new topic was pushed into this thread, or a notice nobody needed reached you. ref: the eventId you received (or a choose record id from route_log); expected: one of the option labels the router saw (e.g. thread:<id>, 새 스레드, Null; route_show lists them), or any of these three forms when a code rule placed the event without the router (a message to the main conversation); why: one line on the clue the router missed. Labels feed route_eval and the router-distill skill.",
+            "Teacher label for the router (the student): say an event this thread received was routed wrong and where it belonged. Use it the moment you see a misroute: a message that continues another thread's conversation landed here (or opened a new thread), a new topic was pushed into this thread, or a notice nobody needed reached you. ref: the eventId you received (or a choose record id from route_log); expected: one of the option labels the router saw (e.g. thread:<id>, 새 스레드, Null; route_log with the record's id lists them), or any of these three forms when a code rule placed the event without the router (a message to the main conversation); why: one line on the clue the router missed. Labels feed route_eval and the router-distill skill.",
             { ref: STR, expected: STR, why: STR },
             (a) => label(threadId, { ref: a.ref, expected: a.expected, why: a.why }),
           ),
@@ -1134,9 +1136,14 @@ function routingTools(routing: NonNullable<ToolDeps["routing"]>, threadId: strin
       : []),
     def(
       "route_log",
-      `The orchestrator's route log, newest first: dispatch records (eventId, type, source, via: replay|rule|notice|target|threadId|router, destination such as thread:<id>, sink:<name>, interface:<name>, and a note when a fallback or a new thread was involved) and choose records (each router call: the state's gist, the offered option labels, the choice, the router's one-line reason, error, ms). Filter by query (words in the record's JSON, e.g. an event id, a thread id, a message text), kind, or since (ISO). Kept 14 days. The live routing prompt is config/routing-prompt.md of the running release (edit it in your worktree).`,
-      { query: STR.optional(), kind: z.enum(["choose", "dispatch", "label"]).optional(), since: STR.optional(), limit: z.number().int().min(1).max(200).optional() },
-      ({ query, kind, since, limit = 30 }) => {
+      `The orchestrator's route log, newest first: dispatch records (eventId, type, source, via: replay|rule|notice|target|threadId|router, destination such as thread:<id>, sink:<name>, interface:<name>, and a note when a fallback or a new thread was involved) and choose records (each router call: the state's gist, the offered option labels, the choice, the router's one-line reason, error, ms). Filter by query (words in the record's JSON, e.g. an event id, a thread id, a message text), kind, or since (ISO). id (a record's id from this list): that one record in full instead; for a choose record the exact state event and criteria (option label to description) the router saw, its answer and reason. Kept 14 days. The live routing prompt is config/routing-prompt.md of the running release (edit it in your worktree).`,
+      { id: STR.optional(), query: STR.optional(), kind: z.enum(["choose", "dispatch", "label"]).optional(), since: STR.optional(), limit: z.number().int().min(1).max(200).optional() },
+      ({ id, query, kind, since, limit = 30 }) => {
+        if (id !== undefined) {
+          const record = routing.records().find((r) => r.id === id);
+          if (!record) throw new Error(`no route record ${id}: give a record's id from route_log; for an event or thread id use query`);
+          return record;
+        }
         const words = (query ?? "").toLowerCase().split(/\s+/).filter((w) => w !== "");
         const from = since === undefined ? undefined : Date.parse(since);
         return routing
@@ -1152,11 +1159,6 @@ function routingTools(routing: NonNullable<ToolDeps["routing"]>, threadId: strin
           .map(summarize);
       },
     ),
-    def("route_show", "One route record in full by id (from route_log): for a choose record the exact state event and criteria (option label to description) the router saw, its answer and reason.", { id: STR }, ({ id }) => {
-      const record = routing.records().find((r) => r.id === id);
-      if (!record) throw new Error(`no route record ${id}`);
-      return record;
-    }),
     def(
       "route_replay",
       "Re-run a recorded router choice (a choose record id from route_log) with its recorded input, times times (default 3, max 5) to see whether the choice is stable. instructions: a candidate routing prompt to try instead of the live one; without it the live prompt runs. Same choice under the live prompt points at the prompt or the offered options (code), a different one at nondeterminism or a prompt change since. Each run is a real model call.",

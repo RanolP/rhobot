@@ -21,8 +21,6 @@ JOB = Path(sys.argv[1])
 CFG = json.loads((JOB / "config.json").read_text())
 ROWS = [json.loads(line) for line in (JOB / "data.jsonl").read_text().splitlines() if line.strip()]
 
-LINE_WEIGHT = 4.0  # what a row's whole line weighs in the loss, in label tokens
-
 
 def log(*args):
     print(time.strftime("%H:%M:%S"), *args, flush=True)
@@ -75,17 +73,6 @@ class Inkling:
         model_input, weights = self.adapt.training_example_to_tinker_model_input_and_weights(example)
         tokens = to_list(model_input.to_ints())
         weights = [float(w) for w in to_list(weights)]
-        if "\n" in answer:
-            # A line has some 30 tokens and the label one: unscaled, the line takes nearly all of the loss and the labels get worse.
-            label = answer.split("\n", 1)[0]
-            alone = self.renderer.render_for_sft(self._msgs(user, label))[-1]
-            alone_tokens = to_list(self.adapt.training_example_to_tinker_model_input_and_weights(alone)[0].to_ints())
-            n = next((i for i, (a, b) in enumerate(zip(tokens, alone_tokens)) if a != b), min(len(tokens), len(alone_tokens)))
-            if self.tokenizer.decode(tokens[n - 1 : n]).strip() != label:
-                raise ValueError(f"the label is not a token of its own before the line: {self.tokenizer.decode(tokens[max(0, n - 3) : n + 3])!r}")
-            tail = sum(weights[n:])
-            if tail > LINE_WEIGHT:
-                weights = weights[:n] + [w * LINE_WEIGHT / tail for w in weights[n:]]
         return types.Datum(
             model_input=types.ModelInput.from_ints(tokens[:-1]), loss_fn_inputs={"target_tokens": tokens[1:], "weights": weights[1:]}
         )
