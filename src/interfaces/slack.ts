@@ -159,7 +159,7 @@ export function appTokenMismatch(botApp: string | undefined, socketApp: string |
 }
 
 /** Every bot scope the features use, so a restart names what is missing at once instead of one failure at a time. */
-export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "chat:write.customize","im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history", "files:write", "code_channels:manage"] as const;
+export const SLACK_SCOPES = ["app_mentions:read", "chat:write", "chat:write.customize","im:history", "im:read", "im:write", "reactions:write", "users:read", "channels:history", "groups:history", "files:write", "files:read", "code_channels:manage"] as const;
 /**
  * The name the bot's messages show. Slack fixes the bot user's display name at install and its manifest refuses non-ASCII
  * there, so a Korean name goes on each message instead (chat.postMessage username, needs chat:write.customize; without
@@ -182,6 +182,37 @@ export function slackToPlain(text: string, botId: string | undefined): string {
     .replace(/<(https?:[^>]+)>/g, "$1")
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
     .trim();
+}
+
+/** A message a person typed: plain, or with a file attached (Slack gives that one a subtype of its own). Edits, joins and the like are not. */
+const isSaid = (m: Json): boolean => m["subtype"] === undefined || m["subtype"] === "file_share";
+
+/** A message's files as lines the agent reads: an image with the id slack_image opens, anything else by name. */
+export function slackFileMarks(files: unknown): string {
+  return (Array.isArray(files) ? files : []).filter(isRecord).map((f) => {
+    const name = String(f["name"] ?? f["title"] ?? "file").replace(/[[\]\n]/g, " ");
+    return String(f["mimetype"] ?? "").startsWith("image/") && typeof f["id"] === "string" ? `[이미지: ${name} (slack_image ${f["id"]})]` : `[파일: ${name}]`;
+  }).join("\n");
+}
+
+/** What a message says: its words (cut at max), then its files, so a cut never drops an image. */
+function slackSaid(m: Json, botId: string | undefined, max = Infinity): string {
+  return [slackToPlain(typeof m["text"] === "string" ? m["text"] : "", botId).slice(0, max), slackFileMarks(m["files"])].filter((t) => t !== "").join("\n");
+}
+
+/** The image types a model takes, and how large an original may be before Slack's own 1024px copy is used instead. */
+const VIEWABLE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const IMAGE_MAX_BYTES = 3_500_000;
+const IMAGE_MAX_SIDE = 2_000;
+
+/** Which copy of an image file to fetch: the original while a model takes it, else Slack's largest thumbnail. Only Slack's own hosts: the bot token goes along. */
+export function slackImageUrl(file: Json): string | undefined {
+  const fits = VIEWABLE.has(String(file["mimetype"])) && Number(file["size"] ?? 0) <= IMAGE_MAX_BYTES && Math.max(Number(file["original_w"] ?? 0), Number(file["original_h"] ?? 0)) <= IMAGE_MAX_SIDE;
+  const urls = [...(fits ? [file["url_private"]] : []), file["thumb_1024"], file["thumb_960"], file["thumb_720"], file["thumb_480"], file["thumb_360"]];
+  return urls.find((u): u is string => {
+    const at = typeof u === "string" ? URL.parse(u) : null;
+    return at !== null && at.protocol === "https:" && (at.hostname === "slack.com" || at.hostname.endsWith(".slack.com"));
+  });
 }
 
 /**
@@ -391,7 +422,7 @@ export function missedMentions(msgs: Json[], thread: (m: Json) => Json[], botId:
   const byBot = (m: Json) => m["user"] === botId || (botAppId !== undefined && m["app_id"] === botAppId);
   return msgs.filter((m) => {
     const ts = String(m["ts"]);
-    if (typeof m["user"] !== "string" || m["bot_id"] !== undefined || m["subtype"] !== undefined || byBot(m)) return false;
+    if (typeof m["user"] !== "string" || m["bot_id"] !== undefined || !isSaid(m) || byBot(m)) return false;
     if (!String(m["text"] ?? "").includes(`<@${botId}>`) || heard(ts)) return false;
     return !thread(m).some((r) => byBot(r) && Number(r["ts"]) > Number(ts));
   });
@@ -403,7 +434,7 @@ export function missedMentions(msgs: Json[], thread: (m: Json) => Json[], botId:
  * bounds which threads are worth reading, newest first.
  */
 export async function lastTalk(msgs: Json[], replies: (root: string) => Promise<Json[]>, person: (user: string) => boolean): Promise<{ root: string; threaded: boolean } | undefined> {
-  const said = (m: Json) => typeof m["user"] === "string" && m["bot_id"] === undefined && m["subtype"] === undefined && person(m["user"]);
+  const said = (m: Json) => typeof m["user"] === "string" && m["bot_id"] === undefined && isSaid(m) && person(m["user"]);
   let last: { at: number; root: string; threaded: boolean } | undefined;
   const see = (m: Json, root: string, threaded: boolean) => {
     const at = Number(m["ts"]);
@@ -439,10 +470,13 @@ export function blockText(blocks: unknown): string {
   return Object.entries(blocks).map(([k, v]) => ((k === "text" || k === "alt_text") && typeof v === "string" ? v : typeof v === "object" ? blockText(v) : "")).filter((t) => t.length > 0).join("\n");
 }
 
+/** An image someone posted, with its bytes (base64). */
+export type SlackImage = { name: string; data: string; mimeType: string };
+
 /** A member's profile with their photo's bytes (base64). */
 export type SlackProfile = { user: { id: string; name?: string; realName?: string; title?: string; photoUrl: string }; photo: { data: string; mimeType: string } };
 
-export function createSlack(options: SlackOptions): { iface: Interface; profile(who: string): Promise<SlackProfile>;start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]>; openCodeChannel(request: CodeChannelRequest): Promise<{ channel: string }> } {
+export function createSlack(options: SlackOptions): { iface: Interface; profile(who: string): Promise<SlackProfile>; image(file: string, channel?: string): Promise<SlackImage>; start(submit: Submit): Promise<void>; stop(): void; useAppToken(token: string): void; read(permalink: string, query?: string): Promise<unknown>; search(query: string, opts?: SlackSearchOptions): Promise<unknown[]>; openCodeChannel(request: CodeChannelRequest): Promise<{ channel: string }> } {
   /** Set at start: opening a code channel hands its first work to a new thread as an event. */
   let submitted: Submit | undefined;
   /** Per channel, whether it is a code channel (fixed at creation, so asked once). */
@@ -749,7 +783,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
     for (const m of msgs) {
       const mine = m["user"] === botId || (botAppId !== undefined && m["app_id"] === botAppId);
       const from = mine ? SLACK_BOT_NAME : typeof m["user"] === "string" ? await nameOf(m["user"]) : String((isRecord(m["bot_profile"]) && m["bot_profile"]["name"]) || m["username"] || "bot");
-      out.push({ ts: String(m["ts"]), from, text: slackToPlain(String(m["text"] ?? ""), botId).slice(0, 1500), ...(mine ? { self: true } : {}) });
+      out.push({ ts: String(m["ts"]), from, text: slackSaid(m, botId, 1500), ...(mine ? { self: true } : {}) });
     }
     return out;
   };
@@ -840,8 +874,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
 
   /** A lounge message, from a person or another bot: kept for the cron run; a person's is also read once its talk goes quiet. */
   const onLounge = async (e: Json, channel: string) => {
-    if (e["type"] !== "message" || (e["subtype"] !== undefined && e["subtype"] !== "bot_message")) return;
-    const text = slackToPlain(typeof e["text"] === "string" ? e["text"] : "", botId);
+    if (e["type"] !== "message" || (!isSaid(e) && e["subtype"] !== "bot_message")) return;
+    const text = slackSaid(e, botId, 1500);
     if (e["user"] === botId || (botAppId !== undefined && e["app_id"] === botAppId)) return;
     // A mention of this bot arrives as app_mention too and is answered there.
     if (text.trim() === "" || (botId !== undefined && String(e["text"] ?? "").includes(`<@${botId}>`))) return;
@@ -849,7 +883,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
     const from = typeof e["user"] === "string" ? await nameOf(e["user"]) : String((isRecord(e["bot_profile"]) && e["bot_profile"]["name"]) || e["username"] || "bot");
     const ts = String(e["ts"]);
     const threadTs = typeof e["thread_ts"] === "string" ? { threadTs: e["thread_ts"] } : {};
-    chatter.set(channel, [...(chatter.get(channel) ?? []), { from, bot, text: text.slice(0, 1500), ts, ...threadTs }].slice(-CHANNEL_CONTEXT));
+    chatter.set(channel, [...(chatter.get(channel) ?? []), { from, bot, text, ts, ...threadTs }].slice(-CHANNEL_CONTEXT));
     // Only people are answered: two bots must not ping-pong.
     if (!bot && typeof e["user"] === "string" && take(channel, ts)) hear(channel, { ts, ...threadTs, user: e["user"], text });
   };
@@ -915,16 +949,16 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
     const ts = String(e["ts"]);
     const token = user === options.ownerId ? actionTokenOf(e) : undefined;
     if (token !== undefined) void secrets.set(SEARCH_TOKEN, token).catch((err: unknown) => options.log(`slack: search token not stored: ${err instanceof Error ? err.message : String(err)}`));
-    const text = slackToPlain(typeof e["text"] === "string" ? e["text"] : "", botId);
+    const text = slackSaid(e, botId);
     const inThread: { threadTs?: string } = typeof e["thread_ts"] === "string" ? { threadTs: e["thread_ts"] } : {};
     // In a code channel every message is the session's, mention or not. A mention arrives twice (app_mention and message); take() keeps one.
-    if ((e["type"] === "app_mention" || (e["type"] === "message" && e["channel_type"] !== "im" && e["subtype"] === undefined)) && (await inCodeChannel(channel))) {
+    if ((e["type"] === "app_mention" || (e["type"] === "message" && e["channel_type"] !== "im" && isSaid(e))) && (await inCodeChannel(channel))) {
       if (text.trim() !== "" && take(channel, ts)) hear(channel, { ts, ...inThread, user, text }, true);
       return;
     }
     // A reply in a thread without a mention may be said to the bot (its own post, or a thread it answered in): read once the
     // talk goes quiet. A mention arrives as app_mention too and is taken there.
-    if (e["type"] === "message" && e["channel_type"] !== "im" && e["subtype"] === undefined && typeof e["thread_ts"] === "string" && text.trim() !== "" && !(botId !== undefined && String(e["text"] ?? "").includes(`<@${botId}>`))) {
+    if (e["type"] === "message" && e["channel_type"] !== "im" && isSaid(e) && typeof e["thread_ts"] === "string" && text.trim() !== "" && !(botId !== undefined && String(e["text"] ?? "").includes(`<@${botId}>`))) {
       if (take(channel, ts)) hear(channel, { ts, ...inThread, user, text });
       return;
     }
@@ -935,7 +969,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       return;
     }
     // A DM: only the owner's is a conversation; anyone else is told to mention the bot in a channel instead.
-    if (e["type"] !== "message" || e["channel_type"] !== "im" || e["subtype"] !== undefined) return;
+    if (e["type"] !== "message" || e["channel_type"] !== "im" || !isSaid(e)) return;
     if (user !== options.ownerId) {
       options.log(`slack: DM from ${user} (not the owner${options.ownerId === undefined ? "; slack-owner-id is not set" : ""})`);
       await call("chat.postMessage", { channel, text: "DM은 주인만 쓸 수 있어. 채널에서 나를 멘션해 물어봐 줘." }).catch(() => {});
@@ -1152,6 +1186,19 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
         photo: { data: Buffer.from(await res.arrayBuffer()).toString("base64"), mimeType },
       };
     },
+    async image(id, channel) {
+      const info = await call("files.info", { file: id });
+      const file = isRecord(info["file"]) ? info["file"] : {};
+      if (channel !== undefined && ![file["channels"], file["groups"], file["ims"]].flat().includes(channel)) throw new Error("that file is not shared in this channel");
+      const url = slackImageUrl(file);
+      if (!String(file["mimetype"] ?? "").startsWith("image/") || url === undefined) throw new Error(`slack file ${id} is not an image that can be shown (${String(file["mimetype"] ?? "no type")})`);
+      const res = await steadyFetch(url, { headers: { Authorization: `Bearer ${options.botToken}` } }, AbortSignal.timeout(FILE_TIMEOUT_MS));
+      if (!res.ok) throw new Error(`slack image: HTTP ${res.status}`);
+      // A token Slack does not accept for files gets a sign-in page with status 200.
+      const mimeType = (res.headers.get("content-type") ?? "").split(";")[0] ?? "";
+      if (!VIEWABLE.has(mimeType)) throw new Error(`slack image: got ${mimeType || "no type"} instead of an image`);
+      return { name: String(file["name"] ?? id), data: Buffer.from(await res.arrayBuffer()).toString("base64"), mimeType };
+    },
     async read(permalink, query) {
       // A link to the channel itself: its latest messages, each with the ts that opens its thread.
       const link = slackLink(permalink);
@@ -1188,8 +1235,7 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       for (const m of whole === undefined ? raw : raw.reverse()) {
         const user = typeof m["user"] === "string" ? await nameOf(m["user"]) : String(m["username"] ?? m["bot_id"] ?? "?");
         const ts = String(m["ts"] ?? "");
-        const files = Array.isArray(m["files"]) ? m["files"].filter(isRecord).map((f) => String(f["name"] ?? f["title"] ?? "file")) : [];
-        messages.push({ user, at: new Date(Number(ts) * 1000).toISOString(), ...(ts === at.ts ? { linked: true } : {}), ...(whole === undefined ? {} : { ts, ...(typeof m["reply_count"] === "number" ? { replies: m["reply_count"] } : {}) }), text: slackToPlain(String(m["text"] ?? ""), undefined), ...(files.length > 0 ? { files } : {}) });
+        messages.push({ user, at: new Date(Number(ts) * 1000).toISOString(), ...(ts === at.ts ? { linked: true } : {}), ...(whole === undefined ? {} : { ts, ...(typeof m["reply_count"] === "number" ? { replies: m["reply_count"] } : {}) }), text: slackSaid(m, undefined) });
       }
       return { channel: at.channel, messages };
     },

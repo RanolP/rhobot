@@ -28,7 +28,7 @@ export const GUEST_TOOLS: ReadonlySet<string> = new Set([
   "web_read",
   "jira_search", "jira_show", "jira_flow",
   "github_read", "github_search", "github_tree",
-  "slack_read",
+  "slack_read", "slack_image",
   "code_run",
 ]);
 
@@ -44,7 +44,7 @@ export type GuestRun = {
 const IMPROVE_LIMIT = 3;
 
 /**
- * A guest thread's tools: the read tools, slack_read held to the channel it was asked in (the answer lands there, so it
+ * A guest thread's tools: the read tools, slack_read and slack_image held to the channel it was asked in (the answer lands there, so it
  * shows nothing new to that audience), and improve_request, which turns a wish for rhobot itself into an agenda item the
  * owner decides on. Channel text shaped it, so it is never auto-built (implementable false) and capped per thread.
  */
@@ -52,7 +52,13 @@ export function guestTools(all: readonly NeutralTool[], { channel, openCodeChann
   const tools = all
     .filter((t) => GUEST_TOOLS.has(t.name))
     .map((t): NeutralTool =>
-      t.name !== "slack_read"
+      t.name === "slack_image"
+        ? {
+            ...t,
+            description: `${t.description} Here it opens only images shared in this same channel.`,
+            run: (args) => (channel === undefined ? { error: "no channel to read images from here" } : t.run({ ...(args as object), channel })),
+          }
+        : t.name !== "slack_read"
         ? t
         : {
             ...t,
