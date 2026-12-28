@@ -670,15 +670,17 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       if (event.type === "reaction") {
         const ts = isRecord(p) ? p["messageId"] : undefined;
         const name = isRecord(p) && typeof p["emoji"] === "string" ? REACTIONS[p["emoji"]] : undefined;
-        if (typeof ts !== "string" || name === undefined) return { where: "slack: reaction skipped (no message ts or no Slack name for the emoji)" };
-        try {
-          await call("reactions.add", { channel, timestamp: ts, name });
-          // In a channel the reaction may be the whole answer: the 👀 gives way to it, and an answer in words still brings its ✅.
-          // In the owner's DM a quick 👌 comes before the work, so there the 👀 stays until composing stops.
-          if (guest && name !== "eyes") await call("reactions.remove", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
-        } catch (e) {
-          options.log(`slack: reaction failed: ${e instanceof Error ? e.message : String(e)}`);
+        if (typeof ts !== "string" || name === undefined) {
+          // The main session's quick reaction is a courtesy nobody waits on. The agent's own may be its whole answer, so it must
+          // hear that nothing was shown (the throw reaches its react call).
+          if (isRecord(p) && p["front"] === true) return { where: "slack: reaction skipped (no message ts or no Slack name for the emoji)" };
+          throw new Error(typeof ts !== "string" ? "slack: the reaction names no message ts (use payload.messageId of a Slack message)" : `slack: no Slack name for this emoji; use one of ${Object.keys(REACTIONS).join(" ")}`);
         }
+        // already_reacted: the reaction stands, which is all that was asked. Any other refusal goes back to the agent.
+        await call("reactions.add", { channel, timestamp: ts, name }).catch((e: unknown) => { if (!(e instanceof Error && e.message.endsWith(": already_reacted"))) throw e; });
+        // In a channel the reaction may be the whole answer: the 👀 gives way to it, and an answer in words still brings its ✅.
+        // In the owner's DM a quick 👌 comes before the work, so there the 👀 stays until composing stops.
+        if (guest && name !== "eyes") await call("reactions.remove", { channel, timestamp: ts, name: "eyes" }).catch(() => {});
         return { where: `slack ${channel}` };
       }
       let text = typeof p === "string" ? p : isRecord(p) && typeof p["text"] === "string" ? p["text"] : JSON.stringify(p);
