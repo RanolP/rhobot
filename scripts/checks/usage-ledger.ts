@@ -1,6 +1,6 @@
 // Checks: what runs cost, and what their calls tell of speed and thinking. Run alone: node scripts/checks/<file>.ts.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { finish } from "../check-light.ts";
@@ -57,6 +57,31 @@ try {
       assert.deepEqual(causes(first, run(60, "p1", 0, { id: "a", from: "a" })), ["ttl"]);
       assert.deepEqual(causes(first, run(1, "p2", 100, { id: "b" }), run(2, "p1", 0, { id: "f", from: "a" })), ["unknown"], "a fork compares with the session it came from, not the thread's latest");
       assert.deepEqual(causes(run(0, "p1", 100), run(1, "p2", 0)), ["prompt-changed"], "rows from before the session field");
+      const starts = cacheMisses([first, run(1, "p1", 0, { id: "b" }), run(2, "p1", 100, { id: "b", from: "b" })]).sessionStarts;
+      assert.deepEqual([starts.runs, starts.hits, starts.recent.map((s) => s.read)], [2, 1, [100, 0]], "session starts count with their hits, a resumed run does not");
+      const { firstCallOf } = await import("../../src/observers/usage-ledger.ts");
+      assert.equal(firstCallOf({ cache_creation_input_tokens: 9, cache_creation: { ephemeral_1h_input_tokens: 7 } }, "p")?.creation1h, 7);
+    }
+    // Request dumps: a session's first request is paired with its response through the id the next request names
+    {
+      const { summarizeCapture } = await import("../../src/observers/capture.ts");
+      const dir = await mkdtemp(join(tmpdir(), "rhobot-capture-"));
+      const dump = async (name: string, at: number, body: unknown) => {
+        await writeFile(join(dir, name), JSON.stringify(body));
+        await utimes(join(dir, name), at, at);
+      };
+      const request = (session: string, count: number, previous: string | null, tool = "x") => ({ model: "m", metadata: { user_id: JSON.stringify({ session_id: session }) }, tools: [{ name: "T", description: tool }], system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }], messages: Array(count).fill({ role: "user", content: "hi" }), diagnostics: { previous_message_id: previous } });
+      const response = (id: string, read: number, creation: number) => ({ id, usage: { cache_read_input_tokens: read, cache_creation_input_tokens: creation } });
+      await dump("1.request.json", 1, request("a", 1, null));
+      await dump("r1.response.json", 2, response("msg_1", 0, 50));
+      await dump("2.request.json", 3, request("a", 3, "msg_1"));
+      await dump("3.request.json", 4, request("b", 1, null, "y"));
+      await dump("r3.response.json", 5, response("msg_3", 40, 10));
+      await dump("4.request.json", 6, request("b", 3, "msg_3", "y"));
+      const got = summarizeCapture(dir) as { matched: number; toolSets: Record<string, string[]>; rows: { session: string; read?: number; first: boolean }[] };
+      assert.deepEqual(got.rows.map((r) => [r.session, r.first, r.read]), [["a", true, 0], ["b", true, 40]]);
+      assert.equal(Object.values(got.toolSets)[1]?.length, 2, "the second tool list shows only what differs");
+      await rm(dir, { recursive: true, force: true });
     }
     // Juice: content blocks of one call fold by id; a halved thinking budget at the same effort is flagged as a shift
     {
