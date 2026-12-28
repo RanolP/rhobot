@@ -21,9 +21,9 @@ async function leaking(): Promise<void> {
   writeFileSync(join(dir, "leak.ts"), `console.log("asserted"); setTimeout(() => {}, 20_000);`);
   writeFileSync(join(dir, "fine.ts"), `console.log("asserted");`);
   // On a busy machine node may not have begun to run the file within the first limit.
-  const stopped = async () => { const o = await runOne(dir, "leak.ts", 500); return o.output.includes("asserted") ? o : runOne(dir, "leak.ts", 5000); };
+  const stopped = async () => { const o = await runOne(dir, "leak.ts", 300); return o.output.includes("asserted") ? o : runOne(dir, "leak.ts", 5000); };
   const [leak, fine] = await Promise.all([stopped(), runOne(dir, "fine.ts")]);
-  assert.ok(leak.code === 1 && leak.ms < 10_000 && /asserted[\s\S]*still running after (0\.5|5)s/.test(leak.output), JSON.stringify(leak));
+  assert.ok(leak.code === 1 && leak.ms < 10_000 && /asserted[\s\S]*still running after (0\.3|5)s/.test(leak.output), JSON.stringify(leak));
   assert.equal(fine.code, 0, fine.output);
 }
 
