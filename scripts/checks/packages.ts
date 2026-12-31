@@ -13,8 +13,8 @@ const BASE = ["src/threads/tool-def.ts", "src/threads/tool-result.ts"];
 const FOR_CHECKS = ["scripts/check-light.ts", "scripts/check-repo.ts"];
 /** The core: it keeps what came in and what was done about it (store.ts). */
 const CORE = "src/core";
-/** The host's own files that may load it, and so open its store. A plugin is never one: what it needs, it is handed. */
-const CORE_HOSTS: readonly string[] = [];
+/** The host's own files that may load it, and so open its store, and the checks of those. A plugin is never one: what it needs, it is handed. */
+const CORE_HOSTS: readonly string[] = ["src/backup/backup.ts", "scripts/checks/backup-store.ts", "scripts/check-store.ts"];
 
 /** The files a text names, relative to the checkout; runs: whether it loads that one, now or later, or only takes its types. */
 export function named(file: string, text: string): { path: string; runs: boolean }[] {
