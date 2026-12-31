@@ -37,6 +37,7 @@ import { scrumTool, slackTools, type ScrumHost, type SlackHost } from "../tools/
 import { desktopTools } from "../tools/desktop/index.ts";
 import { inboxTools, routingTools, watchTools, type RoutingHost, type WatchHost } from "../tools/events/index.ts";
 import { gated } from "../tools/gate/index.ts";
+import { touching, type Touched } from "./touches.ts";
 import { githubTools } from "../tools/github/index.ts";
 import { guestTools } from "../tools/guest/index.ts";
 import { initiativeTools, type InitiativeHost } from "../tools/initiative/index.ts";
@@ -97,6 +98,8 @@ export type ToolDeps = {
   geminiFetch?: () => Promise<typeof fetch | undefined>;
   /** Web page and feed subscriptions (src/sources/watch.ts): changes come back as watch.changed / rss.item events. */
   watch?: WatchHost;
+  /** Written down for each tool a thread calls and each note and thread it reads (touches.ts). */
+  touched?: Touched;
 };
 
 /**
@@ -118,17 +121,26 @@ function gatedCatalog(run: ToolRun, own: readonly NeutralTool[]): NeutralTool[] 
   const { tools, deps, threadId } = run;
   // A guest thread (src/tools/guest) keeps only the read tools, and code_run is built from those alone.
   // A work-only thread (the company Slack DM) loses the personal tools and reads memory and conversations through workRecall.
-  const base =
+  const offered =
     tools.guest === true
       ? guestTools(baseCatalog(run), { channel: tools.guestChannel, openCodeChannel: tools.openCodeChannel?.bind(tools), improve: deps.drive === undefined || threadId === undefined ? undefined : { threadId, owner: tools.guestIsOwner === true, filed: improveRequests, agendaAdd: deps.drive.agendaAdd.bind(deps.drive) } })
       : tools.work === true
         ? baseCatalog(run, own).filter((t) => !WORK_DROPPED.has(t.name)).map((t) => (t.name === "recall" ? workRecall(t, { threadId, memory: deps.memory, personal: isPersonalPath }) : t))
         : [...baseCatalog(run, own), workShareTool(deps.memory, shareWithWork)];
+  // Under the gates, so a refused call reads nothing, and under code_run, whose script calls these too.
+  const noteAt = (ref: string): string => {
+    try {
+      return deps.memory?.current(ref) ?? ref;
+    } catch {
+      return ref;
+    }
+  };
+  const base = touching(offered, threadId, deps.touched, noteAt);
   for (const name of [...base.map((t) => t.name), "code_run"]) catalogNames.add(name);
   const guard = deps.intent;
   // jira_edit_apply's arguments say nothing of what it writes: the guard sees the staged edits instead.
   const staged = (tool: string, thread: string) => (tool === "jira_edit_apply" && deps.jira !== undefined ? { detail: deps.jira.edit.status(thread) } : {});
-  return gated([...base, codeRunTool(base, { cli: createMcpCli, sandbox: async () => (await import("../sandbox/sandbox.ts")).runSandbox })], {
+  return gated([...base, ...touching([codeRunTool(base, { cli: createMcpCli, sandbox: async () => (await import("../sandbox/sandbox.ts")).runSandbox })], threadId, deps.touched)], {
     threadId, record: deps.review?.calls, preview: inputPreview, refusal: outgoingRefusal, readOnly: tools.readOnly,
     hold: guard === undefined || threadId === undefined ? undefined : { tools: GUARDED_TOOLS, refusal: (tool, args) => writeIntentRefusal(guard, { threadId, tool, args, ...staged(tool, threadId) }) },
   });
@@ -178,7 +190,12 @@ function baseCatalog({ tools, deps, groups, threadId }: ToolRun, own: readonly N
       mailJudgeTool({ tinker, secret, load: () => import("../mail/secretary.ts"), memory: deps.memory }),
     ] : []),
     ...(deps.hub ? [driveUnzipTool(deps.hub, () => import("../mcp/drive-unzip.ts"))] : []),
-    ...(allow("hub") && deps.hub ? mcpTool(deps.hub, { cli: createMcpCli, visible: (name) => tools.work !== true || workHubTool(name), refusal: (name, args) => hubIntentRefusal(deps.intent, threadId, name, args, (tool, input) => deps.hub!.callTool(tool, input)), own }) : []),
+    ...(allow("hub") && deps.hub ? mcpTool(deps.hub, { cli: createMcpCli, visible: (name) => tools.work !== true || workHubTool(name), refusal: async (name, args) => {
+      const why = await hubIntentRefusal(deps.intent, threadId, name, args, (tool, input) => deps.hub!.callTool(tool, input));
+      // "mcp" says nothing of whose tool this is.
+      if (why === undefined && threadId !== undefined) deps.touched?.(threadId, "tool", [name]);
+      return why;
+    }, own }) : []),
     ...(allow("self") ? revngTools(() => import("../re/revng.ts")) : []),
     ...(allow("github") && deps.github ? githubTools({ reads: deps.github.reads, grants: deps.github.grants, repoOf, unassessed: (error) => (error instanceof GithubGrantNeeded ? error.repo : undefined) }) : []),
     ...(allow("github") && deps.github?.issues && deps.memory && threadId !== undefined ? [githubIssuesTool({ ask: (question, options) => tools.requestDecision(question, options), memory: deps.memory, threadId, issues: deps.github.issues, load: () => import("../github/issues.ts"), guard: { currentPrivateTerms, outboundOffenders, outboundRefusal }, repoOf })] : []),

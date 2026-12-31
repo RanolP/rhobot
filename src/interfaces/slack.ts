@@ -19,6 +19,8 @@ const MAX_LEN = 3500;
 const INPUT_TTL_MS = 30 * 60_000;
 /** How long after the steps appeared (and notified) the user is taken to be still looking, so the answer may replace them in place. */
 const WATCHING_MS = 60_000;
+/** How long a button press may stay unacknowledged. */
+const PRESS_ANSWER_MS = 2_500;
 /** How many of a channel's own latest messages are read as one talk. */
 const CHANNEL_CONTEXT = 20;
 /** A Slack thread is read whole; past this many messages, its first one and the latest. */
@@ -285,7 +287,7 @@ export function slackButtons(request: { id: string; options: string[] } | undefi
 }
 
 /** A decision click out of a block_actions payload: the request id, the chosen option and where its message is. */
-export function slackDecision(payload: Json): { user: string; requestId: string; index: number; channel: string; ts: string; text: string; choice: string } | undefined {
+export function slackDecision(payload: Json): { user: string; requestId: string; index: number; channel: string; ts: string; at: string; text: string; choice: string } | undefined {
   if (payload["type"] !== "block_actions" || !Array.isArray(payload["actions"])) return undefined;
   const action = payload["actions"].find(isRecord);
   const id = /^decision:(\d+)$/.exec(String(action?.["action_id"] ?? ""))?.[1];
@@ -296,7 +298,7 @@ export function slackDecision(payload: Json): { user: string; requestId: string;
   const ts = message["ts"] ?? (isRecord(payload["container"]) ? payload["container"]["message_ts"] : undefined);
   const choice = action?.["value"];
   if (id === undefined || requestId === undefined || typeof user !== "string" || typeof channel !== "string" || typeof ts !== "string" || typeof choice !== "string") return undefined;
-  return { user, requestId, index: Number(id), channel, ts, text: typeof message["text"] === "string" ? message["text"] : "", choice };
+  return { user, requestId, index: Number(id), channel, ts, at: String(action?.["action_ts"] ?? ts), text: typeof message["text"] === "string" ? message["text"] : "", choice };
 }
 
 /**
@@ -580,15 +582,22 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
   const picked = keep<string[]>("slack-picked");
   /** Mentions taken, by channel:ts: one answer each, whether it came live, by Slack's retry or by a catch-up. */
   const heard = keep<number>("slack-heard");
-  /** Takes a mention: false when it was already taken (by this process or the one before the restart). */
-  const take = (channel: string, ts: string): boolean => {
+  /**
+   * Takes a message, unless it was already taken (by this process or the one before the restart). It counts as taken only once
+   * keep() has it on disk: cut off before that, Slack hands it over again and it must not look taken.
+   */
+  const take = (channel: string, ts: string, keepIt: () => void): void => {
     const key = `${channel}:${ts}`;
-    if (heard.has(key)) return false;
+    if (heard.has(key)) return;
+    // The next process has read what waits and would not see this: unacknowledged, Slack hands it to that one.
+    if (stopped) throw new Error("stopped before it was kept");
+    keepIt();
     const now = Date.now();
     heard.set(key, now);
     heard.prune((at) => now - at > 2 * CATCHUP_MS);
-    return true;
   };
+  /** What an event made of a Slack message or press is called. A ts is unique in its channel; its "." is left out (EventInput.id). */
+  const idOf = (channel: string, ts: string) => `slack:${channel}:${ts.replace(".", "")}`;
   /** Per DM channel: the thread the owner's last message is in (or starts, when it was top-level), where the answers go. */
   const dmThread = keep<string | null>("slack-dm-thread");
   /** The Slack thread an answer goes to (null: the channel itself); for a channel not yet known it is read back from the channel. */
@@ -857,17 +866,19 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
     if (target === undefined) return undefined;
     return { ...(await about(target, lines)), threadTs: root ?? target.ts, ...(ownPost ? { replyToBot: true } : { addressed: true }) };
   };
-  const talks = new QuietTalks<Json>(keep<Talk>("slack-talks"), {
+  const unread = keep<Talk>("slack-talks");
+  const talks = new QuietTalks<Json>(unread, {
     read: readQuiet,
-    answer(payload) {
+    answer(payload, last) {
       const { channel, messageId, threadTs } = payload as { channel: string; messageId: string; threadTs?: string };
+      // Called by the last message it has read: the same talk read again after a crash is the same event, whichever message is answered.
+      submitted?.(SLACK, { id: idOf(channel, last.ts), type: "slack.mention", payload });
       // A code channel's own answers wear no 👀 (its status line says the bot is at work).
       if (payload["codeChannel"] !== true) {
         // A mention got its 👀 when it came.
         if (payload["addressed"] === true || payload["replyToBot"] === true) ack(channel, messageId, threadTs);
         if (lounge.has(channel)) chatter.delete(channel);
       }
-      submitted?.(SLACK, { type: "slack.mention", payload });
     },
     busy: (talk) => talk.code !== true && talk.root !== undefined && options.openThread?.(guestAddress(talk.channel, talk.root)) !== undefined,
     log: (message) => options.log(`slack: ${message}`),
@@ -894,9 +905,10 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
     const from = typeof e["user"] === "string" ? await nameOf(e["user"]) : String((isRecord(e["bot_profile"]) && e["bot_profile"]["name"]) || e["username"] || "bot");
     const ts = String(e["ts"]);
     const threadTs = typeof e["thread_ts"] === "string" ? { threadTs: e["thread_ts"] } : {};
-    chatter.set(channel, [...(chatter.get(channel) ?? []), { from, bot, text, ts, ...threadTs }].slice(-CHANNEL_CONTEXT));
+    chatter.set(channel, [...(chatter.get(channel) ?? []).filter((c) => c.ts !== ts), { from, bot, text, ts, ...threadTs }].slice(-CHANNEL_CONTEXT));
     // Only people are answered: two bots must not ping-pong.
-    if (!bot && typeof e["user"] === "string" && take(channel, ts)) hear(channel, { ts, ...threadTs, user: e["user"], text });
+    const { user } = e;
+    if (!bot && typeof user === "string") take(channel, ts, () => hear(channel, { ts, ...threadTs, user, text }));
   };
 
   /** The Seoul day the cron last ran: two ticks, or a restart, can land in the same minute. */
@@ -964,30 +976,33 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
     const inThread: { threadTs?: string } = typeof e["thread_ts"] === "string" ? { threadTs: e["thread_ts"] } : {};
     // In a code channel every message is the session's, mention or not. A mention arrives twice (app_mention and message); take() keeps one.
     if ((e["type"] === "app_mention" || (e["type"] === "message" && e["channel_type"] !== "im" && isSaid(e))) && (await inCodeChannel(channel))) {
-      if (text.trim() !== "" && take(channel, ts)) hear(channel, { ts, ...inThread, user, text }, true);
+      if (text.trim() !== "") take(channel, ts, () => hear(channel, { ts, ...inThread, user, text }, true));
       return;
     }
     // A reply in a thread without a mention may be said to the bot (its own post, or a thread it answered in): read once the
     // talk goes quiet. A mention arrives as app_mention too and is taken there.
     if (e["type"] === "message" && e["channel_type"] !== "im" && isSaid(e) && typeof e["thread_ts"] === "string" && text.trim() !== "" && !(botId !== undefined && String(e["text"] ?? "").includes(`<@${botId}>`))) {
-      if (take(channel, ts)) hear(channel, { ts, ...inThread, user, text });
+      take(channel, ts, () => hear(channel, { ts, ...inThread, user, text }));
       return;
     }
     if (e["type"] === "app_mention") {
-      if (!take(channel, ts)) return;
-      ack(channel, ts, inThread.threadTs ?? ts);
-      hear(channel, { ts, ...inThread, user, text, mention: true });
+      take(channel, ts, () => {
+        hear(channel, { ts, ...inThread, user, text, mention: true });
+        ack(channel, ts, inThread.threadTs ?? ts);
+      });
       return;
     }
     // A DM: only the owner's is a conversation; anyone else is told to mention the bot in a channel instead.
     if (e["type"] !== "message" || e["channel_type"] !== "im" || !isSaid(e)) return;
     if (user !== options.ownerId) {
       options.log(`slack: DM from ${user} (not the owner${options.ownerId === undefined ? "; slack-owner-id is not set" : ""})`);
-      await call("chat.postMessage", { channel, text: "DM은 주인만 쓸 수 있어. 채널에서 나를 멘션해 물어봐 줘." }).catch(() => {});
+      void call("chat.postMessage", { channel, text: "DM은 주인만 쓸 수 있어. 채널에서 나를 멘션해 물어봐 줘." }).catch(() => {});
       return;
     }
-    ack(channel, ts);
-    seen.set(channel, [...(seen.get(channel) ?? []), ts]);
+    take(channel, ts, () => onOwnerDm(submit, e, { channel, ts, user, text }));
+  };
+
+  const onOwnerDm = (submit: Submit, e: Json, { channel, ts, user, text }: { channel: string; ts: string; user: string; text: string }): void => {
     // An AI-app DM (Agents & AI Apps on) holds the talk in a thread of its Chat tab: the answer goes there, or it lands in History.
     if (typeof e["thread_ts"] === "string") {
       if (dmThread.get(channel) !== e["thread_ts"]) options.log(`slack: DM talk moved to thread ${e["thread_ts"]}`);
@@ -997,12 +1012,15 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
     else dmThread.set(channel, ts);
     const lag = Date.now() - Number(ts) * 1000;
     if (lag > 3_000) options.log(`slack: DM arrived ${Math.round(lag / 1000)}s after it was sent`);
+    const id = idOf(channel, ts);
     const asked = asking.get(channel);
-    if (asked !== undefined && text !== "" && Date.now() - asked.at < INPUT_TTL_MS) {
-      asking.delete(channel);
-      if (submit(SLACK, { type: "user.input", payload: { requestId: asked.id, text } }) !== false) return;
+    const answers = asked !== undefined && text !== "" && Date.now() - asked.at < INPUT_TTL_MS;
+    if (!answers || submit(SLACK, { id, type: "user.input", payload: { requestId: asked.id, text } }) === false) {
+      submit(SLACK, { id, type: "slack.message", payload: { channel, userId: user, messageId: ts, text } });
     }
-    submit(SLACK, { type: "slack.message", payload: { channel, userId: user, messageId: ts, text } });
+    if (answers) asking.delete(channel);
+    ack(channel, ts);
+    seen.set(channel, [...(seen.get(channel) ?? []), ts]);
   };
 
   /**
@@ -1039,19 +1057,20 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
   /** A press in the agent's own blocks goes on as words said where the message is: the owner's DM, or that channel thread (as a guest's). */
   const onPress = async (submit: Submit, press: NonNullable<ReturnType<typeof slackPress>>) => {
     const { user, channel, ts, text } = press;
-    if (!take(channel, `press:${press.at}`)) return;
+    // By the press: the message it is on may be pressed again.
+    const id = idOf(channel, `press:${press.at}`);
     const owner = user === options.ownerId;
     const root = press.threadTs ?? ts;
     if (channel.startsWith("D")) {
       if (!owner) return;
       dmThread.set(channel, root);
-      submit(SLACK, { type: "slack.message", payload: { channel, userId: user, messageId: ts, text } });
+      submit(SLACK, { id, type: "slack.message", payload: { channel, userId: user, messageId: ts, text } });
       return;
     }
     const code = await inCodeChannel(channel);
     if (code) codeReply.set(channel, press.threadTs ?? null);
     const context = asContext(await readTalk(channel, root));
-    submit(SLACK, { type: "slack.mention", payload: { channel, ...(code ? { codeChannel: true } : { threadTs: root, replyToBot: true }), messageId: ts, asker: await nameOf(user), ...(owner ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...context } });
+    submit(SLACK, { id, type: "slack.mention", payload: { channel, ...(code ? { codeChannel: true } : { threadTs: root, replyToBot: true }), messageId: ts, asker: await nameOf(user), ...(owner ? { askerIsOwner: true } : {}), text, guest: true, oneShot: true, public: true, ...context } });
   };
 
   /** A decision button in the owner's DM: answers its request, then the message shows the pick and loses its buttons (a link button needs nothing). */
@@ -1063,16 +1082,14 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       return;
     }
     // The new blocks replace the old ones, so the buttons go; the section keeps the question readable.
-    const shown = (note: string) => {
+    const shown = (note: string): void => {
       const text = `${d.text}\n${note}`.slice(0, SECTION_MAX);
-      return call("chat.update", { channel: d.channel, ts: d.ts, text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }] });
+      void call("chat.update", { channel: d.channel, ts: d.ts, text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }] })
+        .catch((e: unknown) => options.log(`slack: a pick was taken but not shown: ${e instanceof Error ? e.message : String(e)}`));
     };
     if (d.user !== options.ownerId) return;
-    if (submit(SLACK, { type: "user.decision", payload: { requestId: d.requestId, choice: d.choice } }) === false) {
-      await shown("→ (이미 닫힌 질문이라 반영 안 됐어)");
-      return;
-    }
-    await shown(`→ *${d.choice}*`);
+    const taken = submit(SLACK, { id: idOf(d.channel, `press:${d.at}`), type: "user.decision", payload: { requestId: d.requestId, choice: d.choice } }) !== false;
+    shown(taken ? `→ *${d.choice}*` : "→ (이미 닫힌 질문이라 반영 안 됐어)");
   };
 
   const connect = async (submit: Submit): Promise<void> => {
@@ -1090,18 +1107,24 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       } catch {
         return;
       }
-      // Every envelope is acknowledged at once, or Slack retries it.
-      if (typeof frame["envelope_id"] === "string") ws.send(JSON.stringify({ envelope_id: frame["envelope_id"] }));
+      // Slack hands an envelope over again until it is acknowledged, so that waits until what it says is kept.
+      const acknowledge = () => {
+        if (typeof frame["envelope_id"] === "string") ws.send(JSON.stringify({ envelope_id: frame["envelope_id"] }));
+      };
       if (frame["type"] === "hello") {
         options.log("slack: connected");
         void catchUp(submit).catch((e: unknown) => options.log(`slack: catch-up failed: ${e instanceof Error ? e.message : String(e)}`));
       }
       else if (frame["type"] === "disconnect" && !stopped) ws.close();
       else if (frame["type"] === "events_api" && isRecord(frame["payload"]) && isRecord(frame["payload"]["event"])) {
-        void onEvent(submit, frame["payload"]["event"]).catch((e: unknown) => options.log(`slack: event failed: ${e instanceof Error ? e.message : String(e)}`));
+        void onEvent(submit, frame["payload"]["event"]).then(acknowledge).catch((e: unknown) => options.log(`slack: event failed: ${e instanceof Error ? e.message : String(e)}`));
       } else if (frame["type"] === "interactive" && isRecord(frame["payload"])) {
-        void onAction(submit, frame["payload"]).catch((e: unknown) => options.log(`slack: action failed: ${e instanceof Error ? e.message : String(e)}`));
-      }
+        // A press comes once, and after 3 s without an answer Slack tells the user that it failed: one whose talk takes long to read is acknowledged before.
+        const slow = new Promise<void>((resolve) => void setTimeout(resolve, PRESS_ANSWER_MS).unref?.());
+        const done = onAction(submit, frame["payload"]);
+        void Promise.race([done, slow]).then(acknowledge).catch(() => {});
+        done.catch((e: unknown) => options.log(`slack: action failed: ${e instanceof Error ? e.message : String(e)}`));
+      } else acknowledge();
     });
     ws.addEventListener("close", () => {
       if (stopped) return;
@@ -1168,6 +1191,8 @@ export function createSlack(options: SlackOptions): { iface: Interface; profile(
       for (const channel of lounge) {
         await call("conversations.join", { channel }).then(() => options.log(`slack: lounge ${channel} joined`), (e: unknown) => options.log(`slack: lounge ${channel} join failed: ${e instanceof Error ? e.message : String(e)}`));
       }
+      // Kept but cut off before it counted as taken: Slack hands it over again.
+      for (const { channel, said } of unread.values()) for (const { ts } of said) if (!heard.has(`${channel}:${ts}`)) heard.set(`${channel}:${ts}`, Date.now());
       talks.sweep();
       if (lounge.size > 0) setInterval(() => loungeTick(submit), 60_000).unref?.();
       await connect(submit);

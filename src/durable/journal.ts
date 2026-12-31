@@ -198,6 +198,21 @@ export class EventJournal {
     return path === undefined ? undefined : readEventAt(path, at, id);
   }
 
+  /**
+   * The event's latest body when it is in the active week file or the one before it: a source hands a message over again
+   * within a day or so, and looking through every week for each new message would read years of them.
+   */
+  recent(id: string): Event | undefined {
+    const at = this.locate(id);
+    if (at !== undefined) return this.read(at, id);
+    const { archiveDir } = this.#options;
+    const last = existsSync(archiveDir) ? readdirSync(archiveDir).filter((n) => n.endsWith(".jsonl")).sort().at(-1) : undefined;
+    if (last === undefined) return undefined;
+    const path = join(archiveDir, last);
+    const span = this.#spansOf(path).get(id);
+    return span === undefined ? undefined : readEventAt(path, span, id);
+  }
+
   /** The latest body of each id across the archived and active week files; later files win, as do later lines in a file. */
   find(ids: ReadonlySet<string>): Map<string, Event> {
     const where = new Map<string, { path: string } & Span>();

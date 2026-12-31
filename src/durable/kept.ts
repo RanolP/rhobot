@@ -83,17 +83,29 @@ export class KeptMap<V> {
       return row === undefined ? undefined : (JSON.parse(String(row["value"])) as V);
     }, undefined);
   }
+  /** set for what a source is then told has arrived: on the drive when it returns, and a failure throws instead of being logged. */
+  setForGood(key: string, value: V): void {
+    if (this.#file === undefined) return void this.set(key, value);
+    const db = database(this.#file);
+    db.exec("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON");
+    try {
+      this.#put(db, key, value);
+    } finally {
+      db.exec("PRAGMA synchronous = NORMAL; PRAGMA fullfsync = OFF");
+    }
+  }
   set(key: string, value: V): this {
     if (this.#file === undefined) {
       this.#memory.set(key, value);
       while (this.#memory.size > this.#max) this.#memory.delete(this.#memory.keys().next().value as string);
       return this;
     }
-    this.#on("write", (db) => {
-      db.prepare("INSERT INTO kept (map, key, value) VALUES (?, ?, ?) ON CONFLICT (map, key) DO UPDATE SET value = excluded.value").run(this.#name, key, JSON.stringify(value));
-      db.prepare("DELETE FROM kept WHERE map = ? AND seq <= (SELECT seq FROM kept WHERE map = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)").run(this.#name, this.#name, this.#max);
-    }, undefined);
+    this.#on("write", (db) => this.#put(db, key, value), undefined);
     return this;
+  }
+  #put(db: DatabaseSync, key: string, value: V): void {
+    db.prepare("INSERT INTO kept (map, key, value) VALUES (?, ?, ?) ON CONFLICT (map, key) DO UPDATE SET value = excluded.value").run(this.#name, key, JSON.stringify(value));
+    db.prepare("DELETE FROM kept WHERE map = ? AND seq <= (SELECT seq FROM kept WHERE map = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)").run(this.#name, this.#name, this.#max);
   }
   delete(key: string): boolean {
     if (this.#file === undefined) return this.#memory.delete(key);

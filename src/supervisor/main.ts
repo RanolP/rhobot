@@ -11,7 +11,8 @@ import { accountLimit, listProcesses, underLimit, watchRunaways } from "./runawa
 import { readState, recordNotice, writeOutcome } from "./state.ts";
 import { startProxy } from "./proxy.ts";
 import { keyringStore } from "../config/secrets.ts";
-import { startDiscordGateway, type DiscordFrame } from "./discord-gateway.ts";
+import { startDiscordGateway } from "./discord-gateway.ts";
+import type { DiscordLine } from "./discord-line.ts";
 import { Supervisor, type Child, type ChildMessage } from "./supervisor.ts";
 import { MAIN_ENTRY, WEB_ENTRY } from "./units.ts";
 
@@ -51,23 +52,23 @@ const parseChildMessage = (value: unknown): ChildMessage | undefined => {
   return undefined;
 };
 
+/** The number of the Discord frame a child says it has on disk. */
+const storedFrame = (message: unknown): number | undefined => {
+  const { type, n } = (typeof message === "object" && message !== null ? message : {}) as { type?: unknown; n?: unknown };
+  return type === "stored" && typeof n === "number" ? n : undefined;
+};
+
 /**
  * The Discord gateway lives here, across deploys (src/supervisor/discord-gateway.ts): its dispatches go to the active child,
- * and wait in this queue while none is (a handover, a crash restart). A child launched with RHOBOT_DISCORD_GATEWAY=supervisor
+ * and wait in its line while none is (a handover, a crash restart) or until that child has them on disk. A child launched with RHOBOT_DISCORD_GATEWAY=supervisor
  * opens no gateway of its own.
  */
 const discordToken = await keyringStore().get("discord-bot-token").catch((error: unknown) => {
   log(`supervisor: reading the Discord token failed: ${error instanceof Error ? error.message : String(error)}`);
   return undefined;
 });
-const discordQueue: DiscordFrame[] = [];
-let discordTo: ((frame: DiscordFrame) => void) | undefined;
-const discordEmit = (frame: DiscordFrame) => {
-  if (discordTo !== undefined) return discordTo(frame);
-  discordQueue.push(frame);
-  if (discordQueue.length > 500) discordQueue.shift();
-};
-const discordGateway = discordToken ? startDiscordGateway({ token: discordToken, stateFile: join(dataDir, "supervisor-discord.json"), log, emit: discordEmit }) : undefined;
+const discordGateway = discordToken ? startDiscordGateway({ token: discordToken, stateFile: join(dataDir, "supervisor-discord.json"), log }) : undefined;
+const discordLine = discordGateway?.line;
 
 /** What the supervisor starts, the gate included, and all that comes of it can fill the machine no further than this (runaway.ts). */
 const limit = accountLimit(
@@ -95,26 +96,21 @@ const launch = (entry: string, args: string[]) => (dir: string, logFile: string)
   }
   const seen: ChildMessage[] = [];
   const listeners = new Set<() => void>();
-  const toChild = (frame: DiscordFrame) => {
-    if (child.connected) child.send(frame);
-    else {
-      discordTo = undefined;
-      discordEmit(frame);
-    }
-  };
+  let taker: Parameters<DiscordLine["open"]>[0] | undefined;
   child.on("message", (message) => {
+    if (storedFrame(message) !== undefined) return void discordLine?.stored(storedFrame(message) as number);
     const parsed = parseChildMessage(message);
     if (parsed === undefined) return;
-    // Active: this child takes the gateway's dispatches, the queued ones first. Drained: it takes no more.
+    // Active: this child takes the gateway's dispatches, the waiting ones first. Drained: it takes no more.
     if (parsed.type === "active" && entry === MAIN_ENTRY) {
-      discordTo = toChild;
-      for (const frame of discordQueue.splice(0)) toChild(frame);
-    } else if (parsed.type === "drained" && discordTo === toChild) discordTo = undefined;
+      taker = { send: (frame) => child.connected && (child.send(frame), true), stores: (message as { stores?: unknown }).stores === true };
+      discordLine?.open(taker);
+    } else if (parsed.type === "drained" && taker !== undefined) discordLine?.close(taker);
     seen.push(parsed);
     for (const listener of [...listeners]) listener();
   });
   child.once("exit", () => {
-    if (discordTo === toChild) discordTo = undefined;
+    if (taker !== undefined) discordLine?.close(taker);
   });
   const exited = new Promise<number | null>((resolve) => {
     child.once("exit", (code, signal) => resolve(code ?? (signal ? 128 : null)));
@@ -221,7 +217,7 @@ function publish(sha: string): void {
  * core itself runs count: rhobot-side code that merely lives in src/supervisor (self-commit.ts, batch.ts, deploy-route.ts) or
  * src/config (secrets.ts) and package.json changes run in the child, which the deploy already switched.
  */
-const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/units.ts", "src/supervisor/releases.ts", "src/supervisor/run.ts", "src/supervisor/runaway.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/supervisor/discord-gateway.ts", "src/config/secrets.ts", "src/config/paths.ts", "src/config/on-path.ts", "src/config/settings.ts"];
+const CORE_FILES = ["src/supervisor/main.ts", "src/supervisor/supervisor.ts", "src/supervisor/units.ts", "src/supervisor/releases.ts", "src/supervisor/run.ts", "src/supervisor/runaway.ts", "src/supervisor/tree-guard.ts", "src/supervisor/state.ts", "src/supervisor/proxy.ts", "src/supervisor/discord-gateway.ts", "src/supervisor/discord-line.ts", "src/config/secrets.ts", "src/config/paths.ts", "src/config/on-path.ts", "src/config/settings.ts"];
 let reload = false;
 async function supervisorChanged(sha: string): Promise<boolean> {
   if (!coreEnv.core || coreSha === undefined) return false;

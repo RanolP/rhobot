@@ -10,6 +10,8 @@ import { DeliveryJournals, EventJournal, isoWeek } from "../../src/durable/journ
 import type { Event } from "../../src/orchestrator/event.ts";
 import { compare, exportJournals } from "../../src/orchestrator/ledger-files.ts";
 import { Ledger } from "../../src/orchestrator/ledger.ts";
+import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
+import { ScriptedRouter } from "../../src/router/scripted.ts";
 import { finish, tmp } from "../check-light.ts";
 
 const rounds = Number(process.argv[2] ?? 0) || 3;
@@ -220,6 +222,30 @@ try {
       new Ledger(dir, { now, log: () => {} }).close();
       assert.ok((await compare(dir, 0)).same, what);
     }
+  }
+
+  // Regression caught: what threads read while there was no store is not known later, so something they must keep to themselves looks harmless.
+  {
+    const dir = join(tmp, "reads");
+    const start = () => new Orchestrator({ router: new ScriptedRouter(() => "Unspecified"), interfaces: () => [], builtinInterfaces: [], threadHandler: { name: "AgentThread", receive: async () => {} }, unspecifiedFile: join(dir, "unspecified.jsonl"), dataDir: dir, log: () => {} });
+    const o = start();
+    const db = new DatabaseSync(join(dir, STORE_DB));
+    const read = () => new Set(db.prepare("SELECT thread, kind, name FROM touch").all().map((r) => Object.values(r).join(" ")));
+    const { id: a } = o.threads.open({ interface: "Console" });
+    const { id: b } = o.threads.open({ interface: "Console" });
+    o.submit("Slack", { type: "note", threadId: a, payload: { text: "secret words" } });
+    o.start();
+    await o.idle();
+    o.touch(a, "tool", ["recall", "recall"]);
+    o.importHistory(a, b, { query: "" }, b);
+    assert.deepEqual(read(), new Set([`${a} source Slack`, `${a} tool recall`, `${b} thread ${a}`]));
+    db.exec("DROP TABLE touch");
+    o.touch(a, "note", ["people/x.md"]);
+    assert.ok(existsSync(join(dir, "touches.jsonl")));
+    start();
+    assert.deepEqual(read(), new Set([`${a} note people/x.md`]));
+    assert.ok(!existsSync(join(dir, "touches.jsonl")));
+    db.close();
   }
 
   // Written out as journals, the store is what a version without it goes on from.

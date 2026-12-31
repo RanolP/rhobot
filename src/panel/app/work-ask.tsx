@@ -1,5 +1,5 @@
 import { onSettled } from "solid-js";
-import { post, refresh } from "./api.ts";
+import { insist, post, refresh } from "./api.ts";
 import { type Composer, createComposer } from "./composer.ts";
 import { draftOf, keepDraft } from "./drafts.ts";
 
@@ -23,7 +23,8 @@ export function WorkAsk(props: { thread: string; draft: string; onSay: (text: st
     composer?.focus();
     props.onSay(text);
     chain = chain.then(async () => {
-      const why = await post("/api/chat/send", { threadId: thread, text, images: [], uploads: [] }).then(async (r) => (r.ok ? undefined : (await r.text()) || `HTTP ${r.status}`), (e: unknown) => String(e));
+      const id = crypto.randomUUID();
+      const why = await insist(() => post("/api/chat/send", { id, threadId: thread, text, images: [], uploads: [] })).then(async (r) => (r.ok ? undefined : (await r.text()) || `HTTP ${r.status}`), (e: unknown) => String(e));
       if (why === undefined) return refresh();
       // The words come back, in front of whatever was typed since.
       keepDraft(draft, [text, draftOf(draft)].filter((s) => s !== "").join("\n"));

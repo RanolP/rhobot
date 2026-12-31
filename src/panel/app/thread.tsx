@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
-import { bookmarkLines, bookmarkTopic, debug, getJson, live, navigate, on, onPage, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
+import { bookmarkLines, bookmarkTopic, debug, getJson, insist, live, navigate, on, onPage, post, refresh, route, setBookmarkTopic, setTodoTopic, todoTopic } from "./api.ts";
 import type { Hint } from "../feedforward.ts";
 import type { HeadPart, Item, ItemOf, Log, Req } from "../log-types.ts";
 import { type Composer, createComposer } from "./composer.ts";
@@ -481,16 +481,23 @@ export function ThreadView(props: { id?: string; amp?: string; cc?: string; canv
       }
       try {
         const imgs = pics.filter(isPic).map((a) => a.url);
-        const uploads: string[] = [];
-        for (const a of pics) {
-          if (!a.file) continue;
-          set({ note: `${a.name} 올리는 중` });
-          const up = await fetch(`/api/chat/upload?name=${encodeURIComponent(a.name)}`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: a.file });
-          if (!up.ok) return fail(`${a.name}: ${await up.text()}`);
-          uploads.push(((await up.json()) as { token: string }).token);
-        }
         const todo = todoPath ? { todo: todoPath } : {};
-        res = await post("/api/chat/send", from ? { threadId: from, text, images: imgs, uploads, ...todo, ...(agent === undefined ? {} : { agent }) } : { newThread: true, ...(debug() ? { fresh: true } : {}), text, images: imgs, uploads, ...todo });
+        const sent = crypto.randomUUID();
+        let refused: string | undefined;
+        res = await insist(async () => {
+          // A server that went away took its uploads with it, so they go up again too.
+          const uploads: string[] = [];
+          for (const a of pics) {
+            if (!a.file) continue;
+            set({ note: `${a.name} 올리는 중` });
+            const up = await fetch(`/api/chat/upload?name=${encodeURIComponent(a.name)}`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: a.file });
+            refused = up.ok ? undefined : a.name;
+            if (!up.ok) return up;
+            uploads.push(((await up.json()) as { token: string }).token);
+          }
+          return post("/api/chat/send", from ? { id: sent, threadId: from, text, images: imgs, uploads, ...todo, ...(agent === undefined ? {} : { agent }) } : { id: sent, newThread: true, ...(debug() ? { fresh: true } : {}), text, images: imgs, uploads, ...todo });
+        });
+        if (refused !== undefined) return fail(`${refused}: ${await res.text()}`);
       } catch (err) {
         return fail(String(err));
       }

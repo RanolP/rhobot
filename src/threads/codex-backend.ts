@@ -90,7 +90,7 @@ export async function codexBackend(options: CodexBackendOptions): Promise<AgentB
         const system = sessionId === undefined ? withBlocks(agent?.systemPrompt ?? readFileSync(livePrompt(options.systemPromptFile), "utf8"), options.deps?.memory) : undefined;
         const abort = new AbortController();
         const { events } = await thread.runStreamed(system === undefined ? prompt : `${system}\n\n---\n\n${prompt}`, { signal: abort.signal });
-        const turn = await followCodexTurn(events, () => abort.abort(), suspendable);
+        const turn = await followCodexTurn(events, () => abort.abort(), suspendable, (tool) => options.deps?.touched?.(threadId, "tool", [tool]));
         if (thread.id === null || thread.id === undefined) throw new Error("codex thread has no id after the run");
         return { sessionId: thread.id, text: turn.text, usage: turn.usage, backend: CODEX_BACKEND, ...(turn.suspended === undefined ? {} : { suspended: turn.suspended }) };
       } finally {

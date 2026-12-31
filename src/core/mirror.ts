@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
-import { openStore, together } from "./store.ts";
+import { openStore, together, writeTouches, type Touch } from "./store.ts";
 
 /** What the week files say of an event: where it was last sent, and whether a rule ended it (dropped, or taken into the batch named). */
 export type EventState = { body: string; dest?: string; ended?: { by: "drop" | "batch"; id: string } };
@@ -40,6 +40,16 @@ export class Mirror {
     let ready = this.#ready.get(text);
     if (ready === undefined) this.#ready.set(text, (ready = this.#db.prepare(text)));
     return ready;
+  }
+
+  /** The event with this id as it came in; undefined when none did. */
+  body(id: string): string | undefined {
+    const row = this.#sql("SELECT body FROM event WHERE id = ?").get(id);
+    return row === undefined ? undefined : String(row["body"]);
+  }
+
+  touches(touches: readonly Touch[]): void {
+    writeTouches(this.#db, touches);
   }
 
   /** An event came in, or is taken up again. */

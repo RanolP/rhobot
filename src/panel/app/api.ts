@@ -7,6 +7,23 @@ export const BASE: string = "";
 
 export const post = (url: string, body: unknown) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
+/**
+ * A send that nothing answered (a deploy took the server away, the line dropped) goes out again a few times. The message may
+ * have arrived all the same, so it carries its own id each time (the body's id) and rhobot takes it once.
+ */
+export async function insist(send: () => Promise<Response>): Promise<Response> {
+  for (let left = 4; ; left--) {
+    const res = await send().catch((error: unknown) => error);
+    const lost = !(res instanceof Response) || [502, 503, 504].includes(res.status);
+    if (!lost) return res;
+    if (left === 0) {
+      if (res instanceof Response) return res;
+      throw res;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
+}
+
 export async function getJson<T>(url: string): Promise<T | undefined> {
   try {
     const res = await fetch(url);

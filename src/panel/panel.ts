@@ -48,6 +48,7 @@ import type { Layout } from "./window-list.ts";
 import { NEW_CHAT, ownImage, SHELF, type Slip, slipOf } from "./slips.ts";
 import { maskSecrets, slip, workEntries, type WorkLog, type WorkSource } from "./work.ts";
 import { xMedia } from "../relay/x-media.ts";
+import { HandedOver } from "../requests/intake.ts";
 
 type McpRow = { name: string; state: "running" | "idle" | "failed"; lastError?: string; auth?: "not-logged-in" | "ok" | "refresh-failing" };
 const MAX_BODY = 64 * 1024;
@@ -125,7 +126,9 @@ export type PanelDeps = {
   /** Sends text typed on the chat page to an open thread, or to a new chat thread (also when the named one ended); returns the thread id. */
   /** agent: reopen an ended thread on this agent (another one continues from a compacted handoff); ignored otherwise. */
   /** newThread goes to the web main conversation while one is open (opening it otherwise); fresh (debug mode) always opens a thread of its own. */
-  chatSend: (to: { threadId: string } | { newThread: true; fresh?: boolean }, text: string, agent?: string, todo?: string) => string | Promise<string>;
+  chatSend: (to: { threadId: string } | { newThread: true; fresh?: boolean }, text: string, agent?: string, todo?: string, id?: string) => string | Promise<string>;
+  /** The thread a message with this id already went to. */
+  chatSent?: (id: string) => string | undefined;
   /** owner/repo names offered when @-mentioning a repo on the chat page; absent means no candidates. */
   githubRepos?: () => Promise<string[]>;
   /** The supervisor's deploy state; absent when rhobot runs without one. */
@@ -491,6 +494,8 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
   };
   /** Uploaded files waiting for the send that names them: token → the line the message carries. */
   const uploads = keep<string>("panel-uploads");
+  /** Chat messages on their way to a thread, by the id the page gave them. */
+  const sending = new Map<string, Promise<string>>();
   /** One-time login codes → expiry (ms). */
   const loginCodes = keep<number>("panel-login-codes");
   const readJson = (req: IncomingMessage, max = MAX_BODY) =>
@@ -1011,15 +1016,17 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
             return void ok();
           }
           if (url.pathname === "/api/chat/send") {
+            // The page sends a message again when it got no answer, under the same id: it gets the answer the first one gets or got.
+            const id = typeof body["id"] === "string" && /^[\w-]{8,64}$/.test(body["id"]) ? body["id"] : undefined;
+            const before = id === undefined ? undefined : (sending.get(id) ?? options.deps.chatSent?.(id));
+            if (before !== undefined) return void ok({ threadId: await before });
             const typed = typeof body["text"] === "string" ? body["text"].trim().replace(IMAGE_MARK, "").replace(FILE_MARK, "") : "";
             const dir = options.uploadDir ?? join(tmpdir(), "rhobot-uploads");
             const images = (Array.isArray(body["images"]) ? body["images"] : []).slice(0, 6).filter((x): x is string => typeof x === "string").map((x) => saveUpload(dir, x)).filter((p): p is string => p !== undefined);
-            const files = (Array.isArray(body["uploads"]) ? body["uploads"] : []).flatMap((t) => {
-              const line = typeof t === "string" ? uploads.get(t) : undefined;
-              if (line === undefined) return [];
-              uploads.delete(t as string);
-              return [line];
-            });
+            const tokens = (Array.isArray(body["uploads"]) ? body["uploads"] : []).filter((t): t is string => typeof t === "string");
+            const files = tokens.flatMap((t) => uploads.get(t) ?? []);
+            // Uploaded to a process that is gone: the message does not go without the file its writer sees on it.
+            if (files.length < tokens.length) return void send(res, 409, "text/plain", "첨부한 파일을 다시 올려 줘");
             const text = [typed, ...images.map((p) => `[이미지: ${p}]`), ...files].filter((s) => s !== "").join("\n");
             if (!text) return void send(res, 400, "text/plain", "text is required");
             const to = body["newThread"] === true ? { newThread: true as const, ...(body["fresh"] === true ? { fresh: true } : {}) } :typeof body["threadId"] === "string" ? { threadId: body["threadId"] } : undefined;
@@ -1027,7 +1034,10 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
             const agent = typeof body["agent"] === "string" && body["agent"] !== "" ? body["agent"] : undefined;
             // A message opened from a to-do carries that note's path, so the thread can read and close it.
             const todo = typeof body["todo"] === "string" && /^todo\/[^\s]+\.md$/.test(body["todo"]) && !body["todo"].includes("..") ? body["todo"] : undefined;
-            const threadId = await options.deps.chatSend(to, text, agent, todo);
+            const sent = Promise.resolve(options.deps.chatSend(to, text, agent, todo, id));
+            if (id !== undefined) sending.set(id, sent);
+            const threadId = await sent.finally(() => id !== undefined && sending.delete(id));
+            for (const t of tokens) uploads.delete(t);
             // What was laid out beside the empty chat goes along with it.
             if (body["newThread"] === true) for (const [id, s] of slips.entries()) if (s.thread === NEW_CHAT) slips.set(id, { ...s, thread: threadId, ...(s.from?.thread === NEW_CHAT ? { from: { ...s.from, thread: threadId } } : {}) });
             return void ok({ threadId });
@@ -1138,6 +1148,7 @@ export async function startPanel(options: { port: number; deps: PanelDeps; webBu
           if (!options.deps.answer(id, text)) return void send(res, 409, "text/plain", `request ${id} is not open or does not take that answer`);
           return void ok();
         } catch (error) {
+          if (error instanceof HandedOver) return void send(res, 503, "text/plain", error.message);
           return void send(res, 409, "text/plain", error instanceof Error ? error.message : String(error));
         }
       }

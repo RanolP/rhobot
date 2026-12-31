@@ -204,7 +204,8 @@ export function createDiscordDm(options: DiscordDmOptions): {
   start(submit: Submit): Promise<void>;
   stop(): void;
   retire(requestId: string, note: string): Promise<void>;
-  dispatch(t: string, d: unknown, ack?: 5 | 6): void;
+  /** Resolves once what the dispatch says is kept; until then its sender must hold on to it. */
+  dispatch(t: string, d: unknown, ack?: 5 | 6): Promise<void>;
 } {
   const headers = { Authorization: `Bot ${options.token}`, "Content-Type": "application/json" };
   const rest = async (method: string, path: string, body?: unknown): Promise<unknown> => {
@@ -350,14 +351,16 @@ export function createDiscordDm(options: DiscordDmOptions): {
     if (m["guild_id"] !== undefined || author === undefined || author["bot"] === true || author["id"] !== ownerId) return;
     const channelId = String(m["channel_id"]);
     const text = typeof m["content"] === "string" ? m["content"] : "";
+    const id = typeof m["id"] === "string" ? { id: `discord:${m["id"]}` } : {};
     // A decision (approvals among them) is answered only by pressing its button, never by text. A free-text question is
     // answered by the next plain message, only while it is the last question asked and fresh: an older one may have been
     // answered elsewhere (panel, Telegram), and a stale guess would swallow ordinary chat.
     const last = [...asked.entries()].at(-1);
     if (last !== undefined && last[1].kind !== "decision" && text.trim() !== "" && Date.now() - (last[1].at ?? 0) < INPUT_TTL_MS) {
+      const taken = submit(DISCORD, { ...id, type: "user.input", payload: { requestId: last[1].id, text } }) !== false;
       asked.delete(last[0]);
       // Answered elsewhere already (no open request took it): the message is ordinary chat, not lost.
-      if (submit(DISCORD, { type: "user.input", payload: { requestId: last[1].id, text } }) !== false) return;
+      if (taken) return;
     }
     const files = (o: Json) => (Array.isArray(o["attachments"]) ? o["attachments"].filter(isRecord).map((a) => ({ url: a["url"], fileName: a["filename"], mimeType: a["content_type"] })) : []);
     // A forward (message_snapshots) or a sticker carries no content of its own: without these the event arrives empty.
@@ -368,11 +371,11 @@ export function createDiscordDm(options: DiscordDmOptions): {
     // A Discord reply: what it points at is the message's subject ("이런 거"), so it travels as payload.replyTo like Telegram's.
     const ref = isRecord(m["referenced_message"]) ? m["referenced_message"] : undefined;
     const replyTo = ref === undefined ? undefined : { messageId: ref["id"], text: typeof ref["content"] === "string" ? ref["content"] : "", fromBot: isRecord(ref["author"]) && ref["author"]["bot"] === true };
-    submit(DISCORD, { type: "discord.message", payload: { channelId, userId: ownerId, messageId: m["id"], text, ...(replyTo ? { replyTo } : {}), ...(attachments.length > 0 ? { attachments } : {}), ...(forwarded.length > 0 ? { forwarded } : {}), ...(stickers.length > 0 ? { stickers } : {}) } });
+    submit(DISCORD, { ...id, type: "discord.message", payload: { channelId, userId: ownerId, messageId: m["id"], text, ...(replyTo ? { replyTo } : {}), ...(attachments.length > 0 ? { attachments } : {}), ...(forwarded.length > 0 ? { forwarded } : {}), ...(stickers.length > 0 ? { stickers } : {}) } });
   };
 
   /** A slash command (only /rqq): the owner's becomes a one-shot discord.message; anyone else's is refused, seen only by them. */
-  const onInteraction = (submit: Submit, i: Json, ack?: 5 | 6) => {
+  const onInteraction = async (submit: Submit, i: Json, ack?: 5 | 6): Promise<void> => {
     if ((i["type"] !== 2 && i["type"] !== 3) || typeof i["id"] !== "string" || typeof i["token"] !== "string") return;
     const user = isRecord(i["user"]) ? i["user"] : isRecord(i["member"]) && isRecord(i["member"]["user"]) ? i["member"]["user"] : undefined;
     const data = isRecord(i["data"]) ? i["data"] : {};
@@ -402,10 +405,11 @@ export function createDiscordDm(options: DiscordDmOptions): {
       const index = /^decision:(\d+)$/.exec(String(data["custom_id"] ?? ""))?.[1];
       const choice = request !== undefined && index !== undefined ? request.options[Number(index)] : undefined;
       if (request === undefined || choice === undefined) return void reply("이미 답했거나 지난 질문이야.", true);
-      asked.delete(messageId);
       const content = typeof message["content"] === "string" ? message["content"] : "";
+      const taken = submit(DISCORD, { id: `discord:press:${i["id"]}`, type: "user.decision", payload: { requestId: request.id, choice } }) !== false;
+      asked.delete(messageId);
       // Answered or closed elsewhere (panel, Telegram, a superseded deploy layer): say so and drop the buttons, never show it as picked.
-      if (submit(DISCORD, { type: "user.decision", payload: { requestId: request.id, choice } }) === false) {
+      if (!taken) {
         return void callback({ type: 7, data: { content: `${content}\n→ (이미 닫힌 질문이라 반영 안 됐어)`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
       }
       return void callback({ type: 7, data: { content: `${content}\n→ **${choice}**`.slice(0, MAX_LEN), components: [], allowed_mentions: { parse: [] } } });
@@ -424,14 +428,13 @@ export function createDiscordDm(options: DiscordDmOptions): {
       rqqs.prune((r) => Date.now() - r.at > INTERACTION_TTL_MS);
     }
     const go = (fallback: string) =>
-      submit(DISCORD, { type: "discord.message", payload: { channelId: fallback, userId: ownerId, text, oneShot: true, ...(isPublic ? { public: true } : {}), ...(appId !== undefined ? { rqq: id } : {}) } });
+      submit(DISCORD, { id: `discord:command:${id}`, type: "discord.message", payload: { channelId: fallback, userId: ownerId, text, oneShot: true, ...(isPublic ? { public: true } : {}), ...(appId !== undefined ? { rqq: id } : {}) } });
     // The fallback channel (questions, buttons, past 15 minutes, a held-back answer) is always the owner's DM with the bot.
     if (!isPublic) return void go(channelId);
-    void dmChannel().then((dm) => {
-      if (dm !== undefined) return void go(dm);
-      options.log(`discord: /rqq ${id} outside the bot DM, but the owner's DM channel could not be opened`);
-      void rest("PATCH", `/webhooks/${appId}/${i["token"]}/messages/@original`, { content: "DM 채널을 못 열어서 답할 수 없어." }).catch(() => {});
-    });
+    const dm = await dmChannel();
+    if (dm !== undefined) return void go(dm);
+    options.log(`discord: /rqq ${id} outside the bot DM, but the owner's DM channel could not be opened`);
+    void rest("PATCH", `/webhooks/${appId}/${i["token"]}/messages/@original`, { content: "DM 채널을 못 열어서 답할 수 없어." }).catch(() => {});
   };
 
   const connect = (submit: Submit, url: string) => {
@@ -447,8 +450,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
       } else if (frame.op === 1) ws.send(JSON.stringify({ op: 1, d: seq }));
       else if ((frame.op === 7 || frame.op === 9) && !stopped) ws.close();
       else if (frame.op === 0 && frame.t === "READY") options.log("discord: connected");
-      else if (frame.op === 0 && frame.t === "MESSAGE_CREATE" && isRecord(frame.d)) onMessage(submit, frame.d);
-      else if (frame.op === 0 && frame.t === "INTERACTION_CREATE" && isRecord(frame.d)) onInteraction(submit, frame.d);
+      else if (frame.op === 0 && frame.t !== null) void dispatch(frame.t, frame.d).catch((e: unknown) => options.log(`discord: ${frame.t} not taken: ${e instanceof Error ? e.message : String(e)}`));
     });
     ws.addEventListener("close", (e) => {
       clearInterval(heartbeat);
@@ -465,13 +467,13 @@ export function createDiscordDm(options: DiscordDmOptions): {
 
   /** Set once start() knows the owner: dispatches before that wait in early. */
   let started: Submit | undefined;
-  const early: [string, unknown, 5 | 6 | undefined][] = [];
+  const early: ((submit: Submit) => void)[] = [];
   /** One gateway dispatch, from this process's own gateway or the supervisor's (external). */
-  function dispatch(t: string, d: unknown, ack?: 5 | 6): void {
-    if (started === undefined) return void early.push([t, d, ack]);
+  async function dispatch(t: string, d: unknown, ack?: 5 | 6): Promise<void> {
+    const submit = started ?? (await new Promise<Submit>((resolve) => early.push(resolve)));
     if (!isRecord(d)) return;
-    if (t === "MESSAGE_CREATE") onMessage(started, d);
-    else if (t === "INTERACTION_CREATE") onInteraction(started, d, ack);
+    if (t === "MESSAGE_CREATE") onMessage(submit, d);
+    else if (t === "INTERACTION_CREATE") await onInteraction(submit, d, ack);
   }
 
   const findAsked =(requestId: string): [string, Asked] | undefined => [...asked.entries()].find(([, a]) => a.id === requestId);
@@ -519,7 +521,7 @@ export function createDiscordDm(options: DiscordDmOptions): {
           .catch((e: unknown) => options.log(`discord: registering commands failed: ${e instanceof Error ? e.message : String(e)}`));
       }
       started = submit;
-      for (const [t, d, ack] of early.splice(0)) dispatch(t, d, ack);
+      for (const resume of early.splice(0)) resume(submit);
       if (options.external) return void options.log("discord: gateway held by the supervisor");
       const gateway = (await rest("GET", "/gateway/bot")) as Json;
       connect(submit, String(gateway["url"]));

@@ -255,6 +255,8 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
         alwaysLoad: true,
         tools: core.map((t) => tool(t.name, t.description, t.shape, async (args) => toolResult(() => t.run(args)))),
       });
+      // The catalog writes its own calls down; the session's other tools (its files, its shell, the web) are written down as they start.
+      const own = new Set(catalog.map((t) => t.name));
       const qualified = (name: string) => `mcp__${CORE_TOOLS.has(name) || routes === undefined ? SERVER : domainServer(name)}__${name}`;
       // The SDK may reject an additionalDirectories entry that does not exist, and the worktree is only created at the first file tool: an empty directory stands in (git worktree add accepts an empty one).
       if (self && worktree) mkdirSync(worktree, { recursive: true });
@@ -287,7 +289,7 @@ export function claudeAgentSdkBackend(options: ClaudeAgentSdkOptions): AgentBack
       const turnHooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
         // Activity: the tool in flight, for the main session's status answers while this turn runs.
         PreToolUse: [
-          { hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") { startedAt.set(input.tool_use_id, Date.now()); if (!openCalls.has(input.tool_use_id)) openCalls.set(input.tool_use_id, Date.now()); tools.activity?.({ tool: input.tool_name }); } return {}; }] },
+          { hooks: [async (input) => { if (input.hook_event_name === "PreToolUse") { startedAt.set(input.tool_use_id, Date.now()); if (!openCalls.has(input.tool_use_id)) openCalls.set(input.tool_use_id, Date.now()); tools.activity?.({ tool: input.tool_name }); if (!own.has(input.tool_name.replace(/^mcp__.+?__/, ""))) options.deps?.touched?.(threadId, "tool", [input.tool_name]); } return {}; }] },
         ],
         PostToolUseFailure: [{ hooks: [async () => { tools.activity?.({ tool: null }); return {}; }] }],
         PostToolUse: [

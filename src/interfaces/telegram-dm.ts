@@ -277,6 +277,8 @@ export function telegramMainRule(main: () => string | undefined, unclaimed?: (ev
 /** Telegram DM: messages from allowed users become events; a message delivered here goes to the chat id in its address. */
 export function createTelegramDm(options: TelegramDmOptions): { iface: Interface; stickers: ReturnType<typeof telegramStickers>; start(submit: Submit): void; stop(): void; pollOnce(submit: Submit, signal?: AbortSignal): Promise<void>; retire(requestId: string, note: string): Promise<void>; verifyInitData(initData: string, maxAgeS?: number): number | undefined; setMenuApp(url: string): Promise<void> } {
   const allowed = new Set(options.allowedUserIds);
+  // Message ids start over with another bot, so its number (the token's public half) is part of what a message is called.
+  const bot = /^\d+/.exec(options.token)?.[0] ?? "bot";
   const keep = options.keep ?? keepNothing;
   const told = keep<true>("telegram-told");
   const abort = new AbortController();
@@ -508,9 +510,9 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
         const fromAllowed = allowed.has(callback["from"]["id"]);
         const accepted = fromAllowed && requestId !== undefined && choice !== undefined;
         if (accepted) {
+          submit("TelegramDM", { id: `telegram:${bot}:press:${callback["id"]}`, type: "user.decision", payload: { requestId, choice } });
           delete state.decisions[requestId];
           delete state.sent[requestId];
-          submit("TelegramDM", { type: "user.decision", payload: { requestId, choice } });
         }
         try {
           await call(options, "answerCallbackQuery", { callback_query_id: callback["id"], ...(fromAllowed && !accepted ? { text: "이미 처리된 선택이다" } : {}) });
@@ -551,9 +553,13 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
         const repliedTo = rawRepliedTo !== undefined && rawRepliedTo["forum_topic_created"] === undefined ? rawRepliedTo : undefined;
         const replyTo = repliedTo?.["message_id"];
         const requestId = typeof replyTo === "number" && text !== undefined ? state.inputs[String(replyTo)] : undefined;
-        if (allowed.has(from["id"]) && requestId !== undefined && text !== undefined) {
-          delete state.inputs[String(replyTo)];
-          submit("TelegramDM", { type: "user.input", payload: { requestId, text } });
+        const id = typeof message["message_id"] === "number" ? { id: `telegram:${bot}:${chat["id"]}:${message["message_id"]}` } : {};
+        const answers = allowed.has(from["id"]) && requestId !== undefined && text !== undefined;
+        // Answered elsewhere already (no open request took it): the message is ordinary chat, not lost.
+        const answered = answers && submit("TelegramDM", { ...id, type: "user.input", payload: { requestId, text } }) !== false;
+        if (answers) delete state.inputs[String(replyTo)];
+        if (answered) {
+          // Nothing more: the agent that asked has it.
         } else if (allowed.has(from["id"]) && options.status !== undefined && text !== undefined && STATUS_COMMAND.test(text)) {
           // /status: the board straight from state, no thread and no model turn.
           const topic = typeof message["message_thread_id"] === "number" ? { message_thread_id: message["message_thread_id"] } : {};
@@ -593,6 +599,7 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
           const target = owner ?? replyOwner;
           const previous = lastBot.get(`${chat["id"]}:${topicId ?? 0}`);
           const submitted = submit("TelegramDM", {
+            ...id,
             type: "telegram.message",
             ...(target !== undefined && command === null ? { threadId: target } : {}),
             payload: {              chatId: chat["id"],
@@ -623,7 +630,8 @@ export function createTelegramDm(options: TelegramDmOptions): { iface: Interface
           await call(options, "sendMessage", { chat_id: chat["id"], text: `이 봇은 허용된 사용자만 쓴다. 너의 user id: ${from["id"]}` });
         }
       }
-      // Saved after each update, so a restart never re-submits what was already handed over.
+      // Saved after each update, and only once it is kept: the next poll tells Telegram that everything before the offset arrived.
+      // Cut off in between, it comes again under the same id.
       state.offset = update["update_id"] + 1;
       await save();
     }

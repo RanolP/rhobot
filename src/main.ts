@@ -126,6 +126,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, watch, writeFileSync
 import { keepIn } from "./durable/kept.ts";
 import { backupDestination, startBackups } from "./backup/backup.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
+import { createIntake } from "./requests/intake.ts";
 import { askPayload, Requests } from "./requests/requests.ts";
 import { rememberGuests } from "./threads/guest.ts";
 import { livePrompt, usePrompts } from "./config/prompts.ts";
@@ -289,7 +290,7 @@ const DRAIN_RESERVE_MS = 150_000;
 const DEPLOY_SETTLE_MS = 15_000;
 const supervised = typeof process.send === "function";
 const standby = process.argv.includes("--standby");
-const send = (message: { type: "standby" } | { type: "active"; port: number } | { type: "drained" }) => void process.send?.(message);
+const send = (message: { type: "standby" } | { type: "active"; port: number; stores: true } | { type: "stored"; n: number } | { type: "drained" }) => void process.send?.(message);
 /** The build of the panel's web process, told by the supervisor; undefined while none runs and this process's own pages are served. */
 let webBuild: string | undefined;
 const EXIT_WAIT_MS = 5_000;
@@ -652,7 +653,7 @@ const activate = async () => {
   const intent = createIntentGuard({ classify: batchClassify, transcript, logFile: `${dataDir}/intent-guard.jsonl` });
   // The Gemini app's native protocol over Google OAuth (opencode-gemini-app); the credential is in the keychain.
   const geminiApp = geminiAppAuth(keyringStore());
-  const toolDeps = { memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants, issues: githubIssues }, scrum: { store: scrum, sync: scrumSync }, ...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack: { read: (url: string, query?: string) => slack.read(url, query), reply: (url: string, text: string) => slack.reply(url, text), profile: (who: string) => slack.profile(who), image: (file: string, channel?: string) => slack.image(file, channel), search: (query: string, opts?: SlackSearchOptions) => slack.search(query, opts) } } : {}) };
+  const toolDeps = { touched: (threadId: string, kind: "tool" | "source" | "thread" | "note", names: readonly string[]) => orchestrator.touch(threadId, kind, names), memory, ruleCritic, supersede: supersedeJudge, transcript, drive, review, geminiFetch: () => geminiApp.fetch(), hub, watch: watchTools, routing, intent, relay: relayTools, code: codeDeps, jira: { reads: jira, flow: jiraFlow, edit: jiraEdit }, github: { reads: githubReads, grants: githubGrants, issues: githubIssues }, scrum: { store: scrum, sync: scrumSync }, ...(telegram ? { telegram: telegram.stickers } : {}), ...(slack ? { slack: { read: (url: string, query?: string) => slack.read(url, query), reply: (url: string, text: string) => slack.reply(url, text), profile: (who: string) => slack.profile(who), image: (file: string, channel?: string) => slack.image(file, channel), search: (query: string, opts?: SlackSearchOptions) => slack.search(query, opts) } } : {}) };
   // Codex agents (a gpt-*/o-series model): their own working directory, the only place Codex may write.
   const codex = await codexBackend({ cwd: `${dataDir}/codex-cwd`, systemPromptFile: settings.prompts.agentThread, deps: toolDeps });
   // Gemini app agents (model gemini-app*): rhobot runs the tool loop itself over that protocol (src/threads/gemini-app-backend.ts).
@@ -1205,10 +1206,8 @@ const activate = async () => {
   }
   const resumedApprovals = heldApprovals.resume();
   if (resumedApprovals.length > 0) console.error(`deploy approvals held before the restart, taken up again: ${resumedApprovals.join(", ")}`);
-  const submit =(source: string, input: Parameters<typeof orchestrator.submit>[1]) => {
-    const accepted = requests.accept(input);
-    // false tells an interface its answer went to no open request (answered or closed elsewhere), so it need not show it as taken.
-    if (!accepted) return false;
+  // false tells an interface its answer went to no open request (answered or closed elsewhere), so it need not show it as taken.
+  const intake = createIntake(orchestrator, requests, (_source, accepted, keep) => {
     // A user's chat message moves the work boundary (drive.boundary) past the end of this conversation.
     if (OWNER_CHAT.has(accepted.type)) drive.userActive();
     // The user's answer to a self-deploy approval releases (or drops) the staged deploy; the agent still sees the answer.
@@ -1245,7 +1244,7 @@ const activate = async () => {
       for (const layer of stack.slice(0, Math.max(at, 0))) closeDeployApproval(layer.id, "superseded", "위 층 승인으로 함께 배포됨");
       // The agent has nothing to do on an approval (deploy.succeeded/failed follows), and waking a big thread for it cost
       // ~$1 a time (reviews/2026-12-07: user.decision 67 runs $72 in a week), so an approval stays out of the thread.
-      return;
+      return keep.only();
     }
     const pending = requestId === undefined ? undefined : resolvePendingDeploy(dataDir, requestId, approved);
     const good = readState(dataDir).good;
@@ -1269,12 +1268,15 @@ const activate = async () => {
       };
       fix()
         .catch((error: unknown) => console.error(`self-deploy discard: worktree not reset: ${error instanceof Error ? error.message : String(error)}`))
-        .finally(() => orchestrator.submit(source, accepted));
+        .then(() => keep.event())
+        // The request asks again, here or in the next process.
+        .catch((error: unknown) => console.error(`self-deploy discard: not taken: ${error instanceof Error ? error.message : String(error)}`));
       return;
     }
     // The entered event goes back to the interface: TelegramDM keys its reply topic on the event id (an undefined here left every answer in the main chat).
-    return orchestrator.submit(source, accepted);
-  };
+    return keep.event();
+  });
+  const { submit } = intake;
   telegram?.start(submit);
   slack?.start(submit).catch((error: unknown) => console.error(`slack: ${error instanceof Error ? error.message : String(error)}`));
   discord?.start(submit).catch((error: unknown) => console.error(`discord: ${error instanceof Error ? error.message : String(error)}`));
@@ -1493,7 +1495,8 @@ const activate = async () => {
           },
           // A new chat opens its WebChat thread here, so the first message cannot be routed into some other thread.
           // Its agent is the router's pick for the first message.
-          chatSend: async (to, text, agent, todo) => {
+          chatSent: (id) => orchestrator.known(`web:${id}`)?.threadId,
+          chatSend: async (to, text, agent, todo, id) => {
             const chatId = webChat.newAddress();
             // Repos mentioned as @owner/repo ride along in the payload, so the thread knows which repositories are meant.
             // Threads mentioned as #id ride along the same way, so a message can point at another thread without a panel link.
@@ -1511,7 +1514,7 @@ const activate = async () => {
             // Reopened on another agent: the next event hands the old session off (compacted) and goes on in a new one on that agent.
             if (reopened && agent !== undefined && agent !== orchestrator.threads.agent(threadId) && agents.list().some((a) => a.id === agent)) orchestrator.threads.setAgent(threadId, agent);
             const origin = orchestrator.threads.origin(threadId);
-            submit(WEB_CHAT, { type: "webchat.message", threadId, payload: { chatId: origin?.interface === WEB_CHAT ? origin.address : chatId, text, ...extra, ...(reopened ? { reopened: true } : {}) } });
+            submit(WEB_CHAT, { ...(id === undefined ? {} : { id: `web:${id}` }), type: "webchat.message", threadId, payload: { chatId: origin?.interface === WEB_CHAT ? origin.address : chatId, text, ...extra, ...(reopened ? { reopened: true } : {}) } });
             return threadId;
           },
           // Mention candidates: the gh login's repos (cached for 10 minutes) plus every repo already allowed for reading.
@@ -1639,21 +1642,33 @@ const activate = async () => {
     await plugins.stop();
     // Tell the supervisor the work is done so it holds requests at the proxy, then wait for its go before the panel closes
     // (an older supervisor never answers, hence the cap).
+    intake.close();
     send({ type: "drained" });
     await Promise.race([exitAsked, new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS))]);
     await panel?.close();
     await hub.stop();
     process.exit(0);
   };
-  send({ type: "active", port: panel?.port ?? 0 });
+  send({ type: "active", port: panel?.port ?? 0, stores: true });
 };
 
 let drainNow: ((withinMs: number) => Promise<void>) | undefined;
 let activating: Promise<void> | undefined;
 if (supervised) {
-  process.on("message", (message: { type?: string; t?: unknown; d?: unknown; ack?: unknown; build?: unknown; dir?: unknown; withinMs?: unknown }) => {
-    // A Discord gateway dispatch from the supervisor, which holds the connection across deploys.
-    if (message.type === "discord" && typeof message.t === "string") discord?.dispatch(message.t, message.d, message.ack === 5 || message.ack === 6 ? message.ack : undefined);
+  process.on("message", (message: { type?: string; t?: unknown; d?: unknown; ack?: unknown; n?: unknown; build?: unknown; dir?: unknown; withinMs?: unknown }) => {
+    // A Discord gateway dispatch from the supervisor, which holds the connection across deploys, and the dispatch until it is on disk here.
+    if (message.type === "discord" && typeof message.t === "string") {
+      const { t, d, ack, n } = message;
+      const take = (): void =>
+        void discord?.dispatch(t, d, ack === 5 || ack === 6 ? ack : undefined).then(
+          () => typeof n === "number" && send({ type: "stored", n }),
+          (error: unknown) => {
+            console.error(`discord: ${t} not taken, tried again: ${error instanceof Error ? error.message : String(error)}`);
+            setTimeout(take, 5_000).unref();
+          },
+        );
+      take();
+    }
     else if (message.type === "web") webBuild = typeof message.build === "string" ? message.build : undefined;
     else if (message.type === "prompts" && typeof message.dir === "string") usePrompts(message.dir);
     else if (message.type === "exit") exitRequested?.();

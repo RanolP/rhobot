@@ -1,7 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { Mirror, STORE_DB, type DeliveryState } from "../core/index.ts";
-import { DeliveryJournals, EventJournal, type EventLocator, type EventRecord } from "../durable/journal.ts";
+import { Mirror, STORE_DB, type DeliveryState, type Touch } from "../core/index.ts";
+import { DeliveryJournals, EventJournal, JsonlFile, type EventLocator, type EventRecord } from "../durable/journal.ts";
 import type { Event } from "./event.ts";
 import { deliveryStates, journalsOf, merged, weekStates } from "./ledger-files.ts";
 
@@ -51,9 +51,12 @@ export class Ledger {
   readonly #events: EventJournal;
   readonly #log: (message: string) => void;
   #mirror: Mirror | undefined;
+  /** What threads read while there was no store to write it to. The next start takes it in. */
+  readonly #unwritten: JsonlFile;
 
   constructor(dataDir: string, options: { now: () => number; log: (message: string) => void }) {
     this.#log = options.log;
+    this.#unwritten = new JsonlFile(join(dataDir, "touches.jsonl"));
     this.deliveries = new DeliveryJournals(join(dataDir, "deliveries"), join(dataDir, "archive", "deliveries"), options.log);
     this.#events = new EventJournal({
       dir: join(dataDir, "events"),
@@ -77,6 +80,8 @@ export class Ledger {
         mirror.forget();
         throw new Error(`it has ${waiting.length} events open and the journals ${open.size}, or not the same ones; it reads all of them again at the next start`);
       }
+      mirror.touches(this.#unwritten.read(options.log) as Touch[]);
+      rmSync(this.#unwritten.path, { force: true });
     });
   }
 
@@ -110,6 +115,23 @@ export class Ledger {
     const found = new Map<string, string>();
     for (const r of this.#events.records()) if (r.kind === "routed" && r.id !== undefined && r.destination !== undefined && ids.has(r.id)) found.set(r.id, r.destination);
     return found;
+  }
+
+  /** The event that came in under this id, if one did. */
+  known(id: string): Event | undefined {
+    const stored = this.#store("read", (mirror) => ({ body: mirror.body(id) }));
+    if (stored === undefined) return this.#events.recent(id);
+    return stored.body === undefined ? undefined : (JSON.parse(stored.body) as Event);
+  }
+
+  /** Writes down what a thread read. Never throws: the thread has read it either way. */
+  touch(touches: readonly Touch[]): void {
+    if (touches.length === 0 || this.#store("write", (mirror) => (mirror.touches(touches), true)) === true) return;
+    try {
+      for (const touch of touches) this.#unwritten.append(touch);
+    } catch (error) {
+      this.#log(`touch of ${touches[0]?.thread} not written: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   append(record: EventRecord): EventLocator {
@@ -148,6 +170,7 @@ export class Ledger {
   }
 
   close(): void {
+    this.#unwritten.close();
     this.#mirror?.close();
     this.#mirror = undefined;
   }

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { DiscordLine } from "./discord-line.ts";
 
 const API = "https://discord.com/api/v10";
 /** DIRECT_MESSAGES (1 << 12) | MESSAGE_CONTENT (1 << 15): the owner's DMs with their text. */
@@ -20,8 +21,6 @@ export type DiscordGatewayOptions = {
   /** Where the session (id, resume url, last seq) is kept, so a core restart resumes and Discord replays what it missed. */
   stateFile: string;
   log: (message: string) => void;
-  /** Hands one dispatch to the active child (queued by the caller while none is active). */
-  emit: (frame: DiscordFrame) => void;
 };
 
 type Session = { id: string; url: string; seq: number | null };
@@ -29,10 +28,10 @@ type Session = { id: string; url: string; seq: number | null };
 /**
  * The Discord gateway, held by the supervisor rather than the rhobot child: a deploy switches children every few minutes, and
  * a connection inside the child dropped the owner's DMs and /rqq taps that came during the switch. Here it lives across
- * deploys; dispatches wait in the caller's queue until the next child is active. An interaction must be answered within 3
+ * deploys; dispatches wait in line until the active child has them on disk. An interaction must be answered within 3
  * seconds, longer than a switch can take, so the owner's are acknowledged here (deferred) and the child answers later.
  */
-export function startDiscordGateway(options: DiscordGatewayOptions): { stop(): void } {
+export function startDiscordGateway(options: DiscordGatewayOptions): { line: DiscordLine; stop(): void } {
   const headers = { Authorization: `Bot ${options.token}`, "Content-Type": "application/json" };
   let stopped = false;
   let socket: WebSocket | undefined;
@@ -48,15 +47,18 @@ export function startDiscordGateway(options: DiscordGatewayOptions): { stop(): v
     }
   })();
   let seq: number | null = session?.seq ?? null;
+  // The place a new process resumes from: before the first dispatch no child has on disk yet, so Discord replays it.
   const save = () => {
     try {
       const tmp = `${options.stateFile}.tmp`;
-      writeFileSync(tmp, JSON.stringify(session === undefined ? {} : { ...session, seq }));
+      writeFileSync(tmp, JSON.stringify(session === undefined ? {} : { ...session, seq: line.position(session.id, seq) }));
       renameSync(tmp, options.stateFile);
     } catch (error) {
       options.log(`discord gateway: saving the session failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
+
+  const line = new DiscordLine(save);
 
   const ack = async (i: Json): Promise<5 | 6 | undefined> => {
     const user = isRecord(i["user"]) ? i["user"] : isRecord(i["member"]) && isRecord(i["member"]["user"]) ? i["member"]["user"] : undefined;
@@ -66,7 +68,10 @@ export function startDiscordGateway(options: DiscordGatewayOptions): { stop(): v
     if (type === undefined) return undefined;
     const res = await fetch(`${API}/interactions/${i["id"]}/${i["token"]}/callback`, { method: "POST", headers, body: JSON.stringify({ type }) }).catch((e: unknown) => e);
     if (res instanceof Response && res.ok) return type;
-    options.log(`discord gateway: acknowledging interaction ${i["id"]} failed: ${res instanceof Response ? `${res.status} ${(await res.text()).slice(0, 200)}` : String(res)}`);
+    const why = res instanceof Response ? `${res.status} ${(await res.text()).slice(0, 200)}` : String(res);
+    // Acknowledged by the process before, and replayed: the child still answers through the webhook.
+    if (/"code":\s*40060\b/.test(why)) return type;
+    options.log(`discord gateway: acknowledging interaction ${i["id"]} failed: ${why}`);
     return undefined;
   };
 
@@ -98,11 +103,12 @@ export function startDiscordGateway(options: DiscordGatewayOptions): { stop(): v
         options.log("discord gateway: connected");
       } else if (frame.op === 0 && frame.t === "RESUMED") options.log("discord gateway: resumed");
       else if (frame.op === 0 && frame.t !== null && FORWARD.has(frame.t)) {
+        const hand = line.hold(session?.id, frame.s ?? seq ?? 0);
         save();
         if (frame.t === "INTERACTION_CREATE" && isRecord(frame.d)) {
           const d = frame.d;
-          void ack(d).then((acked) => options.emit({ type: "discord", t: "INTERACTION_CREATE", d, ...(acked === undefined ? {} : { ack: acked }) }));
-        } else options.emit({ type: "discord", t: frame.t, d: frame.d });
+          void ack(d).then((acked) => hand({ type: "discord", t: "INTERACTION_CREATE", d, ...(acked === undefined ? {} : { ack: acked }) }));
+        } else hand({ type: "discord", t: frame.t, d: frame.d });
       }
     });
     ws.addEventListener("close", (e) => {
@@ -138,6 +144,7 @@ export function startDiscordGateway(options: DiscordGatewayOptions): { stop(): v
   void open();
 
   return {
+    line,
     stop() {
       stopped = true;
       clearInterval(heartbeat);

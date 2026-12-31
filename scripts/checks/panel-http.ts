@@ -49,11 +49,13 @@ try {
       toolCalls: async () => new Map([[parked[0]?.id ?? "", [{ name: "jira_read", input: { key: "P-1" } }]]]),
       composing: () => false,
       busy: () => new Set<string>(),
-      chatSend: (to: { threadId: string } | { newThread: true }, text: string) => {
+      chatSend: async (to: { threadId: string } | { newThread: true }, text: string, _agent?: string, _todo?: string, sent?: string) => {
+        if (sent !== undefined) await new Promise((r) => setTimeout(r, 30)); // choosing the thread takes a while
         const id = "threadId" in to && o.threads.has(to.threadId) ? to.threadId : o.threads.open({ interface: "WebChat" }).id;
-        o.submit("WebChat", { type: "webchat.message", threadId: id, payload: { text } });
+        o.submit("WebChat", { ...(sent === undefined ? {} : { id: `web:${sent}` }), type: "webchat.message", threadId: id, payload: { text } });
         return id;
       },
+      chatSent: (id: string) => o.known(`web:${id}`)?.threadId,
     });
 
     const p1 = mkP();
@@ -231,6 +233,15 @@ try {
     assert.deepEqual([(await follow("/threads/abc?again=1")).status, (await follow("/api/sidebar")).status, (await follow("/app.js")).status, (await follow("/threads/abc", "cors")).status], [401, 401, 401, 401]);
     const resumed = (await (await post(panel2, "/api/chat/send", { threadId: target.id, text: "again" })).json()) as { threadId: string };
     assert.ok(p2.threads.has(resumed.threadId) && resumed.threadId !== target.id);
+    // Regression caught: a page that got no answer sends again, and its message opened a second conversation.
+    {
+      const begin = { id: "0000-1111-2222", newThread: true, text: "begin once" };
+      const at = async () => ((await (await post(panel2, "/api/chat/send", begin)).json()) as { threadId: string }).threadId;
+      const [a, b] = await Promise.all([at(), at()]);
+      assert.deepEqual([b, await at()], [a, a]);
+      // A file given to a process that is gone: the message is refused, not sent without it.
+      assert.equal((await post(panel2, "/api/chat/send", { threadId: target.id, text: "see the file", uploads: ["gone"] })).status, 409);
+    }
     await p2.idle();
     await panel2.close();
     assert.deepEqual(new Orchestrator({ router: new ScriptedRouter(() => "Unspecified"), interfaces: () => [], threadHandler: handlerP, unspecifiedFile: join(dir, "u.jsonl"), dataDir: dir, log: (m) => logs.push(m) }).inbox().map((p) => p.event.id), [parked[3]?.id]);

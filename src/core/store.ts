@@ -114,6 +114,14 @@ export function together<T>(db: DatabaseSync, run: () => T): T {
   }
 }
 
+/** Writes down what threads read, all of it in one step. */
+export function writeTouches(db: DatabaseSync, touches: readonly Touch[]): void {
+  together(db, () => {
+    const put = db.prepare("INSERT INTO touch (thread, kind, name, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING");
+    for (const { thread, kind, name, at } of touches) put.run(thread, kind, name, at);
+  });
+}
+
 /**
  * What the core remembers. Every write is on disk when the method returns, so a caller may tell the source it has the
  * message. Synchronous on purpose: callers order what they do next after it. A write that fails throws; nothing is half written.
@@ -156,8 +164,8 @@ export class Store {
   }
 
   /** Writes down that a thread read something. The same one twice is one. */
-  touch({ thread, kind, name, at }: Touch): void {
-    this.#db.prepare("INSERT INTO touch (thread, kind, name, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING").run(thread, kind, name, at);
+  touch(touch: Touch): void {
+    writeTouches(this.#db, [touch]);
   }
 
   /** What a thread read, oldest first. */

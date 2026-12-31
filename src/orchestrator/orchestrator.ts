@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Touch } from "../core/index.ts";
 import type { DeliveryReceipt, Interface } from "../interfaces/interface.ts";
 import { WEB_CHAT } from "../interfaces/web-chat.ts";
 import type { Router } from "../router/router.ts";
@@ -676,6 +677,7 @@ export class Orchestrator {
     const ask = pick.ask?.trim() || undefined;
     if (ask !== undefined && to === by) throw new Error("ask is for another thread");
     if (ask !== undefined && picked.length === 0) throw new Error(`nothing in thread ${from}'s history matches; the ask was not delivered`);
+    if (picked.length > 0) this.touch(to, "thread", [from]);
     let imported = 0;
     const lines: string[] = [];
     for (const l of picked) {
@@ -751,8 +753,33 @@ export class Orchestrator {
       });
   }
 
+  /**
+   * Takes an event in. It is on disk when this returns, so an interface tells its source that the message arrived only after
+   * that; one the source hands over again meanwhile (the same input.id) is not taken twice, and gets the event of the first time.
+   */
   submit(source: string, input: EventInput): Event {
-    return this.#enter(source, input, randomUUID());
+    if (input.id === undefined) return this.#enter(source, input, randomUUID());
+    if (input.id.includes(".")) throw new Error(`event id ${input.id}: "." is kept for what handling an event makes`);
+    return this.known(input.id) ?? this.#enter(source, input, input.id);
+  }
+
+  /** The event that came in under this id, if one did. */
+  known(id: string): Event | undefined {
+    return this.#events.known(id);
+  }
+
+  /** Writes down that a thread read these: the names only, never what they said. */
+  touch(thread: string, kind: Touch["kind"], names: readonly string[]): void {
+    const at = Date.now();
+    this.#events.touch([...new Set(names)].map((name) => ({ thread, kind, name, at })));
+  }
+
+  /** What a thread reads with an event: where it came from (a batch: each of its events), and the thread whose words it carries. */
+  #touchEvent(threadId: string, event: Event): void {
+    const inside = event.type === "batch" ? (payloadOf(event)["events"] as Event[] | undefined) : undefined;
+    const events = inside ?? [event];
+    this.touch(threadId, "source", events.map((e) => e.source));
+    this.touch(threadId, "thread", events.flatMap((e) => parentOf(e, threadId) ?? []));
   }
 
   #makeEvent(source: string, input: EventInput, id: string): Event {
@@ -1195,6 +1222,7 @@ export class Orchestrator {
         const { threadId } = destination;
         if (attempt === 1) await this.#repickForUser(threadId, event);
         this.threads.recordEvent(threadId, event.id, "in", this.#events.locate(event.id));
+        if (attempt === 1) this.#touchEvent(threadId, event);
         this.#threadOf.set(event.id, threadId);
         const delivered: Event = { ...event, threadId };
         this.#transcribe(threadId, "in", delivered);

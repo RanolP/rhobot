@@ -15,14 +15,22 @@ type Record = { kind: "opened"; request: UserRequest } | { kind: "answered"; id:
 
 export const ANSWER_TYPES = { input: "user.input", decision: "user.decision" } as const;
 
+const answeredId = ({ type, payload }: { type: string; payload?: unknown }): string | undefined => {
+  const id = type === ANSWER_TYPES.input || type === ANSWER_TYPES.decision ? (payload as { requestId?: unknown } | undefined)?.requestId : undefined;
+  return typeof id === "string" ? id : undefined;
+};
+
 /**
  * Open user requests (request_input / request_decision), persisted so an answer that arrives after a restart still finds its thread.
  * An answer event from an interface carries only the requestId; accept() adds the thread and refuses unknown, repeated or invalid answers.
+ * The request stays open on disk until answered() says the answer itself is kept: a crash between the two asks again, it never loses the answer.
  */
 export class Requests {
   readonly #file: JsonlFile;
   readonly #log: (message: string) => void;
   readonly #open = new Map<string, UserRequest>();
+  /** Requests whose answer was accepted and is being kept: a second press meanwhile answers nothing. */
+  readonly #accepted = new Set<string>();
 
   constructor(file: string, log: (message: string) => void = (message) => console.error(message)) {
     this.#file = new JsonlFile(file);
@@ -85,7 +93,7 @@ export class Requests {
     if (input.type !== ANSWER_TYPES.input && input.type !== ANSWER_TYPES.decision) return input;
     const payload = input.payload as { requestId?: unknown; text?: unknown; choice?: unknown } | undefined;
     const request = typeof payload?.requestId === "string" ? this.#open.get(payload.requestId) : undefined;
-    if (!request) {
+    if (!request || this.#accepted.has(request.id)) {
       this.#log(`${input.type}: no open request ${String(payload?.requestId)}, answer ignored`);
       return undefined;
     }
@@ -97,9 +105,23 @@ export class Requests {
       this.#log(`${input.type}: "${String(payload?.choice)}" is not an option of request ${request.id}, answer ignored`);
       return undefined;
     }
-    this.#file.append({ kind: "answered", id: request.id } satisfies Record);
-    this.#open.delete(request.id);
+    this.#accepted.add(request.id);
     return { ...input, threadId: request.threadId };
+  }
+
+  /** The answer is kept, so its request is over. Any other event is none of its business. */
+  answered(answer: { type: string; payload?: unknown }): void {
+    const id = answeredId(answer);
+    if (id === undefined) return;
+    this.#accepted.delete(id);
+    if (!this.#open.has(id)) return;
+    this.#file.append({ kind: "answered", id } satisfies Record);
+    this.#open.delete(id);
+  }
+
+  /** The accepted answer could not be kept: the request waits for the next one. */
+  unanswered(answer: { type: string; payload?: unknown }): void {
+    this.#accepted.delete(answeredId(answer) ?? "");
   }
 
   /** Drop a request without answering it (no event reaches the agent). False when it is not open. */

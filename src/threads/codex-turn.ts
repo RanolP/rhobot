@@ -8,7 +8,7 @@ const CODEX_CALLS = new Set(["command_execution", "mcp_tool_call", "file_change"
  * Reads one Codex turn to its end, or to the suspension point a suspend asks for. Codex reports a call's end before its result
  * is surely in the session file, so the point is the model's next output after it: by then the model has read the result.
  */
-export async function followCodexTurn(events: AsyncIterable<ThreadEvent>, stop: () => void, suspendable?: Parameters<AgentBackend["run"]>[0]["suspendable"]): Promise<{ text: string; usage: unknown; suspended?: "clean" | "cut" }> {
+export async function followCodexTurn(events: AsyncIterable<ThreadEvent>, stop: () => void, suspendable?: Parameters<AgentBackend["run"]>[0]["suspendable"], called?: (tool: string) => void): Promise<{ text: string; usage: unknown; suspended?: "clean" | "cut" }> {
   const open = new Map<string, number>();
   let settled = true; // no result waits to be read by the model
   let started = false; // the model has put something out, so the prompt is in the session
@@ -34,10 +34,16 @@ export async function followCodexTurn(events: AsyncIterable<ThreadEvent>, stop: 
       const { item } = event;
       started = true;
       if (CODEX_CALLS.has(item.type)) {
+        if (!open.has(item.id)) {
+          open.set(item.id, Date.now());
+          // rhobot's own tools are written down where they run.
+          if (item.type !== "mcp_tool_call") called?.(item.type);
+          else if (item.server !== "rhobot") called?.(`${item.server}__${item.tool}`);
+        }
         if (event.type === "item.completed") {
           open.delete(item.id);
           settled = false;
-        } else if (!open.has(item.id)) open.set(item.id, Date.now());
+        }
         continue;
       }
       if (event.type === "item.completed" && item.type === "agent_message") text = item.text;
