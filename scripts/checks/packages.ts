@@ -11,6 +11,10 @@ import { finish } from "../check-light.ts";
 const BASE = ["src/threads/tool-def.ts", "src/threads/tool-result.ts"];
 /** What a package's check may load besides. */
 const FOR_CHECKS = ["scripts/check-light.ts", "scripts/check-repo.ts"];
+/** The core: it keeps what came in and what was done about it (store.ts). */
+const CORE = "src/core";
+/** The host's own files that may load it, and so open its store. A plugin is never one: what it needs, it is handed. */
+const CORE_HOSTS: readonly string[] = [];
 
 /** The files a text names, relative to the checkout; runs: whether it loads that one, now or later, or only takes its types. */
 export function named(file: string, text: string): { path: string; runs: boolean }[] {
@@ -32,11 +36,13 @@ export function faults(files: ReadonlyMap<string, string>): string[] {
   for (const [file, text] of files) {
     const owner = ownerOf(file);
     const isBase = BASE.includes(file) || FOR_CHECKS.includes(file);
+    if (owner !== CORE && !CORE_HOSTS.includes(file) && /["'`/]store\.db\b/.test(text)) wrong.push(`${file} names the core's store file. Fix: only ${CORE} opens it; take what it holds as an argument from the host.`);
     if (owner === undefined && !isBase && packages.length === 0) continue;
     for (const { path, runs } of named(file, text)) {
       const to = ownerOf(path);
       if (to !== undefined && to !== owner && path !== `${to}/index.ts`) wrong.push(`${file} reaches into ${to} (${path}). Fix: use its index.ts, and name there what is missing.`);
       if (!runs) continue;
+      if (to === CORE && owner !== CORE && !CORE_HOSTS.includes(file)) wrong.push(`${file} loads the core, which can open its store. Fix: take what it needs as an argument from the host; only a file of the host itself goes in CORE_HOSTS (scripts/checks/packages.ts).`);
       if (isBase && path.startsWith("src/")) wrong.push(`${file} loads ${path}, and with it every package does. Fix: keep it free of the rest of src.`);
       if (owner !== undefined && to !== owner && !BASE.includes(path) && !(file.endsWith(".check.ts") && FOR_CHECKS.includes(path))) {
         wrong.push(`${file} loads ${path} from outside its package. Fix: take it as an argument (a small type in ${owner}/index.ts), have the caller pass the real one, and let the check pass a stand-in.`);
@@ -60,6 +66,11 @@ try {
   assert.deepEqual(faultsOf({ "src/threads/tool-def.ts": `import { b } from "../big.ts";` }), ["src/threads/tool-def.ts loads src/big.ts, and with it every package does."]);
   assert.deepEqual(faultsOf({ "scripts/check-light.ts": `import { b } from "../src/big.ts";` }), ["scripts/check-light.ts loads src/big.ts, and with it every package does."]);
   assert.deepEqual(faultsOf({ "src/r/r.check.ts": "" }), ["src/r has a check but no index.ts."]);
+  // A plugin that opened the store itself could read every thread's messages and write past what the core promises of them.
+  const core = { "src/core/index.ts": `export { Store } from "./store.ts";`, "src/core/store.ts": `const f = "store.db";`, "src/core/core.check.ts": `import { Store } from "./index.ts";` };
+  assert.deepEqual(faultsOf({ ...core, "src/user.ts": `import type { Touch } from "./core/index.ts";` }), []);
+  for (const line of [`import { Store } from "./core/index.ts";`, `const { Store } = await import("./core/index.ts");`]) assert.deepEqual(faultsOf({ ...core, "src/user.ts": line }), ["src/user.ts loads the core, which can open its store."], line);
+  for (const line of [`join(dir, "store.db")`, "`${dir}/store.db`"]) assert.deepEqual(faultsOf({ ...core, "src/p/a.ts": line }), ["src/p/a.ts names the core's store file."], line);
 
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const texts = ["src", "scripts"].flatMap((dir) => readdirSync(join(root, dir), { recursive: true, encoding: "utf8" }).map((f) => join(dir, f))).filter((f) => /\.tsx?$/.test(f) && f !== "scripts/checks/packages.ts").map((f): [string, string] => [f, readFileSync(join(root, f), "utf8")]);
