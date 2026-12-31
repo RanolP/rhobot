@@ -1,0 +1,130 @@
+import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+/** The core's file in the data directory: what came in, what was done about it, and what each thread read. */
+export const STORE_DB = "store.db";
+
+const WAIT_MS = 5_000;
+/** The low byte of an error code; the rest says why it was busy. */
+const SQLITE_BUSY = 5;
+
+/**
+ * Rows point at each other by id only: seq is the order within this file, and a thread moved to another host gets new ones.
+ * Columns are only ever added, so the version before still reads the file after a rollback.
+ *
+ * synchronous=FULL: a commit is on the drive when it returns. macOS keeps an fsync in the drive's own cache, and only
+ * fullfsync goes past it; SQLite leaves that off, which would be weaker than the journal's fdatasync (node asks for it there).
+ */
+const SCHEMA = `
+  PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = FULL;
+  PRAGMA fullfsync = ON;
+  PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS call (
+    id TEXT PRIMARY KEY, dest TEXT NOT NULL, turn TEXT REFERENCES call(id),
+    op TEXT NOT NULL, uses TEXT NOT NULL, input TEXT NOT NULL,
+    state TEXT NOT NULL, output TEXT, saved TEXT,
+    attempt INTEGER NOT NULL DEFAULT 0, retry_at INTEGER, node TEXT, lease INTEGER
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS event (
+    seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, body TEXT NOT NULL,
+    dest TEXT, call TEXT REFERENCES call(id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS event_waiting ON event (dest, seq) WHERE call IS NULL;
+  CREATE TABLE IF NOT EXISTS touch (
+    thread TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY (thread, kind, name, at)
+  ) STRICT, WITHOUT ROWID;
+`;
+
+/** id: the source's own ("telegram:81"), so one handed over twice is known. dest: "thread:ab12", "interface:TelegramDM"; absent until it is routed. */
+export type StoredEvent = { id: string; body: unknown; dest?: string };
+/** uses: the capabilities it runs with. turn: the call it was made in. */
+export type NewCall = { id: string; dest: string; op: string; input: unknown; uses?: readonly unknown[]; turn?: string };
+export type Outcome = { state: "done" | "failed" | "interrupted"; output?: unknown };
+/** That a thread read something, never what it said: a tool, an event's source, another thread or a note, by name. at: ms. */
+export type Touch = { thread: string; kind: "tool" | "source" | "thread" | "note"; name: string; at: number };
+
+/**
+ * What the core remembers. Every write is on disk when the method returns, so a caller may tell the source it has the
+ * message. Synchronous on purpose: callers order what they do next after it. A write that fails throws; nothing is half written.
+ */
+export class Store {
+  readonly #db: DatabaseSync;
+
+  constructor(file: string) {
+    mkdirSync(dirname(file), { recursive: true });
+    // Messages are private: only this user reads them (SQLite gives -wal and -shm the same mode).
+    closeSync(openSync(file, "a", 0o600));
+    chmodSync(file, 0o600);
+    // The wait covers the other process of a handover writing at the same moment.
+    this.#db = new DatabaseSync(file, { timeout: WAIT_MS });
+    // Turning a new file to WAL does not wait like the rest: of two processes that open it at once, one is told it is locked.
+    for (const end = Date.now() + WAIT_MS; ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)) {
+      try {
+        this.#db.exec(SCHEMA);
+        return;
+      } catch (error) {
+        if (((error as { errcode?: number }).errcode ?? 0) % 256 === SQLITE_BUSY && Date.now() < end) continue;
+        this.#db.close();
+        throw error;
+      }
+    }
+  }
+
+  /** Keeps an event; false when one with this id is already here (what is here stays). */
+  accept({ id, body, dest }: StoredEvent): boolean {
+    return Number(this.#db.prepare("INSERT INTO event (id, body, dest) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING").run(id, JSON.stringify(body ?? null), dest ?? null).changes) > 0;
+  }
+
+  /** The events for dest that no finished call took yet, in the order they came. */
+  waiting(dest: string): StoredEvent[] {
+    return this.#db.prepare("SELECT id, body FROM event WHERE dest = ? AND call IS NULL ORDER BY seq").all(dest).map((row) => ({ id: String(row["id"]), body: JSON.parse(String(row["body"])) as unknown, dest }));
+  }
+
+  /** Writes down that a call starts, before it does anything. Returns which attempt this is, or undefined when it is already done: then it must not run. */
+  begin({ id, dest, op, input, uses = [], turn }: NewCall): number | undefined {
+    const row = this.#db.prepare(`
+      INSERT INTO call (id, dest, turn, op, uses, input, state, attempt) VALUES (?, ?, ?, ?, ?, ?, 'running', 1)
+      ON CONFLICT (id) DO UPDATE SET state = 'running', attempt = attempt + 1 WHERE state <> 'done'
+      RETURNING attempt`).get(id, dest, turn ?? null, op, JSON.stringify(uses), JSON.stringify(input ?? null));
+    return row === undefined ? undefined : Number(row["attempt"]);
+  }
+
+  /** Ends a running call and, when it is done, takes the events it answered, all in one step: a crash leaves both or neither. */
+  finish(id: string, { state, output }: Outcome, events: readonly string[] = []): void {
+    this.#together(() => {
+      const ended = this.#db.prepare("UPDATE call SET state = ?, output = ? WHERE id = ? AND state = 'running'").run(state, output === undefined ? null : JSON.stringify(output), id);
+      if (Number(ended.changes) === 0) throw new Error(`call ${id} is not running`);
+      if (state !== "done") return;
+      const take = this.#db.prepare("UPDATE event SET call = ? WHERE id = ? AND call IS NULL");
+      for (const event of events) if (Number(take.run(id, event).changes) === 0) throw new Error(`event ${event} is not waiting, so call ${id} cannot take it`);
+    });
+  }
+
+  /** Writes down that a thread read something. The same one twice is one. */
+  touch({ thread, kind, name, at }: Touch): void {
+    this.#db.prepare("INSERT INTO touch (thread, kind, name, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING").run(thread, kind, name, at);
+  }
+
+  /** What a thread read, oldest first. */
+  touches(thread: string): Touch[] {
+    return this.#db.prepare("SELECT kind, name, at FROM touch WHERE thread = ? ORDER BY at, kind, name").all(thread).map((row) => ({ thread, kind: String(row["kind"]) as Touch["kind"], name: String(row["name"]), at: Number(row["at"]) }));
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  #together(run: () => void): void {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      run();
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
