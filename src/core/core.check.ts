@@ -116,18 +116,22 @@ try {
   {
     const real = DatabaseSync.prototype.exec;
     let own: DatabaseSync | undefined;
+    let asked = "";
     DatabaseSync.prototype.exec = function (sql) {
       // Regression caught: two processes opening a new file at once, one failed to start (1 in 100 starts, four at a time).
       if (own === undefined) {
         own = this;
         throw Object.assign(new Error("database is locked"), { errcode: 5 });
       }
+      asked += sql;
       real.call(this, sql);
     };
     const opened = new Store(join(tmp, "settings", STORE_DB));
     DatabaseSync.prototype.exec = real;
     const setting = (name: string) => Object.values(own?.prepare(`PRAGMA ${name}`).get() ?? {})[0];
-    assert.deepEqual(["journal_mode", "synchronous", "fullfsync", "foreign_keys"].map(setting), ["wal", 2, 1, 1]);
+    assert.deepEqual(["journal_mode", "synchronous", "foreign_keys"].map(setting), ["wal", 2, 1]);
+    // Among the other checks it is not left on (scripts/check-trace.ts).
+    assert.match(asked, /PRAGMA fullfsync = ON;/);
     opened.close();
   }
 

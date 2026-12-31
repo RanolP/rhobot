@@ -57,7 +57,13 @@ export class JsonlFile {
     this.#needsNewline = false;
     const line = JSON.stringify(record);
     const offset = fstatSync(this.#fd).size + prefix.length;
-    writeSync(this.#fd, prefix + line + "\n");
+    const bytes = Buffer.from(prefix + line + "\n");
+    const written = writeSync(this.#fd, bytes);
+    if (written < bytes.length) {
+      // A disk that fills up takes the part that fits and reports no error.
+      this.#needsNewline = true;
+      throw new Error(`${this.path}: only ${written} of ${bytes.length} bytes could be written`);
+    }
     fdatasyncSync(this.#fd);
     return { offset, length: Buffer.byteLength(line) };
   }

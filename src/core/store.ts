@@ -36,6 +36,7 @@ const SCHEMA = `
     thread TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL,
     PRIMARY KEY (thread, kind, name, at)
   ) STRICT, WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS journal (file TEXT PRIMARY KEY, size INTEGER NOT NULL) STRICT, WITHOUT ROWID;
 `;
 
 /** id: the source's own ("telegram:81"), so one handed over twice is known. dest: "thread:ab12", "interface:TelegramDM"; absent until it is routed. */
@@ -76,6 +77,43 @@ function restore(file: string): void {
   flush(dirname(file));
 }
 
+/** The store's database, made when it is not there yet. Only the core has it: what others may do with it is a method here or in mirror.ts. */
+export function openStore(file: string): DatabaseSync {
+  mkdirSync(dirname(file), { recursive: true });
+  restore(file);
+  // Messages are private: only this user reads them (SQLite gives -wal and -shm the same mode). Never opened when it is there:
+  // closing it again would drop the locks this process's other connections hold on it.
+  if (!existsSync(file)) closeSync(openSync(file, "a", 0o600));
+  chmodSync(file, 0o600);
+  // The wait covers the other process of a handover writing at the same moment.
+  const db = new DatabaseSync(file, { timeout: WAIT_MS });
+  // Turning a new file to WAL does not wait like the rest: of two processes that open it at once, one is told it is locked.
+  for (const end = Date.now() + WAIT_MS; ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)) {
+    try {
+      db.exec(SCHEMA);
+      return db;
+    } catch (error) {
+      if (((error as { errcode?: number }).errcode ?? 0) % 256 === SQLITE_BUSY && Date.now() < end) continue;
+      db.close();
+      throw error;
+    }
+  }
+}
+
+/** Runs it as one step: all of it is on disk or none. Inside another it is part of that one. */
+export function together<T>(db: DatabaseSync, run: () => T): T {
+  if (db.isTransaction) return run();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const value = run();
+    db.exec("COMMIT");
+    return value;
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 /**
  * What the core remembers. Every write is on disk when the method returns, so a caller may tell the source it has the
  * message. Synchronous on purpose: callers order what they do next after it. A write that fails throws; nothing is half written.
@@ -84,24 +122,7 @@ export class Store {
   readonly #db: DatabaseSync;
 
   constructor(file: string) {
-    mkdirSync(dirname(file), { recursive: true });
-    restore(file);
-    // Messages are private: only this user reads them (SQLite gives -wal and -shm the same mode).
-    closeSync(openSync(file, "a", 0o600));
-    chmodSync(file, 0o600);
-    // The wait covers the other process of a handover writing at the same moment.
-    this.#db = new DatabaseSync(file, { timeout: WAIT_MS });
-    // Turning a new file to WAL does not wait like the rest: of two processes that open it at once, one is told it is locked.
-    for (const end = Date.now() + WAIT_MS; ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)) {
-      try {
-        this.#db.exec(SCHEMA);
-        return;
-      } catch (error) {
-        if (((error as { errcode?: number }).errcode ?? 0) % 256 === SQLITE_BUSY && Date.now() < end) continue;
-        this.#db.close();
-        throw error;
-      }
-    }
+    this.#db = openStore(file);
   }
 
   /** Keeps an event; false when one with this id is already here (what is here stays). */
@@ -125,7 +146,7 @@ export class Store {
 
   /** Ends a running call and, when it is done, takes the events it answered, all in one step: a crash leaves both or neither. */
   finish(id: string, { state, output }: Outcome, events: readonly string[] = []): void {
-    this.#together(() => {
+    together(this.#db, () => {
       const ended = this.#db.prepare("UPDATE call SET state = ?, output = ? WHERE id = ? AND state = 'running'").run(state, output === undefined ? null : JSON.stringify(output), id);
       if (Number(ended.changes) === 0) throw new Error(`call ${id} is not running`);
       if (state !== "done") return;
@@ -146,16 +167,5 @@ export class Store {
 
   close(): void {
     this.#db.close();
-  }
-
-  #together(run: () => void): void {
-    this.#db.exec("BEGIN IMMEDIATE");
-    try {
-      run();
-      this.#db.exec("COMMIT");
-    } catch (error) {
-      if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
-      throw error;
-    }
   }
 }
