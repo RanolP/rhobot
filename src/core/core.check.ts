@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -129,6 +129,31 @@ try {
     const setting = (name: string) => Object.values(own?.prepare(`PRAGMA ${name}`).get() ?? {})[0];
     assert.deepEqual(["journal_mode", "synchronous", "fullfsync", "foreign_keys"].map(setting), ["wal", 2, 1, 1]);
     opened.close();
+  }
+
+  // A restored folder has only the copy: it gets its name back and goes on. Beside a store that is there, a copy is a backup's own and stays out of it.
+  {
+    const dir = join(tmp, "restored");
+    const [live, copy] = [join(dir, STORE_DB), join(dir, `${STORE_DB}.snapshot`)];
+    const before = new Store(live);
+    before.accept({ id: "e:1", body: 1, dest: "d" });
+    before.close();
+    renameSync(live, copy);
+    const after = new Store(live);
+    assert.equal(after.accept({ id: "e:1", body: 1, dest: "d" }), false);
+    after.accept({ id: "e:2", body: 2, dest: "d" });
+    after.close();
+    assert.equal(existsSync(copy), false);
+    writeFileSync(copy, "a backup cut off halfway");
+    const again = new Store(live);
+    assert.deepEqual(again.waiting("d").map((e) => e.id), ["e:1", "e:2"]);
+    again.close();
+    // Regression caught: SQLite replayed the WAL a removed store left behind over the restored copy, and the file was malformed.
+    renameSync(live, copy);
+    writeFileSync(`${live}-wal`, "left behind");
+    assert.throws(() => new Store(live), /move it out of the folder/);
+    rmSync(`${live}-wal`);
+    new Store(live).close();
   }
 
   const counts = await killed(join(tmp, "killed"), rounds || 3, rounds ? 150 : 15);

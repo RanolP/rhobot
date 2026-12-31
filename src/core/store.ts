@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -46,6 +46,36 @@ export type Outcome = { state: "done" | "failed" | "interrupted"; output?: unkno
 /** That a thread read something, never what it said: a tool, an event's source, another thread or a note, by name. at: ms. */
 export type Touch = { thread: string; kind: "tool" | "source" | "thread" | "note"; name: string; at: number };
 
+/** Puts what was written to a file, or the names in a folder, on the drive. */
+function flush(path: string): void {
+  const fd = openSync(path, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * A data directory restored from a backup has only the copy (src/backup/backup.ts), which gets the store's name back. It is on
+ * the drive before the first message is taken: a power cut must not take the ground from under what is kept after it.
+ */
+function restore(file: string): void {
+  const copy = `${file}.snapshot`;
+  if (existsSync(file)) return;
+  // SQLite would replay such a WAL over the copy and ruin both. Looked for before the copy: a process that restored first has a WAL, but no copy.
+  if (existsSync(`${file}-wal`) && existsSync(copy)) throw new Error(`${file}-wal is from another store than the copy beside it. Fix: move it out of the folder, or restore the backup into an empty one.`);
+  if (!existsSync(copy)) return;
+  try {
+    flush(copy);
+    renameSync(copy, file);
+  } catch (error) {
+    // Another process that starts at the same moment was first.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  flush(dirname(file));
+}
+
 /**
  * What the core remembers. Every write is on disk when the method returns, so a caller may tell the source it has the
  * message. Synchronous on purpose: callers order what they do next after it. A write that fails throws; nothing is half written.
@@ -55,6 +85,7 @@ export class Store {
 
   constructor(file: string) {
     mkdirSync(dirname(file), { recursive: true });
+    restore(file);
     // Messages are private: only this user reads them (SQLite gives -wal and -shm the same mode).
     closeSync(openSync(file, "a", 0o600));
     chmodSync(file, 0o600);

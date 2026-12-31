@@ -7,6 +7,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { STORE_DB } from "../core/index.ts";
 import { copyDatabase, STATE_DB } from "../durable/kept.ts";
 
 const run = promisify(execFile);
@@ -16,6 +17,12 @@ const run = promisify(execFile);
  * karaoke the downloaded backing tracks, separated voices and finished videos).
  */
 export const BACKUP_EXCLUDES = ["releases", "self", "code", "agent-cwd", "codex-cwd", "capture-api-bodies", "relay-deploy", "node_modules", "backups", "sent-files", "karaoke"];
+
+/**
+ * The databases of the data directory. They are written while tar reads, so a copy, <name>.snapshot, goes in instead; whoever
+ * opens one in a restored directory gives it its name back.
+ */
+const DATABASES = [STATE_DB, STORE_DB];
 
 /** wrangler refuses to upload a file over 300 MiB, so a larger snapshot goes up in parts of this size. */
 const R2_PART_BYTES = 250 * 1024 * 1024;
@@ -47,8 +54,7 @@ const SNAPSHOT = /^rhobot-\d{4}-\d{2}-\d{2}\.tar\.gz$/;
  * such a pattern at any depth, so a memory folder named like an excluded entry would be left out without a word.
  */
 const tarArgs = (dataDir: string, file: string): string[] => {
-  // The live database is written while tar reads; its .snapshot copy goes in instead.
-  const skipped = new Set([...BACKUP_EXCLUDES, ...["", "-wal", "-shm"].map((part) => `${STATE_DB}${part}`)]);
+  const skipped = new Set([...BACKUP_EXCLUDES, ...DATABASES.flatMap((db) => ["", "-wal", "-shm"].map((part) => `${db}${part}`))]);
   const entries = readdirSync(dataDir).filter((name) => !skipped.has(name) && !/\.(sock|tmp)$/.test(name));
   return ["-czf", file, "--exclude=node_modules","--exclude=*.sock", "--exclude=*.tmp", "-C", dataDir, ...entries.map((name) => `./${name}`)];
 };
@@ -153,12 +159,13 @@ export const runBackup = async (options: {
     mkdirSync(staging, { recursive: true });
     // Made anew on a retry too: the file a failed upload left behind may be the reason it failed.
     const partial = `${target}.partial`;
-    const db = join(dataDir, STATE_DB);
-    if (existsSync(db)) copyDatabase(db, `${db}.snapshot`);
+    // Only of those that are there: in a restored directory nobody has opened yet, the copy is all there is of one.
+    const live = DATABASES.map((db) => join(dataDir, db)).filter((file) => existsSync(file));
     try {
+      for (const file of live) copyDatabase(file, `${file}.snapshot`);
       await run("tar", tarArgs(dataDir, partial), { timeout: 30 * 60_000, maxBuffer: 16 * 1024 * 1024 });
     } finally {
-      rmSync(`${db}.snapshot`, { force: true });
+      for (const file of live) rmSync(`${file}.snapshot`, { force: true });
     }
     renameSync(partial, target);
     const bytes = statSync(target).size;
