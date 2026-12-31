@@ -12,6 +12,7 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripped } from "./check-strip.ts";
 
@@ -180,6 +181,11 @@ function trace(target: string, root: string): void {
   // writing journals side by side took 2.2 s for the 0.65 s one takes, most of that the flushes too (2026-12). Killed processes lose nothing
   // by this. That the journal does ask for it is checked in scripts/checks/durable.ts.
   for (const name of ["fsyncSync", "fdatasyncSync"]) Reflect.set(fs, name, () => undefined);
+  // SQLite's own sync leaves the drive alone unless it is asked for more (src/core/store.ts asks; src/core/core.check.ts checks that).
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql) {
+    exec.call(this, sql.replaceAll("fullfsync = ON", "fullfsync = OFF"));
+  };
 
   const started = (args: unknown[], shell: boolean) => {
     const [command, second, third] = args;

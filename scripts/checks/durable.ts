@@ -30,6 +30,17 @@ try {
     fs.fdatasyncSync = real;
     syncBuiltinESMExports();
     assert.deepEqual(atSync, ["1\n", "1\n2\n"], "synced after each write");
+    // Regression caught: a disk that filled up took half a line without an error, so a message counted as kept and was gone, and the next line was glued to it.
+    const write = fs.writeSync;
+    fs.writeSync = ((fd: number, bytes: Buffer) => write(fd, bytes, 0, 5)) as typeof fs.writeSync;
+    syncBuiltinESMExports();
+    const full = new JsonlFile(join(tmp, "full.jsonl"));
+    assert.throws(() => full.append({ lost: true }), /only 5 of 14 bytes/);
+    fs.writeSync = write;
+    syncBuiltinESMExports();
+    full.append(3);
+    full.close();
+    assert.deepEqual(new JsonlFile(join(tmp, "full.jsonl")).read(() => {}), [3]);
   }
 
   // Durability: each scenario gets a fresh dataDir; "crash" = an orchestrator abandoned without stop().

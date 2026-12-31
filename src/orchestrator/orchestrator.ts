@@ -10,9 +10,10 @@ import { isWorkOrigin } from "../threads/origins.ts";
 import { eventText } from "../memory/event-text.ts";
 import type { DispatchVia } from "../router/recording.ts";
 import type { ThreadContext, ThreadHandle, ThreadHandler } from "../threads/thread-handler.ts";
-import { DeliveryJournals, EventJournal, JsonlFile, type EventLocator, type EventRecord } from "../durable/journal.ts";
+import { type DeliveryJournals, JsonlFile, type EventLocator, type EventRecord } from "../durable/journal.ts";
 import { buildDestinations, droppable, type Destination } from "./destinations.ts";
 import type { Event, EventInput, InterfaceRef } from "./event.ts";
+import { Ledger } from "./ledger.ts";
 import { Pipeline, type Route, type Rule } from "./pipeline.ts";
 import { AsyncQueue } from "./queue.ts";
 import { chatClock, OWNER_CHAT } from "./chat.ts";
@@ -197,7 +198,7 @@ export class Orchestrator {
   readonly threads: ThreadRegistry;
   /** Who holds which interface resource (typing, draft, ...); threads take them through ctx and return them by the end of a turn. */
   readonly resources: ResourceBroker;
-  readonly #events: EventJournal;
+  readonly #events: Ledger;
   readonly deliveries: DeliveryJournals;
   readonly #dataDir: string;
   readonly #onArchive: ((threadId: string) => void) | undefined;
@@ -280,27 +281,10 @@ export class Orchestrator {
     this.#userInterface = this.#readUserInterface();
     this.#readAgentLimits();
     this.#onArchive = options.onArchive;
-    this.deliveries = new DeliveryJournals(join(options.dataDir, "deliveries"), join(options.dataDir, "archive", "deliveries"), this.#log);
-    this.#events = new EventJournal({
-      dir: join(options.dataDir, "events"),
-      archiveDir: join(options.dataDir, "archive", "events"),
-      now: options.now ?? Date.now,
-      warn: this.#log,
-      doneIds: (destination) => this.deliveries.scan(destination).done,
-    });
-    const scans = new Map<string, ReturnType<DeliveryJournals["scan"]>>();
-    const weekIds = this.#events.pending.length > 0 ? this.#events.allIds() : new Set<string>();
-    for (const { event, destination } of this.#events.pending) {
-      let attempts = 0;
-      if (destination !== undefined) {
-        if (!scans.has(destination)) scans.set(destination, this.deliveries.scan(destination));
-        const state = scans.get(destination);
-        attempts = state?.attempts.get(event.id) ?? 0;
-        // A crash between a child's event record and its emitted record leaves the child only in the week file.
-        const children = new Set(state?.emitted.get(event.id) ?? []);
-        for (const id of weekIds) if (id.startsWith(`${event.id}.`)) children.add(id);
-        this.deliveries.adopt(destination, event.id, children);
-      }
+    this.#events = new Ledger(options.dataDir, { now: options.now ?? Date.now, log: this.#log });
+    this.deliveries = this.#events.deliveries;
+    for (const { event, destination, attempts, children } of this.#events.unfinished()) {
+      if (destination !== undefined) this.deliveries.adopt(destination, event.id, new Set(children));
       this.#replayed.set(event.id, { ...(destination === undefined ? {} : { destination }), attempts });
       this.#pending++;
       this.#queue.push(event);
@@ -335,6 +319,7 @@ export class Orchestrator {
     await this.#loop;
     await Promise.all(this.#drains);
     this.resources.stop();
+    this.#events.close();
   }
 
   /**
@@ -559,15 +544,9 @@ export class Orchestrator {
     markUnspecified(this.#unspecifiedFile, id, "drop");
   }
 
-  /** Where each of these events was routed (thread:<id>, sink:<name>, interface:<name>), from the active week file; an id not routed there is absent. */
+  /** Where each of these events was routed (thread:<id>, sink:<name>, interface:<name>); an id not routed is absent. */
   destinations(ids: ReadonlySet<string>): Map<string, string> {
-    const found = new Map<string, string>();
-    if (ids.size === 0) return found;
-    for (const r of this.#events.records()) {
-      const record = r as { kind?: unknown; id?: unknown; destination?: unknown };
-      if (record.kind === "routed" && typeof record.id === "string" && typeof record.destination === "string" && ids.has(record.id)) found.set(record.id, record.destination);
-    }
-    return found;
+    return this.#events.destinations(ids);
   }
 
   /** The last n routed, dropped and released records of the active week file, oldest first. */
@@ -1362,8 +1341,8 @@ export class Orchestrator {
       return;
     }
     // Settled by the main session: done for the thread's journal, never a worker turn.
-    this.deliveries.attempt(label, event.id);
-    this.deliveries.done(label, event.id);
+    this.#events.attempt(label, event.id);
+    this.#events.done(label, event.id);
     this.#threadOf.delete(event.id);
     this.#settle();
     // A one-shot question (/rqq) is over once answered; no worker turn will run to call exit, so the main session's answer ends it.
@@ -1468,7 +1447,7 @@ export class Orchestrator {
           this.resources.releaseAll(threadId);
           this.#activity.delete(threadId);
           this.#interrupts.delete(threadId);
-          if (!suspended) for (const item of steered) this.deliveries.done(label, item.event.id);
+          if (!suspended) for (const item of steered) this.#events.done(label, item.event.id);
           for (const item of [...items, ...steered]) this.#threadOf.delete(item.event.id);
           for (let i = 0; i < items.length + steered.length; i++) this.#settle();
         }
@@ -1527,7 +1506,7 @@ export class Orchestrator {
             const item = box.items[i];
             if (item === undefined || !accept(item.event)) { i++; continue; }
             box.items.splice(i, 1);
-            this.deliveries.attempt(label, item.event.id);
+            this.#events.attempt(label, item.event.id);
             steered.push(item);
             taken.push(item.event);
           }
@@ -1581,12 +1560,12 @@ export class Orchestrator {
       }
       return id;
     };
-    for (const id of ids) this.deliveries.attempt(destination, id);
+    for (const id of ids) this.#events.attempt(destination, id);
     try {
       await body(emit);
     } finally {
       // A throwing receive is not retried: it counts as done and the error reaches the loop's log.
-      if (unfinished?.() !== true) for (const id of ids) this.deliveries.done(destination, id);
+      if (unfinished?.() !== true) for (const id of ids) this.#events.done(destination, id);
     }
   }
 
@@ -1613,9 +1592,9 @@ export class Orchestrator {
     if (!isThread && !destination.startsWith("interface:") && !destination.startsWith("sink:")) {
       throw new Error(`cannot archive "${destination}": not an interface:, sink: or thread: destination`);
     }
-    const open = this.#events.unfinished().filter((entry) => entry.destination === destination);
+    const open = this.#events.open(destination);
     if (open.length > 0) {
-      throw new Error(`cannot archive ${destination}: ${open.length} event(s) not done (${open.map((entry) => entry.event.id).join(", ")})`);
+      throw new Error(`cannot archive ${destination}: ${open.length} event(s) not done (${open.join(", ")})`);
     }
     this.deliveries.archive(destination);
     if (isThread) {
